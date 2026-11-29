@@ -1,0 +1,168 @@
+//! Git through its command line (never a git library).
+
+use crate::error::{AiqError, Result};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The outcome of one git call.
+pub struct Run {
+    pub ok: bool,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+}
+
+impl Run {
+    pub fn out(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).trim().to_string()
+    }
+}
+
+/// Runs `git <args>` in `dir`. A git that cannot start is an error; a git
+/// that exits non-zero is returned with `ok = false`.
+pub fn run(dir: &Path, args: &[&str]) -> Result<Run> {
+    let out = Command::new("git")
+        .arg("-c")
+        .arg("core.quotepath=off")
+        .args(args)
+        .current_dir(dir)
+        // Inherited from a hook or another git, these would point git at
+        // some other repository than `dir`.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| AiqError::git(format!("could not run git: {e}")))?;
+    Ok(Run {
+        ok: out.status.success(),
+        stdout: out.stdout,
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    })
+}
+
+/// Runs git and requires success; returns trimmed stdout.
+pub fn ok(dir: &Path, args: &[&str]) -> Result<String> {
+    let r = run(dir, args)?;
+    if !r.ok {
+        return Err(AiqError::git(format!(
+            "git {} failed: {}",
+            args.join(" "),
+            r.stderr
+        )));
+    }
+    Ok(r.out())
+}
+
+/// Splits NUL-separated git output into strings.
+pub fn split_z(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).to_string())
+        .collect()
+}
+
+/// The full sha of `rev` as a commit, or `None` when it does not resolve.
+pub fn commit(dir: &Path, rev: &str) -> Result<Option<String>> {
+    let spec = format!("{rev}^{{commit}}");
+    let r = run(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &spec,
+        ],
+    )?;
+    Ok(if r.ok { Some(r.out()) } else { None })
+}
+
+/// True when `a` is an ancestor of (or equal to) `b`.
+pub fn is_ancestor(dir: &Path, a: &str, b: &str) -> Result<bool> {
+    let r = run(dir, &["merge-base", "--is-ancestor", a, b])?;
+    if r.ok {
+        return Ok(true);
+    }
+    if r.stderr.is_empty() {
+        return Ok(false);
+    }
+    Err(AiqError::git(format!(
+        "git merge-base failed: {}",
+        r.stderr
+    )))
+}
+
+pub fn subject(dir: &Path, sha: &str) -> Result<String> {
+    ok(dir, &["log", "-1", "--format=%s", sha])
+}
+
+/// Absolute path from git output that may be relative to `dir`.
+pub fn abs(dir: &Path, p: &str) -> PathBuf {
+    let pb = PathBuf::from(p);
+    if pb.is_absolute() { pb } else { dir.join(pb) }
+}
+
+/// One entry of `git worktree list --porcelain`.
+#[derive(Debug, Clone)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub head: String,
+    /// `refs/heads/...` when a branch is checked out, else `None` (detached).
+    pub branch: Option<String>,
+    pub bare: bool,
+}
+
+pub fn worktrees(dir: &Path) -> Result<Vec<Worktree>> {
+    let r = run(dir, &["worktree", "list", "--porcelain", "-z"])?;
+    if !r.ok {
+        return Err(AiqError::git(format!(
+            "git worktree list failed: {}",
+            r.stderr
+        )));
+    }
+    let mut list = Vec::new();
+    let mut cur: Option<Worktree> = None;
+    for field in split_z(&r.stdout)
+        .into_iter()
+        .chain(std::iter::once(String::new()))
+    {
+        if let Some(p) = field.strip_prefix("worktree ") {
+            if let Some(w) = cur.take() {
+                list.push(w);
+            }
+            cur = Some(Worktree {
+                path: PathBuf::from(p),
+                head: String::new(),
+                branch: None,
+                bare: false,
+            });
+        } else if let Some(w) = cur.as_mut() {
+            if let Some(h) = field.strip_prefix("HEAD ") {
+                w.head = h.to_string();
+            } else if let Some(b) = field.strip_prefix("branch ") {
+                w.branch = Some(b.to_string());
+            } else if field == "bare" {
+                w.bare = true;
+            }
+        }
+    }
+    if let Some(w) = cur {
+        list.push(w);
+    }
+    Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_z_drops_empty_fields() {
+        assert_eq!(
+            split_z(b"a\0b c\0\0"),
+            vec!["a".to_string(), "b c".to_string()]
+        );
+    }
+}
