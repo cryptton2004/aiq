@@ -135,9 +135,9 @@ fn merge_in_progress_in_the_checkout_holds() {
     t.git_in(&wt, &["commit", "-qam", "side"]);
     t.write("a.txt", "main\n");
     t.git(&["commit", "-qam", "main"]);
-    let mut c = std::process::Command::new("git");
-    c.args(["merge", "side"]).current_dir(&t.repo);
-    let _ = c.output();
+    // The merge stops on the conflict (non-zero exit) and leaves MERGE_HEAD.
+    let m = t.git_try(&t.repo, &["merge", "side"]);
+    assert_ne!(m.code, 0);
     let o = t.git(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
     assert!(!o.is_empty());
     t.branch_commit("t1", &[("docs/x.md", "x\n")]);
