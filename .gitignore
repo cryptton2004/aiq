@@ -1,0 +1,16 @@
+/target/
+/tmp/
+*.db
+*.db-wal
+*.db-shm
+.claude/settings.local.json
+# The owner's design notes stay local.
+/design/
+# Local offline build cache (cargo vendor): versions are pinned by Cargo.lock.
+/vendor/
+/.cargo/
+# Scratch folders anywhere in the repo.
+tmp/
+# Built binaries (build into target/, or run build.ps1).
+/aiq.exe
+/aiq
