@@ -131,6 +131,13 @@ impl T {
     }
 
     pub fn git_in(&self, dir: &Path, args: &[&str]) -> String {
+        let o = self.git_try(dir, args);
+        assert_eq!(o.code, 0, "git {args:?} failed: {}", o.stderr);
+        o.stdout.trim().to_string()
+    }
+
+    /// Runs git with the test identity and returns the result, success or not.
+    pub fn git_try(&self, dir: &Path, args: &[&str]) -> Out {
         let mut c = Command::new("git");
         c.args(args)
             .current_dir(dir)
@@ -138,9 +145,7 @@ impl T {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         git_env(&mut c, &self.dir);
-        let o = wait(c.spawn().unwrap());
-        assert_eq!(o.code, 0, "git {args:?} failed: {}", o.stderr);
-        o.stdout.trim().to_string()
+        wait(c.spawn().unwrap())
     }
 
     pub fn main_sha(&self) -> String {
