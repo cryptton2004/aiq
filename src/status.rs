@@ -1,0 +1,104 @@
+//! `aiq status`: one screen, ordered by attention (held publishes first).
+//! It only reads: nothing is written as status into ait or git.
+
+use crate::config::{Config, Repo};
+use crate::error::Result;
+use crate::git;
+use crate::output::{Output, line};
+use crate::publish::{self, Verdict};
+use crate::queue;
+use serde_json::{Value, json};
+
+pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
+    let main = publish::main_sha(repo, cfg)?;
+    let main_subject = git::subject(&repo.root, &main).unwrap_or_default();
+    let checkout = publish::main_checkout(repo, cfg)?;
+    let gate = repo.gate_worktree(cfg);
+    let gate_present = git::worktrees(&repo.root)?.iter().any(|w| {
+        std::fs::canonicalize(&w.path).ok() == std::fs::canonicalize(&gate).ok() && gate.exists()
+    });
+
+    let mut rows: Vec<Value> = Vec::new();
+    let mut blocked_by: Option<String> = None;
+    for e in queue::list(repo)? {
+        let subject = git::subject(&repo.root, &e.sha).unwrap_or_default();
+        let mut row = json!({"sha": e.sha, "subject": subject});
+        if let Some(b) = &blocked_by {
+            row["state"] = json!("behind");
+            row["behind"] = json!(b);
+        } else {
+            let c = publish::check(repo, cfg, &e.sha)?;
+            queue::merge(&mut row, queue::verdict_json(&c.verdict));
+            if matches!(c.verdict, Verdict::Held { .. }) {
+                blocked_by = Some(e.sha.clone());
+            }
+        }
+        rows.push(row);
+    }
+
+    let mut t = String::new();
+    for r in rows.iter().filter(|r| r["state"] == "held") {
+        t.push_str(&format!(
+            "HELD {} {}: {}\n",
+            short(&r["sha"]),
+            line(r["subject"].as_str().unwrap_or(""), 60),
+            r["reason"].as_str().unwrap_or("")
+        ));
+        if let Some(ps) = r["paths"].as_array() {
+            for p in ps {
+                t.push_str(&format!(
+                    "  path: {}\n",
+                    line(p.as_str().unwrap_or(""), 200)
+                ));
+            }
+        }
+        t.push_str("  It publishes by itself on the next tick once those paths are clean.\n");
+    }
+    t.push_str(&format!(
+        "main: {} {}\n",
+        short(&json!(main)),
+        line(&main_subject, 60)
+    ));
+    t.push_str(&format!(
+        "owner's checkout: {}\n",
+        checkout
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| format!("none has {} checked out", cfg.main_branch))
+    ));
+    t.push_str(&format!(
+        "gate worktree: {} ({})\n",
+        gate.display(),
+        if gate_present {
+            "ok"
+        } else {
+            "missing: run aiq install"
+        }
+    ));
+    if rows.is_empty() {
+        t.push_str("queue: empty\n");
+    } else {
+        t.push_str(&format!("queue ({}):\n", rows.len()));
+        for r in &rows {
+            t.push_str(&format!(
+                "  {} {} {}\n",
+                r["state"].as_str().unwrap_or(""),
+                short(&r["sha"]),
+                line(r["subject"].as_str().unwrap_or(""), 60)
+            ));
+        }
+    }
+    Ok(Output::new(
+        json!({
+            "main": {"sha": main, "subject": main_subject},
+            "checkout": checkout.map(|p| p.to_string_lossy().to_string()),
+            "gate_worktree": {"path": gate.to_string_lossy(), "present": gate_present},
+            "queue": rows,
+        }),
+        t,
+    ))
+}
+
+fn short(v: &Value) -> String {
+    v.as_str().unwrap_or("").chars().take(10).collect()
+}

@@ -1,0 +1,43 @@
+# aiq — a merge queue that never waits for your checkout
+
+`aiq` is a single executable that publishes finished work to `main` in a
+repository whose backlog lives in [ait](https://github.com/cryptton2004/issue-tracker).
+It is being built in slices. When it is done it will also start headless
+`claude` / `codex` workers in their own worktrees, so work moves without a
+scheduled prompt or an open session.
+
+**Today (S1):** publishing to main.
+
+- You keep working on `main` in your own checkout. aiq fast-forwards it and
+  lets git's own overlap rule decide: your edits, staged files and untracked
+  files on paths a publish does not change never block it, and stay exactly
+  as they were.
+- When one of your changes *is* on a path the publish changes, the publish is
+  held, `aiq status` names the path, and it goes through on the next tick once
+  that path is clean. Nothing of yours is stashed, reset or overwritten.
+- The queue is stored in git itself (`refs/aiq/queue/`), so a crash loses
+  nothing.
+
+```
+aiq install                 # adds the gate worktree beside the repository
+aiq land task/FW-12         # queue a commit and publish it if it can go now
+aiq status                  # what is held, and why
+aiq tick                    # publish whatever can go now
+```
+
+Every command also answers in JSON (`--json`) with ait's exit codes. See
+[docs/COMMANDS.md](docs/COMMANDS.md) for every command and
+[INSTALL.md](INSTALL.md) to build it.
+
+## Coming next
+
+S2 a reviewed issue merges with no session open (gate, evidence, proof
+commit, `ait done`); S3 restart loses at most one gate; S4 batches of up to
+three; S5–S6 headless build and blind review workers, with a peak-hours
+window; S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
+every run with what it did and its result; S9 a dry run on a copy of the game
+repository, then the switch.
+
+## License
+
+MIT
