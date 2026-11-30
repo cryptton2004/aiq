@@ -410,6 +410,9 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         ] {
             let v = s.json(&format!("/api/{p}/page/{page}?range=7d"));
             assert!(v["cards"].is_array(), "{page}: {v}");
+            if page == "cost" {
+                assert!(v.to_string().contains("Costliest issues"), "{v}");
+            }
         }
         assert!(s.json("/api/*/bridge?range=30d")["all"][0]["tiles"].is_array());
         let (code, _) = s.act(&p, r#"{"do":"marker","text":"new gate"}"#);

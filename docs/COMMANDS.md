@@ -224,14 +224,16 @@ project, an **All projects** pill shows every project's Bridge together.
 - **Work**: every open issue with what delegating it would do, a Delegate
   button, the burst ceiling (`burst_max`) and recent jobs with the digest
   kept at each job's end (see `aiq log`) and its start-up tokens.
-- **Pages**: Time (where the time went, idle slot hours), Builders (slots,
+- **Pages**: Time (where the time went, idle slot hours, counted only
+  outside pauses and peak hours), Builders (slots,
   builds, why slots are idle), Ship (publish queue, published, refused),
   Gate and Code health (gate runs, median, flaky tests: failed, then green
   on the same tree), Machines (CPU, memory, free disk, worktree size,
   worker processes and tick time from the samples `aiq run` takes each
   minute), Agents (per engine, model and job kind: runs, exit 0, tokens,
   money; review reject rate and findings per lens; shown only, aiq does not
-  re-route by it), Cost (tokens per day, costliest jobs, prices) and DORA
+  re-route by it), Cost (tokens per day, costliest jobs, costliest issues
+  with their reviews and gate minutes charged to them, prices) and DORA
   (7 and 30 days, graded Elite to Low; a change failure is a publish
   followed by main red, or a `Revert ...` commit on main).
 - **Project settings**: clean room, pause/resume, automatic promotion and

@@ -292,8 +292,22 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
     let prices = crate::telemetry::prices()?;
     let mut days: BTreeMap<i64, (i64, f64)> = BTreeMap::new();
     let mut top: Vec<Value> = Vec::new();
+    // Per issue: a review's jobs and every gate the issue was in are
+    // charged to the issue reviewed or gated (owner, 2026-11-30).
+    let mut issues: BTreeMap<String, (i64, f64, i64, i64)> = BTreeMap::new();
     for j in jobs(project, from)? {
         let m = money(&prices, &j);
+        let charged = j.data["parent"]
+            .as_str()
+            .filter(|_| j.kind == "verify")
+            .map(str::to_string)
+            .or_else(|| j.issue.clone());
+        if let Some(i) = charged {
+            let e = issues.entry(i).or_default();
+            e.0 += j.tokens;
+            e.1 += m.unwrap_or(0.0);
+            e.2 += 1;
+        }
         let d = days.entry(j.started / DAY * DAY).or_default();
         d.0 += j.tokens;
         d.1 += m.unwrap_or(0.0);
@@ -304,7 +318,29 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
     }
     top.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
     top.truncate(20);
+    for (_, _, d) in events(project, "gate", "", from)? {
+        let members: Vec<String> = d["members"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str().map(str::to_string))
+            .collect();
+        let secs = d["seconds"].as_i64().unwrap_or(0);
+        for m in &members {
+            // A batch's gate time is shared out between its members.
+            issues.entry(m.clone()).or_default().3 += secs / members.len().max(1) as i64;
+        }
+    }
+    let mut per_issue: Vec<Value> = issues
+        .into_iter()
+        .map(|(i, (t, m, n, g))| {
+            json!({"issue": i, "tokens": t, "money": (m > 0.0).then_some(m), "jobs": n, "gate_seconds": g})
+        })
+        .collect();
+    per_issue.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
+    per_issue.truncate(20);
     Ok(json!({
+        "issues": per_issue,
         "days": days.into_iter().map(|(d, (t, m))| json!({"day_ms": d, "tokens": t, "money": m})).collect::<Vec<_>>(),
         "top": top, "prices": prices,
     }))
@@ -432,6 +468,10 @@ pub fn idle_hours(project: &str, from: i64) -> Result<(f64, f64)> {
     let s = samples(project, from)?;
     for w in s.windows(2) {
         let (at, d) = (&w[0].0, &w[0].1);
+        // Idle counts only in scheduled hours: not paused, not peak hours.
+        if d["paused"] == true || d["peak"] == true {
+            continue;
+        }
         let span = (w[1].0 - at).min(5 * 60_000);
         let idle = (d["cap"].as_i64().unwrap_or(0) - d["builds"].as_i64().unwrap_or(0)).max(0);
         if d["ready"].as_i64().unwrap_or(0) > 0 {

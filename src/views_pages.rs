@@ -400,6 +400,27 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                             .collect(),
                     ),
                     table(
+                        "Costliest issues (reviews and gate time charged to the issue)",
+                        &["Issue", "Jobs", "Tokens", "Money", "Gate minutes"],
+                        c["issues"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|i| {
+                                vec![
+                                    i["issue"].clone(),
+                                    i["jobs"].clone(),
+                                    i["tokens"].clone(),
+                                    json!(money(&i["money"])),
+                                    json!(format!(
+                                        "{:.1}",
+                                        i["gate_seconds"].as_f64().unwrap_or(0.0) / 60.0
+                                    )),
+                                ]
+                            })
+                            .collect(),
+                    ),
+                    table(
                         "Prices per million tokens",
                         &["Model", "Input", "Output", "Cache read", "Cache write"],
                         c["prices"]

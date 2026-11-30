@@ -159,6 +159,7 @@ pub fn sample(projects: &[(Repo, Config)], tick_ms: i64) -> Result<()> {
         let _ = crate::share::set_demand(&repo.project, !paused && ready.unwrap_or(0) > 0);
         let d = json!({"builds": builds, "cap": cfg.number("workers", 2)?,
             "waits": waits, "ready": ready, "paused": paused,
+            "peak": crate::peak::hold(repo, cfg, 0)?.is_some(),
             "breaker": crate::breaker::open(repo, cfg)?.is_some()});
         c.execute(
             "INSERT INTO samples (at_ms, project, data) VALUES (?1, ?2, ?3)",
