@@ -131,7 +131,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "frame", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&template)?
+    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "frame", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)

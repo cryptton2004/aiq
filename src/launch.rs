@@ -13,6 +13,8 @@
 //!   puts that path where the command says `{pack}`. No classifier.
 //! - **Placeholders:** `{model}`, `{session}` (the engine session, a UUID
 //!   kept across resumes), `{pack}`.
+//! - **Tools:** `tools.<kind>` is appended to the command of every job of
+//!   that kind (build, verify, evidence, frame, refine, retro).
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -119,7 +121,7 @@ pub fn launch(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = pack(repo, cfg, "build", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&template)?
+    let words: Vec<String> = crate::proc::split(&with_tools(cfg, "build", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", model)
@@ -209,6 +211,15 @@ pub fn spawn(job: i64, token: &str) -> Result<()> {
         .spawn()
         .map_err(|e| AiqError::config(format!("could not start aiq worker: {e}")))?;
     Ok(())
+}
+
+/// `template` with `tools.<kind>` appended: the engine words that limit the
+/// tools a job of this kind gets (fewer tools, fewer start-up tokens).
+pub fn with_tools(cfg: &Config, kind: &str, template: &str) -> String {
+    match cfg.values.get(&format!("tools.{kind}")) {
+        Some(t) if !t.trim().is_empty() => format!("{template} {t}"),
+        _ => template.to_string(),
+    }
 }
 
 /// The engine command for this launch, and whether it resumes a session.

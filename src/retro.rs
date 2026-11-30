@@ -193,7 +193,7 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "retro", "", &logs)?;
-    let words: Vec<String> = crate::proc::split(&template)?
+    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "retro", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)

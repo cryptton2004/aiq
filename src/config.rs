@@ -65,6 +65,7 @@ const KNOWN_PREFIXES: &[&str] = &[
     "tier.",
     "prompt.",
     "timeout.",
+    "tools.",
 ];
 
 /// Keys `aiq serve` may set for a project (kv `setting:<key>`).

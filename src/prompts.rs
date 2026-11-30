@@ -74,12 +74,27 @@ pub fn cmd_lint(repo: &Repo, cfg: &Config) -> Result<Output> {
 }
 
 pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
-    let keys: Vec<(String, String)> = cfg
+    let mut keys: Vec<(String, String)> = cfg
         .values
         .iter()
         .filter(|(k, _)| k.starts_with("engine.") || k.starts_with("clean."))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    // Each tools.<kind> on each command, to show what trimming the tools saves.
+    let kinds: Vec<&str> = cfg
+        .values
+        .keys()
+        .filter_map(|k| k.strip_prefix("tools."))
+        .collect();
+    let base = keys.clone();
+    for (key, line) in &base {
+        for kind in &kinds {
+            keys.push((
+                format!("{key} + tools.{kind}"),
+                crate::launch::with_tools(cfg, kind, line),
+            ));
+        }
+    }
     if keys.is_empty() {
         return Err(AiqError::config("no engine.<name> is configured")
             .next("set engine.claude = <command> in tools/aiq/default.cfg"));
@@ -90,7 +105,9 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
     std::fs::write(&brief, "Reply with the single word OK and stop.\n")?;
     let mut rows = Vec::new();
     for (key, line) in keys {
-        let engine = key.split_once('.').map_or("", |(_, e)| e);
+        let engine = key
+            .split_once('.')
+            .map_or("", |(_, e)| e.split(' ').next().unwrap_or(e));
         let tier = cfg.get("tier.standard", "claude:sonnet");
         let model = match tier.split_once(':') {
             Some((e, m)) if e == engine => m.to_string(),
@@ -106,7 +123,7 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
             .collect();
         let mut c = crate::proc::command(&words, &repo.root)?;
         c.stdin(std::fs::File::open(&brief)?);
-        let log = dir.join(format!("{key}.log"));
+        let log = dir.join(format!("{}.log", key.replace(" + ", "+")));
         let ended = crate::proc::run_logged(c, &log, Duration::from_secs(300), &mut |_| Ok(()))?;
         // A failed run (not signed in, a bad command) measures nothing.
         let boot = if ended.code == Some(0) {

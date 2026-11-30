@@ -138,7 +138,7 @@ fn launch_one(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "refine", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&template)?
+    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "refine", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)

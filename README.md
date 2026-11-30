@@ -48,6 +48,8 @@ another model.
   room (`aiq clean-room on`) where workers load nothing but their brief and
   pack. `aiq status` tells you when workers start up too expensive, and
   `aiq lint-prompts` / `aiq boot-cost` check your prompts and that cost.
+  `tools.<kind>` gives each kind of job only the tools it needs, which is
+  where most of the start-up cost is.
 - Submitted work is reviewed by another model that sees only the outcome,
   the criteria and the diff, never the builder's notes. If it asks for
   changes, the issue goes back to its builder with the findings. Issues

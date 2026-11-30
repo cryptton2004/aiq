@@ -118,7 +118,7 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "evidence", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&template)?
+    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "evidence", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)

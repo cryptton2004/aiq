@@ -56,6 +56,7 @@ default file means every default. Unknown keys are refused (exit 2).
 | `goal` | none; one line put at the top of every brief | S5 |
 | `prompt.build` | none; a file (in the repository) appended to every build brief | S5 |
 | `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) | S5 |
+| `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file) | S8 |
 | `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` | S5 |
 | `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on | S5 |
 | `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% | S5 |
@@ -137,7 +138,9 @@ of them fails (exit 7).
 
 Runs every `engine.*` and `clean.*` command once in the repository with a
 one-line brief, and reports the input tokens of its first request: what
-every worker pays before it reads its task. Run it on the PC where the
+every worker pays before it reads its task. Each `tools.<kind>` is measured
+on each of those commands too (`engine.claude + tools.build`), so the
+saving from trimming a kind's tools shows next to the plain command. Run it on the PC where the
 workers run; it calls the model. Logs go under the repository's
 `.git/aiq/boot-cost/`. A command that exits non-zero (not signed in, a
 wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),

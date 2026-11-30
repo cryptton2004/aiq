@@ -411,7 +411,8 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     t.with_engine(&format!(
         "clean.claude = \"{}\" \"{}\" --pack {{pack}} --session-id {{session}}\n\
          pack.build = packs/build\nprompt.build = prompts/build.md\n\
-         budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\nretro_every = 2\nprohibition_trial = on\n",
+         budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\nretro_every = 2\nprohibition_trial = on\n\
+         tools.build = --tools Read,Edit,Bash\n",
         e.display(),
         ctl.display()
     ));
@@ -469,6 +470,11 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     // The clean-room command ran, with the pack copied into the job's folder.
     let calls = t.engine_calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
+    // tools.build trims the build's tools, on the resume too.
+    assert!(
+        calls.iter().all(|c| c.ends_with(" --tools Read,Edit,Bash")),
+        "{calls:?}"
+    );
     let pack = calls[0]
         .split("--pack ")
         .nth(1)
@@ -515,6 +521,12 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     assert_eq!(o.code, 0, "{}", o.stdout);
     let runs = o.json["runs"].as_array().unwrap();
     assert!(runs.iter().all(|r| r["boot_tokens"] == 175), "{}", o.stdout);
+    assert!(
+        runs.iter()
+            .any(|r| r["command"] == "clean.claude + tools.build"),
+        "{}",
+        o.stdout
+    );
     // An engine that fails (say, not signed in) measures nothing.
     std::fs::write(&ctl, "exit 1\n").unwrap();
     let o = t.aiq_cfg(&["boot-cost"]);
