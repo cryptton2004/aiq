@@ -125,9 +125,23 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
             .and_then(|w| w["reason"].as_str())
             .map(|r| format!("; workers: {r}"))
             .unwrap_or_default();
+        // Work aiq will not build stays visible (agent-made ready issues).
+        let skipped: String = p["workers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["state"] == "skipped")
+            .map(|w| {
+                format!(
+                    "; skipped {}: {}",
+                    w["issue"].as_str().unwrap_or(""),
+                    w["reason"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
         return Err(AiqError::new(
             "NOTHING_TO_DO",
-            format!("the queue is empty and no issue is in review{idle}"),
+            format!("the queue is empty and no issue is in review{idle}{skipped}"),
         ));
     }
     let t = text(&p);

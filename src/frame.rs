@@ -1,0 +1,408 @@
+//! Frame jobs (design §6 dispatch item 5, §11 mid-run questions, §14.2;
+//! slice S6). Off unless `frame_jobs = on`.
+//!
+//! - **Questions.** A worker that needs an answer releases its issue with a
+//!   `question: ...` note. That issue is not built again until the question
+//!   is answered: with frame jobs on, a planning model answers it (`answer:`)
+//!   or passes it to the owner; with them off, the issue is blocked
+//!   `... wake: owner` at once.
+//! - **Planning.** An issue `ait next --frame` offers (idea or planned,
+//!   approved for framing) that no agent filed on its own is split into
+//!   ready child issues with their dependencies. The planner proposes; aiq
+//!   files the children (`origin: agent frame job <n>`), so they inherit the
+//!   parent's approval, and the brief says they may add no outcome beyond
+//!   the parent's.
+//!
+//! The planner writes `child: <title> | <outcome> | <criterion>; ...`,
+//! `needs: <n> <m>` (child n needs child m), `answer: <text>` or
+//! `owner: <question>` lines to `AIQ_PLAN`. Nothing usable blocks the issue
+//! for the owner. It runs on `tier.frame` (default `claude:sonnet`) in a
+//! detached checkout of main; `pack.frame` can carry the design notes.
+
+use crate::ait::Ait;
+use crate::config::{Config, Repo};
+use crate::db::{self, Db};
+use crate::error::Result;
+use crate::events::{self, now_i64};
+use crate::{git, jobs, launch, review};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn notes(show: &Value) -> Vec<String> {
+    show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The open question of an issue: its last `question:` note with no
+/// `answer:` note after it.
+pub fn open_question(show: &Value) -> Option<String> {
+    let n = notes(show);
+    let q = n.iter().rposition(|b| b.starts_with("question:"))?;
+    (!n[q..].iter().any(|b| b.starts_with("answer:"))).then(|| n[q].clone())
+}
+
+pub fn enabled(cfg: &Config) -> bool {
+    cfg.get("frame_jobs", "off") == "on"
+}
+
+/// Ready issues waiting on an answer: framed (or blocked for the owner when
+/// frame jobs are off), then planning jobs, up to `slots`.
+pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    for issue in ait.list("ready")? {
+        let Some(id) = issue["id"].as_str() else {
+            continue;
+        };
+        if !issue["claim"].is_null() {
+            continue;
+        }
+        let show = ait.show(id)?;
+        let Some(q) = open_question(&show) else {
+            continue;
+        };
+        if !enabled(cfg) {
+            ait.state(id, "blocked", &format!("{q} wake: owner"))?;
+            rows.push(json!({"issue": id, "state": "blocked", "reason": q}));
+        } else if rows.len() < slots {
+            rows.push(launch_one(ait, repo, cfg, &show, "question")?);
+        }
+    }
+    if !enabled(cfg) {
+        return Ok(rows);
+    }
+    let v = ait.call(&["next", "--frame", "--limit", "20"])?;
+    for issue in v["issues"].as_array().into_iter().flatten() {
+        if rows.iter().filter(|r| r["state"] == "started").count() >= slots {
+            break;
+        }
+        let Some(id) = issue["id"].as_str() else {
+            continue;
+        };
+        if crate::guard::unpromoted_idea(ait, cfg, id)?.is_some() {
+            continue;
+        }
+        // Framed once (by aiq or by hand): its children carry the work.
+        let show = ait.show(id)?;
+        if notes(&show).iter().any(|n| n.starts_with("framed into "))
+            || ait.call(&["list", "--parent", id, "--all"])?["issues"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            continue;
+        }
+        rows.push(launch_one(ait, repo, cfg, &show, "plan")?);
+    }
+    Ok(rows)
+}
+
+fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str) -> Result<Value> {
+    let id = show["issue"]["id"].as_str().unwrap_or("");
+    let (engine, model) = review::pick(cfg, "frame");
+    let clean = launch::clean_room(repo)?;
+    let template = launch::template(cfg, &engine, "frame", clean, false)?.0;
+    let session = format!("{}frame-{id}", cfg.get("session_prefix", "aiq-"));
+    let me = ait.as_session(&session);
+    let timeout = cfg.number("timeout.frame", 30)?;
+    let main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
+        .trim()
+        .to_string();
+    let dir = review::worktree(repo, cfg, &format!("frame-{id}"), &main)?;
+    let g = me.claim(id, timeout.div_ceil(60) + 1)?["claim"]["generation"].to_string();
+    let token = format!("{:x}-{:x}-f", now_i64(), std::process::id());
+    let exe = std::env::current_exe()?;
+    let c = db::open()?;
+    let job = db::write(&c, |c| {
+        c.execute(
+            "INSERT INTO jobs(project, kind, issue, state, token, program, started, session, attempt, data)
+             VALUES (?1, 'frame', ?2, 'starting', ?3, ?4, ?5, ?6, 1, '{}')",
+            params![repo.project, id, token, exe.to_string_lossy(), now_i64(), session],
+        )
+        .db()?;
+        Ok(c.last_insert_rowid())
+    })?;
+    let logs = crate::home::dir()?
+        .join("logs")
+        .join(&repo.project)
+        .join(job.to_string());
+    std::fs::create_dir_all(&logs)?;
+    let pack = launch::pack(repo, cfg, "frame", id, &logs)?;
+    let words: Vec<String> = crate::proc::split(&template)?
+        .into_iter()
+        .map(|w| {
+            w.replace("{model}", &model)
+                .replace("{session}", &launch::uuid())
+                .replace("{pack}", &pack.to_string_lossy())
+        })
+        .collect();
+    let out = logs.join("plan.txt");
+    let brief_path = logs.join("brief.md");
+    std::fs::write(
+        &brief_path,
+        crate::brief::frame(repo, cfg, show, mode, &out)?,
+    )?;
+    let data = json!({
+        "words": words,
+        "dir": dir.to_string_lossy(),
+        "env": [
+            ["AIT_SESSION", session],
+            ["AIQ_ISSUE", id],
+            ["AIQ_GEN", g],
+            ["AIQ_ATTEMPT", "1"],
+            ["AIQ_PLAN", out.to_string_lossy()],
+            ["AIQ_JOB_TOKEN", token],
+            ["AIQ_KIND", "frame"],
+        ],
+        "brief": brief_path.to_string_lossy(),
+        "log": logs.join("engine.log").to_string_lossy(),
+        "out": out.to_string_lossy(),
+        "timeout_min": timeout,
+        "stall_min": cfg.number("stall_minutes", 20)?,
+        "budget": cfg.number("budget.frame", 0)?,
+        "engine": engine,
+        "model": model,
+        "mode": mode,
+        "generation": g,
+    });
+    c.execute(
+        "UPDATE jobs SET data = ?1 WHERE id = ?2",
+        params![data.to_string(), job],
+    )
+    .db()?;
+    launch::spawn(job, &token)?;
+    events::append(
+        repo,
+        Some(id),
+        "frame",
+        "started",
+        json!({"job": job, "mode": mode}),
+    )?;
+    Ok(
+        json!({"issue": id, "kind": "frame", "mode": mode, "job": job, "state": "started",
+        "engine": engine, "model": model}),
+    )
+}
+
+/// A planner's output.
+#[derive(Debug, Default, PartialEq)]
+struct Plan {
+    children: Vec<(String, String, Vec<String>)>,
+    needs: Vec<(usize, usize)>,
+    answer: Option<String>,
+    owner: Option<String>,
+}
+
+fn parse(text: &str) -> Plan {
+    let mut p = Plan::default();
+    for l in text.lines() {
+        let Some((k, v)) = l.split_once(':') else {
+            continue;
+        };
+        let v = v.trim();
+        match k.trim().to_lowercase().as_str() {
+            "child" => {
+                let mut f = v.split('|').map(str::trim);
+                let title = f.next().unwrap_or("").to_string();
+                let outcome = f.next().unwrap_or("").to_string();
+                let crit: Vec<String> = f
+                    .next()
+                    .unwrap_or("")
+                    .split(';')
+                    .map(str::trim)
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                if !title.is_empty() && !crit.is_empty() {
+                    p.children.push((title, outcome, crit));
+                }
+            }
+            "needs" => {
+                let n: Vec<usize> = v
+                    .split_whitespace()
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
+                if let [a, b] = n[..] {
+                    p.needs.push((a, b));
+                }
+            }
+            "answer" if !v.is_empty() => p.answer = Some(v.to_string()),
+            "owner" if !v.is_empty() => p.owner = Some(v.to_string()),
+            _ => {}
+        }
+    }
+    p
+}
+
+/// Collects frame jobs; returns their rows and how many still run.
+pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT id, issue, state, pid, token, program, started, session, data FROM jobs
+             WHERE project = ?1 AND kind = 'frame' AND state IN ('starting', 'running', 'exited')",
+        )
+        .db()?;
+    type Row = (
+        i64,
+        String,
+        String,
+        Option<u32>,
+        String,
+        Option<String>,
+        i64,
+        String,
+        String,
+    );
+    let open: Vec<Row> = st
+        .query_map(params![repo.project], |r| {
+            Ok((
+                r.get(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                r.get(8)?,
+            ))
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    let mut rows = Vec::new();
+    let mut running = 0;
+    for (job, id, state, pid, token, program, started, session, data) in open {
+        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        let alive = state != "exited"
+            && (pid
+                .is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
+                || (pid.is_none() && now_i64() - started < 60_000));
+        if alive {
+            running += 1;
+            rows.push(json!({"issue": id, "kind": "frame", "job": job, "state": "framing"}));
+            continue;
+        }
+        review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
+        let plan =
+            parse(&std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default());
+        let me = ait.as_session(&session);
+        let g = d["generation"].as_str().unwrap_or("0").to_string();
+        let _ = me.call(&["release", &id, "--gen", &g]);
+        c.execute(
+            "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
+            params![now_i64(), job],
+        )
+        .db()?;
+        rows.push(apply(
+            ait,
+            repo,
+            &id,
+            job,
+            d["mode"].as_str().unwrap_or(""),
+            &plan,
+        )?);
+    }
+    Ok((rows, running))
+}
+
+fn apply(ait: &Ait, repo: &Repo, id: &str, job: i64, mode: &str, plan: &Plan) -> Result<Value> {
+    let row = |state: &str, why: &str| json!({"issue": id, "kind": "frame", "job": job, "state": state, "reason": why});
+    let block = |why: &str| -> Result<Value> {
+        ait.state(id, "blocked", &format!("{why} wake: owner"))?;
+        events::append(
+            repo,
+            Some(id),
+            "frame",
+            "owner",
+            json!({"job": job, "reason": why}),
+        )?;
+        Ok(row("blocked", why))
+    };
+    if let Some(q) = &plan.owner {
+        return block(&format!("question for the owner: {q}"));
+    }
+    if mode == "question" {
+        let Some(a) = &plan.answer else {
+            return block("the planner could not answer the question");
+        };
+        ait.note(id, &format!("answer: {a} (frame job {job})"))?;
+        events::append(repo, Some(id), "frame", "answered", json!({"job": job}))?;
+        return Ok(row("answered", a));
+    }
+    if plan.children.is_empty() {
+        return block("the planner proposed no child issue");
+    }
+    let prefix = id.split('-').next().unwrap_or(id);
+    let mut ids = Vec::new();
+    for (title, outcome, crit) in &plan.children {
+        let v = ait.call(&[
+            "add",
+            prefix,
+            title,
+            "--parent",
+            id,
+            "--body",
+            outcome,
+            "--criteria",
+            &crit.join("\n"),
+            "--state",
+            "ready",
+        ])?;
+        let child = v["issue"]["id"].as_str().unwrap_or("").to_string();
+        ait.note(&child, &format!("origin: agent frame job {job}"))?;
+        ids.push(child);
+    }
+    for (a, b) in &plan.needs {
+        if let (Some(x), Some(y)) = (ids.get(a.wrapping_sub(1)), ids.get(b.wrapping_sub(1))) {
+            ait.call(&["link", x, "needs", y])?;
+        }
+    }
+    ait.note(
+        id,
+        &format!("framed into {} by frame job {job}", ids.join(", ")),
+    )?;
+    if ait.show(id)?["issue"]["state"] == "idea" {
+        ait.state(id, "planned", "framed into child issues")?;
+    }
+    events::append(
+        repo,
+        Some(id),
+        "frame",
+        "framed",
+        json!({"job": job, "children": ids}),
+    )?;
+    Ok(json!({"issue": id, "kind": "frame", "job": job, "state": "framed", "children": ids}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plans() {
+        let p = parse(
+            "child: A | a works | a passes; a is fast\nchild: B | b | b passes\nneeds: 2 1\nnoise\n",
+        );
+        assert_eq!(p.children.len(), 2);
+        assert_eq!(p.children[0].2, ["a passes", "a is fast"]);
+        assert_eq!(p.needs, [(2, 1)]);
+        assert_eq!(
+            parse("owner: which map?").owner.as_deref(),
+            Some("which map?")
+        );
+    }
+
+    #[test]
+    fn questions() {
+        let show =
+            |n: &[&str]| json!({"notes": n.iter().map(|b| json!({"body": b})).collect::<Vec<_>>()});
+        assert!(open_question(&show(&["question: red?"])).is_some());
+        assert!(open_question(&show(&["question: red?", "answer: yes"])).is_none());
+        assert!(open_question(&show(&["answer: yes", "question: blue?"])).is_some());
+    }
+}

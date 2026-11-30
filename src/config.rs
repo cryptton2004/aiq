@@ -47,6 +47,7 @@ const KNOWN: &[&str] = &[
     "holdout",
     "auto_promote",
     "ideas_per_day",
+    "frame_jobs",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).

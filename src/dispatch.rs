@@ -78,7 +78,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     rows.extend(crate::guard::cap_ideas(&ait, repo, cfg)?);
     let (evidence, evidencing) = crate::evidence::collect(&ait, repo)?;
     rows.extend(evidence);
-    let verifying = verifying + evidencing;
+    let (frames, framing) = crate::frame::collect(&ait, repo)?;
+    rows.extend(frames);
+    let verifying = verifying + evidencing + framing;
     rows.extend(start(&ait, repo, cfg, &running, &paused, verifying)?);
     Ok(rows)
 }
@@ -423,6 +425,9 @@ fn start(
             let e = crate::evidence::start(ait, repo, cfg, workers - running.len() - others)?;
             others += e.len();
             rows.extend(e);
+            let f = crate::frame::start(ait, repo, cfg, workers - running.len() - others)?;
+            others += f.iter().filter(|r| r["state"] == "started").count();
+            rows.extend(f);
         }
     }
     if let Some(why) = crate::peak::hold(repo, cfg, cfg.number("timeout.build", 150)?)? {
@@ -517,6 +522,9 @@ fn start(
                     continue;
                 };
                 if !buildable(&issue) || taken.iter().any(|t| t == id) {
+                    continue;
+                }
+                if crate::frame::open_question(&ait.show(id)?).is_some() {
                     continue;
                 }
                 if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {

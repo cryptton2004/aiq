@@ -152,8 +152,19 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert_eq!(r["issue"]["state"], "done");
     assert_eq!(r["issue"]["ran"], "opus");
     assert_eq!(t.read("built.txt"), "yes\n");
-    let o = t.tick_until(&[], |o| state(o, &self_made) == "skipped");
-    let why = worker(&o, &self_made).unwrap()["reason"].as_str().unwrap();
+    // Skipped work is shown even when the tick has nothing else to do.
+    let skipped = |o: &common::Out| {
+        worker(o, &self_made)
+            .filter(|w| w["state"] == "skipped")
+            .map(|w| w["reason"].as_str().unwrap_or("").to_string())
+            .or_else(|| {
+                let m = o.json["error"]["message"].as_str().unwrap_or("");
+                m.split_once(&format!("skipped {self_made}: "))
+                    .map(|(_, r)| r.to_string())
+            })
+    };
+    let o = t.tick_until(&[], |o| skipped(o).is_some());
+    let why = skipped(&o).unwrap();
     assert!(why.contains("owner promotes it"), "{why}");
     assert!(!t.engine_calls().iter().any(|c| c.contains(&self_made)));
 }
@@ -164,7 +175,11 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // A minute lasts 300 ms here, so "no output for 2 minutes" is 0.6 s.
     let fast = [("AIQ_TEST_MINUTE_MS", "300")];
     t.with_engine("stall_minutes = 2\n");
-    std::fs::write(t.dir.join("engine.ctl"), "on 1 sleep 30\non 2 exit 3\n").unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build sleep 30\non 2 build exit 3\n",
+    )
+    .unwrap();
     let a = t.ready("Stuck", "it is done");
 
     let o = t.aiq_env(&["tick"], &fast);
@@ -202,6 +217,48 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // Blocked issues are not built again.
     let o = t.aiq_env(&["tick"], &fast);
     assert_eq!(t.engine_calls().len(), 2, "{}", o.stdout);
+
+    // Frame jobs (frame_jobs = on): a worker's question is answered by a
+    // planner before the issue is built again, and a planned issue is split
+    // into ready child issues that aiq files.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(t.cfg(), format!("{cfg}frame_jobs = on\n")).unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "frame plan answer: Red.\nframe plan child: Wire it | It is wired | wired works\n\
+         frame plan child: Test it | It is tested | tests run\nframe plan needs: 2 1\n",
+    )
+    .unwrap();
+    let q = t.ready("Colour", "the colour is set");
+    t.ait_ok(&["note", &q, "question: which colour?"]);
+    let p = t.ait_ok(&["add", "CORE", "Big feature", "--state", "planned"])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The frame job and the build share the brief file name (same issue,
+    // attempt 1); the build's brief carries the planner's answer.
+    t.tick_until(&fast, |_| {
+        std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{q}.1"))).is_ok_and(|b| {
+            b.starts_with("# ") && !b.starts_with("# Plan") && b.contains("answer: Red.")
+        })
+    });
+    let o = t.tick_until(&fast, |_| {
+        t.ait_ok(&["list", "--parent", &p])["issues"]
+            .as_array()
+            .is_some_and(|a| a.len() == 2)
+    });
+    let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
+    let kids = kids["issues"].as_array().unwrap();
+    assert!(kids.iter().all(|k| k["state"] != "idea"), "{}", o.stdout);
+    let first = kids[0]["id"].as_str().unwrap();
+    let notes = t.issue(first)["notes"].to_string();
+    assert!(notes.contains("origin: agent frame job"), "{notes}");
+    assert!(t.issue(&p)["notes"].to_string().contains("framed into"));
+    // Framed once: the next ticks do not plan it again.
+    t.aiq_env(&["tick"], &fast);
+    t.aiq_env(&["tick"], &fast);
+    let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
+    assert_eq!(kids["issues"].as_array().unwrap().len(), 2, "{kids}");
 }
 
 #[test]

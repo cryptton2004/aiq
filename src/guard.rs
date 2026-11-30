@@ -53,6 +53,28 @@ pub fn unpromoted(ait: &Ait, cfg: &Config, id: &str) -> Result<Option<String>> {
     Ok(None)
 }
 
+/// Why an idea or planned issue may not be framed: an agent filed it and
+/// only agents have moved it since.
+pub fn unpromoted_idea(ait: &Ait, cfg: &Config, id: &str) -> Result<Option<String>> {
+    if cfg.get("auto_promote", "off") == "on" {
+        return Ok(None);
+    }
+    let v = ait.call(&["activity", "--issue", id, "--limit", "500"])?;
+    let evs = v["events"].as_array().cloned().unwrap_or_default();
+    let by = evs
+        .iter()
+        .find(|e| e["action"] == "add")
+        .and_then(|e| e["session"].as_str())
+        .unwrap_or("");
+    if !is_agent(cfg, by) {
+        return Ok(None);
+    }
+    let owner_moved = evs
+        .iter()
+        .any(|e| e["action"] == "state" && !is_agent(cfg, e["session"].as_str().unwrap_or("")));
+    Ok((!owner_moved).then(|| format!("{by} filed it: the owner promotes agent ideas")))
+}
+
 /// Drops the ideas agent sessions filed beyond `ideas_per_day` in 24 h.
 pub fn cap_ideas(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let max = cfg.number("ideas_per_day", 10)? as usize;

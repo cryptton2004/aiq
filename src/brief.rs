@@ -91,6 +91,19 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
             }
         }
     }
+    let answers: Vec<&str> = b.show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str())
+        .filter(|n| n.starts_with("question:") || n.starts_with("answer:"))
+        .collect();
+    if !answers.is_empty() {
+        t.push_str(&format!(
+            "\n## Questions and answers\n\n{}\n",
+            answers.join("\n")
+        ));
+    }
     if let Some(file) = cfg.values.get("prompt.build") {
         let text = std::fs::read_to_string(repo.root.join(file))
             .map_err(|e| AiqError::config(format!("prompt.build {file}: {e}")))?;
@@ -219,4 +232,50 @@ pub fn refute(show: &Value, base: &str, tip: &str, findings: &[String], verdict:
         verdict.display()
     ));
     t
+}
+
+/// The frame brief (S6): answer a worker's question, or split an issue into
+/// ready child issues with no outcome beyond its own.
+pub fn frame(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) -> Result<String> {
+    let issue = &show["issue"];
+    let id = issue["id"].as_str().unwrap_or("");
+    let title = issue["title"].as_str().unwrap_or("");
+    let body = issue["body"].as_str().unwrap_or("").trim();
+    let mut t = format!("# Plan {id}: {title}\n\n");
+    if let Some(goal) = cfg.values.get("goal") {
+        t.push_str(&format!("Project goal: {goal}\n\n"));
+    }
+    t.push_str(&format!(
+        "## Outcome\n\n{}\n",
+        if body.is_empty() { title } else { body }
+    ));
+    for c in show["criteria"].as_array().into_iter().flatten() {
+        t.push_str(&format!("- {}\n", c["text"].as_str().unwrap_or("")));
+    }
+    if mode == "question" {
+        let q = crate::frame::open_question(show).unwrap_or_default();
+        t.push_str(&format!(
+            "\n## The question\n\nThe worker building it asked: {q}\n\n## How to finish\n\n\
+             Answer it from the repository and the design in your pack. Write to `{}` either\n\
+             `answer: <the answer>` or, when only the owner can decide, `owner: <the question for the owner>`. Then stop.\n",
+            out.display()
+        ));
+    } else {
+        t.push_str(&format!(
+            "\n## How to finish\n\nSplit this outcome into small issues a worker can each build and prove with a test. \
+             Together they deliver this outcome and nothing beyond it. Write to `{}` one line per issue, \
+             and one line per dependency:\n\n```\nchild: <title> | <outcome, one line> | <criterion>; <criterion>\nneeds: <n> <m>\n```\n\n\
+             (`needs: 2 1`: the second needs the first.) When only the owner can decide how, write \
+             `owner: <the question>` instead. Then stop.\n",
+            out.display()
+        ));
+    }
+    if let Some(file) = cfg.values.get("prompt.frame") {
+        let text = std::fs::read_to_string(repo.root.join(file))
+            .map_err(|e| AiqError::config(format!("prompt.frame {file}: {e}")))?;
+        t.push('\n');
+        t.push_str(text.trim_end());
+        t.push('\n');
+    }
+    Ok(t)
 }

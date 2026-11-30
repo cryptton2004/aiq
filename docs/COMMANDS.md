@@ -69,6 +69,8 @@ default file means every default. Unknown keys are refused (exit 2).
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) | S6 |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built | S6 |
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) | S6 |
+| `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions and split approved issues into children | S6 |
+| `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) | S6 |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
@@ -402,6 +404,29 @@ overcame with the refusal and the files the landed change touched (event
 `repair`). A rework brief for a refusal lists up to three such records of
 the same cause: most files in common with the branch first, then the most
 recent. Only landed (gate-verified) work is recorded.
+
+## Frame jobs (S6)
+
+Off unless `frame_jobs = on`.
+
+- **Questions.** A worker that needs an answer releases its issue with a
+  `question: ...` note. The issue is not built again until a later
+  `answer: ...` note. With frame jobs on, a planning job answers it (note
+  `answer: <text> (frame job <n>)`, row `answered`), and the next build's
+  brief lists the questions and answers. With them off, the issue is
+  blocked `question: ... wake: owner` at once (it is never rebuilt in a loop).
+- **Planning.** An issue `ait next --frame` offers (idea or planned, approved
+  for framing) that no agent filed and that has no children yet gets one
+  planning job in a checkout of main. aiq files the children it proposes as
+  ready issues under it, with their `needs` links and the note
+  `origin: agent frame job <n>`; they inherit the parent's approval, and the
+  brief forbids outcomes beyond the parent's. The parent gets
+  `framed into ...` (an idea moves to planned) and is never planned twice.
+- The planner writes `child: <title> | <outcome> | <criterion>; ...`,
+  `needs: <n> <m>`, `answer: <text>` or `owner: <question>` lines to
+  `AIQ_PLAN`. `owner:`, or nothing usable, blocks the issue for you.
+- A tick with nothing else to do still names issues it skipped, in the
+  `NOTHING_TO_DO` message (`skipped <ID>: <reason>`).
 
 ## Main red (S6)
 

@@ -59,6 +59,10 @@ another model.
 - Work an agent files is built only once you promote it, and agents may
   file only `ideas_per_day` ideas a day. Rework briefs show how earlier
   issues refused for the same reason were fixed, from what actually landed.
+- With `frame_jobs = on`, a planning model answers a worker's question
+  before the issue is built again, and splits issues you approved for
+  framing into ready child issues (never adding outcomes). Off, a question
+  blocks the issue for you.
 - If the gate fails on main itself (two different issues red on the same
   test neither touched), nobody is charged: integration waits, aiq files a
   P0 bug that the workers build first, and `aiq status` says main is red.

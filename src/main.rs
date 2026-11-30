@@ -18,6 +18,7 @@ mod dispatch;
 mod error;
 mod events;
 mod evidence;
+mod frame;
 mod gate;
 mod git;
 mod glob;
