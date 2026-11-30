@@ -228,6 +228,7 @@ fn run(raw: &[String]) -> Result<Output> {
     };
     let repo = Repo::discover(&start)?;
     let cfg = Config::load(&repo, a.opt("config"))?;
+    stale_warning(&repo, &cfg, a.command.as_str());
     match a.command.as_str() {
         "install" => {
             a.allow(&[])?;
@@ -433,4 +434,29 @@ fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
     j["queued"] = json!(queued);
     j["main"] = pass["main"].clone();
     Ok(Output::new(j, text))
+}
+
+/// Silence is never success (design §14.6): in a registered project, any
+/// command but those that show it already warns on stderr when `aiq run`
+/// has stopped ticking.
+fn stale_warning(repo: &Repo, cfg: &Config, command: &str) {
+    if matches!(command, "run" | "status" | "serve" | "worker" | "tick") {
+        return;
+    }
+    let registered = home::projects()
+        .map(|p| p.iter().any(|x| x.name == repo.project))
+        .unwrap_or(false);
+    if !registered {
+        return;
+    }
+    if let Ok(h) = status::heartbeat(cfg)
+        && h["stale"] == true
+    {
+        let when = h["minutes_ago"]
+            .as_u64()
+            .map_or("has never ticked".to_string(), |m| {
+                format!("stopped {m} min ago")
+            });
+        eprintln!("WARNING: aiq run {when}: nothing lands until it runs again");
+    }
 }

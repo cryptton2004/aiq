@@ -208,7 +208,7 @@ pub fn cmd_line(repo: &Repo, cfg: &Config) -> Result<Output> {
     Ok(Output::new(json!({"line": text}), text))
 }
 
-fn heartbeat(cfg: &Config) -> Result<Value> {
+pub fn heartbeat(cfg: &Config) -> Result<Value> {
     let path = crate::home::dir()?.join("heartbeat");
     let last = std::fs::read_to_string(path)
         .ok()

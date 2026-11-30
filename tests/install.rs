@@ -112,6 +112,15 @@ fn projects_are_registered_and_reached_by_name() {
     let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert_eq!(o.json["project"], "game");
+    // Silence is never success: with no aiq run ticking, other commands
+    // in a registered project warn on stderr.
+    let o = t.aiq_in(&t.dir, &["marker", "list", "--project", "game"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert!(
+        o.stderr.contains("WARNING: aiq run has never ticked"),
+        "{}",
+        o.stderr
+    );
     assert_eq!(t.aiq_in(&t.dir, &["status", "--project", "nope"]).code, 3);
     // The same folder under another name is refused.
     let o = t.aiq(&["project", "add", &root, "--name", "other"]);

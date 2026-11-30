@@ -232,7 +232,8 @@ project, an **All projects** pill shows every project's Bridge together.
   minute), Agents (per engine, model and job kind: runs, exit 0, tokens,
   money; review reject rate and findings per lens; shown only, aiq does not
   re-route by it), Cost (tokens per day, costliest jobs, prices) and DORA
-  (7 and 30 days, graded Elite to Low).
+  (7 and 30 days, graded Elite to Low; a change failure is a publish
+  followed by main red, or a `Revert ...` commit on main).
 - **Project settings**: clean room, pause/resume, automatic promotion and
   the burst ceiling as switches; the referee (gate, protected paths,
   canary) and goal line read-only; every change so far.
@@ -358,6 +359,9 @@ A tick of every registered project (or only the one named by `--repo`,
 registered) every `tick_seconds` (or `--interval`) until stopped, or
 `--ticks` times. One `aiq run` per machine (an OS lock on
 `<AIQ_HOME>/run.lock`; a second one exits 5). Each tick writes the heartbeat.
+While it is stale, any other command in a registered project prints
+`WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
+their own way).
 Prints each tick as it runs (`--json`: one `{"tick", "project", "pass"}` line
 per project per tick). Each project ticks on its own thread, so a long gate
 in one project does not hold up another; gates whose `gate_resources` share
@@ -655,7 +659,8 @@ ceremony (more than `ceremony_max` jobs per publish over 24 h, naming the
 three issues with the most jobs). It closes by itself when the cause
 clears, or on `aiq resume`, which starts every window afresh. Each opening
 and closing is an event and a marker on the charts; the idle row says
-`breaker open: ...`.
+`breaker open: ...`. Any cause but main red is also a Waits-on-me item
+(close it there, as `aiq resume`).
 
 ## `aiq log <job> [--digest | --tail n | --grep text]`
 

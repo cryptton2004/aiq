@@ -205,14 +205,30 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
     let lead = median(lead_times(p, from)?);
     let restore = median(recoveries(p, from)?);
     let pct = |a: i64, b: i64| (b > 0).then(|| (a * 100) as f64 / b as f64);
-    let fail_pct = pct(reds.min(published), published);
+    // A revert on main counts as a failed change too (design §13).
+    let reverts = {
+        let since = format!("--since=@{}", from / 1000);
+        let main = cfg.main_branch.as_str();
+        crate::git::run(
+            &repo.root,
+            &["log", main, "--first-parent", &since, "--format=%s"],
+        )
+        .map(|r| {
+            String::from_utf8_lossy(&r.stdout)
+                .lines()
+                .filter(|l| l.starts_with("Revert "))
+                .count() as i64
+        })
+        .unwrap_or(0)
+    };
+    let fail_pct = pct((reds + reverts).min(published), published);
     let dora = vec![
         json!({"name": "Deploy frequency", "value": format!("{:.1}/day", published as f64 / days),
             "grade": grade("deploy", published as f64 / days), "note": "publishes to main"}),
         json!({"name": "Lead time", "value": lead.map_or("-".to_string(), mins),
             "grade": lead.map(|l| grade("lead", l as f64 / HOUR as f64)), "note": "first build to publish, median"}),
         json!({"name": "Change failure", "value": fail_pct.map_or("-".to_string(), |v| format!("{v:.0}%")),
-            "grade": fail_pct.map(|v| grade("failure", v)), "note": "publishes followed by main red"}),
+            "grade": fail_pct.map(|v| grade("failure", v)), "note": "publishes followed by main red or a revert"}),
         json!({"name": "Time to restore", "value": restore.map_or("-".to_string(), mins),
             "grade": restore.map(|r| grade("restore", r as f64 / HOUR as f64)), "note": "main red to green, median"}),
     ];
@@ -224,6 +240,7 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         "jobs_per_publish": (published > 0).then(|| all.len() as f64 / published as f64),
         "money_per_publish": money_total.filter(|_| published > 0).map(|m| m / published as f64),
         "redo_rate": pct(refused_issues, published + refused_issues),
+        "reverts": reverts,
         "escape_rate": pct(reds, published),
         "reviews": reviews, "review_reject_rate": pct(verify_failed.len() as i64, reviews),
         "findings_per_lens": lenses,

@@ -122,6 +122,16 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             );
         }
     }
+    // The breaker (design §14.3): a fix for main red starts by itself;
+    // any other cause is the owner's to look at, and to close.
+    if let Some(why) = crate::breaker::open(repo, cfg)?.filter(|w| !w.starts_with("main is red")) {
+        items.push(json!({"kind": "Breaker open", "tone": "bad", "id": "", "title": "",
+            "since": "", "ask": why,
+            "change": "Close it and new builds start again as slots free; it also closes by itself when the cause clears.",
+            "why": "aiq stopped new builds because the factory is spending without shipping; only you decide it is safe to go on.",
+            "options": [opt("Close the breaker", "resume", false)],
+            "cmd": "aiq resume"}));
+    }
     for m in missed(repo, cfg)? {
         items.push(m);
     }
