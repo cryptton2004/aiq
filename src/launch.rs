@@ -1,0 +1,328 @@
+//! Starting one build job (design §3, §11, §16; slice S5): the claim, the
+//! task worktree, the engine command, the brief, and `aiq worker` detached.
+//!
+//! - **Engine and model** come from the issue's tier (`tier.<agent>`,
+//!   default standard): `engine:model`. The command is `engine.<name>`;
+//!   resuming a session uses `resume.<name>` when set.
+//! - **Clean room** (§16, item 1): a per-project switch, off by default,
+//!   flipped with `aiq clean-room on|off` (an event marks the change). When
+//!   on, `clean.<name>` (and `clean-resume.<name>`) replace the commands, so
+//!   a worker loads only the brief, the rules file and its pack.
+//! - **Packs** (§16, item 2): `pack.build.<PREFIX>`, else `pack.build`, names
+//!   a folder in the repository; aiq copies it into the job's own folder and
+//!   puts that path where the command says `{pack}`. No classifier.
+//! - **Placeholders:** `{model}`, `{session}` (the engine session, a UUID
+//!   kept across resumes), `{pack}`.
+
+use crate::ait::Ait;
+use crate::config::{Config, Repo};
+use crate::db::{self, Db};
+use crate::error::{AiqError, Result};
+use crate::events::{self, now_i64};
+use crate::{brief, git, reconcile};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// What a new job continues from.
+pub struct Resume {
+    pub engine_session: String,
+    /// The run number of the new job.
+    pub attempt: i64,
+    /// Stops counted so far (a budget pause is not one).
+    pub stops: i64,
+    /// The job it resumes.
+    pub from: Option<i64>,
+    /// Why, as the brief says it.
+    pub why: String,
+}
+
+pub fn clean_room(repo: &Repo) -> Result<bool> {
+    let c = db::open()?;
+    Ok(db::kv_get(&c, &repo.project, "clean_room")?.as_deref() == Some("on"))
+}
+
+/// `aiq clean-room [on|off]`.
+pub fn cmd_clean_room(repo: &Repo, to: Option<&str>) -> Result<crate::output::Output> {
+    if let Some(v) = to {
+        if v != "on" && v != "off" {
+            return Err(AiqError::usage("clean-room takes on or off"));
+        }
+        let c = db::open()?;
+        db::kv_set(&c, &repo.project, "clean_room", v)?;
+        events::append(repo, None, "setting", v, json!({"setting": "clean_room"}))?;
+    }
+    let on = clean_room(repo)?;
+    Ok(crate::output::Output::new(
+        json!({"project": repo.project, "clean_room": on}),
+        format!(
+            "clean room is {} for {}",
+            if on { "on" } else { "off" },
+            repo.project
+        ),
+    ))
+}
+
+pub fn launch(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    id: &str,
+    lane: i64,
+    resume: Option<&Resume>,
+) -> Result<Value> {
+    let prefix = cfg.get("session_prefix", "aiq-");
+    let session = format!("{prefix}build-{id}");
+    let me = ait.as_session(&session);
+    let timeout = cfg.number("timeout.build", 150)?;
+    let claim = me.claim(id, timeout.div_ceil(60) + 1)?;
+    let generation = claim["claim"]["generation"].to_string();
+    let branch = reconcile::task_branch(cfg, id);
+    let dir = task_worktree(repo, cfg, id, &branch)?;
+    let show = ait.show(id)?;
+    let parent = match show["issue"]["parent"].as_str() {
+        Some(p) => Some(ait.show(p)?),
+        None => None,
+    };
+    let tier = show["issue"]["agent"].as_str().unwrap_or("standard");
+    let default = match tier {
+        "light" => "claude:haiku",
+        "deep" => "claude:opus",
+        _ => "claude:sonnet",
+    };
+    let pick = cfg.get(&format!("tier.{tier}"), default);
+    let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
+    let clean = clean_room(repo)?;
+    let (template, resumed) = template(cfg, engine, tier, clean, resume.is_some())?;
+    // Without a resume command the engine starts a new session.
+    let engine_session = match resume {
+        Some(r) if resumed && !r.engine_session.is_empty() => r.engine_session.clone(),
+        _ => uuid(),
+    };
+    let attempt = resume.map_or(1, |r| r.attempt);
+    let token = format!("{:x}-{:x}-{}", now_i64(), std::process::id(), attempt);
+    let exe = std::env::current_exe()?;
+    let c = db::open()?;
+    let job = db::write(&c, |c| {
+        c.execute(
+            "INSERT INTO jobs(project, kind, issue, state, token, program, started, session, attempt, data)
+             VALUES (?1, 'build', ?2, 'starting', ?3, ?4, ?5, ?6, ?7, '{}')",
+            params![repo.project, id, token, exe.to_string_lossy(), now_i64(), session, attempt],
+        )
+        .db()?;
+        Ok(c.last_insert_rowid())
+    })?;
+    let logs = crate::home::dir()?
+        .join("logs")
+        .join(&repo.project)
+        .join(job.to_string());
+    std::fs::create_dir_all(&logs)?;
+    let pack = pack(repo, cfg, id, &logs)?;
+    let words: Vec<String> = crate::proc::split(&template)?
+        .into_iter()
+        .map(|w| {
+            w.replace("{model}", model)
+                .replace("{session}", &engine_session)
+                .replace("{pack}", &pack.to_string_lossy())
+        })
+        .collect();
+    let b = brief::Brief {
+        id,
+        show: &show,
+        parent: parent.as_ref(),
+        generation: &generation,
+        branch: &branch,
+        resumed: resume.map(|r| r.why.as_str()),
+    };
+    let text = brief::build(repo, cfg, &b)?;
+    let brief_path = logs.join("brief.md");
+    std::fs::write(&brief_path, &text)?;
+    let ait_line = ait
+        .words()
+        .iter()
+        .map(|w| {
+            if w.contains(' ') {
+                format!("\"{w}\"")
+            } else {
+                w.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let budget = cfg.number("budget.build", 0)?;
+    let data = json!({
+        "words": words,
+        "dir": dir.to_string_lossy(),
+        "env": [
+            ["AIT_SESSION", session],
+            ["AIQ_ISSUE", id],
+            ["AIQ_GEN", generation],
+            ["AIQ_ATTEMPT", attempt.to_string()],
+            ["AIQ_AIT", ait_line],
+            ["AIQ_JOB_TOKEN", token],
+        ],
+        "brief": brief_path.to_string_lossy(),
+        "log": logs.join("engine.log").to_string_lossy(),
+        "timeout_min": timeout,
+        "stall_min": cfg.number("stall_minutes", 20)?,
+        "budget": budget,
+        "engine": engine,
+        "model": model,
+        "tier": tier,
+        "clean_room": clean,
+        "pack": pack.to_string_lossy(),
+        "engine_session": engine_session,
+        "lane": lane,
+        "stops": resume.map_or(0, |r| r.stops),
+        "resumes": resume.and_then(|r| r.from),
+    });
+    c.execute(
+        "UPDATE jobs SET data = ?1 WHERE id = ?2",
+        params![data.to_string(), job],
+    )
+    .db()?;
+    Command::new(&exe)
+        .args(["worker", &job.to_string()])
+        .env("AIQ_JOB_TOKEN", &token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| AiqError::config(format!("could not start aiq worker: {e}")))?;
+    events::append(
+        repo,
+        Some(id),
+        "build",
+        "started",
+        json!({"job": job, "attempt": attempt, "engine": engine, "model": model, "clean_room": clean}),
+    )?;
+    Ok(
+        json!({"issue": id, "job": job, "state": "started", "attempt": attempt,
+        "engine": engine, "model": model, "session": session, "clean_room": clean}),
+    )
+}
+
+/// The engine command for this launch, and whether it resumes a session.
+fn template(
+    cfg: &Config,
+    engine: &str,
+    tier: &str,
+    clean: bool,
+    resume: bool,
+) -> Result<(String, bool)> {
+    let mut keys = Vec::new();
+    if clean {
+        if resume {
+            keys.push(format!("clean-resume.{engine}"));
+        }
+        keys.push(format!("clean.{engine}"));
+    } else {
+        if resume {
+            keys.push(format!("resume.{engine}"));
+        }
+        keys.push(format!("engine.{engine}"));
+    }
+    let want = keys.last().cloned().unwrap_or_default();
+    keys.iter()
+        .find_map(|k| cfg.values.get(k).map(|v| (v.clone(), *k != want)))
+        .ok_or_else(|| {
+            AiqError::config(format!(
+                "tier {tier} uses engine '{engine}', but {want} is not set"
+            ))
+            .next(format!("set {want} = <command> in tools/aiq/default.cfg"))
+        })
+}
+
+/// The job's pack folder: a copy of `pack.build.<PREFIX>` (else
+/// `pack.build`), or an empty folder.
+fn pack(repo: &Repo, cfg: &Config, id: &str, logs: &Path) -> Result<PathBuf> {
+    let to = logs.join("pack");
+    std::fs::create_dir_all(&to)?;
+    let prefix = id.split('-').next().unwrap_or(id);
+    let from = cfg
+        .values
+        .get(&format!("pack.build.{prefix}"))
+        .or_else(|| cfg.values.get("pack.build"));
+    if let Some(f) = from {
+        let src = repo.root.join(f);
+        if !src.is_dir() {
+            return Err(AiqError::config(format!(
+                "pack {f} is not a folder in the repository"
+            )));
+        }
+        copy_dir(&src, &to)?;
+    }
+    Ok(to)
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let target = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            std::fs::create_dir_all(&target)?;
+            copy_dir(&e.path(), &target)?;
+        } else {
+            std::fs::copy(e.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// `<worktrees>/task-<ID>` on `branch` (made from main if it is new).
+fn task_worktree(repo: &Repo, cfg: &Config, id: &str, branch: &str) -> Result<PathBuf> {
+    let dir = repo.worktrees_dir(cfg).join(format!("task-{id}"));
+    let full = format!("refs/heads/{branch}");
+    let want = std::fs::canonicalize(&dir).ok();
+    if want.is_some()
+        && git::worktrees(&repo.root)?
+            .iter()
+            .any(|w| std::fs::canonicalize(&w.path).ok() == want)
+    {
+        return Ok(dir);
+    }
+    let d = dir.to_string_lossy().to_string();
+    if git::commit(&repo.root, &full)?.is_some() {
+        // The branch may be checked out elsewhere (a worker's own folder).
+        if let Some(w) = git::worktrees(&repo.root)?
+            .into_iter()
+            .find(|w| w.branch.as_deref() == Some(full.as_str()))
+        {
+            return Ok(w.path);
+        }
+        git::ok(&repo.root, &["worktree", "add", "-q", &d, branch])?;
+    } else {
+        let main = repo.main_ref(cfg);
+        git::ok(
+            &repo.root,
+            &["worktree", "add", "-q", "-b", branch, &d, &main],
+        )?;
+    }
+    Ok(dir)
+}
+
+/// A random version-4 UUID (for `claude --session-id`), from std's random
+/// hasher keys.
+pub fn uuid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut b = [0u8; 16];
+    for (i, half) in b.chunks_mut(8).enumerate() {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_i64(now_i64());
+        h.write_usize(i);
+        h.write_u32(std::process::id());
+        half.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let x: String = b.iter().map(|v| format!("{v:02x}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &x[0..8],
+        &x[8..12],
+        &x[12..16],
+        &x[16..20],
+        &x[20..32]
+    )
+}

@@ -37,9 +37,9 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
         rows.push(row);
     }
 
-    let canary = crate::canary::alarm(repo)?;
+    let alarms = crate::canary::standing(repo)?;
     let mut t = String::new();
-    if let Some(m) = &canary {
+    for (_, m) in &alarms {
         t.push_str(&format!("NEEDS YOU: {m}\n"));
     }
     match run["minutes_ago"].as_u64() {
@@ -108,7 +108,8 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
             "queue": rows,
             "project": repo.project,
             "run": run,
-            "needs_you": canary.iter().map(|m| json!({"kind": "canary", "reason": m})).collect::<Vec<_>>(),
+            "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m})).collect::<Vec<_>>(),
+            "clean_room": crate::launch::clean_room(repo)?,
         }),
         t,
     ))

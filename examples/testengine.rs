@@ -8,7 +8,7 @@
 //! `on <n> <step>` runs only on attempt n. Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
 //! `question` (a question note and a release), `sleep <seconds>`,
-//! `exit <code>`.
+//! `exit <code>`, `usage <tokens>` (a request of that many input tokens).
 
 #![forbid(unsafe_code)]
 
@@ -53,6 +53,10 @@ fn main() {
         );
     }
     println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
+    // The first request: what the engine loaded before the brief (175).
+    println!(
+        "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":150,\"output_tokens\":1}}}}}}"
+    );
     let script = std::fs::read_to_string(&ctl).unwrap_or_default();
     let mut code = 0;
     for l in script.lines() {
@@ -98,6 +102,9 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(s));
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
+            ["usage", n] => println!(
+                "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":{n},\"output_tokens\":0}}}}}}"
+            ),
             _ => {}
         }
         println!("{{\"type\":\"assistant\",\"step\":\"{}\"}}", l.trim());

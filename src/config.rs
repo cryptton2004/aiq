@@ -38,10 +38,24 @@ const KNOWN: &[&str] = &[
     "goal",
     "stall_minutes",
     "needs_you_max",
+    "resume_hours",
+    "boot_budget",
+    "budget_pause_minutes",
+    "prompt_prohibitions_max",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
-const KNOWN_PREFIXES: &[&str] = &["engine.", "resume.", "tier.", "prompt.", "timeout."];
+const KNOWN_PREFIXES: &[&str] = &[
+    "engine.",
+    "resume.",
+    "clean.",
+    "clean-resume.",
+    "pack.",
+    "budget.",
+    "tier.",
+    "prompt.",
+    "timeout.",
+];
 
 pub const DEFAULT_CONFIG: &str = "tools/aiq/default.cfg";
 

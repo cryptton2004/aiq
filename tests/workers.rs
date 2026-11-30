@@ -153,3 +153,140 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let o = t.aiq_env(&["tick"], &fast);
     assert_eq!(t.engine_calls().len(), 2, "{}", o.stdout);
 }
+
+#[test]
+fn rework_goes_back_to_the_builders_own_session() {
+    let t = T::tenant("rework");
+    t.with_engine("workers = 1\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "write built.txt yes\ncommit\ncheck test:Built.Works\n",
+    )
+    .unwrap();
+    let a = t.ready("Build A", "A is built");
+    t.tick_until(&[], |o| state(o, &a) == "submitted");
+
+    // Reviewed, but the gate is red: aiq refuses the finish and the issue
+    // goes back to ready, still claimed by its builder.
+    std::fs::write(t.ctl(), "exit 1\n").unwrap();
+    let revs = t.ait_ok(&["list", "--parent", &a, "--type", "review"]);
+    let rev = revs["issues"][0]["id"].as_str().unwrap().to_string();
+    t.ait_ok(&["claim", &rev, "--as", "r1"]);
+    t.ait_ok(&[
+        "done",
+        &rev,
+        "--summary",
+        "fine",
+        "--gen",
+        "1",
+        "--ran",
+        "opus, high",
+        "--as",
+        "r1",
+    ]);
+    let o = t.tick_until(&[], |o| state(o, &a) == "rework");
+    let why = worker(&o, &a).unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("finish refused [gate-red]"), "{why}");
+
+    // The same engine session is resumed, with the refusal in the brief.
+    t.tick_until(&[], |_| t.engine_calls().len() == 2);
+    let calls = t.engine_calls();
+    let first = calls[0].split("--session-id ").nth(1).unwrap().to_string();
+    assert!(
+        calls[1].starts_with(&format!("issue={a} attempt=2 session=aiq-build-{a} ")),
+        "{calls:?}"
+    );
+    assert!(
+        calls[1].ends_with(&format!("--resume {first}")),
+        "{calls:?}"
+    );
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.2"))).unwrap();
+    assert!(brief.contains("your work was sent back"), "{brief}");
+    t.tick_until(&[], |o| state(o, &a) != "building");
+}
+
+#[test]
+fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
+    let t = T::tenant("budget");
+    let fast = [("AIQ_TEST_MINUTE_MS", "300")];
+    let e = common::testengine();
+    let ctl = t.dir.join("engine.ctl");
+    t.with_engine(&format!(
+        "clean.claude = \"{}\" \"{}\" --pack {{pack}} --session-id {{session}}\n\
+         pack.build = packs/build\nprompt.build = prompts/build.md\n\
+         budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\n",
+        e.display(),
+        ctl.display()
+    ));
+    t.write("packs/build/rules.md", "Use the house style.\n");
+    t.write(
+        "prompts/build.md",
+        "Keep commits small.\nNever push.\nDo not stash.\nNever merge.\nYou must not tag.\n",
+    );
+    std::fs::write(
+        &ctl,
+        "on 1 usage 2000\non 1 sleep 30\non 2 write built.txt yes\non 2 commit\non 2 check test:Built.Works\n",
+    )
+    .unwrap();
+    // The prompt has 4 prohibition lines, over the default of 3.
+    let o = t.aiq_cfg(&["lint-prompts"]);
+    assert_eq!(o.code, 7, "{}", o.stdout);
+    assert_eq!(
+        o.json["prompts"][0]["prohibitions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+
+    let o = t.aiq_cfg(&["clean-room", "on"]);
+    assert_eq!(o.json["clean_room"], true, "{}", o.stdout);
+    let a = t.ready("Build A", "A is built");
+    let o = t.aiq_env(&["tick"], &fast);
+    assert_eq!(worker(&o, &a).unwrap()["clean_room"], true, "{}", o.stdout);
+
+    // Over 85% of its budget the worker is stopped and paused, not charged.
+    let o = t.tick_until(&fast, |o| state(o, &a) == "paused");
+    let why = worker(&o, &a).unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("85% of its token budget"), "{why}");
+    let o = t.tick_until(&fast, |o| state(o, &a) == "resumed");
+    let why = worker(&o, &a).unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("token budget"), "{why}");
+    t.tick_until(&fast, |o| state(o, &a) == "submitted");
+    assert_eq!(t.issue(&a)["issue"]["state"], "in_review");
+
+    // The clean-room command ran, with the pack copied into the job's folder.
+    let calls = t.engine_calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let pack = calls[0]
+        .split("--pack ")
+        .nth(1)
+        .unwrap()
+        .split(" --session-id")
+        .next()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(std::path::Path::new(pack).join("rules.md")).unwrap(),
+        "Use the house style.\n"
+    );
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
+    assert!(brief.contains("Keep commits small."), "{brief}");
+
+    // It started with 175 tokens, over boot_budget 100: the owner sees it.
+    let o = t.aiq_cfg(&["status"]);
+    let needs = o.json["needs_you"].as_array().unwrap();
+    assert!(needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
+    let o = t.aiq_cfg(&["boot-cost"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let runs = o.json["runs"].as_array().unwrap();
+    assert!(runs.iter().all(|r| r["boot_tokens"] == 175), "{}", o.stdout);
+}

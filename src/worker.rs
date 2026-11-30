@@ -50,16 +50,21 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     )
     .db()?;
     let ended = run(&d);
-    let (code, why) = match &ended {
-        Ok((code, why)) => (*code, why.clone()),
-        Err(e) => (None, format!("could not run the engine: {}", e.message)),
+    let (code, why, boot) = match &ended {
+        Ok((code, why, boot)) => (*code, why.clone(), *boot),
+        Err(e) => (
+            None,
+            format!("could not run the engine: {}", e.message),
+            None,
+        ),
     };
     let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
     let usage = usage(&log);
     db::write(&c, |c| {
         c.execute(
             "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
-                    tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6))
+                    tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
+                    '$.boot_tokens', ?8)
              WHERE id = ?7",
             params![
                 code,
@@ -68,7 +73,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 usage.1,
                 why,
                 usage.2.to_string(),
-                job
+                job,
+                boot
             ],
         )
         .db()?;
@@ -80,9 +86,9 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     ))
 }
 
-/// Runs the engine; returns its exit code (`None` when it was stopped) and
-/// why it ended.
-fn run(d: &Value) -> Result<(Option<i32>, String)> {
+/// Runs the engine; returns its exit code (`None` when it was stopped), why
+/// it ended, and its start-up tokens (the first request's input).
+fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     let words: Vec<String> = d["words"]
         .as_array()
         .into_iter()
@@ -110,7 +116,57 @@ fn run(d: &Value) -> Result<(Option<i32>, String)> {
     let minute = minute_ms();
     let timeout = Duration::from_millis(d["timeout_min"].as_u64().unwrap_or(150) * minute);
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
-    watch(child, &log, timeout, stall)
+    let budget = d["budget"].as_i64().unwrap_or(0);
+    watch(child, &log, timeout, stall, budget)
+}
+
+/// Token use as the log grows: the first request's input (start-up cost)
+/// and the running total that counts against the budget (fresh input,
+/// cache writes and output; cache reads are left out).
+#[derive(Default)]
+struct Meter {
+    read: usize,
+    boot: Option<i64>,
+    used: i64,
+}
+
+impl Meter {
+    fn feed(&mut self, log: &std::path::Path) {
+        let text = std::fs::read(log).unwrap_or_default();
+        if text.len() <= self.read {
+            return;
+        }
+        let new = &text[self.read..];
+        let Some(end) = new.iter().rposition(|b| *b == b'\n') else {
+            return;
+        };
+        for line in String::from_utf8_lossy(&new[..end]).lines() {
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            if v["type"] != "assistant" {
+                continue;
+            }
+            let u = if v["message"]["usage"].is_object() {
+                &v["message"]["usage"]
+            } else {
+                &v["usage"]
+            };
+            if !u.is_object() {
+                continue;
+            }
+            let n = |k: &str| u[k].as_i64().unwrap_or(0);
+            if self.boot.is_none() {
+                self.boot = Some(
+                    n("input_tokens")
+                        + n("cache_creation_input_tokens")
+                        + n("cache_read_input_tokens"),
+                );
+            }
+            self.used += n("input_tokens") + n("cache_creation_input_tokens") + n("output_tokens");
+        }
+        self.read += end + 1;
+    }
 }
 
 fn watch(
@@ -118,21 +174,34 @@ fn watch(
     log: &std::path::Path,
     timeout: Duration,
     stall: Duration,
-) -> Result<(Option<i32>, String)> {
+    budget: i64,
+) -> Result<(Option<i32>, String, Option<i64>)> {
     let start = Instant::now();
     let mut size = 0u64;
     let mut moved = Instant::now();
+    let mut meter = Meter::default();
     loop {
+        meter.feed(log);
         if let Some(st) = child.try_wait()? {
+            meter.feed(log);
             let code = st.code().unwrap_or(-1);
-            return Ok((Some(code), format!("the engine exited with code {code}")));
+            return Ok((
+                Some(code),
+                format!("the engine exited with code {code}"),
+                meter.boot,
+            ));
         }
         let now = std::fs::metadata(log).map(|m| m.len()).unwrap_or(0);
         if now != size {
             size = now;
             moved = Instant::now();
         }
-        let why = if start.elapsed() > timeout {
+        let why = if budget > 0 && meter.used * 100 >= budget * 85 {
+            Some(format!(
+                "budget: stopped at 85% of its token budget ({} of {budget} tokens)",
+                meter.used
+            ))
+        } else if start.elapsed() > timeout {
             Some(format!(
                 "stopped at the time limit ({} min)",
                 timeout.as_secs() / 60
@@ -147,7 +216,7 @@ fn watch(
         };
         if let Some(why) = why {
             kill_tree(&mut child);
-            return Ok((None, why));
+            return Ok((None, why, meter.boot));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

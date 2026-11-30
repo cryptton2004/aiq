@@ -95,6 +95,14 @@ impl Args {
         Ok(&self.pos)
     }
 
+    /// At most `n` positionals, or a usage error naming `what`.
+    pub fn exactly_at_most(&self, n: usize, what: &str) -> Result<&[String]> {
+        if self.pos.len() > n {
+            return Err(AiqError::usage(format!("'{}' takes {what}", self.command)));
+        }
+        Ok(&self.pos)
+    }
+
     /// Exactly `n` positionals, or a usage error naming `what`.
     pub fn exactly(&self, n: usize, what: &str) -> Result<&[String]> {
         if self.pos.len() != n {

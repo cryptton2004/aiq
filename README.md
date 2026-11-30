@@ -41,6 +41,12 @@ building ready issues with headless workers.
   submits the finished work for review itself. A worker that stops is
   resumed once in the same session; a second stop blocks the issue and
   wakes you. No new build starts while too many items wait on you.
+- Rework goes back to the worker that built it, in the same model session,
+  with the reason. Optional per project: a token budget per job (paused at
+  85%, resumed later), a folder of skills copied into each job, and a clean
+  room (`aiq clean-room on`) where workers load nothing but their brief and
+  pack. `aiq status` tells you when workers start up too expensive, and
+  `aiq lint-prompts` / `aiq boot-cost` check your prompts and that cost.
 - The gate canary: on a schedule aiq runs your gate on a commit you know it
   must fail. If the gate passes it, `aiq status` says so until it fails again.
 
@@ -59,9 +65,7 @@ Every command also answers in JSON (`--json`) with ait's exit codes. See
 
 ## Coming next
 
-S4b a second project through aiq (when it exists); the rest of S5 (skill packs per job, start-up token
-measurement, a clean-room launch switch, token budgets, rework resumed in
-the builder's session); S6 blind review build and blind review workers, with a peak-hours
+S4b a second project through aiq (when it exists); S6 blind review build and blind review workers, with a peak-hours
 window; S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
 every run with what it did and its result; S9 a dry run on a copy of the game
 repository, then the switch.

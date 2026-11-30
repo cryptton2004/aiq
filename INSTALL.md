@@ -30,6 +30,9 @@ aiq runs on Windows (it is also built and tested on Linux). You need Rust
 7. To have aiq build ready issues, set `engine.claude` (and `resume.claude`)
    as in `default.cfg`, and `workers`. The engine runs as you, so it uses your
    own `claude` login. Leave it unset to keep building by hand.
+   Then run `aiq boot-cost` once on this PC: it tells you how many tokens a
+   worker pays before reading its task. `boot_budget` (a bit above that)
+   makes `aiq status` tell you if it grows.
 8. Optional, the gate canary: commit a change the gate must fail (a broken
    test) on a side branch, tag it (`git tag aiq-canary <sha>`), and set
    `canary_commit = aiq-canary`. aiq then runs the gate on it once a day and

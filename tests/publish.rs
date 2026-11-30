@@ -4,7 +4,9 @@
 //!
 //! S3 merged eight S1 tests into two (every assertion kept: one per kind of
 //! thing in the way, and one for the refusals' exit codes) so the restart
-//! scenarios fit the cap of 30 (AGENTS.md §5).
+//! scenarios fit the cap of 30 (AGENTS.md §5). S5 folded "landing twice
+//! queues once" into the held-edit test and "works from a linked worktree"
+//! into the clean publish (every assertion kept) for two worker scenarios.
 
 mod common;
 use common::T;
@@ -23,6 +25,17 @@ fn clean_checkout_publishes_and_updates_the_files() {
     assert_eq!(t.porcelain(), "");
     // The queue entry is gone once main has the commit.
     assert_eq!(t.git(&["for-each-ref", "refs/aiq/"]), "");
+
+    // From a linked worktree, the owner's checkout (not the linked one) is
+    // fast-forwarded.
+    let sha = t.branch_commit("t2", &[("a.txt", "a3\n")]);
+    let wt = t.dir.join("elsewhere");
+    let w = wt.to_string_lossy().to_string();
+    t.git(&["worktree", "add", "-q", "--detach", &w, "main"]);
+    let o = t.aiq_in(&wt, &["land", "t2"]);
+    assert_eq!(o.json["state"], "published", "{}", o.stdout);
+    assert_eq!(t.main_sha(), sha);
+    assert_eq!(t.read("a.txt"), "a3\n");
 }
 
 #[test]
@@ -66,6 +79,11 @@ fn overlapping_edit_holds_names_the_path_and_lands_once_gone() {
     assert_eq!(s.code, 0);
     assert_eq!(s.json["queue"][0]["state"], "held");
     assert_eq!(s.json["queue"][0]["paths"][0], "a.txt");
+
+    // Landing it again queues it once.
+    let o = t.aiq(&["land", "t1"]);
+    assert_eq!(o.json["queued"], false);
+    assert_eq!(t.git(&["for-each-ref", "refs/aiq/"]).lines().count(), 1);
 
     // Still held while the edit is there.
     let k = t.aiq(&["tick"]);
@@ -136,31 +154,6 @@ fn entry_that_main_overtook_is_dropped_on_tick() {
     let k = t.aiq(&["tick"]);
     assert_eq!(k.json["results"][0]["state"], "dropped");
     assert_eq!(t.git(&["for-each-ref", "refs/aiq/"]), "");
-}
-
-#[test]
-fn landing_twice_queues_once() {
-    let t = T::new("twice");
-    t.write("a.txt", "owner edit\n");
-    t.branch_commit("t1", &[("a.txt", "a2\n")]);
-    assert_eq!(t.aiq(&["land", "t1"]).json["queued"], true);
-    let o = t.aiq(&["land", "t1"]);
-    assert_eq!(o.json["queued"], false);
-    assert_eq!(t.git(&["for-each-ref", "refs/aiq/"]).lines().count(), 1);
-}
-
-#[test]
-fn works_from_a_linked_worktree() {
-    let t = T::new("linked");
-    let sha = t.branch_commit("t1", &[("a.txt", "a2\n")]);
-    let wt = t.dir.join("elsewhere");
-    let w = wt.to_string_lossy().to_string();
-    t.git(&["worktree", "add", "-q", "--detach", &w, "main"]);
-    let o = t.aiq_in(&wt, &["land", "t1"]);
-    assert_eq!(o.json["state"], "published", "{}", o.stdout);
-    assert_eq!(t.main_sha(), sha);
-    // The owner's checkout (not the linked one) was fast-forwarded.
-    assert_eq!(t.read("a.txt"), "a2\n");
 }
 
 #[test]

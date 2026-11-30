@@ -24,9 +24,11 @@ mod home;
 mod install;
 mod integrate;
 mod jobs;
+mod launch;
 mod output;
 mod proc;
 mod project;
+mod prompts;
 mod proof;
 mod publish;
 mod queue;
@@ -60,6 +62,10 @@ Commands:
   project add <path> [--name n] [--weight w] | project list
                  the projects aiq serves (AIQ_HOME/projects.cfg)
   allow <ID>     let task/<ID>'s tip change protected paths
+  clean-room [on|off]
+                 workers load only the brief, rules and pack (clean.<engine>)
+  boot-cost      measure each engine command's start-up tokens on this PC
+  lint-prompts   count prohibition lines in the prompt.* files
   version        print the version
 
 Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
@@ -167,6 +173,21 @@ fn run(raw: &[String]) -> Result<Output> {
             a.exactly(0, "no arguments")?;
             let list = [(repo, cfg)];
             tick::cmd_run(&list, a.opt("interval"), a.opt("ticks"), json_mode)
+        }
+        "lint-prompts" => {
+            a.allow(&[])?;
+            a.exactly(0, "no arguments")?;
+            prompts::cmd_lint(&repo, &cfg)
+        }
+        "boot-cost" => {
+            a.allow(&[])?;
+            a.exactly(0, "no arguments")?;
+            prompts::cmd_boot_cost(&repo, &cfg)
+        }
+        "clean-room" => {
+            a.allow(&[])?;
+            let to = a.exactly_at_most(1, "clean-room [on|off]")?;
+            launch::cmd_clean_room(&repo, to.first().map(String::as_str))
         }
         "allow" => {
             a.allow(&[])?;

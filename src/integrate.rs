@@ -262,18 +262,41 @@ pub fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Res
     Ok(row)
 }
 
+/// The protected globs: `protected_paths` if set, else the referee's own
+/// files in every tenant (§16, item 17): aiq's config folder and the gate's
+/// program when it lives in the repository. Prompts and packs are not
+/// protected.
+fn protected_globs(cfg: &Config) -> Vec<String> {
+    if let Some(g) = cfg.values.get("protected_paths") {
+        return g
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    let mut out = vec!["tools/aiq/*.cfg".to_string()];
+    let words = cfg
+        .values
+        .get("gate")
+        .and_then(|l| crate::proc::split(l).ok())
+        .unwrap_or_default();
+    // The script a gate runs (`pwsh -File scripts/x.ps1`) or the program.
+    for w in words.iter().rev() {
+        let p = std::path::Path::new(w);
+        if p.is_relative() && (w.contains('/') || w.contains('\\')) {
+            out.push(w.replace('\\', "/"));
+            break;
+        }
+    }
+    out
+}
+
 /// Why the change may not ship without the owner: a path it changes matches
-/// `protected_paths` (design §14.4), unless the owner allowed this tip with
-/// `aiq allow <ID>`.
+/// the protected globs (design §14.4), unless the owner allowed this tip
+/// with `aiq allow <ID>`.
 fn protected(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<String>> {
-    let Some(globs) = cfg.values.get("protected_paths") else {
-        return Ok(None);
-    };
-    let globs: Vec<&str> = globs
-        .split(',')
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
-        .collect();
+    let globs = protected_globs(cfg);
+    let globs: Vec<&str> = globs.iter().map(String::as_str).collect();
     let range = format!("{}...{tip}", repo.main_ref(cfg));
     let r = git::run(
         &repo.root,

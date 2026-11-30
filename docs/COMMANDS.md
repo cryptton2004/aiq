@@ -1,6 +1,6 @@
 # aiq commands
 
-What is built today (slices S1 to S5 of the design; S5 is the worker core). Every command takes `--json`,
+What is built today (slices S1 to S5 of the design). Every command takes `--json`,
 `--repo <path>` (default: the current folder) or `--project <name>` (a
 registered project), and `--config <file>`.
 
@@ -40,7 +40,7 @@ default file means every default. Unknown keys are refused (exit 2).
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` | S2 |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) | S2 |
 | `tick_seconds` | `60` | S2 |
-| `protected_paths` | none; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it) | S3 |
+| `protected_paths` | `tools/aiq/*.cfg` and the gate script's path (when relative); comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it) | S3 |
 | `stale_tick_minutes` | `5` | S3 |
 | `batch_max` | `3` (most issues in one gate) | S4 |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail | S4 |
@@ -55,6 +55,13 @@ default file means every default. Unknown keys are refused (exit 2).
 | `needs_you_max` | `5` (owner items at which no new build starts) | S5 |
 | `goal` | none; one line put at the top of every brief | S5 |
 | `prompt.build` | none; a file (in the repository) appended to every build brief | S5 |
+| `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) | S5 |
+| `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` | S5 |
+| `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on | S5 |
+| `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% | S5 |
+| `budget_pause_minutes` | `60` (how long a job paused at its budget waits) | S5 |
+| `boot_budget` | `0` (none); start-up tokens over it raise a Needs-you item | S5 |
+| `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
 
 A command is one line: a program and its arguments, double quotes around an
 argument with spaces; no shell runs it.
@@ -89,6 +96,25 @@ limit).
 
 JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
 "scheduled_task"}`.
+
+## `aiq clean-room [on|off]`
+
+Shows, or sets, the clean room for this project (see Workers).
+
+## `aiq lint-prompts`
+
+For every `prompt.*` file: its lines, words, and the lines that are
+prohibitions ("never", "don't", "do not", "must not"). The referee's rules
+are enforced in code, so a prompt with more than `prompt_prohibitions_max`
+of them fails (exit 7).
+
+## `aiq boot-cost`
+
+Runs every `engine.*` and `clean.*` command once in the repository with a
+one-line brief, and reports the input tokens of its first request: what
+every worker pays before it reads its task. Run it on the PC where the
+workers run; it calls the model. Logs go under the repository's
+`.git/aiq/boot-cost/`.
 
 ## `aiq status`
 
@@ -267,6 +293,26 @@ workers; nobody needs to be at the PC.
   same engine session through `resume.<name>` if set, with the reason in
   the brief (`resumed`). A second stop sets the issue
   `blocked` with `build stopped twice: <why> wake: owner` (`blocked`).
+- **Rework goes back to its builder.** An issue refused (red gate, conflict)
+  or held after its build comes back to ready; its next build resumes the
+  same engine session if the last build ended within `resume_hours`, with
+  the refusal in the brief (`rework`). Issues still claimed by their
+  builder's session are started before new work.
+- **Token budget.** With `budget.build` set, the worker counts the tokens
+  of each engine request; at 85% it stops the engine and the job is
+  `paused` for `budget_pause_minutes`, then resumed in the same session. A
+  pause is not a stop and is never charged.
+- **Start-up cost.** The first request's input tokens are kept for every
+  job (`boot_tokens`). Over `boot_budget`, `aiq status` lists a `boot`
+  item under `needs_you` until a later job starts under it.
+- **Packs.** `pack.build.<PREFIX>` (else `pack.build`) names a folder in the
+  repository; it is copied into the job's folder and its path is filled in
+  where the command says `{pack}`. aiq does not pick skills itself.
+- **Clean room.** Off by default. `aiq clean-room on` (per project, an event
+  marks the change) makes builds use `clean.<name>` and
+  `clean-resume.<name>`, so the worker loads only the brief, the rules file
+  and its pack. `aiq status` shows `clean_room`.
+- Reviews, milestones and releases are never built.
 
 Logs and briefs are kept under `<AIQ_HOME>/logs/<project>/<job>/`.
 

@@ -21,13 +21,13 @@
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
-use crate::error::{AiqError, Result};
+use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{brief, git, jobs, proof, reconcile};
-use rusqlite::params;
+use crate::launch::{Resume, launch};
+use crate::{git, jobs, proof, reconcile, worker};
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 
 /// A build job not yet collected.
 struct Open {
@@ -55,12 +55,16 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let ait = Ait::new(repo, cfg)?;
     let mut rows = Vec::new();
     let mut running: Vec<(String, i64)> = Vec::new();
+    let mut paused: Vec<String> = Vec::new();
     for j in open(repo)? {
         let id = j.issue.clone();
         match collect(&ait, repo, cfg, &j) {
             Ok(r) => {
                 if r["state"] == "building" || r["state"] == "resumed" {
                     running.push((id, j.data["lane"].as_i64().unwrap_or(0)));
+                } else if r["state"] == "paused" {
+                    // Still its builder's; it takes no worker while it waits.
+                    paused.push(id);
                 }
                 rows.push(r);
             }
@@ -69,7 +73,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             }
         }
     }
-    rows.extend(start(&ait, repo, cfg, &running)?);
+    rows.extend(start(&ait, repo, cfg, &running, &paused)?);
     Ok(rows)
 }
 
@@ -79,7 +83,7 @@ fn open(repo: &Repo) -> Result<Vec<Open>> {
         .prepare(
             "SELECT id, issue, state, pid, token, program, session, attempt, code, started, data
              FROM jobs WHERE project = ?1 AND kind = 'build'
-             AND state IN ('starting', 'running', 'exited') ORDER BY id",
+             AND state IN ('starting', 'running', 'exited', 'paused') ORDER BY id",
         )
         .db()?;
     let rows = st
@@ -117,6 +121,28 @@ fn set_state(job: i64, state: &str) -> Result<()> {
 
 fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     let id = j.issue.as_str();
+    let lane = j.data["lane"].as_i64().unwrap_or(0);
+    let stops = j.data["stops"].as_i64().unwrap_or(0);
+    let resume = |why: &str, stops: i64| Resume {
+        engine_session: j.data["engine_session"].as_str().unwrap_or("").to_string(),
+        attempt: j.attempt + 1,
+        stops,
+        from: Some(j.id),
+        why: why.to_string(),
+    };
+    if j.state == "paused" {
+        let due = j.data["resume_after"].as_i64().unwrap_or(0);
+        if now_i64() < due {
+            return Ok(json!({"issue": id, "job": j.id, "state": "paused",
+                "reason": "over its token budget; it resumes later"}));
+        }
+        set_state(j.id, "interrupted")?;
+        let why = "it was paused at its token budget; continue within the budget";
+        let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(why, stops)))?;
+        r["state"] = json!("resumed");
+        r["reason"] = json!(why);
+        return Ok(r);
+    }
     let why = if j.state == "exited" {
         None
     } else if j
@@ -130,6 +156,9 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     } else {
         Some("the worker process is gone (a crash or a reboot)".to_string())
     };
+    if j.state == "exited" {
+        boot_cost(repo, cfg, j)?;
+    }
     let me = ait.as_session(&j.session);
     let show = ait.show(id)?;
     let held = show["claim"]["session"] == j.session.as_str() && show["claim"]["status"] == "live";
@@ -151,7 +180,25 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         set_state(j.id, "interrupted")?;
         return Ok(json!({"issue": id, "job": j.id, "state": "released", "reason": why}));
     }
-    if j.attempt >= 2 {
+    if let Some(b) = why.strip_prefix("budget: ") {
+        // Over its token budget: paused, not charged; resumed later (§11).
+        let wait = cfg.number("budget_pause_minutes", 60)? * worker::minute_ms();
+        let c = db::open()?;
+        c.execute(
+            "UPDATE jobs SET state = 'paused', data = json_set(data, '$.resume_after', ?1) WHERE id = ?2",
+            params![now_i64() + i64::try_from(wait).unwrap_or(i64::MAX / 2), j.id],
+        )
+        .db()?;
+        events::append(
+            repo,
+            Some(id),
+            "build",
+            "paused",
+            json!({"job": j.id, "reason": b}),
+        )?;
+        return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": b}));
+    }
+    if stops >= 1 {
         set_state(j.id, "failed")?;
         let reason = format!("build stopped twice: {why} wake: owner");
         me.state(id, "blocked", &reason)?;
@@ -179,11 +226,40 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         "resumed",
         json!({"job": j.id, "reason": why}),
     )?;
-    let lane = j.data["lane"].as_i64().unwrap_or(0);
-    let mut r = launch(ait, repo, cfg, id, lane, Some((j, &why)))?;
+    let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(&why, stops + 1)))?;
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
+}
+
+/// Start-up tokens over `boot_budget` raise a Needs-you item (§16, item 3);
+/// a later job under it clears the item.
+fn boot_cost(repo: &Repo, cfg: &Config, j: &Open) -> Result<()> {
+    let Some(boot) = j.data["boot_tokens"].as_u64() else {
+        return Ok(());
+    };
+    let budget = cfg.number("boot_budget", 0)?;
+    if budget == 0 {
+        return Ok(());
+    }
+    let c = db::open()?;
+    if boot > budget {
+        let msg = format!(
+            "job {} ({}) started with {boot} tokens, over boot_budget {budget}: the rules file or pack has grown",
+            j.id, j.issue
+        );
+        db::kv_set(&c, &repo.project, "boot_alarm", &msg)?;
+        events::append(
+            repo,
+            Some(&j.issue),
+            "boot",
+            "over",
+            json!({"job": j.id, "tokens": boot}),
+        )?;
+    } else {
+        db::kv_set(&c, &repo.project, "boot_alarm", "")?;
+    }
+    Ok(())
 }
 
 /// The submitted commit, or why the work cannot be submitted.
@@ -289,25 +365,77 @@ fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
                 .is_some_and(|r| r.trim_end().ends_with("wake: owner"))
         })
         .count();
-    Ok(blocked + usize::from(crate::canary::alarm(repo)?.is_some()))
+    Ok(blocked + crate::canary::standing(repo)?.len())
 }
 
-fn start(ait: &Ait, repo: &Repo, cfg: &Config, running: &[(String, i64)]) -> Result<Vec<Value>> {
+fn lane_of(lanes: &[Vec<String>], id: &str) -> i64 {
+    let prefix = id.split('-').next().unwrap_or(id);
+    lanes
+        .iter()
+        .position(|l| l.iter().any(|p| p == prefix))
+        .unwrap_or(0) as i64
+}
+
+fn start(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    running: &[(String, i64)],
+    paused: &[String],
+) -> Result<Vec<Value>> {
     let workers = cfg.number("workers", 2)? as usize;
+    let mut running: Vec<(String, i64)> = running.to_vec();
+    if running.len() >= workers {
+        return Ok(vec![idle(&format!("all {workers} workers are busy"))]);
+    }
+    let lanes = lanes(cfg);
+    let laned = cfg.values.contains_key("lanes");
+    let mut rows = Vec::new();
+    // Rework first: issues sent back to ready while still claimed by their
+    // builder's session go back to that session (deliver before new work).
+    let prefix = cfg.get("session_prefix", "aiq-");
+    let back = ait.call(&["list", "--state", "ready", "--claimed", "--limit", "1000"])?;
+    for issue in back["issues"].as_array().into_iter().flatten() {
+        let Some(id) = issue["id"].as_str() else {
+            continue;
+        };
+        if issue["claim"]["session"] != format!("{prefix}build-{id}").as_str()
+            || running.iter().any(|(r, _)| r == id)
+            || paused.iter().any(|p| p == id)
+            || running.len() >= workers
+        {
+            continue;
+        }
+        let li = lane_of(&lanes, id);
+        if laned && running.iter().any(|(_, l)| *l == li) {
+            continue;
+        }
+        let from = rework(ait, repo, cfg, id)?.unwrap_or_else(|| Resume {
+            engine_session: String::new(),
+            attempt: 1,
+            stops: 0,
+            from: None,
+            why: "the issue came back to ready; carry on from the branch".to_string(),
+        });
+        let mut r = launch(ait, repo, cfg, id, li, Some(&from))?;
+        r["state"] = json!("rework");
+        r["reason"] = json!(from.why);
+        rows.push(r);
+        running.push((id.to_string(), li));
+    }
     let mut busy = running.len();
     if busy >= workers {
-        return Ok(vec![idle(&format!("all {workers} workers are busy"))]);
+        return Ok(rows);
     }
     let max = cfg.number("needs_you_max", 5)? as usize;
     let n = needs_you(ait, repo)?;
     if n >= max {
         let s = if n == 1 { "item needs" } else { "items need" };
-        return Ok(vec![idle(&format!("{n} {s} you (needs_you_max = {max})"))]);
+        rows.push(idle(&format!("{n} {s} you (needs_you_max = {max})")));
+        return Ok(rows);
     }
-    let lanes = lanes(cfg);
-    let laned = cfg.values.contains_key("lanes");
-    let mut rows = Vec::new();
     let mut taken: Vec<String> = running.iter().map(|(i, _)| i.clone()).collect();
+    taken.extend(paused.iter().cloned());
     for (li, lane) in lanes.iter().enumerate() {
         let li = li as i64;
         if laned && running.iter().any(|(_, l)| *l == li) {
@@ -326,10 +454,16 @@ fn start(ait: &Ait, repo: &Repo, cfg: &Config, running: &[(String, i64)]) -> Res
                 let Some(id) = issue["id"].as_str() else {
                     continue;
                 };
-                if taken.iter().any(|t| t == id) {
+                if !buildable(&issue) || taken.iter().any(|t| t == id) {
                     continue;
                 }
-                rows.push(launch(ait, repo, cfg, id, li, None)?);
+                let back = rework(ait, repo, cfg, id)?;
+                let mut r = launch(ait, repo, cfg, id, li, back.as_ref())?;
+                if let Some(b) = &back {
+                    r["state"] = json!("rework");
+                    r["reason"] = json!(b.why);
+                }
+                rows.push(r);
                 taken.push(id.to_string());
                 busy += 1;
                 if laned {
@@ -344,211 +478,56 @@ fn start(ait: &Ait, repo: &Repo, cfg: &Config, running: &[(String, i64)]) -> Res
     Ok(rows)
 }
 
+/// Rework goes back to the builder's own session (§11): the issue was
+/// refused or held since its last build, and that build ended within
+/// `resume_hours`.
+fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Resume>> {
+    let c = db::open()?;
+    let last: Option<(i64, Option<i64>, String, i64)> = c
+        .query_row(
+            "SELECT id, ended, data, attempt FROM jobs WHERE project = ?1 AND kind = 'build' AND issue = ?2
+             ORDER BY id DESC LIMIT 1",
+            params![repo.project, id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .db()?;
+    let Some((job, ended, data, attempt)) = last else {
+        return Ok(None);
+    };
+    let hours = cfg.number("resume_hours", 24)?;
+    let age = now_i64() - ended.unwrap_or(0);
+    if age > i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX) {
+        return Ok(None);
+    }
+    let show = ait.show(id)?;
+    let Some(note) = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str())
+        .rfind(|b| b.starts_with("finish refused") || b.starts_with("finish held"))
+    else {
+        return Ok(None);
+    };
+    let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+    Ok(Some(Resume {
+        engine_session: d["engine_session"].as_str().unwrap_or("").to_string(),
+        attempt: attempt + 1,
+        stops: 0,
+        from: Some(job),
+        why: format!("your work was sent back: {note}"),
+    }))
+}
+
+/// Reviews go to reviewers (S6), and milestones and releases are not built.
+fn buildable(issue: &Value) -> bool {
+    !matches!(
+        issue["type"].as_str(),
+        Some("review" | "milestone" | "release")
+    )
+}
+
 fn idle(why: &str) -> Value {
     json!({"state": "idle", "reason": why})
-}
-
-/// Claims `id` and starts `aiq worker` on a new job. `resume` names the job
-/// this one resumes, and why.
-fn launch(
-    ait: &Ait,
-    repo: &Repo,
-    cfg: &Config,
-    id: &str,
-    lane: i64,
-    resume: Option<(&Open, &str)>,
-) -> Result<Value> {
-    let prefix = cfg.get("session_prefix", "aiq-");
-    let session = format!("{prefix}build-{id}");
-    let me = ait.as_session(&session);
-    let timeout = cfg.number("timeout.build", 150)?;
-    let claim = me.claim(id, timeout.div_ceil(60) + 1)?;
-    let generation = claim["claim"]["generation"].to_string();
-    let branch = reconcile::task_branch(cfg, id);
-    let dir = task_worktree(repo, cfg, id, &branch)?;
-    let show = ait.show(id)?;
-    let parent = match show["issue"]["parent"].as_str() {
-        Some(p) => Some(ait.show(p)?),
-        None => None,
-    };
-    let tier = show["issue"]["agent"].as_str().unwrap_or("standard");
-    let default = match tier {
-        "light" => "claude:haiku",
-        "deep" => "claude:opus",
-        _ => "claude:sonnet",
-    };
-    let pick = cfg.get(&format!("tier.{tier}"), default);
-    let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
-    let engine_session = match resume {
-        Some((j, _)) => j.data["engine_session"].as_str().unwrap_or("").to_string(),
-        None => uuid(),
-    };
-    let template = match resume {
-        Some(_) if cfg.values.contains_key(&format!("resume.{engine}")) => {
-            cfg.get(&format!("resume.{engine}"), "")
-        }
-        _ => cfg
-            .values
-            .get(&format!("engine.{engine}"))
-            .cloned()
-            .ok_or_else(|| {
-                AiqError::config(format!(
-                    "tier {tier} uses engine '{engine}', but engine.{engine} is not set"
-                ))
-                .next(format!(
-                    "set engine.{engine} = <command> in tools/aiq/default.cfg"
-                ))
-            })?,
-    };
-    let words: Vec<String> = crate::proc::split(&template)?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", model)
-                .replace("{session}", &engine_session)
-        })
-        .collect();
-    let b = brief::Brief {
-        id,
-        show: &show,
-        parent: parent.as_ref(),
-        generation: &generation,
-        branch: &branch,
-        resumed: resume.map(|(_, w)| w),
-    };
-    let text = brief::build(repo, cfg, &b)?;
-    let attempt = resume.map_or(1, |(j, _)| j.attempt + 1);
-    let token = format!("{:x}-{:x}-{}", now_i64(), std::process::id(), attempt);
-    let exe = std::env::current_exe()?;
-    let c = db::open()?;
-    let job = db::write(&c, |c| {
-        c.execute(
-            "INSERT INTO jobs(project, kind, issue, state, token, program, started, session, attempt, data)
-             VALUES (?1, 'build', ?2, 'starting', ?3, ?4, ?5, ?6, ?7, '{}')",
-            params![repo.project, id, token, exe.to_string_lossy(), now_i64(), session, attempt],
-        )
-        .db()?;
-        Ok(c.last_insert_rowid())
-    })?;
-    let logs = crate::home::dir()?
-        .join("logs")
-        .join(&repo.project)
-        .join(job.to_string());
-    std::fs::create_dir_all(&logs)?;
-    let brief_path = logs.join("brief.md");
-    std::fs::write(&brief_path, &text)?;
-    let ait_line = ait
-        .words()
-        .iter()
-        .map(|w| {
-            if w.contains(' ') {
-                format!("\"{w}\"")
-            } else {
-                w.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let data = json!({
-        "words": words,
-        "dir": dir.to_string_lossy(),
-        "env": [
-            ["AIT_SESSION", session],
-            ["AIQ_ISSUE", id],
-            ["AIQ_GEN", generation],
-            ["AIQ_ATTEMPT", attempt.to_string()],
-            ["AIQ_AIT", ait_line],
-            ["AIQ_JOB_TOKEN", token],
-        ],
-        "brief": brief_path.to_string_lossy(),
-        "log": logs.join("engine.log").to_string_lossy(),
-        "timeout_min": timeout,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "engine": engine,
-        "model": model,
-        "tier": tier,
-        "engine_session": engine_session,
-        "lane": lane,
-        "resumes": resume.map(|(j, _)| j.id),
-    });
-    c.execute(
-        "UPDATE jobs SET data = ?1 WHERE id = ?2",
-        params![data.to_string(), job],
-    )
-    .db()?;
-    Command::new(&exe)
-        .args(["worker", &job.to_string()])
-        .env("AIQ_JOB_TOKEN", &token)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| AiqError::config(format!("could not start aiq worker: {e}")))?;
-    events::append(
-        repo,
-        Some(id),
-        "build",
-        "started",
-        json!({"job": job, "attempt": attempt, "engine": engine, "model": model}),
-    )?;
-    Ok(
-        json!({"issue": id, "job": job, "state": "started", "attempt": attempt,
-        "engine": engine, "model": model, "session": session}),
-    )
-}
-
-/// `<worktrees>/task-<ID>` on `branch` (made from main if it is new).
-fn task_worktree(repo: &Repo, cfg: &Config, id: &str, branch: &str) -> Result<PathBuf> {
-    let dir = repo.worktrees_dir(cfg).join(format!("task-{id}"));
-    let full = format!("refs/heads/{branch}");
-    let want = std::fs::canonicalize(&dir).ok();
-    if want.is_some()
-        && git::worktrees(&repo.root)?
-            .iter()
-            .any(|w| std::fs::canonicalize(&w.path).ok() == want)
-    {
-        return Ok(dir);
-    }
-    let d = dir.to_string_lossy().to_string();
-    if git::commit(&repo.root, &full)?.is_some() {
-        // The branch may be checked out elsewhere (a worker's own folder).
-        if let Some(w) = git::worktrees(&repo.root)?
-            .into_iter()
-            .find(|w| w.branch.as_deref() == Some(full.as_str()))
-        {
-            return Ok(w.path);
-        }
-        git::ok(&repo.root, &["worktree", "add", "-q", &d, branch])?;
-    } else {
-        let main = repo.main_ref(cfg);
-        git::ok(
-            &repo.root,
-            &["worktree", "add", "-q", "-b", branch, &d, &main],
-        )?;
-    }
-    Ok(dir)
-}
-
-/// A random version-4 UUID (for `claude --session-id`), from std's random
-/// hasher keys.
-fn uuid() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut b = [0u8; 16];
-    for (i, half) in b.chunks_mut(8).enumerate() {
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_i64(now_i64());
-        h.write_usize(i);
-        h.write_u32(std::process::id());
-        half.copy_from_slice(&h.finish().to_le_bytes());
-    }
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let x: String = b.iter().map(|v| format!("{v:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &x[0..8],
-        &x[8..12],
-        &x[12..16],
-        &x[16..20],
-        &x[20..32]
-    )
 }

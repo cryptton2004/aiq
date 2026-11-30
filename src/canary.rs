@@ -79,8 +79,15 @@ pub fn maybe(repo: &Repo, cfg: &Config) -> Result<Option<Value>> {
     ))
 }
 
-/// The standing canary alarm, if any.
-pub fn alarm(repo: &Repo) -> Result<Option<String>> {
+/// Standing alarms the owner must see (kind, message): the canary's and
+/// the start-up cost's (`boot_budget`).
+pub fn standing(repo: &Repo) -> Result<Vec<(&'static str, String)>> {
     let c = db::open()?;
-    Ok(db::kv_get(&c, &repo.project, ALARM)?.filter(|m| !m.is_empty()))
+    let mut out = Vec::new();
+    for (kind, key) in [("canary", ALARM), ("boot", "boot_alarm")] {
+        if let Some(m) = db::kv_get(&c, &repo.project, key)?.filter(|m| !m.is_empty()) {
+            out.push((kind, m));
+        }
+    }
+    Ok(out)
 }
