@@ -25,6 +25,7 @@ mod install;
 mod integrate;
 mod jobs;
 mod launch;
+mod mainred;
 mod output;
 mod peak;
 mod proc;

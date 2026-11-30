@@ -118,7 +118,7 @@ fn open_review_waits_and_writes_nothing() {
 }
 
 #[test]
-fn red_gate_sends_it_back_then_blocks_on_the_repeat() {
+fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() {
     let t = T::tenant("red");
     ctl(&t, "exit 1\nfail Thing.Works\n");
     let (id, sha) = t.reviewed("Red", &[("r.txt", "r\n")], &["test:Thing.Works"]);
@@ -153,6 +153,39 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat() {
             .unwrap()
             .ends_with(" wake: owner")
     );
+
+    // Another issue red on the same test, which neither change touches:
+    // aiq gates main itself, and main is red. Nobody is charged; integration
+    // waits for the fix aiq filed, and status says main is red.
+    let (y, _) = t.reviewed("Other", &[("y.txt", "y\n")], &["test:Thing.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &y);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    let why = r["reason"].as_str().unwrap();
+    assert!(why.starts_with("main is red (Thing.Works)"), "{why}");
+    assert_eq!(t.issue(&y)["issue"]["state"], "in_review");
+    let s = t.aiq_cfg(&["status"]);
+    let bug = s.json["main_red"]["bug"].as_str().unwrap().to_string();
+    let b = t.issue(&bug);
+    assert_eq!(b["issue"]["state"], "ready", "{b}");
+    assert_eq!(b["issue"]["priority"], "P0");
+    let gates = t.gate_calls().len();
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &y)["state"], "waiting", "{}", o.stdout);
+    assert_eq!(
+        t.gate_calls().len(),
+        gates,
+        "no gate while main has not moved"
+    );
+
+    // The owner fixes main: main is gated green again, and the other lands.
+    ctl(&t, "");
+    let fix = t.branch_commit("fix", &[("fix.txt", "f\n")]);
+    t.aiq_cfg(&["land", &fix]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &y)["state"], "published", "{}", o.stdout);
+    assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
+    assert_eq!(t.issue(&bug)["issue"]["state"], "dropped");
 }
 
 #[test]

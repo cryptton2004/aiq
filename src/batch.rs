@@ -101,7 +101,22 @@ pub fn land(
                 rows.push(integrate::hold(ait, repo, &last.m.id, &msg, true)?);
             }
             jobs::Outcome::Red { msg } => {
-                let row = integrate::rework(ait, repo, cfg, &last.m.id, "gate-red", &msg, true)?;
+                let m = last.m;
+                if let Some(why) = crate::mainred::after_red(
+                    ait,
+                    repo,
+                    cfg,
+                    &m.id,
+                    &m.auth.tip,
+                    &main,
+                    &last.tree,
+                )? {
+                    // Main itself is red: nobody is charged, and the rest waits.
+                    rows.push(waiting(&m.id, "waiting", &why));
+                    rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
+                    break;
+                }
+                let row = integrate::rework(ait, repo, cfg, &m.id, "gate-red", &msg, true)?;
                 jobs::charged(repo, &last.tree)?;
                 rows.push(row);
             }

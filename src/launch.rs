@@ -20,7 +20,7 @@ use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
 use crate::{brief, git, reconcile};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -332,4 +332,46 @@ pub fn uuid() -> String {
         &x[16..20],
         &x[20..32]
     )
+}
+
+/// Rework goes back to the builder's own session (§11): the issue was
+/// refused or held since its last build, and that build ended within
+/// `resume_hours`.
+pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Resume>> {
+    let c = db::open()?;
+    let last: Option<(i64, Option<i64>, String, i64)> = c
+        .query_row(
+            "SELECT id, ended, data, attempt FROM jobs WHERE project = ?1 AND kind = 'build' AND issue = ?2
+             ORDER BY id DESC LIMIT 1",
+            params![repo.project, id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .db()?;
+    let Some((job, ended, data, attempt)) = last else {
+        return Ok(None);
+    };
+    let hours = cfg.number("resume_hours", 24)?;
+    let age = now_i64() - ended.unwrap_or(0);
+    if age > i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX) {
+        return Ok(None);
+    }
+    let show = ait.show(id)?;
+    let Some(note) = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str())
+        .rfind(|b| b.starts_with("finish refused") || b.starts_with("finish held"))
+    else {
+        return Ok(None);
+    };
+    let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+    Ok(Some(Resume {
+        engine_session: d["engine_session"].as_str().unwrap_or("").to_string(),
+        attempt: attempt + 1,
+        stops: 0,
+        from: Some(job),
+        why: format!("your work was sent back: {note}"),
+    }))
 }

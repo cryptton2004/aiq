@@ -65,6 +65,7 @@ default file means every default. Unknown keys are refused (exit 2).
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) | S6 |
 | `review_diff_lines` | `800` (diff lines put in a review brief) | S6 |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews | S6 |
+| `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
 
@@ -352,6 +353,22 @@ issue is in review is reviewed by a headless worker:
   second time the review is `blocked ... wake: owner`.
 - **Risk-low.** An issue labelled `risk-low` gets no review beyond the gate:
   aiq closes its review at once (`risk-low: no review beyond the gate`).
+
+## Main red (S6)
+
+When two consecutive gates of single issues, of different issues, fail on
+the same test, and that test names none of the files either branch
+changed, aiq gates main's own tree. If main is red:
+
+- the second issue is not charged: it waits in review (`waiting`, "main is
+  red (...)"), and so does every other issue;
+- aiq files one ready P0 bug (`<bug_prefix>-...`, "Main is red: <tests>",
+  note `origin: aiq main-red`); the workers build it first, whatever its
+  lane, and it is the only issue integration takes;
+- `aiq status` shows `main_red` (`MAIN RED` in text);
+- no gate runs while main has not moved. Once it moves (the bug's fix, or
+  your own commit), main is gated again; green clears it, and a bug still
+  open is dropped as moot.
 
 ## `aiq pause [--reason r]`, `aiq resume`
 

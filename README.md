@@ -52,6 +52,9 @@ another model.
   the criteria and the diff, never the builder's notes. If it asks for
   changes, the issue goes back to its builder with the findings. Issues
   labelled `risk-low` skip the review.
+- If the gate fails on main itself (two different issues red on the same
+  test neither touched), nobody is charged: integration waits, aiq files a
+  P0 bug that the workers build first, and `aiq status` says main is red.
 - `aiq pause` / `aiq resume`, and an optional `peak_hours` window, stop new
   workers while integration keeps going.
 - The gate canary: on a schedule aiq runs your gate on a commit you know it
@@ -72,8 +75,7 @@ Every command also answers in JSON (`--json`) with ait's exit codes. See
 
 ## Coming next
 
-S4b a second project through aiq (when it exists); the rest of S6 (main-red
-handling, evidence and frame jobs, small-conflict repair, holdout checks); S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
+S4b a second project through aiq (when it exists); the rest of S6 (evidence and frame jobs, small-conflict repair, holdout checks); S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
 every run with what it did and its result; S9 a dry run on a copy of the game
 repository, then the switch.
 

@@ -54,6 +54,16 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             Err(e) => rows.push(error_row(id, &e)),
         }
     }
+    if !members.is_empty()
+        && let Some((why, bug)) =
+            crate::mainred::check(&ait, repo, cfg, &crate::publish::main_sha(repo, cfg)?)?
+    {
+        // Main is red: only its fix may land (design §4).
+        let (fix, wait): (Vec<Member>, Vec<Member>) =
+            members.into_iter().partition(|m| m.id == bug);
+        rows.extend(wait.iter().map(|m| waiting(&m.id, "waiting", &why)));
+        members = fix;
+    }
     if !members.is_empty() {
         match batch::land(&ait, repo, cfg, &members, max) {
             Ok(r) => rows.extend(r),

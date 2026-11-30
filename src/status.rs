@@ -39,7 +39,22 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
 
     let alarms = crate::canary::standing(repo)?;
     let paused = crate::peak::paused(repo)?;
-    let mut t = String::new();
+    let main_red = crate::mainred::current(repo)?;
+    let mut t_red = String::new();
+    if let Some(r) = &main_red {
+        let tests: Vec<&str> = r["tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        t_red = format!(
+            "MAIN RED: the gate fails on main ({}); integration waits for {}\n",
+            tests.join(", "),
+            r["bug"].as_str().unwrap_or("a fix")
+        );
+    }
+    let mut t = t_red;
     if let Some(p) = &paused {
         t.push_str(&format!(
             "PAUSED: no new worker starts ({p}); aiq resume restarts them\n"
@@ -117,6 +132,7 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
             "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m})).collect::<Vec<_>>(),
             "clean_room": crate::launch::clean_room(repo)?,
             "paused": paused,
+            "main_red": main_red,
         }),
         t,
     ))
