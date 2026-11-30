@@ -113,6 +113,52 @@ fn reviewed_issue_merges_with_no_session_open() {
     assert!(!t.dir.join(format!("wt-task-{id}")).exists());
     // Nothing left to do.
     assert_eq!(t.aiq_cfg(&["tick"]).code, 6);
+
+    // An interactive session works an issue by hand through aiq's paths.
+    let hand = t.ready("By hand", "it works");
+    t.ait_ok(&["edit", &hand, "--labels", "risk-low"]);
+    let o = t.aiq_cfg(&["start", &hand, "--as", "me-1"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let dir = std::path::PathBuf::from(o.json["dir"].as_str().unwrap());
+    let g = o.json["generation"].as_str().unwrap().to_string();
+    let brief = std::fs::read_to_string(o.json["brief"].as_str().unwrap()).unwrap();
+    assert!(brief.contains("1. it works"), "{brief}");
+    let o = t.aiq_cfg(&["submit", &hand, "--as", "me-1"]);
+    assert_eq!(o.code, 4, "nothing committed yet: {}", o.stdout);
+    std::fs::write(dir.join("hand.txt"), "h\n").unwrap();
+    t.git_in(&dir, &["add", "hand.txt"]);
+    t.git_in(&dir, &["commit", "-qm", "by hand"]);
+    t.ait_ok(&[
+        "criteria",
+        &hand,
+        "--check",
+        "1",
+        "--evidence",
+        "test:Hand.Works",
+        "--gen",
+        &g,
+        "--as",
+        "me-1",
+    ]);
+    let o = t.aiq_cfg(&["submit", &hand, "--as", "me-1"]);
+    assert_eq!(o.json["state"], "submitted", "{}", o.stdout);
+    assert_eq!(t.issue(&hand)["issue"]["state"], "in_review");
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &hand)["state"], "published", "{}", o.stdout);
+    assert_eq!(t.read("hand.txt"), "h\n");
+
+    // `aiq push` puts main on origin, and never from inside a worker.
+    let origin = t.dir.join("origin.git");
+    t.git(&["init", "-q", "--bare", origin.to_str().unwrap()]);
+    t.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    let o = t.aiq_env(&["push"], &[("AIQ_JOB_TOKEN", "x")]);
+    assert_eq!(o.code, 4, "{}", o.stdout);
+    let o = t.aiq_cfg(&["push"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(
+        t.git_in(&origin, &["rev-parse", "refs/heads/main"]),
+        t.main_sha()
+    );
 }
 
 #[test]

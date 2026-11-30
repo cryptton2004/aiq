@@ -73,6 +73,9 @@ another model.
 - A worker repeating the same tool call, or a rework that changes nothing
   the refusal named, is stopped as making no progress. `aiq workers <n>`
   caps workers across every project on the PC.
+- `aiq start|submit|release` let you (or an agent you run) work an issue
+  by hand through the same checks; `aiq delegate <ID>` hands any issue to
+  aiq at once; `aiq push` puts main on origin.
 - If the gate fails on main itself (two different issues red on the same
   test neither touched), nobody is charged: integration waits, aiq files a
   P0 bug that the workers build first, and `aiq status` says main is red.

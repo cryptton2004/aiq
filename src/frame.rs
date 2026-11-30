@@ -100,7 +100,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
     Ok(rows)
 }
 
-fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str) -> Result<Value> {
+pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str) -> Result<Value> {
     let id = show["issue"]["id"].as_str().unwrap_or("");
     let (engine, model) = review::pick(cfg, "frame");
     let clean = launch::clean_room(repo)?;

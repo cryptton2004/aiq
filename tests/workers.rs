@@ -289,6 +289,27 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let o = t.tick_until(&fast, |o| state(o, &l) == "resumed");
     let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
     assert!(why.contains("the same Bash call 3 times"), "{why}");
+
+    // The owner delegates past `workers`: a ready issue is built at once,
+    // an idea is framed, and the blocked issue shows its question instead.
+    let d = t.ready("Delegated", "it is done");
+    let idea = t.ait_ok(&["add", "CORE", "An idea", "--state", "idea"])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let o = t.aiq_env(&["delegate", &d, &idea, &a], &fast);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let rows = o.json["delegated"].as_array().unwrap();
+    let st = |id: &str| rows.iter().find(|r| r["issue"] == id).unwrap()["state"].clone();
+    assert_eq!(st(&d), "building", "{}", o.stdout);
+    assert_eq!(st(&idea), "framing", "{}", o.stdout);
+    assert_eq!(st(&a), "waits on you", "{}", o.stdout);
+    let r = rows.iter().find(|r| r["issue"] == a.as_str()).unwrap();
+    assert!(
+        r["reason"].as_str().unwrap().contains("wake: owner"),
+        "{}",
+        o.stdout
+    );
 }
 
 #[test]

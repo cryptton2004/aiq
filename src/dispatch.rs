@@ -24,7 +24,7 @@ use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::launch::{Resume, launch, rework};
-use crate::{git, jobs, proof, reconcile, worker};
+use crate::{jobs, worker};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -295,40 +295,8 @@ fn submittable(
     if j.code != Some(0) {
         return Ok(Err(code));
     }
-    let branch = reconcile::task_branch(cfg, id);
-    let Some(tip) = git::commit(&repo.root, &format!("refs/heads/{branch}"))? else {
-        return Ok(Err(format!("it left no branch {branch}")));
-    };
-    if git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg))? {
-        return Ok(Err(format!("it exited without a commit on {branch}")));
-    }
-    let crit = show["criteria"].as_array().cloned().unwrap_or_default();
-    if let Some(why) = proof::criteria_refusal(&crit) {
-        return Ok(Err(format!(
-            "it stopped before its criteria were proven: {why}"
-        )));
-    }
-    if let Some(why) = crate::repairs::no_progress(repo, show, &tip)? {
-        return Ok(Err(why));
-    }
-    if cfg.values.contains_key("evidence_check") {
-        let dir = PathBuf::from(j.data["dir"].as_str().unwrap_or("."));
-        let run = crate::gate::run_dir(repo, &format!("{id}-evidence"))?;
-        let env = [
-            ("AIQ_ISSUE", id.to_string()),
-            ("AIQ_TIP", tip.clone()),
-            ("GATE_CITED_TESTS", proof::cited_tests(&crit).join(" ")),
-        ];
-        if let Some(r) = crate::gate::run(cfg, "evidence_check", &dir, &run, &env, &mut |_| Ok(()))?
-            && r.code != Some(0)
-        {
-            return Ok(Err(format!(
-                "its evidence check failed: {}",
-                crate::proc::tail(&r.log, 3)
-            )));
-        }
-    }
-    Ok(Ok(tip))
+    let dir = PathBuf::from(j.data["dir"].as_str().unwrap_or("."));
+    crate::launch::submit_checks(repo, cfg, id, show, &dir)
 }
 
 /// The service submits (design §3): the note, `in_review`, a review child.

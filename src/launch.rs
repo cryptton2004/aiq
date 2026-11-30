@@ -19,7 +19,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
-use crate::{brief, git, reconcile};
+use crate::{brief, git, proof, reconcile};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -437,4 +437,50 @@ pub fn add_review(ait: &Ait, id: &str, show: &Value) -> Result<(Value, bool)> {
         ])?;
     }
     Ok((rev, low))
+}
+
+/// What must hold before aiq submits a build (a worker's or an interactive
+/// session's): commits on the task branch, every criterion proven, progress
+/// on what a refusal named, and the `evidence_check`, run in `dir`.
+/// `Ok(Err(why))` when it does not; else the tip.
+pub fn submit_checks(
+    repo: &Repo,
+    cfg: &Config,
+    id: &str,
+    show: &Value,
+    dir: &Path,
+) -> Result<std::result::Result<String, String>> {
+    let branch = reconcile::task_branch(cfg, id);
+    let Some(tip) = git::commit(&repo.root, &format!("refs/heads/{branch}"))? else {
+        return Ok(Err(format!("it left no branch {branch}")));
+    };
+    if git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg))? {
+        return Ok(Err(format!("it exited without a commit on {branch}")));
+    }
+    let crit = show["criteria"].as_array().cloned().unwrap_or_default();
+    if let Some(why) = proof::criteria_refusal(&crit) {
+        return Ok(Err(format!(
+            "it stopped before its criteria were proven: {why}"
+        )));
+    }
+    if let Some(why) = crate::repairs::no_progress(repo, show, &tip)? {
+        return Ok(Err(why));
+    }
+    if cfg.values.contains_key("evidence_check") {
+        let run = crate::gate::run_dir(repo, &format!("{id}-evidence"))?;
+        let env = [
+            ("AIQ_ISSUE", id.to_string()),
+            ("AIQ_TIP", tip.clone()),
+            ("GATE_CITED_TESTS", proof::cited_tests(&crit).join(" ")),
+        ];
+        if let Some(r) = crate::gate::run(cfg, "evidence_check", dir, &run, &env, &mut |_| Ok(()))?
+            && r.code != Some(0)
+        {
+            return Ok(Err(format!(
+                "its evidence check failed: {}",
+                crate::proc::tail(&r.log, 3)
+            )));
+        }
+    }
+    Ok(Ok(tip))
 }

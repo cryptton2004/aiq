@@ -75,6 +75,7 @@ default file means every default. Unknown keys are refused (exit 2).
 | `retro_every` | `20` publishes (also weekly); `0` turns the retrospective off | S6 |
 | `timeout.retro` / `budget.retro` / `prompt.retro` / `pack.retro` | `30` / `0` / none / none (retro jobs, standard tier) | S6 |
 | `prohibition_trial` | `off`; `on` splits issues into two arms, with and without the prompt's marked prohibition block (`aiq prohibitions`) | S5 |
+| `burst_max` | `10` (jobs on the machine above which `aiq delegate` waits) | S7 |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
@@ -142,6 +143,42 @@ workers run; it calls the model. Logs go under the repository's
 wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),
 naming the command and its log. An engine's own placeholder messages
 (`<synthetic>`) are never counted as a request.
+
+## `aiq start|submit|release <ID> --as <session>` (S7)
+
+An interactive session (you, or an agent you run by hand) works an issue
+through aiq's own paths. `--as` defaults to `AIT_SESSION`.
+
+- `start` claims the issue as that session (8 h lease; a claim it already
+  holds is kept), makes the task worktree on `task/<ID>`, and writes the
+  same brief a worker reads to `.git/aiq/briefs/<ID>.md`. Output: `dir`,
+  `branch`, `generation`, `brief`.
+- `submit` refuses (4) unless the session holds the live claim, the task
+  folder has no uncommitted change, and the checks before a worker's
+  submit hold (commits on the branch, every criterion checked with
+  evidence, progress on what a refusal named, `evidence_check`). Then
+  `submitted <sha>`, `in_review` and a review child, exactly as for a
+  worker; aiq reviews and integrates it from there.
+- `release [--note t]` gives the issue back (the note first).
+
+## `aiq delegate <ID>... [--now]` (S7)
+
+Hands issues to aiq in any state (design §15): idea or planned becomes a
+frame job (your order is the approval, whatever `frame_jobs` says); ready
+becomes a build (a refused one resumes its builder's session); in review
+waits for its review on the next tick; blocked or a decision, or ready
+with an open question or without criteria, is not started: the row says
+`waits on you` with the one question. An issue another session holds is
+`busy`. Delegations are not limited by lanes or `workers`, only by
+`burst_max` jobs running on the machine; peak hours and `aiq pause` refuse
+(5) unless `--now`. Each one is an event (`delegate`, by the owner).
+
+## `aiq push [--remote r]` (S7)
+
+The owner's push of main (default remote `origin`): `ait backup`, `ait
+check --git` (problems refuse with 7), then a fast-forward-only push of
+main; git refuses anything else (4) and aiq never forces. Refused (4)
+inside a worker (`AIQ_JOB_TOKEN` set).
 
 ## `aiq prohibitions`
 

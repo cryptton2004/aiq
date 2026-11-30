@@ -14,6 +14,7 @@ mod brief;
 mod canary;
 mod config;
 mod db;
+mod delegate;
 mod dispatch;
 mod error;
 mod events;
@@ -26,6 +27,7 @@ mod guard;
 mod home;
 mod install;
 mod integrate;
+mod interactive;
 mod jobs;
 mod launch;
 mod mainred;
@@ -73,6 +75,14 @@ Commands:
   workers [<n>|off]
                  the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s tip change protected paths
+  start|submit|release <ID> --as <session> [--note t]
+                 work an issue by hand through aiq's own paths: claim it and
+                 get its worktree and brief; submit it for review; give it back
+  delegate <ID>... [--now]
+                 hand issues to aiq in any state: frame, build or review as
+                 their state says, past lanes and workers (burst_max)
+  push [--remote r]
+                 ait backup, ait check --git, then main to origin (ff-only)
   prohibitions   the prohibition-list comparison per arm (prohibition_trial)
   clean-room [on|off]
                  workers load only the brief, rules and pack (clean.<engine>)
@@ -203,6 +213,31 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&[])?;
             a.exactly(0, "no arguments")?;
             prompts::cmd_boot_cost(&repo, &cfg)
+        }
+        "start" | "submit" | "release" => {
+            a.allow(&["as", "note"])?;
+            let id = a.exactly(
+                1,
+                "one issue id: aiq start|submit|release <ID> --as <session>",
+            )?[0]
+                .clone();
+            match a.command.as_str() {
+                "start" => interactive::cmd_start(&repo, &cfg, &id, a.opt("as")),
+                "submit" => interactive::cmd_submit(&repo, &cfg, &id, a.opt("as")),
+                _ => interactive::cmd_release(&repo, &cfg, &id, a.opt("as"), a.opt("note")),
+            }
+        }
+        "delegate" => {
+            a.allow(&["now"])?;
+            let ids = a
+                .exactly_at_least(1, "aiq delegate <ID> [<ID>...] [--now]")?
+                .to_vec();
+            delegate::cmd_delegate(&repo, &cfg, &ids, a.flag("now"))
+        }
+        "push" => {
+            a.allow(&["remote"])?;
+            a.exactly(0, "no arguments")?;
+            interactive::cmd_push(&repo, &cfg, a.opt("remote"))
         }
         "prohibitions" => {
             a.allow(&[])?;

@@ -50,6 +50,7 @@ const KNOWN: &[&str] = &[
     "frame_jobs",
     "retro_every",
     "prohibition_trial",
+    "burst_max",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
