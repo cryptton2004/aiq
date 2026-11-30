@@ -70,6 +70,9 @@ another model.
   and proposes up to five changes as ideas for you to accept or drop.
 - A build stopped at its token budget leaves a handoff naming the commits
   it was written at; the next brief flags it stale if main moved since.
+- A worker repeating the same tool call, or a rework that changes nothing
+  the refusal named, is stopped as making no progress. `aiq workers <n>`
+  caps workers across every project on the PC.
 - If the gate fails on main itself (two different issues red on the same
   test neither touched), nobody is charged: integration waits, aiq files a
   P0 bug that the workers build first, and `aiq status` says main is red.

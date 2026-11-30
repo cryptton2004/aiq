@@ -107,6 +107,71 @@ pub fn relevant(repo: &Repo, cause: &str, not: &str, files: &[String]) -> Result
         .collect())
 }
 
+/// The "no progress" rule for rework (design §16, item 19): when a build
+/// that follows a refusal changed none of the files (or, for a red gate,
+/// none of the tests) the refusal named, why. `None` when there was no
+/// refusal, it named nothing aiq can check, or the rework touched it.
+pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String>> {
+    let notes: Vec<&str> = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str())
+        .collect();
+    let Some(r) = notes
+        .iter()
+        .rposition(|b| b.starts_with("finish refused ["))
+    else {
+        return Ok(None);
+    };
+    let Some(prev) = notes[..r]
+        .iter()
+        .rev()
+        .find_map(|b| b.strip_prefix("submitted ").map(str::trim))
+    else {
+        return Ok(None);
+    };
+    let refusal = notes[r];
+    let cause = proof::refusal_cause(refusal).unwrap_or_default();
+    let exists = |rev: &str, p: &str| -> Result<bool> {
+        Ok(git::run(&repo.root, &["cat-file", "-e", &format!("{rev}:{p}")])?.ok)
+    };
+    let mut paths = Vec::new();
+    let mut tests = Vec::new();
+    for w in refusal.split(|c: char| c.is_whitespace() || ",;()[]\"'`".contains(c)) {
+        let w = w.trim_end_matches(['.', ':']);
+        let p = match w.rsplit_once(':') {
+            Some((p, n)) if n.chars().all(|c| c.is_ascii_digit()) => p,
+            _ => w,
+        };
+        if p.len() < 3 || p.starts_with('-') {
+            continue;
+        }
+        if exists(prev, p)? || exists(tip, p)? {
+            paths.push(p.to_string());
+        } else if matches!(cause.as_str(), "gate-red") && p.contains('.') && !p.contains('/') {
+            tests.push(p.to_string());
+        }
+    }
+    if paths.is_empty() && tests.is_empty() {
+        return Ok(None);
+    }
+    let changed: Vec<String> = git::ok(&repo.root, &["diff", "--name-only", prev, tip])?
+        .lines()
+        .map(str::to_string)
+        .collect();
+    let touched = paths.iter().any(|p| changed.contains(p))
+        || tests.iter().any(|t| crate::mainred::touches(t, &changed));
+    if touched {
+        return Ok(None);
+    }
+    let named: Vec<String> = paths.into_iter().chain(tests).take(5).collect();
+    Ok(Some(format!(
+        "no progress: the rework after the [{cause}] refusal changed none of what it named ({})",
+        named.join(", ")
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

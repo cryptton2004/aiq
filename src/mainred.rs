@@ -44,7 +44,7 @@ pub fn current(repo: &Repo) -> Result<Option<Value>> {
 }
 
 /// Does test key `t` name one of the changed paths (by file stem)?
-fn touches(t: &str, paths: &[String]) -> bool {
+pub fn touches(t: &str, paths: &[String]) -> bool {
     let parts: Vec<String> = t
         .split(['.', ':', '/', '\\', '#'])
         .filter(|p| p.len() >= 3)

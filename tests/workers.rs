@@ -75,6 +75,16 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert_eq!(t.issue(&idea1)["issue"]["state"], "idea");
     assert_eq!(t.issue(&idea2)["issue"]["state"], "dropped");
     t.aiq_cfg(&["resume"]);
+    // A machine-wide cap below this project's own `workers` binds too.
+    assert_eq!(t.aiq(&["workers", "0"]).json["workers"], 0);
+    let o = t.aiq_cfg(&["tick"]);
+    let msg = o.json["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("the machine's 0 workers are busy"),
+        "{}",
+        o.stdout
+    );
+    assert!(t.aiq(&["workers", "off"]).json["workers"].is_null());
     let cfg = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(t.cfg(), format!("{cfg}peak_hours = 00:00-24:00\n")).unwrap();
     let o = t.aiq_cfg(&["tick"]);
@@ -264,6 +274,21 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.aiq_env(&["tick"], &fast);
     let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
     assert_eq!(kids["issues"].as_array().unwrap().len(), 2, "{kids}");
+
+    // A worker that repeats the same tool call 3 times with no commit
+    // makes no progress: stopped and resumed once with the reason.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build tool Bash ls\nbuild tool Bash ls\nbuild tool Bash ls\nbuild sleep 30\n",
+    )
+    .unwrap();
+    for k in kids["issues"].as_array().unwrap() {
+        t.ait_ok(&["state", k["id"].as_str().unwrap(), "planned", "--force"]);
+    }
+    let l = t.ready("Loop", "it loops");
+    let o = t.tick_until(&fast, |o| state(o, &l) == "resumed");
+    let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
+    assert!(why.contains("the same Bash call 3 times"), "{why}");
 }
 
 #[test]
@@ -339,7 +364,21 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         brief.contains("tests | built.txt:1 | nothing runs it"),
         "{brief}"
     );
-    t.tick_until(&[], |o| state(o, &a) != "building");
+    // The rework changes nothing the review named (built.txt): no progress,
+    // so it is not submitted; a second time, the issue waits on the owner.
+    let o = t.tick_until(&[], |o| state(o, &a) == "resumed");
+    let why = worker(&o, &a).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.contains("no progress: the rework after the [review] refusal")
+            && why.contains("built.txt"),
+        "{why}"
+    );
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "blocked");
+    let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
+    assert!(
+        reason.contains("build stopped twice: no progress"),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -439,6 +478,16 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     assert_eq!(o.code, 0, "{}", o.stdout);
     let runs = o.json["runs"].as_array().unwrap();
     assert!(runs.iter().all(|r| r["boot_tokens"] == 175), "{}", o.stdout);
+    // An engine that fails (say, not signed in) measures nothing.
+    std::fs::write(&ctl, "exit 1\n").unwrap();
+    let o = t.aiq_cfg(&["boot-cost"]);
+    assert_eq!(o.code, 7, "{}", o.stdout);
+    let msg = o.json["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        msg.contains("no start-up cost was measured"),
+        "{}",
+        o.stdout
+    );
 
     // The refinery: C conflicts with a change that reached main while it
     // was built. Before charging it, a light job resolves only the

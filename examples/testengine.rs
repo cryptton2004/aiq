@@ -9,7 +9,7 @@
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
 //! `question` (a question note and a release), `sleep <seconds>`,
-//! `exit <code>`, `usage <tokens>` (a request of that many input tokens),
+//! `exit <code>`, `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call),
 //! `note <text>` (an ait note), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass` or `verdict fail <lens> <where>
 //! <text>` (written to `AIQ_VERDICT`).
 
@@ -154,6 +154,11 @@ fn main() {
                     ),
                 );
             }
+            ["tool", name, input @ ..] => println!(
+                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"t{}\",\"name\":\"{name}\",\"input\":{{\"command\":\"{}\"}}}}]}}}}",
+                std::process::id(),
+                input.join(" ")
+            ),
             ["usage", n] => println!(
                 "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":{n},\"output_tokens\":0}}}}}}"
             ),

@@ -117,7 +117,7 @@ fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     let timeout = Duration::from_millis(d["timeout_min"].as_u64().unwrap_or(150) * minute);
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
     let budget = d["budget"].as_i64().unwrap_or(0);
-    watch(child, &log, timeout, stall, budget)
+    watch(child, &log, &dir, timeout, stall, budget)
 }
 
 /// Token use as the log grows: the first request's input (start-up cost)
@@ -128,6 +128,13 @@ struct Meter {
     read: usize,
     boot: Option<i64>,
     used: i64,
+    /// The worker's folder, whose HEAD marks progress.
+    dir: PathBuf,
+    head: String,
+    /// Tool calls (name and input) since HEAD last moved, and their counts.
+    calls: std::collections::HashMap<String, u32>,
+    /// A tool call repeated 3 times with no commit in between (§11).
+    looped: Option<String>,
 }
 
 impl Meter {
@@ -145,6 +152,10 @@ impl Meter {
                 continue;
             };
             if v["type"] != "assistant" {
+                continue;
+            }
+            self.tools(&v);
+            if v["message"]["model"] == "<synthetic>" {
                 continue;
             }
             let u = if v["message"]["usage"].is_object() {
@@ -167,11 +178,37 @@ impl Meter {
         }
         self.read += end + 1;
     }
+
+    /// Counts the message's tool calls; resets when the folder's HEAD moved.
+    fn tools(&mut self, v: &Value) {
+        for t in v["message"]["content"].as_array().into_iter().flatten() {
+            if t["type"] != "tool_use" {
+                continue;
+            }
+            let head = crate::git::run(&self.dir, &["rev-parse", "HEAD"])
+                .map(|r| r.out().trim().to_string())
+                .unwrap_or_default();
+            if head != self.head {
+                self.head = head;
+                self.calls.clear();
+            }
+            let name = t["name"].as_str().unwrap_or("");
+            let n = self
+                .calls
+                .entry(format!("{name} {}", t["input"]))
+                .or_insert(0);
+            *n += 1;
+            if *n >= 3 && self.looped.is_none() {
+                self.looped = Some(name.to_string());
+            }
+        }
+    }
 }
 
 fn watch(
     mut child: Child,
     log: &std::path::Path,
+    dir: &std::path::Path,
     timeout: Duration,
     stall: Duration,
     budget: i64,
@@ -179,7 +216,10 @@ fn watch(
     let start = Instant::now();
     let mut size = 0u64;
     let mut moved = Instant::now();
-    let mut meter = Meter::default();
+    let mut meter = Meter {
+        dir: dir.to_path_buf(),
+        ..Meter::default()
+    };
     loop {
         meter.feed(log);
         if let Some(st) = child.try_wait()? {
@@ -205,6 +245,10 @@ fn watch(
             Some(format!(
                 "stopped at the time limit ({} min)",
                 timeout.as_secs() / 60
+            ))
+        } else if let Some(tool) = &meter.looped {
+            Some(format!(
+                "stopped: the same {tool} call 3 times with no commit (no progress)"
             ))
         } else if moved.elapsed() > stall {
             Some(format!(

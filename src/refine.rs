@@ -441,7 +441,7 @@ fn finish(
     let review = if wider.is_empty() {
         Value::Null
     } else {
-        dispatch::add_review(ait, id, &show)?.0["issue"]["id"].clone()
+        launch::add_review(ait, id, &show)?.0["issue"]["id"].clone()
     };
     events::append(
         repo,

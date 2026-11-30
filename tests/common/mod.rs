@@ -232,28 +232,48 @@ pub fn ait_exe() -> String {
     }
 }
 
-/// The scripted gate (examples/testgate.rs), built next to the aiq binary.
+/// The scripted gate (examples/testgate.rs).
 pub fn testgate() -> PathBuf {
-    let bin = PathBuf::from(BIN);
-    let dir = bin.parent().map(Path::to_path_buf).unwrap_or_default();
-    let name = if cfg!(windows) {
-        "testgate.exe"
-    } else {
-        "testgate"
-    };
-    dir.join("examples").join(name)
+    example("testgate")
 }
 
 /// The scripted engine (examples/testengine.rs).
 pub fn testengine() -> PathBuf {
-    let bin = PathBuf::from(BIN);
-    let dir = bin.parent().map(Path::to_path_buf).unwrap_or_default();
-    let name = if cfg!(windows) {
-        "testengine.exe"
-    } else {
-        "testengine"
-    };
-    dir.join("examples").join(name)
+    example("testengine")
+}
+
+/// An example program, built once per test binary. `cargo build --examples
+/// --message-format=json` names each executable: newer cargo (1.100) no
+/// longer copies test-built examples to `target/<profile>/examples`.
+fn example(name: &str) -> PathBuf {
+    static BUILT: std::sync::OnceLock<Vec<(String, PathBuf)>> = std::sync::OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+        let out = Command::new(cargo)
+            .args(["build", "--examples", "--message-format=json"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .stderr(Stdio::inherit())
+            .output()
+            .expect("cargo build --examples runs");
+        assert!(out.status.success(), "cargo build --examples failed");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter(|v| v["reason"] == "compiler-artifact")
+            .filter_map(|v| {
+                let exe = v["executable"].as_str()?;
+                Some((
+                    v["target"]["name"].as_str()?.to_string(),
+                    PathBuf::from(exe),
+                ))
+            })
+            .collect()
+    });
+    built
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, p)| p.clone())
+        .unwrap_or_else(|| panic!("cargo built no example named {name}"))
 }
 
 impl T {

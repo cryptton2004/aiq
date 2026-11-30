@@ -70,6 +70,8 @@ Commands:
                  until stopped [--interval <seconds>] [--ticks <n>]
   project add <path> [--name n] [--weight w] | project list
                  the projects aiq serves (AIQ_HOME/projects.cfg)
+  workers [<n>|off]
+                 the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s tip change protected paths
   clean-room [on|off]
                  workers load only the brief, rules and pack (clean.<engine>)
@@ -109,6 +111,11 @@ fn run(raw: &[String]) -> Result<Output> {
         a.allow(&[])?;
         let v = env!("CARGO_PKG_VERSION");
         return Ok(Output::new(json!({"version": v}), format!("aiq {v}")));
+    }
+    if a.command == "workers" {
+        a.allow(&[])?;
+        let to = a.exactly_at_most(1, "workers [<n>|off]")?;
+        return project::cmd_workers(to.first().map(String::as_str));
     }
     if a.command == "project" {
         let sub = a.exactly_at_least(1, "add <path> | list")?;

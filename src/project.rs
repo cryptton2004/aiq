@@ -2,7 +2,7 @@
 //! `aiq allow <ID>` (the owner ships a change to a protected path).
 
 use crate::config::{Config, Repo};
-use crate::db;
+use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::home;
 use crate::output::Output;
@@ -86,4 +86,64 @@ pub fn cmd_allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Output> {
             tip.get(..10).unwrap_or(&tip)
         ),
     ))
+}
+
+/// kv project for machine-wide settings (no project is named `*`).
+const MACHINE: &str = "*";
+
+/// `aiq workers [<n>|off]`: the machine-wide cap on worker processes, over
+/// every project (design §12). Each project's own `workers` still applies.
+pub fn cmd_workers(to: Option<&str>) -> Result<Output> {
+    let c = db::open()?;
+    if let Some(v) = to {
+        let v = match v {
+            "off" => String::new(),
+            n => n
+                .parse::<u64>()
+                .map_err(|_| AiqError::usage("workers takes a whole number or off"))?
+                .to_string(),
+        };
+        db::kv_set(&c, MACHINE, "workers", &v)?;
+    }
+    let cap = machine_cap()?;
+    Ok(Output::new(
+        json!({"workers": cap}),
+        match cap {
+            Some(n) => format!("at most {n} workers on this machine, over every project"),
+            None => "no machine-wide cap: each project's `workers` applies".to_string(),
+        },
+    ))
+}
+
+fn machine_cap() -> Result<Option<usize>> {
+    let c = db::open()?;
+    Ok(db::kv_get(&c, MACHINE, "workers")?.and_then(|v| v.parse::<usize>().ok()))
+}
+
+/// The worker slots this project may use: its `workers`, lowered by the
+/// machine-wide cap less the jobs running in other projects. The reason is
+/// set when the machine cap is what binds.
+pub fn worker_slots(repo: &Repo, own: usize) -> Result<(usize, Option<String>)> {
+    let Some(cap) = machine_cap()? else {
+        return Ok((own, None));
+    };
+    let c = db::open()?;
+    let elsewhere: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE project != ?1 AND state IN ('starting', 'running')",
+            rusqlite::params![repo.project],
+            |r| r.get(0),
+        )
+        .db()?;
+    let free = cap.saturating_sub(usize::try_from(elsewhere).unwrap_or(usize::MAX));
+    Ok(if free < own {
+        (
+            free,
+            Some(format!(
+                "the machine's {cap} workers are busy ({elsewhere} in other projects)"
+            )),
+        )
+    } else {
+        (own, None)
+    })
 }

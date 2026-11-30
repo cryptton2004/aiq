@@ -406,3 +406,34 @@ pub fn budget_handoff(
         ])?;
     Ok(())
 }
+
+/// A review child for `id` (design §3); a risk-low issue's review is closed
+/// at once by aiq (no review beyond the gate, §16 item 4).
+pub fn add_review(ait: &Ait, id: &str, show: &Value) -> Result<(Value, bool)> {
+    let prefix = id.split('-').next().unwrap_or(id);
+    let title = show["issue"]["title"].as_str().unwrap_or("");
+    let rev = ait.call(&[
+        "add",
+        prefix,
+        &format!("Review {id}: {title}"),
+        "--type",
+        "review",
+        "--parent",
+        id,
+        "--agent",
+        &crate::review::review_tier(&show["issue"]),
+    ])?;
+    let low = crate::dispatch::risk_low(show);
+    if low && let Some(r) = rev["issue"]["id"].as_str() {
+        let g = ait.claim(r, 1)?["claim"]["generation"].to_string();
+        ait.call(&[
+            "done",
+            r,
+            "--summary",
+            "risk-low: no review beyond the gate",
+            "--gen",
+            &g,
+        ])?;
+    }
+    Ok((rev, low))
+}

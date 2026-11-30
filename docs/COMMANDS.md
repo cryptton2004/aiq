@@ -99,6 +99,14 @@ Registers a repository (its config must load) under a name (default: its
 folder name). The same folder under two names is refused (4). `--project
 <name>` then reaches it from anywhere.
 
+## `aiq workers [<n>|off]`
+
+The machine-wide cap on worker processes (build, review, evidence, frame,
+refine and retro jobs), over every project on this PC; kept in aiq.db.
+Each project's own `workers` still applies, lowered by the cap less the
+jobs running in other projects. When the cap binds, the idle row says
+`the machine's <n> workers are busy`. `off` removes it.
+
 ## `aiq install`
 
 Checks the config and adds the gate worktree, `<worktrees>/gate`, detached at
@@ -129,7 +137,10 @@ Runs every `engine.*` and `clean.*` command once in the repository with a
 one-line brief, and reports the input tokens of its first request: what
 every worker pays before it reads its task. Run it on the PC where the
 workers run; it calls the model. Logs go under the repository's
-`.git/aiq/boot-cost/`.
+`.git/aiq/boot-cost/`. A command that exits non-zero (not signed in, a
+wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),
+naming the command and its log. An engine's own placeholder messages
+(`<synthetic>`) are never counted as a request.
 
 ## `aiq status`
 
@@ -295,14 +306,19 @@ workers; nobody needs to be at the PC.
   check each criterion with `test:` evidence, a question goes in a note and
   the issue is released), and `prompt.build` if set.
 - **The watchdog** is the worker process itself: past `timeout.build`
-  minutes, or with no new engine output for `stall_minutes`, it stops the
-  engine. It records the exit and the token usage of the engine's last
+  minutes, with no new engine output for `stall_minutes`, or when the
+  engine makes the same tool call (same name and input) 3 times with no
+  commit in the task folder in between, it stops the engine (no progress). It records the exit and the token usage of the engine's last
   stream-json `result` line in aiq.db.
 - **Collect.** An engine that exited 0 with commits on the branch, every
   criterion checked with evidence, and a passing `evidence_check` (run in
   the task worktree) is submitted by aiq: the note `submitted <sha>`, state
   `in_review` (as the builder's session), and a review child. Row
   `submitted`. A worker that released the issue: `released`.
+- **No progress after a refusal.** A rework whose changes (since the commit
+  that was refused) touch none of the files the refusal named (or, after a
+  red gate, none of the tests it named) is not submitted: it counts as a
+  stop, with the reason `no progress: ...`.
 - **One resume.** Anything else (no commit, criteria not proven, stopped by
   the watchdog, a worker that died) resumes the same ait session, and the
   same engine session through `resume.<name>` if set, with the reason in

@@ -107,11 +107,35 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
         c.stdin(std::fs::File::open(&brief)?);
         let log = dir.join(format!("{key}.log"));
         let ended = crate::proc::run_logged(c, &log, Duration::from_secs(300), &mut |_| Ok(()))?;
-        let boot = first_input(&log);
+        // A failed run (not signed in, a bad command) measures nothing.
+        let boot = if ended.code == Some(0) {
+            first_input(&log)
+        } else {
+            Value::Null
+        };
         rows.push(
             json!({"command": key, "boot_tokens": boot, "code": ended.code,
             "seconds": ended.seconds, "log": log.to_string_lossy()}),
         );
+    }
+    let failed: Vec<String> = rows
+        .iter()
+        .filter(|r| r["boot_tokens"].is_null())
+        .map(|r| {
+            format!(
+                "{} (exit {}, log {})",
+                r["command"].as_str().unwrap_or(""),
+                r["code"],
+                r["log"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    if !failed.is_empty() {
+        return Err(AiqError::new(
+            "CHECK_FAILED",
+            format!("no start-up cost was measured for: {}", failed.join("; ")),
+        )
+        .next("check that the command runs and is signed in (see its log), then run aiq boot-cost again"));
     }
     crate::events::append(repo, None, "boot-cost", "measured", json!({"runs": rows}))?;
     let mut t = String::new();
@@ -134,6 +158,10 @@ fn first_input(log: &std::path::Path) -> Value {
         let Ok(v) = serde_json::from_str::<Value>(l.trim()) else {
             continue;
         };
+        // An engine's own placeholder (an error, not a model request).
+        if v["message"]["model"] == "<synthetic>" {
+            continue;
+        }
         let u = if v["message"]["usage"].is_object() {
             &v["message"]["usage"]
         } else {

@@ -308,6 +308,9 @@ fn submittable(
             "it stopped before its criteria were proven: {why}"
         )));
     }
+    if let Some(why) = crate::repairs::no_progress(repo, show, &tip)? {
+        return Ok(Err(why));
+    }
     if cfg.values.contains_key("evidence_check") {
         let dir = PathBuf::from(j.data["dir"].as_str().unwrap_or("."));
         let run = crate::gate::run_dir(repo, &format!("{id}-evidence"))?;
@@ -333,7 +336,7 @@ fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -
     let id = j.issue.as_str();
     me.note(id, &format!("submitted {sha}"))?;
     me.state(id, "in_review", "submitted by aiq after a build")?;
-    let (rev, low) = add_review(ait, id, show)?;
+    let (rev, low) = crate::launch::add_review(ait, id, show)?;
     set_state(j.id, "ok")?;
     events::append(
         repo,
@@ -346,37 +349,6 @@ fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -
         json!({"issue": id, "job": j.id, "state": "submitted", "sha": sha,
         "review": rev["issue"]["id"], "risk_low": low}),
     )
-}
-
-/// A review child for `id` (design §3); a risk-low issue's review is closed
-/// at once by aiq (no review beyond the gate, §16 item 4).
-pub fn add_review(ait: &Ait, id: &str, show: &Value) -> Result<(Value, bool)> {
-    let prefix = id.split('-').next().unwrap_or(id);
-    let title = show["issue"]["title"].as_str().unwrap_or("");
-    let rev = ait.call(&[
-        "add",
-        prefix,
-        &format!("Review {id}: {title}"),
-        "--type",
-        "review",
-        "--parent",
-        id,
-        "--agent",
-        &crate::review::review_tier(&show["issue"]),
-    ])?;
-    let low = risk_low(show);
-    if low && let Some(r) = rev["issue"]["id"].as_str() {
-        let g = ait.claim(r, 1)?["claim"]["generation"].to_string();
-        ait.call(&[
-            "done",
-            r,
-            "--summary",
-            "risk-low: no review beyond the gate",
-            "--gen",
-            &g,
-        ])?;
-    }
-    Ok((rev, low))
 }
 
 /// The lanes: prefix groups from `lanes = A,B | C`; none means one lane
@@ -426,11 +398,13 @@ fn start(
     paused: &[String],
     verifying: usize,
 ) -> Result<Vec<Value>> {
-    let workers = cfg.number("workers", 2)? as usize;
+    let (workers, machine) =
+        crate::project::worker_slots(repo, cfg.number("workers", 2)? as usize)?;
     let mut running: Vec<(String, i64)> = running.to_vec();
     let mut others = verifying;
     if running.len() + others >= workers {
-        return Ok(vec![idle(&format!("all {workers} workers are busy"))]);
+        let why = machine.unwrap_or_else(|| format!("all {workers} workers are busy"));
+        return Ok(vec![idle(&why)]);
     }
     let mut rows = Vec::new();
     // Reviews first (design §6): finished work lands before new work starts.
