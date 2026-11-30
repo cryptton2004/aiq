@@ -66,6 +66,30 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
         t.push_str(&format!(
             "\n## You are resuming\n\nYour previous run stopped: {why}\nContinue from where the branch is.\n"
         ));
+        let refusal = why
+            .split_once("finish refused")
+            .map(|(_, r)| format!("finish refused{r}"));
+        if let Some(cause) = refusal.as_deref().and_then(proof::refusal_cause) {
+            let files: Vec<String> = git::ok(
+                &repo.root,
+                &[
+                    "diff",
+                    "--name-only",
+                    &format!("{}...refs/heads/{}", repo.main_ref(cfg), b.branch),
+                ],
+            )
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect();
+            let past = crate::repairs::relevant(repo, &cause, b.id, &files)?;
+            if !past.is_empty() {
+                t.push_str(&format!(
+                    "\nIssues refused for the same cause that later landed:\n{}\n",
+                    past.join("\n")
+                ));
+            }
+        }
     }
     if let Some(file) = cfg.values.get("prompt.build") {
         let text = std::fs::read_to_string(repo.root.join(file))

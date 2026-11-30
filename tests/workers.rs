@@ -23,7 +23,7 @@ fn state(o: &common::Out, id: &str) -> String {
 #[test]
 fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let t = T::tenant("build");
-    t.with_engine("workers = 1\nneeds_you_max = 1\ngoal = Ship the game\n");
+    t.with_engine("workers = 1\nneeds_you_max = 1\ngoal = Ship the game\nideas_per_day = 1\n");
     std::fs::write(
         t.dir.join("engine.ctl"),
         "build write built.txt yes\nbuild commit\nbuild note builder says: trust me\n\
@@ -44,12 +44,36 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert!(t.engine_calls().is_empty());
     t.ait_ok(&["state", &q, "planned", "--force"]);
 
+    // Agents do not authorize their own work: their ideas are capped per
+    // day, and agent work an agent made ready is not built.
+    let filed = |title: &str, state: &str| {
+        t.ait_ok(&[
+            "add",
+            "CORE",
+            title,
+            "--criteria",
+            "x",
+            "--state",
+            state,
+            "--as",
+            "aiq-build-CORE-9-99",
+        ])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let idea1 = filed("Idea one", "idea");
+    let idea2 = filed("Idea two", "idea");
+    let self_made = filed("Agent made this ready", "ready");
+
     // Paused, or in the peak-hours window, no worker starts either.
     t.aiq_cfg(&["pause", "--reason", "away today"]);
     let o = t.aiq_cfg(&["tick"]);
     let msg = o.json["error"]["message"].as_str().unwrap_or("");
     assert!(msg.contains("workers: paused: away today"), "{}", o.stdout);
     assert_eq!(t.aiq_cfg(&["status"]).json["paused"], "away today");
+    assert_eq!(t.issue(&idea1)["issue"]["state"], "idea");
+    assert_eq!(t.issue(&idea2)["issue"]["state"], "dropped");
     t.aiq_cfg(&["resume"]);
     let cfg = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(t.cfg(), format!("{cfg}peak_hours = 00:00-24:00\n")).unwrap();
@@ -128,6 +152,10 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert_eq!(r["issue"]["state"], "done");
     assert_eq!(r["issue"]["ran"], "opus");
     assert_eq!(t.read("built.txt"), "yes\n");
+    let o = t.tick_until(&[], |o| state(o, &self_made) == "skipped");
+    let why = worker(&o, &self_made).unwrap()["reason"].as_str().unwrap();
+    assert!(why.contains("owner promotes it"), "{why}");
+    assert!(!t.engine_calls().iter().any(|c| c.contains(&self_made)));
 }
 
 #[test]

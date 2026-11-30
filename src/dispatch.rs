@@ -75,6 +75,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     }
     let (verify, verifying) = crate::review::collect(&ait, repo, cfg)?;
     rows.extend(verify);
+    rows.extend(crate::guard::cap_ideas(&ait, repo, cfg)?);
     let (evidence, evidencing) = crate::evidence::collect(&ait, repo)?;
     rows.extend(evidence);
     let verifying = verifying + evidencing;
@@ -516,6 +517,11 @@ fn start(
                     continue;
                 };
                 if !buildable(&issue) || taken.iter().any(|t| t == id) {
+                    continue;
+                }
+                if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {
+                    rows.push(json!({"issue": id, "state": "skipped", "reason": why}));
+                    taken.push(id.to_string());
                     continue;
                 }
                 let back = rework(ait, repo, cfg, id)?;

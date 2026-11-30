@@ -67,6 +67,8 @@ default file means every default. Unknown keys are refused (exit 2).
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews | S6 |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate | S6 |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) | S6 |
+| `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built | S6 |
+| `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) | S6 |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
@@ -376,6 +378,24 @@ issue is in review is reviewed by a headless worker:
   and the next integration uses the cached green gate. No new review. A job
   with nothing usable blocks the issue for the owner; a second, different
   hold after it blocks it too (`finish held twice`).
+
+## Agents do not authorize their own work (S6)
+
+- An issue added by an agent session (`<session_prefix>build-`, `verify-`,
+  `evidence-`, `frame-`, per ait's activity log) and made ready by an agent
+  session is not built (row `skipped`) until a non-agent session (you)
+  makes it ready, unless `auto_promote = on`. aiq's own filings, such as
+  the main-red bug, are not agent work.
+- Ideas agent sessions file beyond `ideas_per_day` in 24 hours are dropped,
+  with the reason (row `dropped`).
+
+## Verified-repair memory (S6)
+
+When an issue that was refused lands, aiq records each refusal cause it
+overcame with the refusal and the files the landed change touched (event
+`repair`). A rework brief for a refusal lists up to three such records of
+the same cause: most files in common with the branch first, then the most
+recent. Only landed (gate-verified) work is recorded.
 
 ## Main red (S6)
 

@@ -151,6 +151,7 @@ pub fn complete(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> 
             .next("fix that; the next aiq tick only closes it and cleans up")
         })?;
         events::append(repo, Some(id), "done", "done", json!({"merge": merge}))?;
+        crate::repairs::record(repo, &show, merge)?;
     }
     row["cleanup"] = json!(cleanup(repo, cfg, id));
     Ok(row)

@@ -112,15 +112,17 @@ fn empty(p: &Value) -> bool {
         .as_array()
         .into_iter()
         .flatten()
-        .any(|w| w["state"] != "idle");
+        .any(|w| !matches!(w["state"].as_str(), Some("idle" | "skipped" | "dropped")));
     n("results") == 0 && n("issues") == 0 && p["canary"].is_null() && !working
 }
 
 pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
     let p = pass(repo, cfg)?;
     if empty(&p) {
-        let idle = p["workers"][0]["reason"]
-            .as_str()
+        let idle = p["workers"]
+            .as_array()
+            .and_then(|a| a.iter().find(|w| w["state"] == "idle"))
+            .and_then(|w| w["reason"].as_str())
             .map(|r| format!("; workers: {r}"))
             .unwrap_or_default();
         return Err(AiqError::new(

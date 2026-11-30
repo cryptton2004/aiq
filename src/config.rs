@@ -45,6 +45,8 @@ const KNOWN: &[&str] = &[
     "review_diff_lines",
     "bug_prefix",
     "holdout",
+    "auto_promote",
+    "ideas_per_day",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
