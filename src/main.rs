@@ -73,6 +73,7 @@ Commands:
   workers [<n>|off]
                  the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s tip change protected paths
+  prohibitions   the prohibition-list comparison per arm (prohibition_trial)
   clean-room [on|off]
                  workers load only the brief, rules and pack (clean.<engine>)
   boot-cost      measure each engine command's start-up tokens on this PC
@@ -202,6 +203,11 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&[])?;
             a.exactly(0, "no arguments")?;
             prompts::cmd_boot_cost(&repo, &cfg)
+        }
+        "prohibitions" => {
+            a.allow(&[])?;
+            a.exactly(0, "no arguments")?;
+            prompts::cmd_trial(&repo)
         }
         "clean-room" => {
             a.allow(&[])?;

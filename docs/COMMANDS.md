@@ -74,6 +74,7 @@ default file means every default. Unknown keys are refused (exit 2).
 | `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) | S6 |
 | `retro_every` | `20` publishes (also weekly); `0` turns the retrospective off | S6 |
 | `timeout.retro` / `budget.retro` / `prompt.retro` / `pack.retro` | `30` / `0` / none / none (retro jobs, standard tier) | S6 |
+| `prohibition_trial` | `off`; `on` splits issues into two arms, with and without the prompt's marked prohibition block (`aiq prohibitions`) | S5 |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
@@ -141,6 +142,17 @@ workers run; it calls the model. Logs go under the repository's
 wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),
 naming the command and its log. An engine's own placeholder messages
 (`<synthetic>`) are never counted as a request.
+
+## `aiq prohibitions`
+
+The prohibition-list comparison (design §16, item 24). With
+`prohibition_trial = on`, each issue falls in one arm by its id (every build
+of an issue in the same arm): `with` keeps the block between the lines
+`<!-- prohibitions -->` and `<!-- /prohibitions -->` of `prompt.build`,
+`without` drops it (the marker lines never reach a brief). The command
+reports per arm the issues built, those published, build tokens per publish
+and the redo rate (issues refused at least once). Turn the trial off to end
+it; nothing else changes.
 
 ## `aiq status`
 

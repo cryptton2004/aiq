@@ -10,6 +10,7 @@
 //!   it reads its task. The owner runs it on the PC where workers run.
 
 use crate::config::{Config, Repo};
+use crate::db::Db;
 use crate::error::{AiqError, Result};
 use crate::output::Output;
 use serde_json::{Value, json};
@@ -175,6 +176,77 @@ fn first_input(log: &std::path::Path) -> Value {
         }
     }
     Value::Null
+}
+
+/// The arm of the prohibition-list comparison (design §16, item 24) an
+/// issue's builds are in, with `prohibition_trial = on`: the issue id's
+/// bytes decide, so every build of one issue sees the same brief.
+pub fn arm(cfg: &Config, id: &str) -> Option<&'static str> {
+    (cfg.get("prohibition_trial", "off") == "on").then(|| {
+        if id.bytes().map(u32::from).sum::<u32>() % 2 == 0 {
+            "with"
+        } else {
+            "without"
+        }
+    })
+}
+
+const OPEN: &str = "<!-- prohibitions -->";
+const CLOSE: &str = "<!-- /prohibitions -->";
+
+/// A prompt file for a brief: the marker lines dropped, and the block
+/// between them too in the `without` arm.
+pub fn apply_arm(text: &str, arm: Option<&str>) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for l in text.lines() {
+        match l.trim() {
+            OPEN => inside = true,
+            CLOSE => inside = false,
+            _ if inside && arm == Some("without") => {}
+            _ => {
+                out.push_str(l);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+/// `aiq prohibitions`: the comparison so far, per arm: issues built,
+/// published, build tokens per publish and the redo rate (issues refused
+/// at least once).
+pub fn cmd_trial(repo: &Repo) -> Result<Output> {
+    let c = crate::db::open()?;
+    let mut rows = Vec::new();
+    let mut t = String::new();
+    for arm in ["with", "without"] {
+        let (issues, published, tokens, redone): (i64, i64, i64, i64) = c
+            .query_row(
+                "WITH b AS (SELECT DISTINCT issue FROM jobs WHERE project = ?1 AND kind = 'build'
+                   AND json_extract(data, '$.arm') = ?2)
+                 SELECT (SELECT COUNT(*) FROM b),
+                   (SELECT COUNT(DISTINCT issue) FROM events WHERE project = ?1 AND kind = 'publish'
+                      AND to_state = 'published' AND issue IN (SELECT issue FROM b)),
+                   (SELECT COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0)), 0) FROM jobs
+                      WHERE project = ?1 AND kind = 'build' AND issue IN (SELECT issue FROM b)),
+                   (SELECT COUNT(DISTINCT issue) FROM events WHERE project = ?1 AND kind = 'integrate'
+                      AND to_state = 'refused' AND issue IN (SELECT issue FROM b))",
+                rusqlite::params![repo.project, arm],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .db()?;
+        let per = (published > 0).then(|| tokens / published);
+        let redo = (issues > 0).then(|| redone as f64 / issues as f64);
+        t.push_str(&format!(
+            "{arm} the prohibition list: {issues} issues, {published} published, {} tokens per publish, redo {}\n",
+            per.map_or("-".to_string(), |n| n.to_string()),
+            redo.map_or("-".to_string(), |r| format!("{:.0}%", r * 100.0))
+        ));
+        rows.push(json!({"arm": arm, "issues": issues, "published": published,
+            "tokens_per_publish": per, "redo_rate": redo}));
+    }
+    Ok(Output::new(json!({"arms": rows}), t))
 }
 
 #[cfg(test)]

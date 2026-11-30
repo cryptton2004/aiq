@@ -112,6 +112,7 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
     if let Some(file) = cfg.values.get("prompt.build") {
         let text = std::fs::read_to_string(repo.root.join(file))
             .map_err(|e| AiqError::config(format!("prompt.build {file}: {e}")))?;
+        let text = crate::prompts::apply_arm(&text, crate::prompts::arm(cfg, b.id));
         t.push('\n');
         t.push_str(text.trim_end());
         t.push('\n');

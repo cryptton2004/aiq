@@ -390,14 +390,14 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     t.with_engine(&format!(
         "clean.claude = \"{}\" \"{}\" --pack {{pack}} --session-id {{session}}\n\
          pack.build = packs/build\nprompt.build = prompts/build.md\n\
-         budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\nretro_every = 2\n",
+         budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\nretro_every = 2\nprohibition_trial = on\n",
         e.display(),
         ctl.display()
     ));
     t.write("packs/build/rules.md", "Use the house style.\n");
     t.write(
         "prompts/build.md",
-        "Keep commits small.\nNever push.\nDo not stash.\nNever merge.\nYou must not tag.\n",
+        "Keep commits small.\n<!-- prohibitions -->\nNever push.\nDo not stash.\nNever merge.\nYou must not tag.\n<!-- /prohibitions -->\n",
     );
     std::fs::write(
         &ctl,
@@ -461,6 +461,22 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
     assert!(brief.contains("Keep commits small."), "{brief}");
+    assert!(!brief.contains("<!--"), "{brief}");
+    // The prohibition comparison: A's arm decides whether its brief has the
+    // marked block, and the report counts A in that arm.
+    let o = t.aiq_cfg(&["prohibitions"]);
+    let arms = o.json["arms"].as_array().unwrap();
+    let mine = arms
+        .iter()
+        .find(|r| r["issues"] == 1)
+        .unwrap_or_else(|| panic!("{}", o.stdout));
+    assert_eq!(mine["published"], 1, "{}", o.stdout);
+    assert_eq!(
+        brief.contains("Never push."),
+        mine["arm"] == "with",
+        "{}\n{brief}",
+        o.stdout
+    );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.2"))).unwrap();
     assert!(brief.contains("## Last handoff (aiq-build-"), "{brief}");
     assert!(brief.contains("at its token budget"), "{brief}");

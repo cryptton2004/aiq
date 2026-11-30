@@ -175,6 +175,7 @@ pub fn launch(
         "pack": pack.to_string_lossy(),
         "engine_session": engine_session,
         "lane": lane,
+        "arm": crate::prompts::arm(cfg, id),
         "stops": resume.map_or(0, |r| r.stops),
         "resumes": resume.and_then(|r| r.from),
     });
