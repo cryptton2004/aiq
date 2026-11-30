@@ -1,0 +1,362 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>aiq</title>
+<style>
+:root{--bg:#0E1116;--panel:#161B22;--edge:#2A313C;--inner:#11161D;--rule:#222934;--text:#E6EDF3;--soft:#C9D1D9;--sub:#9AA6B2;
+--accent:#F0B44C;--blue:#79B8FF;--bar:#58A6FF;--ok:#56D364;--bad:#F47067;--idea:#BC8CFF}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;font-size:14px}
+a{color:var(--blue)}a:hover{color:#B3D6FF}
+.mono{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace}
+.sub{font-size:12px;color:var(--sub)}
+.wrap{max-width:1440px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:flex-start}
+nav{flex:1 1 200px;max-width:232px;padding:22px 14px;display:flex;flex-direction:column;gap:4px}
+.brand{display:flex;align-items:center;gap:10px;padding:4px 12px 18px}
+.navlink{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:7px;color:var(--soft);text-decoration:none;font-size:14px}
+.navlink:hover,.navlink.on{background:#1C2330;color:#fff}
+.badge{margin-left:auto;background:var(--accent);color:var(--bg);font-weight:700;font-size:12px;border-radius:999px;padding:1px 8px}
+.sep{height:1px;background:var(--edge);margin:12px 8px}
+main{flex:999 1 640px;min-width:0;padding:22px 28px 48px 16px;display:flex;flex-direction:column;gap:18px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px}
+h1{margin:0;font-size:22px;font-weight:700}
+.panel{background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:18px 20px;min-width:0}
+.ph{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px;flex-wrap:wrap}
+.ph h2,h2{margin:0;font-size:15px;font-weight:600}
+.pill{font:inherit;font-size:13px;border:1px solid var(--edge);background:var(--panel);color:var(--soft);border-radius:999px;padding:7px 14px;cursor:pointer;min-height:34px}
+.pill:hover{border-color:#4A5565}.pill.on{background:var(--text);color:var(--bg);border-color:var(--text);font-weight:600}
+.btn{font:inherit;font-size:13px;font-weight:600;border-radius:8px;padding:9px 14px;cursor:pointer;min-height:38px;border:none;background:var(--accent);color:var(--bg);text-decoration:none;display:inline-flex;align-items:center}
+.opt{font:inherit;font-size:13px;border:1px solid #3A4350;background:var(--inner);color:var(--text);border-radius:8px;padding:9px 14px;cursor:pointer;min-height:40px}
+.opt:hover{border-color:var(--blue)}.opt.rec{background:var(--accent);color:var(--bg);border-color:var(--accent);font-weight:600}
+.dbtn{font:inherit;font-size:13px;font-weight:600;border-radius:8px;padding:8px 12px;cursor:pointer;min-height:36px;min-width:104px;border:1px solid var(--accent);background:transparent;color:var(--accent)}
+.dbtn:hover{background:var(--accent);color:var(--bg)}
+.step{font:inherit;font-size:18px;width:40px;height:40px;border-radius:8px;border:1px solid #3A4350;background:var(--inner);color:var(--text);cursor:pointer}
+.sw{font:inherit;width:52px;height:30px;border-radius:999px;border:1px solid #3A4350;cursor:pointer;position:relative;padding:0;flex:none;background:var(--edge)}
+.sw span{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:var(--sub)}
+.sw[aria-checked=true]{background:var(--accent);border-color:var(--accent)}.sw[aria-checked=true] span{left:26px;background:var(--bg)}
+.grid{display:grid;gap:10px}
+.tile{border-top:3px solid var(--edge)}
+.tile .l{text-transform:uppercase;letter-spacing:.6px;font-size:11px;font-weight:600;color:var(--sub)}
+.tile .v{font-size:22px;font-weight:700;margin-top:6px}
+.card{border:1px solid var(--edge);border-radius:8px;padding:12px;background:var(--inner)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;padding:14px 0;border-bottom:1px solid var(--rule)}
+.line{display:grid;gap:12px;padding:8px 0;border-bottom:1px solid var(--rule);align-items:center}
+.ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;border:1px solid;border-radius:999px;padding:2px 9px}
+.bar{height:10px;background:var(--rule);border-radius:5px;overflow:hidden;display:flex}
+textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text);border:1px solid #3A4350;border-radius:8px;padding:8px 10px;width:100%}
+.err{color:var(--bad)}
+#toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--panel);border:1px solid var(--edge);border-radius:8px;padding:12px 14px;display:none}
+@media (max-width:700px){nav{max-width:none;flex-direction:row;flex-wrap:wrap;padding:12px 16px}.brand{padding:4px 8px}main{padding:12px 16px 40px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<nav aria-label="aiq pages">
+<div class="brand">
+<svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="none" stroke="#F0B44C" stroke-width="2"/><path d="M7 17 L11 9 L15 15 L19 8" fill="none" stroke="#F0B44C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<div><div style="font-weight:700;font-size:16px">aiq</div><div class="sub" id="host"></div></div>
+</div>
+<a class="navlink" href="#bridge" data-v="bridge">Bridge</a>
+<a class="navlink" href="#waits" data-v="waits">Waits on me <span class="badge" id="nwait" hidden></span></a>
+<a class="navlink" href="#work" data-v="work">Work</a>
+<a class="navlink" href="#bridge/time" data-v="">Time</a>
+<a class="navlink" href="#bridge/lanes" data-v="">Builders</a>
+<a class="navlink" href="#bridge/ship" data-v="">Ship</a>
+<a class="navlink" href="#bridge/dora" data-v="">DORA</a>
+<div class="sep"></div>
+<a class="navlink" href="#settings" data-v="settings">Project settings</a>
+</nav>
+<main id="main" aria-live="polite"></main>
+</div>
+<div id="toast" role="status"></div>
+<script>
+"use strict";
+const $ = (s, el) => (el || document).querySelector(s);
+const esc = v => String(v == null ? "" : v).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+const C = {ok:"#56D364", warn:"#F0B44C", bad:"#F47067", plain:"#E6EDF3", idea:"#BC8CFF", blue:"#79B8FF"};
+let project = null, projects = [], cache = {};
+$("#host").textContent = location.host;
+
+async function get(path) {
+  const r = await fetch(path, {cache: "no-store"});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error ? j.error.message : r.statusText);
+  return j;
+}
+async function act(body) {
+  const r = await fetch("/api/" + encodeURIComponent(project) + "/action",
+    {method: "POST", headers: {"Content-Type": "application/json", "X-Aiq": "1"}, body: JSON.stringify(body)});
+  const j = await r.json();
+  if (!r.ok) { toast(j.error ? j.error.message : r.statusText, true); throw new Error("refused"); }
+  return j;
+}
+function toast(t, bad) {
+  const el = $("#toast"); el.textContent = t; el.style.color = bad ? C.bad : C.plain; el.style.display = "block";
+  clearTimeout(toast.t); toast.t = setTimeout(() => el.style.display = "none", 6000);
+}
+const hhmm = ms => { const d = new Date(ms); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+const when = ms => { const d = new Date(ms), n = new Date(); return d.toDateString() === n.toDateString() ? "today " + hhmm(ms) : d.toLocaleDateString(undefined, {day: "numeric", month: "short"}) + " " + hhmm(ms); };
+const ago = iso => { if (!iso) return ""; const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)); return m >= 60 ? Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " m" : m + " m"; };
+const tone = t => ({ok: C.ok, warn: C.warn, bad: C.bad, idea: C.idea})[t] || C.plain;
+const logColor = e => /refused|red|failed|alarm/.test(e.to) ? C.bad : e.to === "published" ? C.ok : /held|blocked|paused|waits/.test(e.to + e.text) ? C.warn : "#C9D1D9";
+
+function pills() {
+  return '<div role="group" aria-label="Project" style="display:flex;flex-wrap:wrap;gap:6px">' +
+    projects.map(p => `<button class="pill${p.name === project ? " on" : ""}" data-project="${esc(p.name)}">${esc(p.name)}</button>`).join("") + "</div>";
+}
+function view() { return (location.hash.slice(1) || "bridge").split("/")[0]; }
+
+async function render() {
+  const v = view();
+  document.querySelectorAll(".navlink").forEach(a => a.classList.toggle("on", a.dataset.v === v));
+  const main = $("#main");
+  try {
+    const d = await get("/api/" + encodeURIComponent(project) + "/" + v);
+    cache[v] = d;
+    main.innerHTML = ({bridge, waits, work, settings})[v](d);
+    const sec = location.hash.split("/")[1];
+    if (sec && $("#" + sec)) $("#" + sec).scrollIntoView();
+  } catch (e) {
+    main.innerHTML = `<header><h1>${esc(v)}</h1>${pills()}</header><div class="panel err">Could not load: ${esc(e.message)}</div>`;
+  }
+  get("/api/" + encodeURIComponent(project) + "/waits").then(w => {
+    const b = $("#nwait"); b.textContent = w.items.length; b.hidden = !w.items.length;
+  }).catch(() => {});
+}
+
+// ---- Bridge ----
+function chart(name, note, vals, color, cap, markers, day) {
+  const n = vals.length, max = Math.max(1, cap || 0, ...vals), h = 64;
+  let d = "";
+  vals.forEach((v, i) => { const x = Math.round(i * 1000 / n), y = Math.round(h - 3 - v / max * (h - 10)); d += i ? ` H${x} V${y}` : `M0 ${y}`; });
+  d += " H1000";
+  const capY = cap ? Math.round(h - 3 - cap / max * (h - 10)) : -10;
+  const marks = markers.map(m => { const x = Math.round((m.at_ms - day) / 864e5 * 1000); return x >= 0 && x <= 1000 ? `<line x1="${x}" x2="${x}" y1="0" y2="64" stroke="#F0B44C" stroke-width="2" vector-effect="non-scaling-stroke"><title>${esc(hhmm(m.at_ms) + " " + m.text)}</title></line>` : ""; }).join("");
+  return `<div style="display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px;align-items:center">
+<div><div style="font-size:13px;font-weight:600">${esc(name)}</div><div class="sub">${esc(note)}</div></div>
+<svg viewBox="0 0 1000 64" preserveAspectRatio="none" style="width:100%;height:64px;display:block;background:#11161D;border-radius:6px" role="img" aria-label="${esc(name + ", last 24 hours, now " + vals[n - 1])}">
+<line x1="0" x2="1000" y1="${capY}" y2="${capY}" stroke="#6E7681" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>
+<path d="${d} V64 H0 Z" fill="${color}" fill-opacity=".18"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/>${marks}</svg></div>`;
+}
+function bridge(d) {
+  const day = Date.now() - 864e5, h = d.hours;
+  let roll = [], acc = 0; h.forEach(x => { acc += x.published; roll.push(acc); });
+  const lanes = d.lanes.map(l => {
+    const pct = Math.min(100, Math.round(l.elapsed_ms / l.limit_ms * 100));
+    const kc = {build: "#58A6FF", review: "#BC8CFF", verify: "#BC8CFF", frame: C.ok, refine: C.warn}[l.kind.split("-")[0]] || C.blue;
+    return `<div class="line" style="grid-template-columns:70px 120px 80px minmax(0,1.3fr) minmax(0,2fr) 70px;opacity:${l.state === "paused" ? .45 : 1}">
+<a class="mono" href="#work/job" data-job="${l.job}">${esc(l.issue || "job " + l.job)}</a><span class="sub mono">job ${l.job}</span>
+<span style="font-size:12px;font-weight:600;color:${kc}">${esc(l.kind)}</span><span class="sub mono ell">${esc([l.engine, l.model, l.lane].filter(Boolean).join(" "))}</span>
+<div class="bar" aria-label="${esc(l.kind + " " + l.elapsed + " of its time limit")}"><div style="width:${pct}%;background:#58A6FF"></div></div>
+<span class="sub mono" style="text-align:right">${esc(l.elapsed)}</span></div>`;
+  }).join("") || '<div class="sub">No job runs now.</div>';
+  const links = d.links.map(k => {
+    const edge = k.state === "in sync" ? C.ok : C.bad, n = k.mismatches.length;
+    return `<div style="border:1px solid ${edge};border-left:4px solid ${edge};border-radius:8px;padding:12px 14px;background:#11161D">
+<div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span style="font-weight:700;font-size:15px">${esc(k.project)}</span>
+<span style="font-size:12px;font-weight:700;color:${edge}">${esc(k.state)}</span><span class="sub mono" style="margin-left:auto">${esc(k.version ? "ait " + k.version : "")}</span></div>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px">
+<div><div class="sub">Last good sync</div><div style="font-weight:600">${k.last_ok ? esc(when(+k.last_ok)) : "never"}</div></div>
+<div><div class="sub">ait call time</div><div style="font-weight:600">${esc(k.latency_ms)} ms</div></div>
+<div><div class="sub">Mismatches</div><div style="font-weight:700;color:${edge}">${n}</div></div></div>
+${k.mismatches.map(x => `<div style="margin-top:8px;font-size:13px;line-height:1.45"><span class="mono" style="color:${C.blue}">${esc(x.id)}</span> ${esc(x.text)}</div>`).join("")}
+<div class="sub" style="margin-top:8px">${n ? "aiq's records and ait's disagree on these." : "Claims, states and branches agree."}</div>
+${n ? `<div style="margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:10px"><button class="btn" data-do="fix_link">Delegate fix attempt</button><span class="sub">repairs what both sides settle, and lists what only you can</span></div>` : ""}</div>`;
+  }).join("");
+  const l24 = d.last24;
+  return `<header><h1>Bridge</h1>${pills()}<div style="margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+<span class="sub">Peak hours: <strong style="color:#E6EDF3">${esc(d.peak || "off")}</strong></span>
+${d.paused ? `<span class="sub">Paused: <strong style="color:${C.warn}">${esc(d.paused)}</strong></span>` : ""}
+<a class="btn" href="#work">Delegate work</a></div></header>
+<section aria-label="Status" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+${d.tiles.map(t => `<div class="panel tile" style="border-top-color:${t.tone === "plain" ? "#2A313C" : tone(t.tone)}"><div class="l">${esc(t.label)}</div>
+<div class="v" style="color:${tone(t.tone)}">${esc(t.value)}</div><div class="sub" style="margin-top:4px;line-height:1.4">${esc(t.note)}</div></div>`).join("")}</section>
+<section class="panel" aria-label="Link to ait"><div class="ph"><h2>Link to ait</h2><span class="sub">aiq reads this project's own ait and checks the two agree</span></div>
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">${links}</div></section>
+<section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures, 7 days</h2><span class="sub">computed from aiq's event log</span></div>
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
+<div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>${m.note ? `<div class="sub" style="font-size:11px;margin-top:2px">${esc(m.note)}</div>` : ""}</div>`).join("")}</div></section>
+<section id="lanes" class="panel" aria-label="Lanes, running now"><div class="ph"><h2>Lanes, running now</h2><span class="sub">${d.lanes.length} job(s); the bar is the time used of its limit</span></div>
+<div style="overflow-x:auto"><div style="min-width:640px">${lanes}</div></div></section>
+<section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time, 24 h</h2><span class="sub"><span style="display:inline-block;width:2px;height:12px;background:#F0B44C;margin-right:6px;vertical-align:-2px"></span>markers: setting changes and delegations</span></div>
+<div style="display:flex;flex-direction:column;gap:6px">
+${chart("Jobs running", "every kind, per hour", h.map(x => x.jobs), "#58A6FF", 0, d.markers, day)}
+${chart("Shipped, rolling", "publishes since 24 h ago", roll, "#56D364", 0, d.markers, day)}
+${chart("Refused at ship", "gate or conflict, per hour", h.map(x => x.refused), "#F47067", 0, d.markers, day)}
+<div style="display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px"><span></span><div class="sub mono" style="display:flex;justify-content:space-between;font-size:11px">
+${[0, 4, 8, 12, 16, 20].map(i => `<span>${hhmm(day + i * 36e5)}</span>`).join("")}<span>now ${hhmm(Date.now())}</span></div></div></div></section>
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:18px">
+<section id="ship" class="panel" aria-label="Last 24 hours"><div class="ph"><h2>Last 24 h</h2><span class="sub">${esc(d.project)}</span></div>
+<div class="grid" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+<div><div class="sub">Shipped</div><div style="font-size:26px;font-weight:700">${l24.shipped}</div></div>
+<div><div class="sub">Median time</div><div style="font-size:26px;font-weight:700">${esc(l24.median || "-")}</div><div class="sub">build to publish</div></div>
+<div><div class="sub">Redone at ship</div><div style="font-size:26px;font-weight:700">${l24.redone}</div></div>
+<div><div class="sub">Jobs</div><div style="font-size:26px;font-weight:700">${l24.jobs}</div></div></div></section>
+<section id="dora" class="panel" aria-label="DORA, 7 days"><div class="ph"><h2>DORA, 7 days</h2><span class="sub">publishes to main</span></div>
+<div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">${d.dora.map(x => `<div class="card"><div class="sub">${esc(x.name)}</div>
+<div style="font-size:20px;font-weight:700;margin-top:4px">${esc(x.value)}</div><div class="sub" style="margin-top:4px">${esc(x.note)}</div></div>`).join("")}</div></section></div>
+<section class="panel" aria-label="Event log"><div class="ph"><h2>Log</h2><span class="sub">event log, newest first</span></div>
+${d.log.map(e => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="mono sub">${esc(when(e.at_ms))}</span><span style="color:${logColor(e)}">${esc(e.text)}</span></div>`).join("") || '<div class="sub">Nothing yet.</div>'}</section>`;
+}
+
+// ---- Waits on me ----
+function waits(d) {
+  const items = d.items.map((it, n) => `<article class="panel" style="display:grid;gap:12px">
+<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px"><span class="tag" style="color:${tone(it.tone)}">${esc(it.kind)}</span>
+<span class="mono" style="color:${C.blue}">${esc(it.id)}</span><span class="sub ell">${esc(it.title)}</span><span class="sub" style="margin-left:auto">${it.since ? "waiting " + esc(ago(it.since)) : ""}</span></div>
+<h2 style="font-size:17px;line-height:1.4">${esc(it.ask)}</h2>
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
+<div class="card"><div class="sub" style="font-weight:600;margin-bottom:4px">What changes</div><div style="line-height:1.5;color:#C9D1D9">${esc(it.change)}</div></div>
+<div class="card"><div class="sub" style="font-weight:600;margin-bottom:4px">Why it is yours</div><div style="line-height:1.5;color:#C9D1D9">${esc(it.why)}</div></div></div>
+${it.options.some(o => o.do === "answer" || o.do === "refuse") ? `<textarea rows="2" id="t${n}" aria-label="Your answer" placeholder="Your answer, or why it goes back"></textarea>` : ""}
+<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${it.options.map(o => `<button class="opt${o.recommended ? " rec" : ""}" data-do="${esc(o.do)}" data-id="${esc(it.id)}" data-text="t${n}">${esc(o.label)}</button>`).join("")}
+<span class="sub mono" style="margin-left:auto">${esc(it.cmd)}</span></div></article>`).join("");
+  return `<header style="align-items:flex-end"><div><h1>Waits on me</h1><p class="sub" style="margin:6px 0 0;font-size:13px;max-width:720px;line-height:1.5">Only the decisions that are truly yours. Each one says what is asked, what changes, and the button that answers it. Builds pause at ${d.pause_at} open items; reviews, gates and publishes keep going.</p></div>
+${pills()}<div style="margin-left:auto;display:flex;gap:18px"><div><div class="sub">Open</div><div style="font-size:22px;font-weight:700;color:${C.warn}">${d.items.length}</div></div>
+<div><div class="sub">Answered, 24 h</div><div style="font-size:22px;font-weight:700">${d.answered.length}</div></div></div></header>
+${items || '<div class="panel sub">Nothing waits on you.</div>'}
+<section class="panel" aria-label="Answered"><div class="ph"><h2>Answered, last 24 h</h2><span class="sub">each answer is an event</span></div>
+${d.answered.map(e => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(e.at_ms))}</span><span style="color:#C9D1D9">${esc(e.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
+}
+
+// ---- Work ----
+let workFilter = "all", picked = null, delegateNow = false;
+const stateColor = s => ({idea: C.idea, planned: "#9AA6B2", ready: C.blue, running: C.warn, blocked: C.bad, decision: C.bad, in_review: C.ok})[s] || C.plain;
+function work(d) {
+  const rows = d.issues.filter(i => workFilter === "all" || (workFilter === "running" ? i.state === "running" : i.state === workFilter));
+  const filters = [["all", "All states"], ["ready", "Ready"], ["idea", "Ideas"], ["running", "Running"], ["blocked", "Blocked"], ["in_review", "In review"]];
+  const issues = rows.map(i => `<div class="line" style="grid-template-columns:80px minmax(0,2.4fr) 90px minmax(0,2fr) 120px;padding:10px 20px">
+<span class="mono" style="color:${C.blue}">${esc(i.id)}</span><span class="ell" title="${esc(i.title)}">${esc(i.title)}</span>
+<span style="font-size:12px;font-weight:600;color:${stateColor(i.state)}">${esc(i.state.replace("_", " "))}</span>
+<span style="font-size:13px;color:#C9D1D9">${esc(i.will)}</span>
+${i.can_delegate ? `<button class="dbtn" data-do="delegate" data-id="${esc(i.id)}" aria-label="Delegate ${esc(i.id)}">Delegate</button>` : i.job ? `<button class="pill" data-job="${i.job}">job ${i.job}</button>` : "<span></span>"}</div>`).join("");
+  const jobs = d.jobs.map(j => `<div class="line" style="grid-template-columns:70px 80px minmax(0,1fr) 80px;cursor:pointer" data-job="${j.job}">
+<span class="mono sub">${j.job}</span><span class="mono" style="color:${C.blue}">${esc(j.issue || "")}</span><span class="sub">${esc(j.kind)}</span><span class="sub">${esc(j.state)}</span></div>`).join("");
+  return `<header><h1>Work</h1>${pills()}<div role="group" aria-label="Filter" style="display:flex;gap:6px;flex-wrap:wrap">
+${filters.map(([k, l]) => `<button class="pill${workFilter === k ? " on" : ""}" data-filter="${k}">${l}</button>`).join("")}</div>
+<span class="sub" style="margin-left:auto">Delegate works in any state. aiq picks the job from the state.</span></header>
+<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">
+<section class="panel" aria-label="Issues" style="flex:999 1 640px;padding:8px 0 4px"><div style="overflow-x:auto"><div style="min-width:720px">
+<div class="sub line" style="grid-template-columns:80px minmax(0,2.4fr) 90px minmax(0,2fr) 120px;padding:10px 20px;font-weight:600"><span>Issue</span><span>Title</span><span>State</span><span>If you delegate it, aiq will</span><span></span></div>
+${issues || '<div class="sub" style="padding:14px 20px">No open issue in this view.</div>'}</div></div></section>
+<aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<section class="panel" aria-label="Burst"><h2 style="margin-bottom:6px">Burst past the lanes</h2>
+<p class="sub" style="margin:0 0 14px;font-size:13px;line-height:1.5">Your delegations are owner orders: they start now even when the lanes are busy. Claims, review, the gate and budgets still apply.</p>
+<div style="display:flex;align-items:center;gap:12px"><button class="step" data-burst="-1" aria-label="Fewer at once">−</button>
+<div style="text-align:center;min-width:92px"><div style="font-size:28px;font-weight:700">${d.burst_max}</div><div class="sub">at once on this machine</div></div>
+<button class="step" data-burst="1" aria-label="More at once">+</button></div>
+<div class="sub" style="margin-top:10px">${d.running} job(s) of this project run now${d.paused ? "; paused: " + esc(d.paused) : ""}${d.peak ? "; peak hours " + esc(d.peak) : ""}.</div>
+<label style="display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;cursor:pointer"><input type="checkbox" id="now" ${delegateNow ? "checked" : ""} style="width:18px;height:18px;accent-color:#F0B44C">Run now, even in peak hours or paused (--now)</label>
+<div class="sub mono" style="margin-top:10px">aiq delegate &lt;ID&gt;${delegateNow ? " --now" : ""}</div></section>
+<section class="panel" aria-label="Selected job" id="job">${picked ? jobCard(picked) : '<h2>Jobs</h2><div class="sub" style="margin:6px 0 8px">Pick a job for its digest.</div>' + (jobs || '<div class="sub">No job yet.</div>')}</section>
+</aside></div>`;
+}
+function jobCard(j) {
+  const tools = Object.entries(j.digest.tools).sort((a, b) => b[1] - a[1]).map(([k, v]) => k + " " + v).join(", ") || "none";
+  const resume = j.engine_session ? `${j.engine || "claude"} --resume ${j.engine_session}` : "";
+  return `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><h2>Job ${j.job}: ${esc(j.issue || "")} ${esc(j.kind)}</h2>
+<span style="font-size:12px;font-weight:600;color:${C.warn}">${esc(j.state)} ${esc(j.elapsed)}</span></div>
+<div class="sub" style="margin-top:6px">${esc([j.engine, j.model, j.session, "attempt " + j.attempt].filter(Boolean).join(" · "))}</div>
+<div class="grid" style="margin-top:12px;grid-template-columns:repeat(2,minmax(0,1fr))"><div><div class="sub">Tokens in/out</div><div style="font-weight:600">${j.tokens_in ?? "-"} / ${j.tokens_out ?? "-"}</div></div>
+<div><div class="sub">Exit code</div><div style="font-weight:600">${j.code ?? "-"}</div></div></div>
+<div class="sub" style="margin-top:14px;font-weight:600">Digest</div>
+<ul style="margin:6px 0 0;padding-left:18px;color:#C9D1D9;line-height:1.6;font-size:13px"><li>Tools: ${esc(tools)}</li><li>Log lines: ${j.digest.lines}</li>
+${j.reason ? `<li>Why it ended: ${esc(j.reason)}</li>` : ""}<li>Last: ${esc(j.digest.last || "-")}</li></ul>
+${resume ? `<div class="sub mono" style="margin-top:12px;word-break:break-all">${esc(resume)}</div>` : ""}
+${j.log ? `<div class="sub mono" style="margin-top:6px;word-break:break-all">log: ${esc(j.log)}</div>` : ""}
+<button class="pill" style="margin-top:10px" data-job="0">Back to jobs</button>`;
+}
+
+// ---- Project settings ----
+function settings(d) {
+  const sw = (on, key, label) => `<button class="sw" role="switch" aria-checked="${on}" aria-label="${esc(label)}" data-switch="${key}"><span></span></button>`;
+  const lanes = d.lane_list.length ? d.lane_list.map(l => `<span class="mono" style="border:1px solid #2A313C;border-radius:6px;padding:6px 10px">${esc(l.name)}: ${esc(l.value)}</span>`).join("") : `<span class="mono">${esc(d.lanes || "one lane")}</span>`;
+  return `<header><h1>Project settings</h1>${pills()}<span class="sub mono" style="margin-left:auto">${esc(d.path)}${d.weight ? " · weight " + d.weight : ""}</span></header>
+<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">
+<section class="panel" aria-label="Workers" style="flex:999 1 560px"><h2 style="margin-bottom:2px">How workers run</h2>
+<p class="sub" style="margin:0 0 4px">Every switch here writes an event and a marker on the Bridge charts, so you can compare before and after.</p>
+<div class="row">${sw(d.clean_room, "clean_room", "Clean room launch")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Clean room launch <span style="font-size:12px;color:${d.clean_room ? C.ok : "#9AA6B2"};margin-left:6px">${d.clean_room ? "ON" : "OFF"}</span></div>
+<div class="sub" style="font-size:13px;margin-top:3px;line-height:1.5">Workers load only the brief, this project's rules file and the job's pack. Nothing else from your user settings.</div></div></div>
+<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Scheduled work uses at most ${d.workers} worker(s) for this project.</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
+<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Burst ceiling</div><div class="sub" style="font-size:13px;margin-top:3px">Your delegations may run past the lanes up to this many jobs at once.</div></div>
+<button class="step" data-burst="-1" aria-label="Lower">−</button><div style="font-size:20px;font-weight:700" class="mono">${d.burst_max}</div><button class="step" data-burst="1" aria-label="Raise">+</button></div>
+<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Peak hours</div><div class="sub" style="font-size:13px;margin-top:3px">No scheduled work starts inside the window. Unset means nothing is held back. Set peak_hours in the config file.</div></div>
+<span style="font-weight:600;color:#9AA6B2">${esc(d.peak_hours || "Not set")}</span></div>
+<div class="row">${sw(!d.paused, "paused", "New workers start")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">New workers start <span style="font-size:12px;color:${d.paused ? C.warn : C.ok};margin-left:6px">${d.paused ? "PAUSED: " + esc(d.paused) : "ON"}</span></div>
+<div class="sub" style="font-size:13px;margin-top:3px">Off pauses this project: running jobs finish and integration goes on.</div></div></div>
+<div class="row">${sw(d.auto_promote, "auto_promote", "Promote agent ideas automatically")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Promote agent ideas automatically</div>
+<div class="sub" style="font-size:13px;margin-top:3px">Off: ideas filed by agents wait in Waits on me until you promote them.</div></div></div>
+<div class="row" style="border-bottom:none"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Pause new builds at</div><div class="sub" style="font-size:13px;margin-top:3px">Open items in Waits on me. Reviews, gates and publishes keep running.</div></div>
+<div style="font-size:20px;font-weight:700" class="mono">${d.needs_you_max}</div></div></section>
+<aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<section class="panel" aria-label="Referee"><h2 style="margin-bottom:6px">Referee (only you change it)</h2>
+<div class="sub" style="font-weight:600;margin-top:10px">Gate</div><div class="mono" style="font-size:13px;margin-top:4px">${esc(d.gate || "not set")} · ${d.gate_timeout_minutes} min</div>
+<div class="sub" style="font-weight:600;margin-top:14px">Protected paths</div><ul class="mono" style="margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.7">${d.protected.map(p => `<li>${esc(p)}</li>`).join("")}</ul>
+<div class="sub" style="font-weight:600;margin-top:14px">Gate canary</div><div style="font-size:13px;margin-top:4px">${d.canary.last ? "Last run " + esc(when(+d.canary.last)) : "Not run yet"}
+${d.canary.alarm ? `<div class="err" style="margin-top:4px">${esc(d.canary.alarm)}</div>` : d.canary.last ? ` <span style="color:${C.ok};font-weight:600">OK</span>` : ""}</div></section>
+<section class="panel" aria-label="Goal"><h2 style="margin-bottom:6px">Goal line</h2><p style="margin:0;font-size:13px;line-height:1.55;color:#C9D1D9">${d.goal ? "&ldquo;" + esc(d.goal) + "&rdquo;" : "No goal line set (goal in the config file)."} Planners see it; builders and reviewers get only their ticket.</p>
+<a href="#bridge" style="display:inline-block;margin-top:10px;font-size:13px">Measures on the Bridge</a></section></aside></div>
+<section class="panel" aria-label="Changes"><h2 style="margin-bottom:10px">Changes to this project</h2>
+${d.changes.map(c => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(c.at_ms))}</span><span style="color:#C9D1D9">${esc(c.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
+}
+
+// ---- events ----
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button,[data-job]");
+  if (!b) return;
+  const ds = b.dataset;
+  if (ds.project) { project = ds.project; picked = null; try { localStorage.setItem("aiq.project", project); } catch (_) {} return render(); }
+  if (ds.filter) { workFilter = ds.filter; return render(); }
+  if (ds.job !== undefined) {
+    e.preventDefault();
+    picked = +ds.job ? await get("/api/" + encodeURIComponent(project) + "/job/" + ds.job).catch(x => (toast(x.message, true), null)) : null;
+    if (view() !== "work") { location.hash = "work"; return; }
+    return render();
+  }
+  try {
+    if (ds.burst) {
+      const cur = (cache.work || cache.settings || {}).burst_max || 10;
+      await act({do: "burst", value: Math.max(1, Math.min(50, cur + +ds.burst))});
+    } else if (ds.switch) {
+      const on = b.getAttribute("aria-checked") !== "true";
+      if (ds.switch === "paused") await act({do: on ? "resume" : "pause", reason: "paused from the dashboard"});
+      else await act({do: ds.switch, on});
+    } else if (ds.do === "delegate") {
+      const r = await act({do: "delegate", ids: [ds.id], now: delegateNow});
+      const row = r.delegated[0];
+      toast(row.issue + ": " + row.state + (row.reason ? " (" + row.reason + ")" : ""), row.state === "waits on you");
+    } else if (ds.do === "fix_link") {
+      const r = await act({do: "fix_link"});
+      toast(r.fixed.length + " fixed, " + r.left.length + " left for you");
+    } else if (ds.do) {
+      const t = ds.text && $("#" + ds.text) ? $("#" + ds.text).value.trim() : "";
+      if ((ds.do === "answer" || ds.do === "refuse") && !t) { toast("Write the answer first.", true); $("#" + ds.text).focus(); return; }
+      if (ds.do === "drop" && !confirmDrop(b)) return;
+      await act({do: ds.do, id: ds.id, text: t || undefined});
+      toast(ds.id + ": done");
+    } else return;
+    render();
+  } catch (_) {}
+});
+function confirmDrop(b) {
+  if (b.dataset.armed) return true;
+  b.dataset.armed = "1"; b.textContent = "Click again to drop"; return false;
+}
+document.addEventListener("change", e => { if (e.target.id === "now") { delegateNow = e.target.checked; render(); } });
+window.addEventListener("hashchange", render);
+
+(async function start() {
+  try {
+    projects = (await get("/api/projects")).projects;
+    let saved = null; try { saved = localStorage.getItem("aiq.project"); } catch (_) {}
+    project = (projects.find(p => p.name === saved) || projects[0] || {}).name;
+    await render();
+    setInterval(() => { if (!document.hidden && !document.activeElement.matches("textarea,input")) render(); }, 15000);
+  } catch (e) { $("#main").innerHTML = `<div class="panel err">aiq serve is not answering: ${esc(e.message)}</div>`; }
+})();
+</script>
+</body>
+</html>

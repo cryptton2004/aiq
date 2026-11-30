@@ -44,8 +44,11 @@ mod refine;
 mod repairs;
 mod retro;
 mod review;
+mod serve;
 mod status;
 mod tick;
+mod views;
+mod views_work;
 mod worker;
 
 use args::Args;
@@ -91,6 +94,9 @@ Commands:
   pause [--reason r] | resume
                  stop or restart new workers in this project (running jobs
                  finish; integration goes on)
+  serve [--port n]
+                 the dashboard on http://127.0.0.1:<port>/ (default 7420):
+                 Bridge, Waits on me, Work, Project settings
   version        print the version
 
 Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
@@ -258,6 +264,11 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&[])?;
             a.exactly(0, "no arguments")?;
             peak::cmd_pause(&repo, false, None)
+        }
+        "serve" => {
+            a.allow(&["port"])?;
+            a.exactly(0, "no arguments")?;
+            serve::cmd_serve(&repo, a.opt("config"), a.opt("port"))
         }
         "allow" => {
             a.allow(&[])?;

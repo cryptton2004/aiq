@@ -67,6 +67,9 @@ const KNOWN_PREFIXES: &[&str] = &[
     "timeout.",
 ];
 
+/// Keys `aiq serve` may set for a project (kv `setting:<key>`).
+pub const DASHBOARD: &[&str] = &["auto_promote", "burst_max"];
+
 pub const DEFAULT_CONFIG: &str = "tools/aiq/default.cfg";
 
 #[derive(Debug)]
@@ -168,10 +171,20 @@ impl Config {
                 )));
             }
         };
-        let values = match &text {
+        let mut values = match &text {
             Some(t) => parse(t, &path)?,
             None => BTreeMap::new(),
         };
+        // Settings the owner changes from the dashboard (aiq.db) win over
+        // the file; every change there is an event.
+        let c = crate::db::open()?;
+        for key in DASHBOARD {
+            if let Some(v) = crate::db::kv_get(&c, &repo.project, &format!("setting:{key}"))?
+                .filter(|v| !v.is_empty())
+            {
+                values.insert(key.to_string(), v);
+            }
+        }
         Config::from_values(values, text.map(|_| path))
     }
 

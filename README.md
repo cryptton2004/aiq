@@ -83,6 +83,10 @@ another model.
   workers while integration keeps going.
 - The gate canary: on a schedule aiq runs your gate on a commit you know it
   must fail. If the gate passes it, `aiq status` says so until it fails again.
+- `aiq serve` opens a dashboard on http://127.0.0.1:7420/: the Bridge
+  (status, link to ait, measures, running jobs, charts, log), Waits on me
+  (each decision with its buttons), Work (Delegate on any issue, the burst
+  ceiling, job digests) and Project settings.
 
 ```
 aiq install                 # adds the gate worktree beside the repository
@@ -91,6 +95,7 @@ aiq status                  # what is held, and why
 aiq tick                    # publish what can go, integrate reviewed issues
 aiq run                     # a tick every minute until stopped
 aiq project add .           # register this repository for aiq run
+aiq serve                   # the dashboard on http://127.0.0.1:7420/
 ```
 
 Every command also answers in JSON (`--json`) with ait's exit codes. See
@@ -99,8 +104,7 @@ Every command also answers in JSON (`--json`) with ait's exit codes. See
 
 ## Coming next
 
-S4b a second project through aiq (when it exists); the rest of S6 (planning jobs, small-conflict repair, the retrospective); S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
-every run with what it did and its result; S9 a dry run on a copy of the game
+S4b a second project through aiq (when it exists); S9 a dry run on a copy of the game
 repository, then the switch.
 
 ## License

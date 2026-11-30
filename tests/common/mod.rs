@@ -478,3 +478,93 @@ impl T {
         self.ait_ok(&["state", id, "in_review", "--as", "w1"]);
     }
 }
+
+/// `aiq serve --port 0` on the test repository, stopped when dropped.
+pub struct Server {
+    child: Child,
+    pub port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl T {
+    pub fn serve(&self) -> Server {
+        use std::io::BufRead;
+        let c = self.cfg().to_string_lossy().to_string();
+        let mut child = self
+            .aiq_cmd(&self.repo, &["serve", "--port", "0", "--config", &c], &[])
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut l = String::new();
+            let _ = std::io::BufReader::new(out).read_line(&mut l);
+            let _ = tx.send(l);
+        });
+        let first = rx.recv_timeout(TIMEOUT).unwrap_or_default();
+        let mut s = Server { child, port: 0 };
+        let v: Value = serde_json::from_str(first.trim()).unwrap_or(Value::Null);
+        let url = v["url"]
+            .as_str()
+            .unwrap_or_else(|| panic!("serve said: {first}"));
+        s.port = url
+            .trim_end_matches('/')
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        s
+    }
+}
+
+impl Server {
+    /// One request; the status code and the body.
+    pub fn http(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        use std::io::Write;
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(TIMEOUT)).unwrap();
+        write!(
+            s,
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut text = String::new();
+        s.read_to_string(&mut text).unwrap();
+        let code = text
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("0")
+            .parse()
+            .unwrap_or(0);
+        let body = text
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_string())
+            .unwrap_or_default();
+        (code, body)
+    }
+
+    pub fn json(&self, path: &str) -> Value {
+        let (code, body) = self.http("GET", path, "", "");
+        assert_eq!(code, 200, "GET {path}: {body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    pub fn act(&self, project: &str, body: &str) -> (u16, Value) {
+        let (code, b) = self.http(
+            "POST",
+            &format!("/api/{project}/action"),
+            "X-Aiq: 1\r\nContent-Type: application/json\r\n",
+            body,
+        );
+        (code, serde_json::from_str(&b).unwrap_or(Value::Null))
+    }
+}

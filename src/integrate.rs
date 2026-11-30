@@ -320,7 +320,7 @@ pub fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Res
 /// files in every tenant (§16, item 17): aiq's config folder and the gate's
 /// program when it lives in the repository. Prompts and packs are not
 /// protected.
-fn protected_globs(cfg: &Config) -> Vec<String> {
+pub fn protected_globs(cfg: &Config) -> Vec<String> {
     if let Some(g) = cfg.values.get("protected_paths") {
         return g
             .split(',')

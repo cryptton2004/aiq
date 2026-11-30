@@ -40,6 +40,9 @@ aiq runs on Windows (it is also built and tested on Linux). You need Rust
    `canary_commit = aiq-canary`. aiq then runs the gate on it once a day and
    tells you in `aiq status` if the gate ever passes it.
 
+9. `aiq serve` starts the dashboard at http://127.0.0.1:7420/ (only this
+   PC can reach it); stop it with Ctrl+C. `--port <n>` picks another port.
+
 aiq keeps its shared state in `AIQ_HOME` (default `%LOCALAPPDATA%\aiq`).
 
 Nothing in the repository changes until you run `aiq land`. To remove aiq:

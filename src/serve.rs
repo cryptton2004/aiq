@@ -1,0 +1,217 @@
+//! `aiq serve [--port n]` (design §5, §13, slice S8): the dashboard, on
+//! 127.0.0.1 only. One page (`dashboard.html`, built in) with four views
+//! (Bridge, Waits on me, Work, Project settings) over a small JSON API:
+//!
+//! - `GET /api/projects`, `GET /api/<project>/{bridge,waits,work,settings}`,
+//!   `GET /api/<project>/job/<n>`;
+//! - `POST /api/<project>/action` with `{"do": ...}`: delegate, burst,
+//!   clean_room, auto_promote, pause, resume, answer, allow, promote, drop,
+//!   fix_link. Every action is the same code path as its command and is an
+//!   event. A POST must come from the page itself (same origin, and the
+//!   `X-Aiq` header a cross-site form cannot set).
+//!
+//! Plain std networking, one request at a time; a request that stalls is
+//! dropped after 10 s.
+
+use crate::config::{Config, Repo};
+use crate::error::{AiqError, Result};
+use crate::output::Output;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::time::Duration;
+
+const PAGE: &str = include_str!("dashboard.html");
+
+/// The projects the dashboard shows: the registry, else the repository it
+/// was started in.
+fn projects(here: &Repo) -> Result<Vec<(String, PathBuf)>> {
+    let mut list: Vec<(String, PathBuf)> = crate::home::projects()?
+        .into_iter()
+        .map(|p| (p.name, p.path))
+        .collect();
+    if !list.iter().any(|(n, _)| *n == here.project) {
+        list.insert(0, (here.project.clone(), here.root.clone()));
+    }
+    Ok(list)
+}
+
+/// The server's own project and the `--config` it was started with.
+struct Here<'a> {
+    repo: &'a Repo,
+    config: Option<&'a str>,
+}
+
+fn open(h: &Here, name: &str) -> Result<(Repo, Config)> {
+    let here = h.repo;
+    let (_, path) = projects(here)?
+        .into_iter()
+        .find(|(n, _)| n == name)
+        .ok_or_else(|| AiqError::new("NOT_FOUND", format!("no project '{name}'")))?;
+    let repo = Repo::discover(&path)?;
+    // Loaded again for each request: dashboard settings apply at once.
+    let explicit = if name == here.project { h.config } else { None };
+    let cfg = Config::load(&repo, explicit)?;
+    Ok((repo, cfg))
+}
+
+pub fn cmd_serve(here: &Repo, config: Option<&str>, port: Option<&str>) -> Result<Output> {
+    let h = Here { repo: here, config };
+    let port: u16 = match port {
+        Some(p) => p
+            .parse()
+            .map_err(|_| AiqError::usage(format!("--port {p} is not a port")))?,
+        None => 7420,
+    };
+    let l = TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+        AiqError::new("BUSY", format!("cannot listen on 127.0.0.1:{port}: {e}"))
+            .next("aiq serve --port <another>")
+    })?;
+    let addr = l.local_addr()?;
+    let url = format!("http://{addr}/");
+    // The first line says where it listens (tests and scripts read it).
+    println!("{}", json!({"url": url}));
+    let _ = std::io::stdout().flush();
+    for s in l.incoming() {
+        let Ok(s) = s else { continue };
+        let _ = handle(&h, s, addr.port());
+    }
+    Ok(Output::new(json!({"url": url}), format!("served {url}")))
+}
+
+struct Req {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Req {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+fn read(s: &TcpStream) -> Option<Req> {
+    let mut r = BufReader::new(s.try_clone().ok()?);
+    let mut first = String::new();
+    r.read_line(&mut first).ok()?;
+    let mut parts = first.split_whitespace();
+    let method = parts.next()?.to_string();
+    let path = parts.next()?.to_string();
+    let mut headers = Vec::new();
+    let mut len = 0usize;
+    for _ in 0..100 {
+        let mut l = String::new();
+        r.read_line(&mut l).ok()?;
+        let l = l.trim_end();
+        if l.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = l.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse().ok()?;
+            }
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    if len > 1 << 20 {
+        return None;
+    }
+    let mut body = vec![0; len];
+    r.read_exact(&mut body).ok()?;
+    Some(Req {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn send(mut s: &TcpStream, code: u16, kind: &str, body: &[u8]) {
+    let status = match code {
+        200 => "OK",
+        403 => "Forbidden",
+        404 => "Not Found",
+        _ => "Error",
+    };
+    let head = format!(
+        "HTTP/1.1 {code} {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = s.write_all(head.as_bytes());
+    let _ = s.write_all(body);
+}
+
+fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
+    let req = read(&s)?;
+    let path = req.path.split('?').next().unwrap_or("").to_string();
+    if req.method == "GET" && (path == "/" || path == "/index.html") {
+        send(&s, 200, "text/html; charset=utf-8", PAGE.as_bytes());
+        return Some(());
+    }
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if parts.first() != Some(&"api") {
+        send(&s, 404, "text/plain", b"not found");
+        return Some(());
+    }
+    if req.method == "POST" {
+        let origin_ok = req.header("origin").is_none_or(|o| {
+            o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}")
+        });
+        if !origin_ok || req.header("x-aiq") != Some("1") {
+            send(&s, 403, "text/plain", b"only the dashboard page may act");
+            return Some(());
+        }
+    }
+    let r = route(h, &req, &parts);
+    let (code, body) = match r {
+        Ok(v) => (200, v),
+        Err(e) => (
+            if e.code == "NOT_FOUND" { 404 } else { 500 },
+            json!({"error": {"code": e.code, "message": e.message}}),
+        ),
+    };
+    send(&s, code, "application/json", body.to_string().as_bytes());
+    Some(())
+}
+
+fn route(h: &Here, req: &Req, parts: &[&str]) -> Result<Value> {
+    match (req.method.as_str(), parts) {
+        ("GET", ["api", "projects"]) => Ok(json!({"projects": projects(h.repo)?
+            .iter()
+            .map(|(n, p)| json!({"name": n, "path": p.to_string_lossy()}))
+            .collect::<Vec<_>>()})),
+        ("GET", ["api", p, view]) => {
+            let (repo, cfg) = open(h, p)?;
+            match *view {
+                "bridge" => crate::views::bridge(&repo, &cfg),
+                "waits" => crate::views_work::waits(&repo, &cfg),
+                "work" => crate::views_work::work(&repo, &cfg),
+                "settings" => crate::views_work::settings(&repo, &cfg),
+                _ => Err(AiqError::new("NOT_FOUND", "no such view")),
+            }
+        }
+        ("GET", ["api", p, "job", n]) => {
+            let (repo, _) = open(h, p)?;
+            let n: i64 = n
+                .parse()
+                .map_err(|_| AiqError::new("NOT_FOUND", "no such job"))?;
+            crate::views::job(&repo, n)
+        }
+        ("POST", ["api", p, "action"]) => {
+            let (repo, cfg) = open(h, p)?;
+            let body: Value = serde_json::from_slice(&req.body)
+                .map_err(|e| AiqError::usage(format!("bad JSON: {e}")))?;
+            crate::views_work::act(&repo, &cfg, &body)
+        }
+        _ => Err(AiqError::new("NOT_FOUND", "no such route")),
+    }
+}

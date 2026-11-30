@@ -371,7 +371,40 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
     assert!(t.gate_calls().is_empty());
     assert_eq!(t.main_sha(), main);
 
-    // The owner lets this tip through.
+    // The dashboard (aiq serve) puts it in Waits on me; the owner lets
+    // this tip through from there, as `aiq allow` would.
+    {
+        let s = t.serve();
+        let (code, page) = s.http("GET", "/", "", "");
+        assert_eq!(code, 200);
+        assert!(page.contains("Waits on me"));
+        let projects = s.json("/api/projects");
+        let p = projects["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let waits = s.json(&format!("/api/{p}/waits"));
+        let item = waits["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id.as_str())
+            .unwrap_or_else(|| panic!("not waiting on the owner: {waits}"));
+        assert_eq!(item["kind"], "Protected path");
+        let bridge = s.json(&format!("/api/{p}/bridge"));
+        assert_eq!(bridge["links"][0]["state"], "in sync", "{bridge}");
+        assert!(s.json(&format!("/api/{p}/work"))["issues"].is_array());
+        // Only the page itself may act: no X-Aiq header, no action.
+        let allow = format!(r#"{{"do":"allow","id":"{id}"}}"#);
+        let (code, _) = s.http("POST", &format!("/api/{p}/action"), "", &allow);
+        assert_eq!(code, 403);
+        let (code, r) = s.act(&p, &allow);
+        assert_eq!(code, 200, "{r}");
+        let (code, _) = s.act(&p, r#"{"do":"burst","value":4}"#);
+        assert_eq!(code, 200);
+        let set = s.json(&format!("/api/{p}/settings"));
+        assert_eq!(set["burst_max"], 4, "{set}");
+    }
     assert_eq!(t.aiq_cfg(&["allow", &id]).code, 0);
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);

@@ -180,6 +180,43 @@ check --git` (problems refuse with 7), then a fast-forward-only push of
 main; git refuses anything else (4) and aiq never forces. Refused (4)
 inside a worker (`AIQ_JOB_TOKEN` set).
 
+## `aiq serve [--port n]` (S8)
+
+The dashboard, on `http://127.0.0.1:<port>/` only (default 7420; `--port 0`
+picks a free one). The first line it prints is `{"url": ...}`; it runs until
+stopped. One built-in page with four views over a small JSON API:
+
+- **Bridge**: tiles (main, `aiq run`, builders, waits on me, in review, main
+  gate, dispatch, canary), the link to ait (its version, call time, last good
+  call, and mismatches: a build job whose claim is not its own, an aiq build
+  claim with no job, an issue in review whose task branch is gone), goal
+  measures over 7 days, running jobs, 24 h charts with setting and
+  delegation markers, the last 24 h, DORA and the event log.
+- **Waits on me**: blocked issues that wake the owner, holds on a protected
+  path, agent ideas not yet promoted (unless `auto_promote = on`) and the
+  canary and start-up alarms, each with what is asked, what changes, why it
+  is the owner's, its buttons and the command that does the same.
+- **Work**: every open issue with what delegating it would do, a Delegate
+  button, the burst ceiling (`burst_max`) and recent jobs with a digest made
+  from the job's log (tool calls by name, the last text, the resume
+  command).
+- **Project settings**: clean room, pause/resume, automatic promotion and
+  the burst ceiling as switches; the referee (gate, protected paths,
+  canary) and goal line read-only; every change so far.
+
+`GET /api/projects`, `GET /api/<project>/{bridge,waits,work,settings}`,
+`GET /api/<project>/job/<n>`, `POST /api/<project>/action` with `{"do": ...}`:
+`delegate` (`ids`, `now`), `burst` (`value`), `clean_room`, `auto_promote`
+(`on`), `pause` (`reason`), `resume`, `answer` (`id`, `text`: an `answer:`
+note as the session `owner`, and ready again if blocked), `refuse` (`id`,
+`text`: back to ready with the reason), `allow` (`id`), `promote` (`id`:
+planned, or ready if planned with criteria), `drop` (`id`), `fix_link`
+(releases aiq claims no job holds, sends in-review issues whose branch is
+gone back to ready, and lists what is left). Each action takes its
+command's own path and is an event. A POST must carry `X-Aiq: 1` and, if
+it has one, a same-origin `Origin`, so another site cannot act (403).
+`burst_max` and `auto_promote` set here (aiq.db) win over the config file.
+
 ## `aiq prohibitions`
 
 The prohibition-list comparison (design §16, item 24). With
