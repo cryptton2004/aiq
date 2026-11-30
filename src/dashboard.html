@@ -62,10 +62,15 @@ textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text)
 <a class="navlink" href="#bridge" data-v="bridge">Bridge</a>
 <a class="navlink" href="#waits" data-v="waits">Waits on me <span class="badge" id="nwait" hidden></span></a>
 <a class="navlink" href="#work" data-v="work">Work</a>
-<a class="navlink" href="#bridge/time" data-v="">Time</a>
-<a class="navlink" href="#bridge/lanes" data-v="">Builders</a>
-<a class="navlink" href="#bridge/ship" data-v="">Ship</a>
-<a class="navlink" href="#bridge/dora" data-v="">DORA</a>
+<a class="navlink" href="#page/time" data-v="page/time">Time</a>
+<a class="navlink" href="#page/builders" data-v="page/builders">Builders</a>
+<a class="navlink" href="#page/ship" data-v="page/ship">Ship</a>
+<a class="navlink" href="#page/gate" data-v="page/gate">Gate</a>
+<a class="navlink" href="#page/machines" data-v="page/machines">Machines</a>
+<a class="navlink" href="#page/agents" data-v="page/agents">Agents</a>
+<a class="navlink" href="#page/cost" data-v="page/cost">Cost</a>
+<a class="navlink" href="#page/health" data-v="page/health">Code health</a>
+<a class="navlink" href="#page/dora" data-v="page/dora">DORA</a>
 <div class="sep"></div>
 <a class="navlink" href="#settings" data-v="settings">Project settings</a>
 </nav>
@@ -104,58 +109,86 @@ const tone = t => ({ok: C.ok, warn: C.warn, bad: C.bad, idea: C.idea})[t] || C.p
 const logColor = e => /refused|red|failed|alarm/.test(e.to) ? C.bad : e.to === "published" ? C.ok : /held|blocked|paused|waits/.test(e.to + e.text) ? C.warn : "#C9D1D9";
 
 function pills() {
+  const all = projects.length > 1 ? [{name: "*", label: "All projects"}] : [];
   return '<div role="group" aria-label="Project" style="display:flex;flex-wrap:wrap;gap:6px">' +
-    projects.map(p => `<button class="pill${p.name === project ? " on" : ""}" data-project="${esc(p.name)}">${esc(p.name)}</button>`).join("") + "</div>";
+    all.concat(projects).map(p => `<button class="pill${p.name === project ? " on" : ""}" data-project="${esc(p.name)}">${esc(p.label || p.name)}</button>`).join("") + "</div>";
 }
+function ranges() {
+  return '<div role="group" aria-label="Range" style="display:flex;gap:6px">' +
+    [["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"]].map(([k, l]) => `<button class="pill${range === k ? " on" : ""}" data-range="${k}">${l}</button>`).join("") + "</div>";
+}
+let range = "24h";
 function view() { return (location.hash.slice(1) || "bridge").split("/")[0]; }
+function sub() { return location.hash.split("/")[1] || ""; }
 
 async function render() {
   const v = view();
-  document.querySelectorAll(".navlink").forEach(a => a.classList.toggle("on", a.dataset.v === v));
+  document.querySelectorAll(".navlink").forEach(a => a.classList.toggle("on", a.dataset.v === (v === "page" ? "page/" + sub() : v)));
+  if (project === "*" && v !== "bridge") project = (projects[0] || {}).name;
   const main = $("#main");
   try {
-    const d = await get("/api/" + encodeURIComponent(project) + "/" + v);
+    const path = v === "page" ? "page/" + sub() : v;
+    const d = await get("/api/" + encodeURIComponent(project) + "/" + path + "?range=" + range);
     cache[v] = d;
-    main.innerHTML = ({bridge, waits, work, settings})[v](d);
-    const sec = location.hash.split("/")[1];
-    if (sec && $("#" + sec)) $("#" + sec).scrollIntoView();
+    main.innerHTML = v === "bridge" && d.all ? bridgeAll(d) : ({bridge, waits, work, settings, page})[v](d);
   } catch (e) {
     main.innerHTML = `<header><h1>${esc(v)}</h1>${pills()}</header><div class="panel err">Could not load: ${esc(e.message)}</div>`;
   }
-  get("/api/" + encodeURIComponent(project) + "/waits").then(w => {
+  if (project !== "*") get("/api/" + encodeURIComponent(project) + "/waits").then(w => {
     const b = $("#nwait"); b.textContent = w.items.length; b.hidden = !w.items.length;
   }).catch(() => {});
 }
 
 // ---- Bridge ----
-function chart(name, note, vals, color, cap, markers, day) {
-  const n = vals.length, max = Math.max(1, cap || 0, ...vals), h = 64;
+const NAMES = {builders: "Builders running", waiting: "Waiting for you", shipped: "Shipped, rolling 24 h", breaker: "Breaker open", paused: "Paused"};
+const COLORS = {builders: "#58A6FF", waiting: "#F0B44C", shipped: "#56D364", breaker: "#F47067", paused: "#9AA6B2"};
+function spark(name, note, vals, color, cap, ch) {
+  const n = vals.length, max = Math.max(1, cap || 0, ...vals), h = 64, span = ch.to_ms - ch.from_ms;
   let d = "";
   vals.forEach((v, i) => { const x = Math.round(i * 1000 / n), y = Math.round(h - 3 - v / max * (h - 10)); d += i ? ` H${x} V${y}` : `M0 ${y}`; });
   d += " H1000";
   const capY = cap ? Math.round(h - 3 - cap / max * (h - 10)) : -10;
-  const marks = markers.map(m => { const x = Math.round((m.at_ms - day) / 864e5 * 1000); return x >= 0 && x <= 1000 ? `<line x1="${x}" x2="${x}" y1="0" y2="64" stroke="#F0B44C" stroke-width="2" vector-effect="non-scaling-stroke"><title>${esc(hhmm(m.at_ms) + " " + m.text)}</title></line>` : ""; }).join("");
+  const xs = ms => Math.round((ms - ch.from_ms) / span * 1000);
+  const marks = (ch.markers || []).map(m => {
+    const x = xs(m.at_ms);
+    if (m.until_ms) { const x2 = Math.min(1000, xs(m.until_ms)); return x2 > 0 ? `<rect x="${Math.max(0, x)}" y="0" width="${Math.max(2, x2 - Math.max(0, x))}" height="64" fill="rgba(188,140,255,0.16)"><title>${esc(m.name)}</title></rect>` : ""; }
+    return x >= 0 && x <= 1000 ? `<line x1="${x}" x2="${x}" y1="0" y2="64" stroke="${m.auto ? "#F0B44C" : "#BC8CFF"}" stroke-width="2" vector-effect="non-scaling-stroke"><title>${esc(hhmm(m.at_ms) + " " + m.name)}</title></line>` : "";
+  }).join("");
   return `<div style="display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px;align-items:center">
 <div><div style="font-size:13px;font-weight:600">${esc(name)}</div><div class="sub">${esc(note)}</div></div>
-<svg viewBox="0 0 1000 64" preserveAspectRatio="none" style="width:100%;height:64px;display:block;background:#11161D;border-radius:6px" role="img" aria-label="${esc(name + ", last 24 hours, now " + vals[n - 1])}">
-<line x1="0" x2="1000" y1="${capY}" y2="${capY}" stroke="#6E7681" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>
-<path d="${d} V64 H0 Z" fill="${color}" fill-opacity=".18"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/>${marks}</svg></div>`;
+<svg viewBox="0 0 1000 64" preserveAspectRatio="none" style="width:100%;height:64px;display:block;background:#11161D;border-radius:6px" role="img" aria-label="${esc(name + ", now " + vals[n - 1])}">
+<line x1="0" x2="1000" y1="${capY}" y2="${capY}" stroke="#6E7681" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>${marks}
+<path d="${d} V64 H0 Z" fill="${color}" fill-opacity=".18"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div>`;
 }
-function bridge(d) {
-  const day = Date.now() - 864e5, h = d.hours;
-  let roll = [], acc = 0; h.forEach(x => { acc += x.published; roll.push(acc); });
-  const lanes = d.lanes.map(l => {
-    const pct = Math.min(100, Math.round(l.elapsed_ms / l.limit_ms * 100));
-    const kc = {build: "#58A6FF", review: "#BC8CFF", verify: "#BC8CFF", frame: C.ok, refine: C.warn}[l.kind.split("-")[0]] || C.blue;
-    return `<div class="line" style="grid-template-columns:70px 120px 80px minmax(0,1.3fr) minmax(0,2fr) 70px;opacity:${l.state === "paused" ? .45 : 1}">
-<a class="mono" href="#work/job" data-job="${l.job}">${esc(l.issue || "job " + l.job)}</a><span class="sub mono">job ${l.job}</span>
-<span style="font-size:12px;font-weight:600;color:${kc}">${esc(l.kind)}</span><span class="sub mono ell">${esc([l.engine, l.model, l.lane].filter(Boolean).join(" "))}</span>
-<div class="bar" aria-label="${esc(l.kind + " " + l.elapsed + " of its time limit")}"><div style="width:${pct}%;background:#58A6FF"></div></div>
+function axis(ch) {
+  const span = ch.to_ms - ch.from_ms, fmt = ms => span > 2 * 864e5 ? new Date(ms).toLocaleDateString(undefined, {day: "numeric", month: "short"}) : hhmm(ms);
+  return `<div style="display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px"><span></span><div class="sub mono" style="display:flex;justify-content:space-between;font-size:11px">
+${[0, 1, 2, 3, 4, 5].map(i => `<span>${fmt(ch.from_ms + i * span / 6)}</span>`).join("")}<span>now ${hhmm(Date.now())}</span></div></div>`;
+}
+function charts(ch) {
+  return ch.series.map(s => spark(NAMES[s.name] || s.name, s.name === "builders" ? "dashed line: cap " + ch.cap : s.name === "breaker" || s.name === "paused" ? "share of each bucket" : "", s.values, COLORS[s.name] || C.blue, s.name === "builders" ? ch.cap : 0, ch)).join("") + axis(ch);
+}
+function tiles(d) {
+  return `<section aria-label="Status" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+${d.tiles.map(t => `<div class="panel tile" style="border-top-color:${t.tone === "plain" ? "#2A313C" : t.tone === "blue" ? "#58A6FF" : tone(t.tone)}"><div class="l">${esc(t.label)}</div>
+<div class="v" style="color:${t.tone === "blue" || t.tone === "idea" ? "#E6EDF3" : tone(t.tone)}">${esc(t.value)}</div><div class="sub" style="margin-top:4px;line-height:1.4">${esc(t.note)}</div></div>`).join("")}</section>`;
+}
+function lanesPanel(d) {
+  const rows = d.lanes.map(l => {
+    const pct = Math.min(100, Math.round(l.elapsed_ms / l.limit_ms * 100)), q = l.state === "queued";
+    const kc = {build: "#58A6FF", verify: "#BC8CFF", evidence: "#BC8CFF", frame: C.ok, refine: C.warn, gate: C.idea}[l.kind] || C.blue;
+    return `<div class="line" style="grid-template-columns:110px 80px 80px minmax(0,1.3fr) minmax(0,2fr) 70px;opacity:${q || l.state === "paused" ? .45 : 1}">
+${l.job ? `<a class="mono" href="#work" data-job="${l.job}">${esc(l.issue || "job " + l.job)}</a>` : `<span class="mono" style="color:${C.blue}">${esc(l.issue)}</span>`}<span class="sub mono">${l.job ? "job " + l.job : "queued"}</span>
+<span style="font-size:12px;font-weight:600;color:${kc}">${esc(l.kind)}</span><span class="sub mono ell">${esc(q ? l.title || "" : [l.engine, l.model, l.lane].filter(x => x != null).join(" "))}</span>
+<div class="bar" aria-label="${esc(l.kind + " " + l.elapsed)}"><div style="width:${pct}%;background:#58A6FF"></div></div>
 <span class="sub mono" style="text-align:right">${esc(l.elapsed)}</span></div>`;
   }).join("") || '<div class="sub">No job runs now.</div>';
-  const links = d.links.map(k => {
-    const edge = k.state === "in sync" ? C.ok : C.bad, n = k.mismatches.length;
-    return `<div style="border:1px solid ${edge};border-left:4px solid ${edge};border-radius:8px;padding:12px 14px;background:#11161D">
+  return `<section id="lanes" class="panel" aria-label="Lanes, running now"><div class="ph"><h2>Lanes, running now</h2><span class="sub">${d.lanes.filter(l => l.state !== "queued").length} running, ${d.workers} slot(s), burst ${d.burst_max}${d.idle ? "; " + esc(d.idle) : ""}; dimmed rows are queued</span></div>
+<div style="overflow-x:auto"><div style="min-width:680px">${rows}</div></div></section>`;
+}
+function linkCard(k) {
+  const edge = k.state === "in sync" ? C.ok : C.bad, n = k.mismatches.length;
+  return `<div style="border:1px solid ${edge};border-left:4px solid ${edge};border-radius:8px;padding:12px 14px;background:#11161D">
 <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span style="font-weight:700;font-size:15px">${esc(k.project)}</span>
 <span style="font-size:12px;font-weight:700;color:${edge}">${esc(k.state)}</span><span class="sub mono" style="margin-left:auto">${esc(k.version ? "ait " + k.version : "")}</span></div>
 <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:10px">
@@ -164,43 +197,74 @@ function bridge(d) {
 <div><div class="sub">Mismatches</div><div style="font-weight:700;color:${edge}">${n}</div></div></div>
 ${k.mismatches.map(x => `<div style="margin-top:8px;font-size:13px;line-height:1.45"><span class="mono" style="color:${C.blue}">${esc(x.id)}</span> ${esc(x.text)}</div>`).join("")}
 <div class="sub" style="margin-top:8px">${n ? "aiq's records and ait's disagree on these." : "Claims, states and branches agree."}</div>
-${n ? `<div style="margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:10px"><button class="btn" data-do="fix_link">Delegate fix attempt</button><span class="sub">repairs what both sides settle, and lists what only you can</span></div>` : ""}</div>`;
-  }).join("");
-  const l24 = d.last24;
+${n ? `<div style="margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:10px"><button class="btn" data-do="fix_link" data-p="${esc(k.project)}">Delegate fix attempt</button><span class="sub">repairs what both sides settle, and lists what only you can</span></div>` : ""}</div>`;
+}
+function planUsage(d) {
+  const u = d.plan_usage;
+  if (!u || !u.info) return "";
+  const i = u.info, left = i.remaining_percent ?? i.percent_left ?? (i.utilization != null ? Math.round(100 - i.utilization * (i.utilization <= 1 ? 100 : 1)) : null);
+  const reset = i.resets_at || i.reset_at || i.resetsAt;
+  return `<span class="sub">Plan usage${left != null ? ` left <strong style="color:#E6EDF3">${esc(left)}%</strong>` : `: <strong style="color:#E6EDF3">${esc(i.status || "reported")}</strong>`}${reset ? ", resets " + esc(typeof reset === "number" ? hhmm(reset * (reset < 1e12 ? 1000 : 1)) : reset) : ""}</span>`;
+}
+function bridge(d) {
+  const l24 = d.last24, split = l24.split.parts, pc = ["#58A6FF", "#2F4A6B", "#BC8CFF", "#5C4A1E", "#F0B44C", "#F47067"];
+  const grade = g => ({Elite: C.ok, High: C.blue, Medium: C.warn, Low: C.bad})[g] || "#9AA6B2";
   return `<header><h1>Bridge</h1>${pills()}<div style="margin-left:auto;display:flex;flex-wrap:wrap;align-items:center;gap:10px">
-<span class="sub">Peak hours: <strong style="color:#E6EDF3">${esc(d.peak || "off")}</strong></span>
+${planUsage(d)}<span class="sub">Peak hours: <strong style="color:#E6EDF3">${esc(d.peak || "off")}</strong></span>
 ${d.paused ? `<span class="sub">Paused: <strong style="color:${C.warn}">${esc(d.paused)}</strong></span>` : ""}
 <a class="btn" href="#work">Delegate work</a></div></header>
 ${d.stalled.map(l => `<div class="panel" role="alert" style="border-color:${C.bad};color:${C.bad};padding:12px 16px">${esc(l)}</div>`).join("")}
-<section aria-label="Status" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
-${d.tiles.map(t => `<div class="panel tile" style="border-top-color:${t.tone === "plain" ? "#2A313C" : tone(t.tone)}"><div class="l">${esc(t.label)}</div>
-<div class="v" style="color:${tone(t.tone)}">${esc(t.value)}</div><div class="sub" style="margin-top:4px;line-height:1.4">${esc(t.note)}</div></div>`).join("")}</section>
+${tiles(d)}
 <section class="panel" aria-label="Link to ait"><div class="ph"><h2>Link to ait</h2><span class="sub">aiq reads this project's own ait and checks the two agree</span></div>
-<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">${links}</div></section>
-<section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures, 7 days</h2><span class="sub">computed from aiq's event log</span></div>
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">${d.links.map(linkCard).join("")}</div></section>
+<section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures</h2><span class="sub">now against the window before ("was"); targets from the goal page</span></div>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
-<div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>${m.note ? `<div class="sub" style="font-size:11px;margin-top:2px">${esc(m.note)}</div>` : ""}</div>`).join("")}</div></section>
-<section id="lanes" class="panel" aria-label="Lanes, running now"><div class="ph"><h2>Lanes, running now</h2><span class="sub">${d.lanes.length} job(s)${d.idle ? "; " + esc(d.idle) : ""}; the bar is the time used of its limit</span></div>
-<div style="overflow-x:auto"><div style="min-width:640px">${lanes}</div></div></section>
-<section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time, 24 h</h2><span class="sub"><span style="display:inline-block;width:2px;height:12px;background:#F0B44C;margin-right:6px;vertical-align:-2px"></span>markers: setting changes and delegations</span></div>
-<div style="display:flex;flex-direction:column;gap:6px">
-${chart("Jobs running", "every kind, per hour", h.map(x => x.jobs), "#58A6FF", 0, d.markers, day)}
-${chart("Shipped, rolling", "publishes since 24 h ago", roll, "#56D364", 0, d.markers, day)}
-${chart("Refused at ship", "gate or conflict, per hour", h.map(x => x.refused), "#F47067", 0, d.markers, day)}
-<div style="display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px"><span></span><div class="sub mono" style="display:flex;justify-content:space-between;font-size:11px">
-${[0, 4, 8, 12, 16, 20].map(i => `<span>${hhmm(day + i * 36e5)}</span>`).join("")}<span>now ${hhmm(Date.now())}</span></div></div></div></section>
+<div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>
+<div style="margin-top:8px;font-size:12px;font-weight:600;color:${tone(m.tone)}">${esc(m.status)}</div><div class="sub" style="font-size:11px;margin-top:2px">was ${esc(m.was)}</div></div>`).join("")}</div></section>
+${lanesPanel(d)}
+<section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time</h2>
+<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${ranges()}<input type="text" id="mname" aria-label="Marker name" placeholder="marker name" style="width:150px;padding:6px 10px"><button class="pill" style="border-style:dashed" data-do="marker">+ Marker</button></div></div>
+<div class="sub" style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px"><span><span style="display:inline-block;width:2px;height:12px;background:#BC8CFF;margin-right:6px;vertical-align:-2px"></span>your markers</span><span><span style="display:inline-block;width:2px;height:12px;background:#F0B44C;margin-right:6px;vertical-align:-2px"></span>setting changes, delegations, breaker</span></div>
+<div style="display:flex;flex-direction:column;gap:6px">${charts(d.charts)}</div></section>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:18px">
 <section id="ship" class="panel" aria-label="Last 24 hours"><div class="ph"><h2>Last 24 h</h2><span class="sub">${esc(d.project)}</span></div>
 <div class="grid" style="grid-template-columns:repeat(4,minmax(0,1fr))">
 <div><div class="sub">Shipped</div><div style="font-size:26px;font-weight:700">${l24.shipped}</div></div>
 <div><div class="sub">Median time</div><div style="font-size:26px;font-weight:700">${esc(l24.median || "-")}</div><div class="sub">build to publish</div></div>
-<div><div class="sub">Redone at ship</div><div style="font-size:26px;font-weight:700">${l24.redone}</div></div>
-<div><div class="sub">Jobs</div><div style="font-size:26px;font-weight:700">${l24.jobs}</div></div></div></section>
+<div><div class="sub">Redone at ship</div><div style="font-size:26px;font-weight:700">${l24.redone} / ${l24.shipped}</div></div>
+<div><div class="sub">Idle slots</div><div style="font-size:26px;font-weight:700">${l24.idle_ready_h + l24.idle_none_h} h</div><div class="sub">${l24.idle_ready_h} h with work ready</div></div></div>
+<div style="margin-top:18px"><div class="sub" style="margin-bottom:8px">Where the time went, last ${l24.split.items} item(s)</div>
+<div style="display:flex;height:16px;border-radius:4px;overflow:hidden;background:#222934" role="img" aria-label="${esc(split.map(s => s.name + " " + s.pct + "%").join(", "))}">${split.map((s, i) => `<div style="width:${s.pct}%;background:${pc[i]}"></div>`).join("")}</div>
+<div class="sub" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px">${split.map(s => `<span>${esc(s.name)} ${s.pct}%</span>`).join("")}</div></div></section>
 <section id="dora" class="panel" aria-label="DORA, 7 days"><div class="ph"><h2>DORA, 7 days</h2><span class="sub">publishes to main</span></div>
 <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">${d.dora.map(x => `<div class="card"><div class="sub">${esc(x.name)}</div>
-<div style="font-size:20px;font-weight:700;margin-top:4px">${esc(x.value)}</div><div class="sub" style="margin-top:4px">${esc(x.note)}</div></div>`).join("")}</div></section></div>
+<div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:4px"><span style="font-size:20px;font-weight:700">${esc(x.value)}</span>
+${x.grade ? `<span style="font-size:12px;font-weight:700;color:${grade(x.grade)};border:1px solid ${grade(x.grade)};border-radius:999px;padding:1px 8px">${esc(x.grade)}</span>` : ""}</div>
+<div class="sub" style="margin-top:4px">${esc(x.note)}</div></div>`).join("")}</div></section></div>
 <section class="panel" aria-label="Event log"><div class="ph"><h2>Log</h2><span class="sub">event log, newest first</span></div>
 ${d.log.map(e => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="mono sub">${esc(when(e.at_ms))}</span><span style="color:${logColor(e)}">${esc(e.text)}</span></div>`).join("") || '<div class="sub">Nothing yet.</div>'}</section>`;
+}
+function bridgeAll(a) {
+  const log = a.all.flatMap(d => d.log.map(e => Object.assign({p: d.project}, e))).sort((x, y) => y.at_ms - x.at_ms).slice(0, 60);
+  return `<header><h1>Bridge</h1>${pills()}<div style="margin-left:auto"><a class="btn" href="#work">Delegate work</a></div></header>
+${a.all.flatMap(d => d.stalled.map(l => `<div class="panel" role="alert" style="border-color:${C.bad};color:${C.bad};padding:12px 16px">${esc(d.project)}: ${esc(l)}</div>`)).join("")}
+<section class="panel" aria-label="Link to ait"><div class="ph"><h2>Link to ait, per project</h2><span class="sub">aiq reads each project's own ait and checks the two agree</span></div>
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">${a.all.flatMap(d => d.links).map(linkCard).join("")}</div></section>
+${a.all.map(d => `<h2 style="margin:6px 0 -6px">${esc(d.project)}</h2>${tiles(d)}${lanesPanel(d)}`).join("")}
+<section class="panel" aria-label="Event log"><div class="ph"><h2>Log</h2><span class="sub">every project, newest first</span></div>
+${log.map(e => `<div class="line" style="grid-template-columns:110px 90px minmax(0,1fr)"><span class="mono sub">${esc(when(e.at_ms))}</span><span class="sub">${esc(e.p)}</span><span style="color:${logColor(e)}">${esc(e.text)}</span></div>`).join("") || '<div class="sub">Nothing yet.</div>'}</section>`;
+}
+
+// ---- Other pages ----
+function page(d) {
+  const cards = d.cards.length ? `<section class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">${d.cards.map(c => `<div class="panel tile"><div class="l">${esc(c.label)}</div><div class="v" style="font-size:19px">${esc(c.value)}</div><div class="sub" style="margin-top:4px">${esc(c.note)}</div></div>`).join("")}</section>` : "";
+  const ser = d.series && d.series.series && d.series.from_ms ? `<section class="panel"><div class="ph"><h2>Over time</h2>${ranges()}</div><div style="display:flex;flex-direction:column;gap:6px">${charts(d.series)}</div></section>`
+    : d.series && d.series.series ? `<section class="panel"><div class="ph"><h2>Over time</h2>${ranges()}</div><div style="display:flex;flex-direction:column;gap:6px">${d.series.series.map(s => spark(s.name, "", s.values.length ? s.values : [0], C.blue, 0, {from_ms: 0, to_ms: 1, markers: []})).join("")}</div></section>` : "";
+  const cell = v => v == null ? "-" : typeof v === "number" && v > 1e12 ? when(v) : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : v;
+  const tables = d.tables.map(t => `<section class="panel"><div class="ph"><h2>${esc(t.title)}</h2><span class="sub">${t.rows.length} row(s)</span></div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+<thead><tr>${t.columns.map(c => `<th style="text-align:left;color:#9AA6B2;font-weight:600;padding:6px 8px;border-bottom:1px solid #2A313C">${esc(c)}</th>`).join("")}</tr></thead>
+<tbody>${t.rows.map(r => `<tr>${r.map(v => `<td style="padding:6px 8px;border-bottom:1px solid #222934;color:#C9D1D9">${esc(cell(v))}</td>`).join("")}</tr>`).join("") || `<tr><td class="sub" style="padding:8px" colspan="${t.columns.length}">Nothing yet.</td></tr>`}</tbody></table></div></section>`).join("");
+  return `<header><h1>${esc(d.title)}</h1>${pills()}${d.series ? "" : ranges()}</header>${cards}${ser}${tables}`;
 }
 
 // ---- Waits on me ----
@@ -311,6 +375,7 @@ document.addEventListener("click", async e => {
   const ds = b.dataset;
   if (ds.project) { project = ds.project; picked = null; try { localStorage.setItem("aiq.project", project); } catch (_) {} return render(); }
   if (ds.filter) { workFilter = ds.filter; return render(); }
+  if (ds.range) { range = ds.range; return render(); }
   if (ds.job !== undefined) {
     e.preventDefault();
     picked = +ds.job ? await get("/api/" + encodeURIComponent(project) + "/job/" + ds.job).catch(x => (toast(x.message, true), null)) : null;
@@ -329,7 +394,13 @@ document.addEventListener("click", async e => {
       const r = await act({do: "delegate", ids: [ds.id], now: delegateNow});
       const row = r.delegated[0];
       toast(row.issue + ": " + row.state + (row.reason ? " (" + row.reason + ")" : ""), row.state === "waits on you");
+    } else if (ds.do === "marker") {
+      const t = $("#mname").value.trim();
+      if (!t) { toast("Name the marker first.", true); $("#mname").focus(); return; }
+      await act({do: "marker", text: t});
+      toast("Marker added: " + t);
     } else if (ds.do === "fix_link") {
+      if (ds.p && project === "*") project = ds.p;
       const r = await act({do: "fix_link"});
       toast(r.fixed.length + " fixed, " + r.left.length + " left for you");
     } else if (ds.do) {

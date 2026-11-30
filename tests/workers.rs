@@ -182,6 +182,27 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let why = skipped(&o).unwrap();
     assert!(why.contains("owner promotes it"), "{why}");
     assert!(!t.engine_calls().iter().any(|c| c.contains(&self_made)));
+
+    // What a job did, without reading its log: the digest kept at its end.
+    let d = t.aiq_cfg(&["log", "1", "--digest"]);
+    assert_eq!(d.code, 0, "{}", d.stdout);
+    assert_eq!(
+        d.json["digest"]["result"]["subtype"], "success",
+        "{}",
+        d.stdout
+    );
+    let tail = t.aiq_cfg(&["log", "1", "--tail", "2"]);
+    assert_eq!(tail.json["tail"].as_array().map_or(0, Vec::len), 2);
+    // With a price, the numbers put money on the tokens the jobs spent.
+    assert_eq!(t.aiq_cfg(&["price", "sonnet", "3", "15"]).code, 0);
+    assert_eq!(t.aiq_cfg(&["marker", "add", "new", "prompt"]).code, 0);
+    let s = t.aiq_cfg(&["stats", "--since", "1d"]);
+    let n = &s.json["projects"][0];
+    assert!(n["published"].as_i64().unwrap_or(0) >= 1, "{}", s.stdout);
+    assert!(n["tokens"].as_i64().unwrap_or(0) > 0, "{}", s.stdout);
+    assert!(n["money"].as_f64().unwrap_or(0.0) > 0.0, "{}", s.stdout);
+    let m = t.aiq_cfg(&["marker", "list"]);
+    assert_eq!(m.json["markers"][0]["name"], "new prompt", "{}", m.stdout);
 }
 
 #[test]

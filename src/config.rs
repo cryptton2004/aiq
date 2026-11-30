@@ -51,6 +51,15 @@ const KNOWN: &[&str] = &[
     "retro_every",
     "prohibition_trial",
     "burst_max",
+    "breaker_failures",
+    "breaker_window",
+    "ceremony_max",
+    "ceremony_min_jobs",
+    "gate_wait_minutes",
+    "gate_resources",
+    "impact",
+    "decisions",
+    "policy",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).

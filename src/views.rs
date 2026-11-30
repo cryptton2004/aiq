@@ -11,48 +11,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::time::Instant;
 
-const HOUR: i64 = 3_600_000;
-const DAY: i64 = 24 * HOUR;
-
-fn one(sql: &str, project: &str, since: i64) -> Result<i64> {
-    let c = db::open()?;
-    c.query_row(sql, params![project, since], |r| r.get::<_, Option<i64>>(0))
-        .db()
-        .map(|v| v.unwrap_or(0))
-}
-
-fn median(mut v: Vec<i64>) -> Option<i64> {
-    v.sort_unstable();
-    (!v.is_empty()).then(|| v[v.len() / 2])
-}
-
-/// Claim-to-publish times (ms) of the issues published since `since`.
-fn lead_times(project: &str, since: i64) -> Result<Vec<i64>> {
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT p.at_ms - (SELECT MIN(started) FROM jobs j WHERE j.project = p.project
-                 AND j.kind = 'build' AND j.issue = p.issue)
-             FROM events p WHERE p.project = ?1 AND p.kind = 'publish' AND p.to_state = 'published'
-               AND p.at_ms >= ?2",
-        )
-        .db()?;
-    let v = st
-        .query_map(params![project, since], |r| r.get::<_, Option<i64>>(0))
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    Ok(v.into_iter().flatten().filter(|d| *d >= 0).collect())
-}
-
-fn mins(ms: i64) -> String {
-    let m = ms / 60_000;
-    if m >= 60 {
-        format!("{}h {:02}m", m / 60, m % 60)
-    } else {
-        format!("{m}m")
-    }
-}
+use crate::measures::{DAY, HOUR, mins};
 
 /// Whether aiq and the project's ait agree (the Bridge's link card).
 pub fn link(repo: &Repo, cfg: &Config) -> Result<Value> {
@@ -134,14 +93,165 @@ pub fn mismatches(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-pub fn bridge(repo: &Repo, cfg: &Config) -> Result<Value> {
+/// Goal measures (the targets the owner confirmed on the goal page), now
+/// and over the window before ("was").
+fn goal_measures(repo: &Repo, cfg: &Config, window: i64) -> Result<Vec<Value>> {
+    let now = now_i64();
+    let cur = crate::measures::numbers(repo, cfg, now - window)?;
+    let prev_from = now - 2 * window;
+    let p = repo.project.as_str();
+    let mut lc = crate::measures::lead_times(p, now - window)?;
+    lc.sort_unstable();
+    let p90 = |v: &[i64]| (!v.is_empty()).then(|| v[(v.len() * 9 / 10).min(v.len() - 1)]);
+    let was = crate::measures::numbers(repo, cfg, prev_from)?;
+    let owner = crate::measures::events(p, "owner", "", now - window)?.len() as i64
+        + crate::measures::events(p, "allow", "", now - window)?.len() as i64;
+    let pubs = cur["published"].as_i64().unwrap_or(0);
+    let (idle_ready, idle_none) = crate::measures::idle_hours(p, now - window)?;
+    let slot_h = (cfg.number("workers", 2)? as f64) * window as f64 / HOUR as f64;
+    let pct = |v: &Value| v.as_f64().map_or("-".to_string(), |x| format!("{x:.0}%"));
+    let status = |ok: Option<bool>| match ok {
+        Some(true) => ("On target", "ok"),
+        Some(false) => ("Off target", "bad"),
+        None => ("No data yet", "plain"),
+    };
+    let m = |name: &str, now: String, target: &str, ok: Option<bool>, was: String| {
+        let (s, t) = status(ok);
+        json!({"name": name, "now": now, "target": target, "status": s, "tone": t, "was": was})
+    };
+    let lead = cur["lead_ms"].as_i64();
+    Ok(vec![
+        m(
+            "Ready to main, median",
+            lead.map_or("-".into(), mins),
+            "2 h or less",
+            lead.map(|l| l <= 2 * HOUR),
+            was["lead_ms"].as_i64().map_or("-".into(), mins),
+        ),
+        m(
+            "Ready to main, slowest 10%",
+            p90(&lc).map_or("-".into(), mins),
+            "8 h or less",
+            p90(&lc).map(|l| l <= 8 * HOUR),
+            "-".into(),
+        ),
+        m(
+            "Your actions per publish",
+            if pubs > 0 {
+                format!("{:.1}", owner as f64 / pubs as f64)
+            } else {
+                "-".into()
+            },
+            "falling",
+            None,
+            "-".into(),
+        ),
+        m(
+            "Tokens per publish",
+            cur["tokens_per_publish"]
+                .as_i64()
+                .map_or("-".into(), |t| t.to_string()),
+            "30% fewer",
+            match (
+                cur["tokens_per_publish"].as_f64(),
+                was["tokens_per_publish"].as_f64(),
+            ) {
+                (Some(a), Some(b)) if b > 0.0 => Some(a <= b * 0.7),
+                _ => None,
+            },
+            was["tokens_per_publish"]
+                .as_i64()
+                .map_or("-".into(), |t| t.to_string()),
+        ),
+        m(
+            "Money per publish",
+            cur["money_per_publish"]
+                .as_f64()
+                .map_or("-".into(), |v| format!("{v:.2}")),
+            "falling",
+            None,
+            was["money_per_publish"]
+                .as_f64()
+                .map_or("-".into(), |v| format!("{v:.2}")),
+        ),
+        m(
+            "Escape rate",
+            pct(&cur["escape_rate"]),
+            "under 10%",
+            cur["escape_rate"].as_f64().map(|v| v < 10.0),
+            pct(&was["escape_rate"]),
+        ),
+        m(
+            "Redo rate",
+            pct(&cur["redo_rate"]),
+            "15% or less",
+            cur["redo_rate"].as_f64().map(|v| v <= 15.0),
+            pct(&was["redo_rate"]),
+        ),
+        m(
+            "Reviewer reject rate",
+            pct(&cur["review_reject_rate"]),
+            "watch",
+            None,
+            pct(&was["review_reject_rate"]),
+        ),
+        m(
+            "Idle slots with work ready",
+            if slot_h > 0.0 {
+                format!("{:.0}%", idle_ready * 100.0 / slot_h)
+            } else {
+                "-".into()
+            },
+            "10% or less",
+            (idle_ready + idle_none > 0.0).then(|| idle_ready * 100.0 / slot_h <= 10.0),
+            "-".into(),
+        ),
+    ])
+}
+
+/// The Ship train tile: what the integrator does now.
+fn ship_train(p: &str) -> Result<(String, String)> {
+    let c = db::open()?;
+    let gate: Option<(i64, String)> = c
+        .query_row(
+            "SELECT started, data FROM jobs WHERE project = ?1 AND kind = 'gate' AND state = 'running'
+             ORDER BY id DESC LIMIT 1",
+            params![p],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((started, data)) = gate else {
+        return Ok(("Idle".into(), "no gate running".into()));
+    };
+    let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+    let members: Vec<&str> = d["members"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let med = crate::measures::gates(p, now_i64() - 7 * DAY)?["median_seconds"].as_i64();
+    let eta = med.map_or(String::new(), |s| {
+        format!(", ETA {}", mins((started + s * 1000 - now_i64()).max(0)))
+    });
+    Ok((
+        "Gating".into(),
+        format!(
+            "{} since {} min{eta}",
+            members.join(", "),
+            (now_i64() - started) / 60_000
+        ),
+    ))
+}
+
+pub fn bridge(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let p = repo.project.as_str();
     let now = now_i64();
+    let (window, _) = crate::views_charts::range(r);
     let status = crate::status::status(repo, cfg, false)?.json;
     let ait = Ait::new(repo, cfg)?;
-    let waits = crate::views_work::waits(repo, cfg)?["items"]
-        .as_array()
-        .map_or(0, Vec::len);
+    let waits = crate::views_work::waits(repo, cfg)?;
+    let witems = waits["items"].as_array().cloned().unwrap_or_default();
     let c = db::open()?;
     let mut st = c
         .prepare(
@@ -149,7 +259,7 @@ pub fn bridge(repo: &Repo, cfg: &Config) -> Result<Value> {
              AND state IN ('starting', 'running', 'paused') ORDER BY started",
         )
         .db()?;
-    let lanes: Vec<Value> = st
+    let mut lanes: Vec<Value> = st
         .query_map(params![p], |r| {
             let data: String = r.get(4)?;
             let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
@@ -165,110 +275,168 @@ pub fn bridge(repo: &Repo, cfg: &Config) -> Result<Value> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
+    for q in ait.next(None)?.iter().take(4) {
+        if !lanes.iter().any(|l| l["issue"] == q["id"]) {
+            lanes.push(
+                json!({"job": null, "kind": "queued", "issue": q["id"], "title": q["title"],
+                "state": "queued", "elapsed": "ready", "elapsed_ms": 0, "limit_ms": 1}),
+            );
+        }
+    }
     let workers = cfg.number("workers", 2)?;
-    let in_review = ait.in_review()?.len();
+    let builds = lanes
+        .iter()
+        .filter(|l| l["kind"] == "build" && l["state"] != "paused")
+        .count();
     let red = &status["main_red"];
+    let breaker = crate::breaker::open(repo, cfg)?;
+    let last_open = log(p, 0, "AND kind = 'breaker' AND to_state = 'open'", 1)?;
+    let (jobs24, pubs24) = crate::breaker::ceremony(&c, p, now - DAY)?;
+    let ceremony_max = cfg.number("ceremony_max", 6)?;
+    let ratio = jobs24 as f64 / pubs24.max(1) as f64;
+    let (train, train_note) = ship_train(p)?;
+    let gate_busy = train == "Gating";
+    let kinds = |k: &str| witems.iter().filter(|i| i["kind"] == k).count();
+    let resources = cfg.get("gate_resources", "");
+    let tile = |label: &str, value: String, note: String, tone: &str| json!({"label": label, "value": value, "note": note, "tone": tone});
     let tiles = vec![
-        json!({"label": "Main", "value": status["main"]["sha"].as_str().unwrap_or("").chars().take(8).collect::<String>(),
-            "note": status["main"]["subject"], "tone": if red.is_null() { "ok" } else { "bad" }}),
-        json!({"label": "aiq run", "value": status["run"]["minutes_ago"].as_u64().map_or("never".to_string(), |m| format!("{m} min ago")),
-            "note": "last tick", "tone": if status["run"]["stale"] == true { "bad" } else { "ok" }}),
-        json!({"label": "Builders", "value": format!("{} / {workers}", lanes.iter().filter(|l| l["kind"] == "build" && l["state"] != "paused").count()),
-            "note": format!("{} jobs of every kind", lanes.len()), "tone": "plain"}),
-        json!({"label": "Waits on me", "value": waits, "note": format!("builds pause at {}", cfg.number("needs_you_max", 5)?),
-            "tone": if waits > 0 { "warn" } else { "ok" }}),
-        json!({"label": "In review", "value": in_review, "note": "submitted, waiting to land", "tone": "plain"}),
-        json!({"label": "Main gate", "value": if red.is_null() { "green" } else { "red" },
-            "note": if red.is_null() { "no shared red".to_string() } else { format!("fix: {}", red["bug"].as_str().unwrap_or("")) },
-            "tone": if red.is_null() { "ok" } else { "bad" }}),
-        json!({"label": "Dispatch", "value": if status["paused"].is_null() { "running" } else { "paused" },
-            "note": cfg.values.get("peak_hours").map_or("peak hours off".to_string(), |w| format!("peak {w}")),
-            "tone": if status["paused"].is_null() { "ok" } else { "warn" }}),
-        json!({"label": "Canary", "value": if status["needs_you"].as_array().is_some_and(|a| a.iter().any(|n| n["kind"] == "canary")) { "ALARM" } else { "ok" },
-            "note": "the gate fails a known-bad tree", "tone": "plain"}),
-    ];
-    let pubs = |since: i64| {
-        one(
-            "SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = 'publish' AND to_state = 'published' AND at_ms >= ?2",
-            p,
-            since,
-        )
-    };
-    let refused = |since: i64| {
-        one(
-            "SELECT COUNT(DISTINCT issue) FROM events WHERE project = ?1 AND kind = 'integrate' AND to_state = 'refused' AND at_ms >= ?2",
-            p,
-            since,
-        )
-    };
-    let tokens = |since: i64| {
-        one(
-            "SELECT SUM(COALESCE(tokens_in,0) + COALESCE(tokens_out,0)) FROM jobs WHERE project = ?1 AND started >= ?2",
-            p,
-            since,
-        )
-    };
-    let week = now - 7 * DAY;
-    let (p7, r7, t7) = (pubs(week)?, refused(week)?, tokens(week)?);
-    let lead = median(lead_times(p, week)?);
-    let measures = vec![
-        json!({"name": "Publishes", "now": p7, "target": "steady", "note": "7 days"}),
-        json!({"name": "Tokens per publish", "now": if p7 > 0 { (t7 / p7).to_string() } else { "-".into() }, "target": "30% below baseline"}),
-        json!({"name": "Redo rate", "now": if p7 + r7 > 0 { format!("{}%", r7 * 100 / (p7 + r7)) } else { "-".into() }, "target": "falling"}),
-        json!({"name": "Lead time", "now": lead.map_or("-".to_string(), mins), "target": "claim to publish"}),
-        json!({"name": "Main red recovery", "now": recovery(p, week)?.map_or("-".to_string(), mins), "target": "under 1 h"}),
+        tile(
+            "Needs you",
+            witems.len().to_string(),
+            format!(
+                "{} blocked on you, {} protected path, {} idea, {} other",
+                kinds("Blocked on you"),
+                kinds("Protected path"),
+                kinds("Idea to promote"),
+                witems.len()
+                    - kinds("Blocked on you")
+                    - kinds("Protected path")
+                    - kinds("Idea to promote")
+            ),
+            if witems.is_empty() { "ok" } else { "warn" },
+        ),
+        tile(
+            "Builders",
+            format!("{builds} / {workers}"),
+            status["idle"].as_str().map_or(
+                format!(
+                    "{} jobs of every kind",
+                    lanes.iter().filter(|l| l["state"] != "queued").count()
+                ),
+                str::to_string,
+            ),
+            "blue",
+        ),
+        tile(
+            "Breaker",
+            if breaker.is_some() {
+                "Open".into()
+            } else {
+                "Closed".into()
+            },
+            breaker.clone().unwrap_or_else(|| {
+                last_open.first().map_or("never opened".to_string(), |e| {
+                    format!(
+                        "last opened {}",
+                        crate::output::line(e["text"].as_str().unwrap_or(""), 60)
+                    )
+                })
+            }),
+            if breaker.is_some() { "bad" } else { "ok" },
+        ),
+        tile("Ship train", train, train_note, "idea"),
+        tile(
+            "Main",
+            if red.is_null() {
+                "Green".into()
+            } else {
+                "Red".into()
+            },
+            format!(
+                "{} {}",
+                status["main"]["sha"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(8)
+                    .collect::<String>(),
+                crate::output::line(status["main"]["subject"].as_str().unwrap_or(""), 40)
+            ),
+            if red.is_null() { "ok" } else { "bad" },
+        ),
+        tile(
+            "Gate",
+            if gate_busy {
+                "busy".into()
+            } else {
+                "free".into()
+            },
+            format!(
+                "{}{} in review",
+                if resources.is_empty() {
+                    String::new()
+                } else {
+                    format!("{resources}; ")
+                },
+                ait.in_review()?.len()
+            ),
+            "plain",
+        ),
+        tile(
+            "Machines",
+            if status["run"]["stale"] == true {
+                "Stopped".into()
+            } else {
+                "Ticking".into()
+            },
+            format!(
+                "{}, {}",
+                crate::telemetry::host(),
+                status["run"]["minutes_ago"]
+                    .as_u64()
+                    .map_or("aiq run never ticked".to_string(), |m| format!(
+                        "last tick {m} min ago"
+                    ))
+            ),
+            if status["run"]["stale"] == true {
+                "bad"
+            } else {
+                "ok"
+            },
+        ),
+        tile(
+            "Ceremony",
+            if pubs24 > 0 {
+                format!("{ratio:.1}")
+            } else {
+                format!("{jobs24} jobs")
+            },
+            format!("jobs per publish, limit {ceremony_max}"),
+            if pubs24 > 0 && ratio > ceremony_max as f64 {
+                "bad"
+            } else {
+                "plain"
+            },
+        ),
     ];
     let day = now - DAY;
-    let mut hours = Vec::new();
-    for h in 0..24 {
-        let a = day + h * HOUR;
-        let q = |sql: &str| -> Result<i64> {
-            let c = db::open()?;
-            c.query_row(sql, params![p, a, a + HOUR], |r| r.get(0)).db()
-        };
-        hours.push(json!({
-            "published": q("SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = 'publish' AND to_state = 'published' AND at_ms >= ?2 AND at_ms < ?3")?,
-            "refused": q("SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = 'integrate' AND to_state = 'refused' AND at_ms >= ?2 AND at_ms < ?3")?,
-            "jobs": q("SELECT COUNT(*) FROM jobs WHERE project = ?1 AND started < ?3 AND COALESCE(ended, ?3) >= ?2")?,
-        }));
-    }
-    let markers = log(p, day, "AND kind IN ('setting', 'delegate')", 50)?;
-    let (p1, r1) = (pubs(day)?, refused(day)?);
-    let last24 = json!({"shipped": p1, "median": median(lead_times(p, day)?).map(mins),
-        "redone": r1, "jobs": one("SELECT COUNT(*) FROM jobs WHERE project = ?1 AND started >= ?2", p, day)?});
-    let dora = vec![
-        json!({"name": "Deploy frequency", "value": format!("{:.1}/day", p7 as f64 / 7.0), "note": "publishes to main"}),
-        json!({"name": "Lead time", "value": lead.map_or("-".to_string(), mins), "note": "first build to publish, median"}),
-        json!({"name": "Change failure", "value": if p7 + r7 > 0 { format!("{}%", r7 * 100 / (p7 + r7)) } else { "-".into() }, "note": "refused at integration"}),
-        json!({"name": "Time to restore", "value": recovery(p, week)?.map_or("-".to_string(), mins), "note": "main red to green"}),
-    ];
+    let n24 = crate::measures::numbers(repo, cfg, day)?;
+    let (idle_ready, idle_none) = crate::measures::idle_hours(p, day)?;
+    let last24 = json!({"shipped": n24["published"], "median": n24["lead_ms"].as_i64().map(mins),
+        "redone": n24["refused_issues"], "jobs": n24["jobs"],
+        "idle_ready_h": (idle_ready * 10.0).round() / 10.0, "idle_none_h": (idle_none * 10.0).round() / 10.0,
+        "split": crate::measures::time_split(p, day)?});
+    let n7 = crate::measures::numbers(repo, cfg, now - 7 * DAY)?;
+    let plan =
+        db::kv_get(&c, "*", "plan_usage")?.and_then(|v| serde_json::from_str::<Value>(&v).ok());
     Ok(
-        json!({"project": p, "tiles": tiles, "links": [link(repo, cfg)?], "measures": measures,
-        "lanes": lanes, "hours": hours, "markers": markers, "last24": last24, "dora": dora,
-        "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "paused": status["paused"]}),
+        json!({"project": p, "range": r, "tiles": tiles, "links": [link(repo, cfg)?],
+        "measures": goal_measures(repo, cfg, window.max(7 * DAY))?,
+        "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r)?, "last24": last24, "dora": n7["dora"],
+        "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "paused": status["paused"],
+        "stalled": crate::stalls::lines(repo, cfg), "idle": status["idle"], "plan_usage": plan,
+        "breaker": breaker, "workers": workers, "burst_max": cfg.number("burst_max", 10)?}),
     )
-}
-
-/// The median time from main going red to green again, since `since`.
-fn recovery(project: &str, since: i64) -> Result<Option<i64>> {
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT r.at_ms, (SELECT MIN(g.at_ms) FROM events g WHERE g.project = r.project
-                AND g.kind = 'main' AND g.to_state = 'green' AND g.at_ms > r.at_ms)
-             FROM events r WHERE r.project = ?1 AND r.kind = 'main' AND r.to_state = 'red' AND r.at_ms >= ?2",
-        )
-        .db()?;
-    let v: Vec<(i64, Option<i64>)> = st
-        .query_map(params![project, since], |r| Ok((r.get(0)?, r.get(1)?)))
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    Ok(median(
-        v.into_iter()
-            .filter_map(|(r, g)| g.map(|g| g - r))
-            .collect(),
-    ))
 }
 
 /// Events, newest first.
@@ -326,31 +494,17 @@ pub fn job(repo: &Repo, id: i64) -> Result<Value> {
         .db()?;
     let (kind, issue, state, started, ended, attempt, code, tin, tout, session, data) = row;
     let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-    let text = std::fs::read_to_string(d["log"].as_str().unwrap_or("")).unwrap_or_default();
-    let mut tools: std::collections::BTreeMap<String, u64> = Default::default();
-    let mut last = String::new();
-    for l in text.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(l.trim()) else {
-            continue;
-        };
-        for t in v["message"]["content"].as_array().into_iter().flatten() {
-            if t["type"] == "tool_use" {
-                *tools
-                    .entry(t["name"].as_str().unwrap_or("?").to_string())
-                    .or_default() += 1;
-            } else if t["type"] == "text"
-                && let Some(s) = t["text"].as_str()
-            {
-                last = crate::output::line(s, 300);
-            }
-        }
-    }
+    let digest = if d["digest"].is_object() {
+        d["digest"].clone()
+    } else {
+        crate::digest::of_log(std::path::Path::new(d["log"].as_str().unwrap_or("")))
+    };
     let end = ended.unwrap_or_else(now_i64);
     Ok(
         json!({"job": id, "kind": kind, "issue": issue, "state": state, "attempt": attempt,
         "code": code, "tokens_in": tin, "tokens_out": tout, "session": session,
         "engine": d["engine"], "model": d["model"], "elapsed": mins(end - started),
         "engine_session": d["engine_session"], "reason": d["why"], "log": d["log"],
-        "digest": {"tools": tools, "last": last, "lines": text.lines().count()}}),
+        "boot_tokens": d["boot_tokens"], "digest": digest}),
     )
 }

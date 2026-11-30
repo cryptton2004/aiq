@@ -189,6 +189,9 @@ pub fn cmd_pause(repo: &Repo, pause: bool, reason: Option<&str>) -> Result<Outpu
         String::new()
     };
     db::kv_set(&c, &repo.project, "paused", &why)?;
+    if !pause {
+        crate::breaker::close(repo)?;
+    }
     events::append(
         repo,
         None,

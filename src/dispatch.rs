@@ -462,6 +462,10 @@ fn start(
     if busy >= workers {
         return Ok(rows);
     }
+    if let Some(why) = crate::breaker::check(repo, cfg)? {
+        rows.push(idle(&format!("breaker open: {why}")));
+        return Ok(rows);
+    }
     let max = cfg.number("needs_you_max", 5)? as usize;
     let n = needs_you(ait, repo)?;
     if n >= max {

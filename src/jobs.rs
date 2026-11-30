@@ -129,7 +129,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                 tok,
                 program,
                 now_i64(),
-                json!({"tree": t.tree, "merge": t.merge}).to_string()
+                json!({"tree": t.tree, "merge": t.merge, "members": t.members}).to_string()
             ],
         )
         .db()?;
@@ -204,7 +204,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         issue,
         "gate",
         if green { "green" } else { "red" },
-        json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job}),
+        json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job, "failed": ran.failed}),
     )?;
     if green {
         fault("after_gate");

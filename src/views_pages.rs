@@ -1,0 +1,477 @@
+//! The dashboard's other pages (design §13): Time, Builders, Ship, Gate,
+//! Machines, Agents, Cost, Code health and DORA. Each page is cards,
+//! series and tables, so the page renders them all the same way.
+
+use crate::config::{Config, Repo};
+use crate::error::{AiqError, Result};
+use crate::events::now_i64;
+use crate::measures::{self, DAY, mins};
+use serde_json::{Value, json};
+
+fn card(label: &str, value: impl ToString, note: impl ToString) -> Value {
+    json!({"label": label, "value": value.to_string(), "note": note.to_string()})
+}
+
+fn table(title: &str, columns: &[&str], rows: Vec<Vec<Value>>) -> Value {
+    json!({"title": title, "columns": columns, "rows": rows})
+}
+
+fn when(ms: &Value) -> Value {
+    ms.clone()
+}
+
+fn money(v: &Value) -> String {
+    v.as_f64().map_or("-".to_string(), |m| format!("{m:.2}"))
+}
+
+pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value> {
+    let p = repo.project.as_str();
+    let (window, _) = crate::views_charts::range(range);
+    let now = now_i64();
+    let from = now - window;
+    let (title, cards, series, tables): (&str, Vec<Value>, Value, Vec<Value>) = match name {
+        "time" => {
+            let split = measures::time_split(p, from)?;
+            let (ready, none) = measures::idle_hours(p, from)?;
+            let cards = vec![
+                card("Items", split["items"].clone(), "published in the window"),
+                card("Idle slot hours", format!("{ready:.1}"), "with work ready"),
+                card(
+                    "Idle slot hours",
+                    format!("{none:.1}"),
+                    "with nothing ready",
+                ),
+            ];
+            let rows = split["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| {
+                    vec![
+                        x["name"].clone(),
+                        json!(mins(x["ms"].as_i64().unwrap_or(0))),
+                        json!(format!("{}%", x["pct"])),
+                    ]
+                })
+                .collect();
+            (
+                "Time",
+                cards,
+                crate::views_charts::charts(repo, cfg, range)?,
+                vec![table(
+                    "Where the time went",
+                    &["Phase", "Total", "Share"],
+                    rows,
+                )],
+            )
+        }
+        "builders" => {
+            let jobs = measures::jobs(p, from)?;
+            let builds: Vec<&measures::Job> = jobs.iter().filter(|j| j.kind == "build").collect();
+            let ok = builds.iter().filter(|j| j.code == Some(0)).count();
+            let rows = builds
+                .iter()
+                .rev()
+                .take(40)
+                .map(|j| {
+                    vec![
+                        json!(j.id),
+                        json!(j.issue),
+                        j.data["engine"].clone(),
+                        j.data["model"].clone(),
+                        json!(mins(j.ended.unwrap_or(now) - j.started)),
+                        json!(
+                            j.code
+                                .map_or("running or stopped".to_string(), |c| format!("exit {c}"))
+                        ),
+                        j.data["why"].clone(),
+                    ]
+                })
+                .collect();
+            let idle = crate::stalls::idle(repo, cfg)?;
+            (
+                "Builders",
+                vec![
+                    card(
+                        "Slots",
+                        cfg.number("workers", 2)?,
+                        "workers in this project",
+                    ),
+                    card("Builds", builds.len(), "in the window"),
+                    card("Exited cleanly", ok, "exit 0"),
+                    card(
+                        "Idle",
+                        idle.clone().unwrap_or_else(|| "none".into()),
+                        "why slots are idle now",
+                    ),
+                ],
+                crate::views_charts::charts(repo, cfg, range)?,
+                vec![table(
+                    "Builds",
+                    &["Job", "Issue", "Engine", "Model", "Time", "Ended", "Why"],
+                    rows,
+                )],
+            )
+        }
+        "ship" => {
+            let pubs = measures::events(p, "publish", "published", from)?;
+            let refused = measures::events(p, "integrate", "refused", from)?;
+            let status = crate::status::status(repo, cfg, false)?.json;
+            let queue = status["queue"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|q| {
+                    vec![
+                        q["sha"].clone(),
+                        q["subject"].clone(),
+                        q["state"].clone(),
+                        q["reason"].clone(),
+                    ]
+                })
+                .collect();
+            (
+                "Ship",
+                vec![
+                    card("Published", pubs.len(), "in the window"),
+                    card("Refused", refused.len(), "at integration"),
+                ],
+                Value::Null,
+                vec![
+                    table(
+                        "Publish queue",
+                        &["Commit", "Subject", "State", "Why"],
+                        queue,
+                    ),
+                    table(
+                        "Published",
+                        &["When", "Issue", "Merge", "Batch of"],
+                        pubs.iter()
+                            .rev()
+                            .take(50)
+                            .map(|(at, i, d)| {
+                                vec![json!(at), json!(i), d["merge"].clone(), d["batch"].clone()]
+                            })
+                            .collect(),
+                    ),
+                    table(
+                        "Refused",
+                        &["When", "Issue", "Cause", "Why"],
+                        refused
+                            .iter()
+                            .rev()
+                            .take(50)
+                            .map(|(at, i, d)| {
+                                vec![json!(at), json!(i), d["cause"].clone(), d["reason"].clone()]
+                            })
+                            .collect(),
+                    ),
+                ],
+            )
+        }
+        "gate" | "health" => {
+            let g = measures::gates(p, from)?;
+            let runs = g["runs"].as_array().cloned().unwrap_or_default();
+            let durations: Vec<f64> = runs
+                .iter()
+                .rev()
+                .filter_map(|r| r["seconds"].as_f64())
+                .map(|s| (s / 60.0 * 10.0).round() / 10.0)
+                .collect();
+            let flaky = g["flaky"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|f| vec![f["test"].clone(), f["times"].clone()])
+                .collect();
+            let rows = runs
+                .iter()
+                .map(|r| {
+                    vec![
+                        when(&r["at_ms"]),
+                        r["members"].clone(),
+                        json!(if r["green"] == true { "green" } else { "red" }),
+                        r["seconds"].clone(),
+                        r["failed"].clone(),
+                    ]
+                })
+                .collect();
+            (
+                if name == "gate" {
+                    "Gate"
+                } else {
+                    "Code health"
+                },
+                vec![
+                    card("Gate runs", g["count"].clone(), "in the window"),
+                    card(
+                        "Median",
+                        g["median_seconds"]
+                            .as_i64()
+                            .map_or("-".into(), |s| mins(s * 1000)),
+                        "per gate",
+                    ),
+                    card(
+                        "Flaky tests",
+                        g["flaky"].as_array().map_or(0, Vec::len),
+                        "failed, then passed on the same tree",
+                    ),
+                    card(
+                        "Gate",
+                        cfg.get("gate", "not set"),
+                        format!("resources: {}", cfg.get("gate_resources", "none")),
+                    ),
+                ],
+                json!({"series": [{"name": "gate minutes, oldest first", "values": durations}]}),
+                vec![
+                    table("Flaky tests", &["Test", "Times"], flaky),
+                    table(
+                        "Gate runs",
+                        &["When", "Members", "Result", "Seconds", "Failed tests"],
+                        rows,
+                    ),
+                ],
+            )
+        }
+        "machines" => {
+            let s = measures::samples("*", from)?;
+            let last = s.last().map(|(_, d)| d.clone()).unwrap_or(Value::Null);
+            let pick = |k: &str| -> Vec<f64> {
+                s.iter()
+                    .map(|(_, d)| d[k].as_f64().unwrap_or(0.0))
+                    .collect()
+            };
+            let status = crate::status::status(repo, cfg, false)?.json;
+            (
+                "Machines",
+                vec![
+                    card(
+                        "PC",
+                        crate::telemetry::host(),
+                        status["run"]["minutes_ago"]
+                            .as_u64()
+                            .map_or("aiq run never ticked".into(), |m| {
+                                format!("last tick {m} min ago")
+                            }),
+                    ),
+                    card(
+                        "CPU",
+                        last["cpu"]
+                            .as_f64()
+                            .map_or("-".into(), |v| format!("{v:.0}")),
+                        "load",
+                    ),
+                    card(
+                        "Memory",
+                        last["mem"]
+                            .as_f64()
+                            .map_or("-".into(), |v| format!("{v:.0}%")),
+                        "in use",
+                    ),
+                    card(
+                        "Free disk",
+                        last["disk_free_mb"]
+                            .as_f64()
+                            .map_or("-".into(), |v| format!("{:.1} GB", v / 1024.0)),
+                        "where AIQ_HOME is",
+                    ),
+                    card(
+                        "Worktrees",
+                        last["worktrees_mb"]
+                            .as_f64()
+                            .map_or("-".into(), |v| format!("{v:.0} MB")),
+                        "every project",
+                    ),
+                    card(
+                        "Versions",
+                        format!("aiq {}", env!("CARGO_PKG_VERSION")),
+                        format!("ait {}", last["ait"].as_str().unwrap_or("?")),
+                    ),
+                ],
+                json!({"series": [
+                    {"name": "CPU", "values": pick("cpu")},
+                    {"name": "memory %", "values": pick("mem")},
+                    {"name": "worker processes", "values": pick("children")},
+                    {"name": "tick ms", "values": pick("tick_ms")},
+                ]}),
+                vec![],
+            )
+        }
+        "agents" => {
+            let rows = measures::agents(p, from)?
+                .into_iter()
+                .map(|a| {
+                    vec![
+                        a["engine"].clone(),
+                        a["model"].clone(),
+                        a["kind"].clone(),
+                        a["runs"].clone(),
+                        json!(format!("{}%", a["pass_rate"])),
+                        a["tokens"].clone(),
+                        json!(money(&a["money"])),
+                    ]
+                })
+                .collect();
+            let n = measures::numbers(repo, cfg, from)?;
+            (
+                "Agents",
+                vec![
+                    card("Reviews", n["reviews"].clone(), "blind verify jobs"),
+                    card(
+                        "Reject rate",
+                        n["review_reject_rate"]
+                            .as_f64()
+                            .map_or("-".into(), |v| format!("{v:.0}%")),
+                        "changes requested",
+                    ),
+                    card(
+                        "Findings per lens",
+                        n["findings_per_lens"].as_object().map_or("-".into(), |o| {
+                            o.iter()
+                                .map(|(k, v)| format!("{k} {v}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        }),
+                        "from review verdicts",
+                    ),
+                ],
+                Value::Null,
+                vec![table(
+                    "Per engine, model and job kind (shown only: aiq does not re-route)",
+                    &[
+                        "Engine", "Model", "Kind", "Runs", "Exit 0", "Tokens", "Money",
+                    ],
+                    rows,
+                )],
+            )
+        }
+        "cost" => {
+            let c = measures::cost(p, from)?;
+            let n = measures::numbers(repo, cfg, from)?;
+            let days = c["days"].as_array().cloned().unwrap_or_default();
+            (
+                "Cost",
+                vec![
+                    card("Tokens", n["tokens"].clone(), "in the window"),
+                    card(
+                        "Money",
+                        money(&n["money"]),
+                        if c["prices"].as_array().is_some_and(|p| !p.is_empty()) {
+                            "by your prices"
+                        } else {
+                            "set prices: aiq price <model> <in> <out>"
+                        },
+                    ),
+                    card(
+                        "Per publish",
+                        money(&n["money_per_publish"]),
+                        format!("{} tokens", n["tokens_per_publish"]),
+                    ),
+                ],
+                json!({"series": [
+                    {"name": "tokens per day", "values": days.iter().map(|d| d["tokens"].clone()).collect::<Vec<_>>()},
+                ]}),
+                vec![
+                    table(
+                        "Costliest jobs",
+                        &[
+                            "Job", "Kind", "Issue", "Model", "Tokens", "Start-up", "Money",
+                        ],
+                        c["top"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|j| {
+                                vec![
+                                    j["job"].clone(),
+                                    j["kind"].clone(),
+                                    j["issue"].clone(),
+                                    j["model"].clone(),
+                                    j["tokens"].clone(),
+                                    j["boot"].clone(),
+                                    json!(money(&j["money"])),
+                                ]
+                            })
+                            .collect(),
+                    ),
+                    table(
+                        "Prices per million tokens",
+                        &["Model", "Input", "Output", "Cache read", "Cache write"],
+                        c["prices"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|p| {
+                                vec![
+                                    p["model"].clone(),
+                                    p["input"].clone(),
+                                    p["output"].clone(),
+                                    p["cache_read"].clone(),
+                                    p["cache_write"].clone(),
+                                ]
+                            })
+                            .collect(),
+                    ),
+                ],
+            )
+        }
+        "dora" => {
+            let d7 = measures::numbers(repo, cfg, now - 7 * DAY)?;
+            let d30 = measures::numbers(repo, cfg, now - 30 * DAY)?;
+            let row = |n: &Value| -> Vec<Value> {
+                n["dora"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|x| {
+                        json!(format!(
+                            "{} ({})",
+                            x["value"].as_str().unwrap_or("-"),
+                            x["grade"].as_str().unwrap_or("-")
+                        ))
+                    })
+                    .collect()
+            };
+            let mut r7 = vec![json!("7 days")];
+            r7.extend(row(&d7));
+            let mut r30 = vec![json!("30 days")];
+            r30.extend(row(&d30));
+            (
+                "DORA",
+                d7["dora"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|x| {
+                        card(
+                            x["name"].as_str().unwrap_or(""),
+                            x["value"].as_str().unwrap_or("-"),
+                            format!(
+                                "{} · {}",
+                                x["grade"].as_str().unwrap_or("-"),
+                                x["note"].as_str().unwrap_or("")
+                            ),
+                        )
+                    })
+                    .collect(),
+                Value::Null,
+                vec![table(
+                    "Graded Elite to Low (DORA bands)",
+                    &[
+                        "Window",
+                        "Deploy frequency",
+                        "Lead time",
+                        "Change failure",
+                        "Time to restore",
+                    ],
+                    vec![r7, r30],
+                )],
+            )
+        }
+        other => return Err(AiqError::new("NOT_FOUND", format!("no page '{other}'"))),
+    };
+    Ok(
+        json!({"project": p, "page": name, "title": title, "range": range,
+        "cards": cards, "series": series, "tables": tables}),
+    )
+}

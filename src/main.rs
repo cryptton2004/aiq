@@ -10,11 +10,13 @@
 mod ait;
 mod args;
 mod batch;
+mod breaker;
 mod brief;
 mod canary;
 mod config;
 mod db;
 mod delegate;
+mod digest;
 mod dispatch;
 mod error;
 mod events;
@@ -31,6 +33,7 @@ mod interactive;
 mod jobs;
 mod launch;
 mod mainred;
+mod measures;
 mod output;
 mod peak;
 mod proc;
@@ -47,8 +50,11 @@ mod review;
 mod serve;
 mod stalls;
 mod status;
+mod telemetry;
 mod tick;
 mod views;
+mod views_charts;
+mod views_pages;
 mod views_work;
 mod worker;
 
@@ -101,6 +107,14 @@ Commands:
   serve [--port n]
                  the dashboard on http://127.0.0.1:<port>/ (default 7420):
                  Bridge, Waits on me, Work, Project settings
+  log <job> [--digest | --tail N | --grep p]
+                 a job's digest (made in code), or a bounded tail or grep
+  stats [--since 7d]
+                 the dashboard's numbers as JSON, per project
+  price [<model> <in> <out> [<cache read> [<cache write>]]]
+                 prices per million tokens, so costs show in money
+  marker add <name> [--minutes n] | marker list
+                 a named moment (or range) on every chart
   version        print the version
 
 Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
@@ -138,6 +152,12 @@ fn run(raw: &[String]) -> Result<Output> {
         let to = a.exactly_at_most(1, "workers [<n>|off]")?;
         return project::cmd_workers(to.first().map(String::as_str));
     }
+    if a.command == "price" {
+        a.allow(&[])?;
+        return telemetry::cmd_price(
+            a.exactly_at_most(5, "[<model> <in> <out> [<cache read> [<cache write>]]]")?,
+        );
+    }
     if a.command == "project" {
         let sub = a.exactly_at_least(1, "add <path> | list")?;
         return match sub[0].as_str() {
@@ -164,6 +184,22 @@ fn run(raw: &[String]) -> Result<Output> {
         return worker::cmd_worker(job);
     }
     let single = a.opt("repo").is_some() || a.opt("project").is_some() || a.opt("config").is_some();
+    if a.command == "stats" && !single {
+        a.allow(&["since"])?;
+        a.exactly(0, "no arguments")?;
+        let mut list = Vec::new();
+        for p in home::projects()? {
+            let repo = Repo::discover(&p.path)?;
+            let cfg = Config::load(&repo, None)?;
+            list.push((repo, cfg));
+        }
+        if list.is_empty() {
+            let repo = Repo::discover(&std::env::current_dir()?)?;
+            let cfg = Config::load(&repo, None)?;
+            list.push((repo, cfg));
+        }
+        return telemetry::cmd_stats(&list, a.opt("since"));
+    }
     if a.command == "run" && !single {
         a.allow(&["interval", "ticks"])?;
         a.exactly(0, "no arguments")?;
@@ -277,6 +313,23 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&["port"])?;
             a.exactly(0, "no arguments")?;
             serve::cmd_serve(&repo, a.opt("config"), a.opt("port"))
+        }
+        "stats" => {
+            a.allow(&["since"])?;
+            a.exactly(0, "no arguments")?;
+            telemetry::cmd_stats(&[(repo, cfg)], a.opt("since"))
+        }
+        "log" => {
+            a.allow(&["tail", "grep", "digest"])?;
+            let job = a.exactly(1, "aiq log <job> [--digest | --tail N | --grep p]")?[0].clone();
+            digest::cmd_log(&repo, &job, a.opt("tail"), a.opt("grep"))
+        }
+        "marker" => {
+            a.allow(&["minutes"])?;
+            let args = a
+                .exactly_at_least(1, "aiq marker add <name> [--minutes n] | list")?
+                .to_vec();
+            telemetry::cmd_marker(&repo, &args, a.opt("minutes"))
         }
         "allow" => {
             a.allow(&[])?;

@@ -60,11 +60,16 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     };
     let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
     let usage = usage(&log);
+    let digest = crate::digest::of_log(&log);
+    if !digest["plan_usage"].is_null() {
+        let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"]});
+        let _ = db::kv_set(&c, "*", "plan_usage", &at.to_string());
+    }
     db::write(&c, |c| {
         c.execute(
             "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
-                    '$.boot_tokens', ?8)
+                    '$.boot_tokens', ?8, '$.digest', json(?9))
              WHERE id = ?7",
             params![
                 code,
@@ -74,7 +79,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 why,
                 usage.2.to_string(),
                 job,
-                boot
+                boot,
+                digest.to_string()
             ],
         )
         .db()?;

@@ -12,8 +12,6 @@ use rusqlite::params;
 use serde_json::Value;
 
 const HOUR: i64 = 3_600_000;
-/// 1: in review, every review done, not integrated after this long.
-const REVIEWED_UNFINISHED: i64 = 2 * HOUR;
 /// 2: a review open and unclaimed after this long.
 const OPEN_REVIEW: i64 = HOUR / 2;
 /// 4: no publish for this long while issues are ready.
@@ -73,14 +71,14 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
             continue;
         }
         if let Some(t) = revs.iter().filter_map(|r| at(&r["done_at"])).max()
-            && now - t > REVIEWED_UNFINISHED
+            && now - t > cfg.number("gate_wait_minutes", 120)? as i64 * 60_000
         {
             hits.push(format!("{id} in review, reviews done {} ago", age(now - t)));
         }
     }
     if !hits.is_empty() {
         out.push(format!(
-            "STALLED: {}; integration has not taken it (see aiq tick)",
+            "STALLED: gate wait: {}; integration has not taken it (gate_wait_minutes)",
             hits.join(", ")
         ));
     }

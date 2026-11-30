@@ -6,7 +6,7 @@
 use crate::error::{AiqError, Result};
 
 /// Options that never take a value.
-const BOOL_FLAGS: &[&str] = &["json", "help", "now", "line"];
+const BOOL_FLAGS: &[&str] = &["json", "help", "now", "line", "digest"];
 
 /// Options accepted by every command.
 const GLOBAL: &[&str] = &["json", "help", "repo", "config", "project"];

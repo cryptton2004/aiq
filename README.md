@@ -86,12 +86,20 @@ another model.
 - The gate canary: on a schedule aiq runs your gate on a commit you know it
   must fail. If the gate passes it, `aiq status` says so until it fails again.
 - `aiq serve` opens a dashboard on http://127.0.0.1:7420/: the Bridge
-  (status, link to ait, measures, running jobs, charts, log), Waits on me
-  (each decision with its buttons), Work (Delegate on any issue, the burst
-  ceiling, job digests) and Project settings. `aiq status` names stalls
-  (reviewed work not integrated, a review nobody started, a day with no
-  publish) and why worker slots are idle; `aiq status --line` is one line
-  for a SessionStart hook.
+  (tiles, link to ait, measures, lanes, charts over 24 h, 7 or 30 days with
+  markers, DORA, log; all projects together when there are several), Waits
+  on me (each decision with its buttons), Work (Delegate on any issue, the
+  burst ceiling, job digests), pages for Time, Builders, Ship, Gate,
+  Machines, Agents, Cost, Code health and DORA, and Project settings.
+  `aiq status` names stalls (reviews done but not integrated, a review
+  nobody started, a day with no publish) and why worker slots are idle;
+  `aiq status --line` is one line for a SessionStart hook.
+- The breaker stops new builds on main red, repeated failed jobs, a plan
+  usage limit or too many jobs per publish, and closes when the cause
+  clears or on `aiq resume`.
+- `aiq log <job>` says what a job did without reading its log, `aiq stats`
+  gives the numbers as JSON, `aiq price` puts money on tokens and
+  `aiq marker add` marks a change on the charts.
 
 ```
 aiq install                 # adds the gate worktree beside the repository

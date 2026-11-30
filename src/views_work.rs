@@ -81,6 +81,53 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             }
         }
     }
+    // Held publishes: the owner's checkout has the paths in the way.
+    let status = crate::status::status(repo, cfg, false)?.json;
+    for q in status["queue"].as_array().into_iter().flatten() {
+        if q["state"] != "held" {
+            continue;
+        }
+        let paths: Vec<&str> = q["paths"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        items.push(json!({"kind": "Held publish", "tone": "warn", "id": q["sha"].as_str().unwrap_or("").chars().take(10).collect::<String>(),
+            "title": q["subject"], "since": "",
+            "ask": format!("Commit or put away your changes to {} so this publish can land?",
+                if paths.is_empty() { q["reason"].as_str().unwrap_or("your checkout").to_string() } else { paths.join(", ") }),
+            "change": "It publishes by itself on the next tick once those paths are clean. Nothing of yours is touched.",
+            "why": "Your checkout has uncommitted changes on files this publish changes; aiq never overwrites them.",
+            "options": [], "cmd": "git status"}));
+    }
+    // Open questions a worker left on a ready issue.
+    for i in ait
+        .list("ready")?
+        .iter()
+        .filter(|i| i["type"] != "review")
+        .take(30)
+    {
+        let id = i["id"].as_str().unwrap_or("");
+        let show = ait.show(id)?;
+        if let Some(q) = crate::frame::open_question(&show) {
+            items.push(
+                json!({"kind": "Open question", "tone": "blue", "id": id, "title": i["title"],
+                "since": age(&i["updated_at"]),
+                "ask": q.trim_start_matches("question:").trim(),
+                "change": "Your answer goes on the issue; the next build reads it in its brief.",
+                "why": "A worker asked it and only you can answer; it builds once answered.",
+                "options": [opt("Answer", "answer", true), opt("Drop it", "drop", false)],
+                "cmd": format!("ait note {id} \"answer: ...\"")}),
+            );
+        }
+    }
+    for m in missed(repo, cfg)? {
+        items.push(m);
+    }
+    if let Some(s) = transcript_sample(repo)? {
+        items.push(s);
+    }
     for (kind, m) in crate::canary::standing(repo)? {
         items.push(json!({"kind": if kind == "canary" { "Gate canary" } else { "Start-up cost" },
             "tone": "bad", "id": "", "title": "", "since": "", "ask": m,
@@ -98,6 +145,100 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
         json!({"project": repo.project, "items": items, "answered": answered,
         "pause_at": cfg.number("needs_you_max", 5)?}),
     )
+}
+
+/// Scheduled work that did not happen (design §14.6): a retrospective
+/// overdue by more than a day, a budget-paused job that never resumed.
+fn missed(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
+    let mut out = Vec::new();
+    let c = db::open()?;
+    let now = now_i64();
+    const DAY: i64 = 24 * 3_600_000;
+    if crate::dispatch::enabled(cfg)
+        && cfg.number("retro_every", 20)? > 0
+        && let Some(last) =
+            db::kv_get(&c, &repo.project, "retro_last")?.and_then(|v| v.parse::<i64>().ok())
+        && now - last > 8 * DAY
+    {
+        out.push(json!({"kind": "Missed run", "tone": "bad", "id": "", "title": "", "since": "",
+            "ask": format!("The weekly retrospective last ran {} days ago. Is aiq run ticking, and outside peak hours?", (now - last) / DAY),
+            "change": "Nothing changes by itself; the next tick starts it when it may.",
+            "why": "A scheduled job that silently stops is a failure, not a quiet week.",
+            "options": [], "cmd": "aiq status"}));
+    }
+    let mut st = c
+        .prepare(
+            "SELECT id, issue, json_extract(data, '$.resume_after') FROM jobs WHERE project = ?1
+             AND state = 'paused'",
+        )
+        .db()?;
+    let stuck: Vec<(i64, Option<String>, Option<i64>)> = st
+        .query_map(params![repo.project], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    for (job, issue, after) in stuck {
+        if after.is_some_and(|a| now - a > 2 * 3_600_000) {
+            out.push(json!({"kind": "Missed run", "tone": "bad", "id": issue.unwrap_or_default(), "title": "", "since": "",
+                "ask": format!("Job {job} was paused at its token budget and has not resumed for over 2 hours."),
+                "change": "It resumes on the next tick that may start a worker.",
+                "why": "A budget pause is meant to resume; one that does not is stuck.",
+                "options": [], "cmd": format!("aiq log {job}")}));
+        }
+    }
+    Ok(out)
+}
+
+/// The week's transcript sample (design §16 item 10): three worker jobs a
+/// week for the owner to read, picked by number, not by a model.
+fn transcript_sample(repo: &Repo) -> Result<Option<Value>> {
+    let now = now_i64();
+    const WEEK: i64 = 7 * 24 * 3_600_000;
+    let week = now / WEEK;
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT id, kind, issue FROM jobs WHERE project = ?1 AND kind != 'gate'
+             AND state IN ('exited', 'ok', 'failed') AND started >= ?2 ORDER BY id",
+        )
+        .db()?;
+    let jobs: Vec<(i64, String, Option<String>)> = st
+        .query_map(params![repo.project, now - WEEK], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    if jobs.is_empty() {
+        return Ok(None);
+    }
+    let mut picked: Vec<&(i64, String, Option<String>)> = jobs.iter().collect();
+    picked.sort_by_key(|(id, _, _)| (id.wrapping_mul(2_654_435_761) ^ week).rem_euclid(1_000_003));
+    let unread: Vec<String> = picked
+        .into_iter()
+        .take(3)
+        .filter(|(id, _, _)| {
+            db::kv_get(&c, &repo.project, &format!("sample_read:{id}"))
+                .ok()
+                .flatten()
+                .is_none()
+        })
+        .map(|(id, k, i)| format!("{id} ({k} {})", i.clone().unwrap_or_default()))
+        .collect();
+    if unread.is_empty() {
+        return Ok(None);
+    }
+    let first = unread[0].split(' ').next().unwrap_or("").to_string();
+    Ok(Some(
+        json!({"kind": "Transcript sample", "tone": "blue", "id": format!("job {first}"), "title": "",
+        "since": "", "ask": format!("Read this week's transcripts: jobs {}", unread.join(", ")),
+        "change": "Nothing changes; you see what workers really do, unfiltered by a model.",
+        "why": "Three jobs a week, picked by number, keep the digests honest.",
+        "options": [{"label": "Mark read", "do": "read", "recommended": false, "job": first}],
+        "cmd": format!("aiq log {first} --tail 200")}),
+    ))
 }
 
 /// Open jobs by issue: (job, kind).
@@ -311,6 +452,25 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
             Ok(json!({"issue": id, "state": "dropped"}))
         }
         "fix_link" => fix_link(repo, cfg, &ait),
+        "read" => {
+            let job = s(body, "id")?.trim_start_matches("job ").to_string();
+            let c = db::open()?;
+            db::kv_set(&c, &repo.project, &format!("sample_read:{job}"), "1")?;
+            events::append(
+                repo,
+                None,
+                "owner",
+                "read",
+                json!({"reason": format!("read job {job}")}),
+            )?;
+            Ok(json!({"job": job, "read": true}))
+        }
+        "marker" => {
+            let name = s(body, "text")?;
+            let until = body["minutes"].as_i64().map(|m| now_i64() + m * 60_000);
+            crate::telemetry::add_marker(repo, name, until)?;
+            Ok(json!({"marker": name}))
+        }
         other => Err(AiqError::usage(format!("unknown action '{other}'"))),
     }
 }

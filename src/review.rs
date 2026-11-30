@@ -531,7 +531,7 @@ fn verdict_done(
             Some(rid),
             "verify",
             "passed",
-            json!({"job": j.id, "parent": parent}),
+            json!({"job": j.id, "parent": parent, "findings": v.findings}),
         )?;
         return Ok(
             json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,
@@ -558,7 +558,7 @@ fn verdict_done(
         Some(rid),
         "verify",
         "failed",
-        json!({"job": j.id, "parent": parent}),
+        json!({"job": j.id, "parent": parent, "findings": v.findings}),
     )?;
     Ok(
         json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,

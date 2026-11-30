@@ -404,6 +404,19 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         assert_eq!(code, 200);
         let set = s.json(&format!("/api/{p}/settings"));
         assert_eq!(set["burst_max"], 4, "{set}");
+        // Every page answers, over each range; the owner's marker lands.
+        for page in [
+            "time", "builders", "ship", "gate", "machines", "agents", "cost", "health", "dora",
+        ] {
+            let v = s.json(&format!("/api/{p}/page/{page}?range=7d"));
+            assert!(v["cards"].is_array(), "{page}: {v}");
+        }
+        assert!(s.json("/api/*/bridge?range=30d")["all"][0]["tiles"].is_array());
+        let (code, _) = s.act(&p, r#"{"do":"marker","text":"new gate"}"#);
+        assert_eq!(code, 200);
+        let b = s.json(&format!("/api/{p}/bridge?range=24h"));
+        let marks = b["charts"]["markers"].to_string();
+        assert!(marks.contains("new gate"), "{marks}");
     }
     assert_eq!(t.aiq_cfg(&["allow", &id]).code, 0);
     let o = t.aiq_cfg(&["tick"]);

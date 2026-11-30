@@ -70,6 +70,31 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE jobs ADD COLUMN tokens_in INTEGER;
     ALTER TABLE jobs ADD COLUMN tokens_out INTEGER;
     ",
+    // 3: telemetry (S8): a sample per minute from aiq run (machine rows
+    // under project '*', one row per project), the owner's prices per
+    // model, and chart markers.
+    "
+    CREATE TABLE samples (
+        at_ms INTEGER NOT NULL,
+        project TEXT NOT NULL,
+        data TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX samples_project_at ON samples(project, at_ms);
+    CREATE TABLE prices (
+        model TEXT PRIMARY KEY,
+        input_per_m REAL NOT NULL,
+        output_per_m REAL NOT NULL,
+        cache_read_per_m REAL NOT NULL DEFAULT 0,
+        cache_write_per_m REAL NOT NULL DEFAULT 0
+    );
+    CREATE TABLE markers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project TEXT NOT NULL,
+        name TEXT NOT NULL,
+        at_ms INTEGER NOT NULL,
+        until_ms INTEGER
+    );
+    ",
 ];
 
 fn dberr(e: rusqlite::Error) -> AiqError {

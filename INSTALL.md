@@ -42,6 +42,8 @@ aiq runs on Windows (it is also built and tested on Linux). You need Rust
 
 9. `aiq serve` starts the dashboard at http://127.0.0.1:7420/ (only this
    PC can reach it); stop it with Ctrl+C. `--port <n>` picks another port.
+   To show money next to tokens, set your prices once, e.g.
+   `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
 
 aiq keeps its shared state in `AIQ_HOME` (default `%LOCALAPPDATA%\aiq`).
 

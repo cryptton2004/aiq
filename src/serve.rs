@@ -153,6 +153,7 @@ fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
     s.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
     let req = read(&s)?;
     let path = req.path.split('?').next().unwrap_or("").to_string();
+    let query = req.path.split_once('?').map(|(_, q)| q).unwrap_or("");
     if req.method == "GET" && (path == "/" || path == "/index.html") {
         send(&s, 200, "text/html; charset=utf-8", PAGE.as_bytes());
         return Some(());
@@ -171,7 +172,13 @@ fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
             return Some(());
         }
     }
-    let r = route(h, &req, &parts);
+    let range = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("range="))
+        .filter(|r| matches!(*r, "24h" | "7d" | "30d"))
+        .unwrap_or("24h")
+        .to_string();
+    let r = route(h, &req, &parts, &range);
     let (code, body) = match r {
         Ok(v) => (200, v),
         Err(e) => (
@@ -183,16 +190,28 @@ fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
     Some(())
 }
 
-fn route(h: &Here, req: &Req, parts: &[&str]) -> Result<Value> {
+fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
     match (req.method.as_str(), parts) {
         ("GET", ["api", "projects"]) => Ok(json!({"projects": projects(h.repo)?
             .iter()
             .map(|(n, p)| json!({"name": n, "path": p.to_string_lossy()}))
             .collect::<Vec<_>>()})),
+        ("GET", ["api", "*", "bridge"]) => {
+            let mut all = Vec::new();
+            for (name, _) in projects(h.repo)? {
+                let (repo, cfg) = open(h, &name)?;
+                all.push(crate::views::bridge(&repo, &cfg, range)?);
+            }
+            Ok(json!({"all": all, "range": range}))
+        }
+        ("GET", ["api", p, "page", name]) => {
+            let (repo, cfg) = open(h, p)?;
+            crate::views_pages::page(&repo, &cfg, name, range)
+        }
         ("GET", ["api", p, view]) => {
             let (repo, cfg) = open(h, p)?;
             match *view {
-                "bridge" => crate::views::bridge(&repo, &cfg),
+                "bridge" => crate::views::bridge(&repo, &cfg, range),
                 "waits" => crate::views_work::waits(&repo, &cfg),
                 "work" => crate::views_work::work(&repo, &cfg),
                 "settings" => crate::views_work::settings(&repo, &cfg),

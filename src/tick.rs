@@ -185,10 +185,21 @@ pub fn cmd_run(
         n += 1;
         let now = crate::events::now_i64().to_string();
         let _ = std::fs::write(home.join("heartbeat"), &now);
+        let began = crate::events::now_i64();
         for (repo, cfg) in projects {
             let row = match pass(repo, cfg) {
                 Ok(p) => p,
-                Err(e) => e.to_json(),
+                Err(e) => {
+                    // aiq's own errors are events too (design §11).
+                    let _ = crate::events::append(
+                        repo,
+                        None,
+                        "error",
+                        "error",
+                        json!({"reason": e.message, "code": e.code}),
+                    );
+                    e.to_json()
+                }
             };
             if let Ok(c) = crate::db::open() {
                 let _ = crate::db::kv_set(&c, &repo.project, "last_tick", &now);
@@ -212,6 +223,7 @@ pub fn cmd_run(
             }
             let _ = out.flush();
         }
+        let _ = crate::telemetry::sample(projects, crate::events::now_i64() - began);
         if max.is_some_and(|m| n >= m) {
             break;
         }
