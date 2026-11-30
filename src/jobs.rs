@@ -141,12 +141,30 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         fault("in_gate");
         Ok(())
     };
-    let Some(ran) = gate::run(cfg, "gate", &wt, &dir, &env, &mut record)? else {
+    let Some(mut ran) = gate::run(cfg, "gate", &wt, &dir, &env, &mut record)? else {
         return Err(
             crate::error::AiqError::config("no gate command is configured")
                 .next("set `gate = <command>` in tools/aiq/default.cfg"),
         );
     };
+    // Holdout checks (design §16, items 13 and 18): a command whose checks
+    // workers never see, run after a green gate on the same tree.
+    std::fs::create_dir_all(dir.join("holdout").join("results"))?;
+    if ran.code == Some(0)
+        && let Some(h) = gate::run(cfg, "holdout", &wt, &dir.join("holdout"), &env, &mut |_| {
+            Ok(())
+        })?
+        && h.code != Some(0)
+    {
+        ran.code = Some(h.code.unwrap_or(1).max(1));
+        ran.failed = if h.failed.is_empty() {
+            vec!["holdout".to_string()]
+        } else {
+            h.failed.iter().map(|f| format!("holdout:{f}")).collect()
+        };
+        ran.log = h.log;
+        ran.seconds += h.seconds;
+    }
     let green = ran.code == Some(0);
     let log = ran.log.to_string_lossy().to_string();
     db::write(&c, |c| {

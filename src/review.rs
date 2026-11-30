@@ -92,7 +92,7 @@ pub fn review_tier(issue: &Value) -> String {
     }
 }
 
-fn pick(cfg: &Config, tier: &str) -> (String, String) {
+pub fn pick(cfg: &Config, tier: &str) -> (String, String) {
     let default = match tier {
         "light" => "claude:haiku",
         "deep" => "claude:opus",
@@ -140,7 +140,7 @@ fn launch_one(
     let session = format!("{prefix}verify-{rid}");
     let me = ait.as_session(&session);
     let timeout = cfg.number("timeout.verify", 60)?;
-    let dir = worktree(repo, cfg, rid, &tip)?;
+    let dir = worktree(repo, cfg, &format!("verify-{rid}"), &tip)?;
     let claim = me.claim(rid, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
     let token = format!("{:x}-{:x}-v{attempt}", now_i64(), std::process::id());
@@ -221,9 +221,9 @@ fn launch_one(
     )
 }
 
-/// `<worktrees>/verify-<REVIEW>`, a detached checkout of `tip` (made anew).
-fn worktree(repo: &Repo, cfg: &Config, rid: &str, tip: &str) -> Result<PathBuf> {
-    let dir = repo.worktrees_dir(cfg).join(format!("verify-{rid}"));
+/// `<worktrees>/<name>`, a detached checkout of `tip` (made anew).
+pub fn worktree(repo: &Repo, cfg: &Config, name: &str, tip: &str) -> Result<PathBuf> {
+    let dir = repo.worktrees_dir(cfg).join(name);
     remove_worktree(repo, &dir);
     let d = dir.to_string_lossy().to_string();
     git::ok(
@@ -233,7 +233,7 @@ fn worktree(repo: &Repo, cfg: &Config, rid: &str, tip: &str) -> Result<PathBuf> 
     Ok(dir)
 }
 
-fn remove_worktree(repo: &Repo, dir: &Path) {
+pub fn remove_worktree(repo: &Repo, dir: &Path) {
     let d = dir.to_string_lossy().to_string();
     let _ = git::run(&repo.root, &["worktree", "remove", "--force", &d]);
     let _ = git::run(&repo.root, &["worktree", "prune"]);

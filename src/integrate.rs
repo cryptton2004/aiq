@@ -105,6 +105,16 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
         Err(why) => return Ok(Prep::Row(waiting(id, "waiting", &why))),
         Ok(a) => a,
     };
+    let c = crate::db::open()?;
+    if crate::db::kv_get(&c, &repo.project, &format!("held:{id}"))?.as_deref()
+        == Some(held_print(&auth.show).as_str())
+    {
+        return Ok(Prep::Row(waiting(
+            id,
+            "held",
+            "held as before; its tip and evidence have not changed",
+        )));
+    }
     let crit = criteria(&auth.show);
     if let Some(why) = proof::criteria_refusal(&crit) {
         let msg = format!("{id} is not proven: {why}");
@@ -232,11 +242,27 @@ pub fn bad_commit_keys(
     Ok(bad)
 }
 
+/// What a hold depends on: the submitted tip and the evidence keys.
+fn held_print(show: &Value) -> String {
+    let tip = proof::submitted(show).map(|s| s.sha).unwrap_or_default();
+    let ev: Vec<String> = criteria(show)
+        .iter()
+        .map(|c| c["evidence"].as_str().unwrap_or("").to_string())
+        .collect();
+    format!("{tip}|{}", ev.join("|"))
+}
+
 /// The proof does not hold: the issue stays in review with a `finish held:`
 /// note (written once per distinct reason; never counted as a refusal).
 pub fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Result<Value> {
     let body = format!("finish held: {msg}");
     let show = ait.show(id)?;
+    // Until its tip or evidence changes, it is not gated again (a protected
+    // path waits for `aiq allow`, which changes neither, so it is checked).
+    if !msg.contains("protected path") {
+        let c = crate::db::open()?;
+        crate::db::kv_set(&c, &repo.project, &format!("held:{id}"), &held_print(&show))?;
+    }
     let notes: Vec<&str> = show["notes"]
         .as_array()
         .into_iter()
@@ -285,17 +311,19 @@ fn protected_globs(cfg: &Config) -> Vec<String> {
             .collect();
     }
     let mut out = vec!["tools/aiq/*.cfg".to_string()];
-    let words = cfg
-        .values
-        .get("gate")
-        .and_then(|l| crate::proc::split(l).ok())
-        .unwrap_or_default();
-    // The script a gate runs (`pwsh -File scripts/x.ps1`) or the program.
-    for w in words.iter().rev() {
-        let p = std::path::Path::new(w);
-        if p.is_relative() && (w.contains('/') || w.contains('\\')) {
-            out.push(w.replace('\\', "/"));
-            break;
+    for key in ["gate", "holdout"] {
+        let words = cfg
+            .values
+            .get(key)
+            .and_then(|l| crate::proc::split(l).ok())
+            .unwrap_or_default();
+        // The script it runs (`pwsh -File scripts/x.ps1`) or the program.
+        for w in words.iter().rev() {
+            let p = std::path::Path::new(w);
+            if p.is_relative() && (w.contains('/') || w.contains('\\')) {
+                out.push(w.replace('\\', "/"));
+                break;
+            }
         }
     }
     out

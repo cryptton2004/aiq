@@ -75,6 +75,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     }
     let (verify, verifying) = crate::review::collect(&ait, repo, cfg)?;
     rows.extend(verify);
+    let (evidence, evidencing) = crate::evidence::collect(&ait, repo)?;
+    rows.extend(evidence);
+    let verifying = verifying + evidencing;
     rows.extend(start(&ait, repo, cfg, &running, &paused, verifying)?);
     Ok(rows)
 }
@@ -416,6 +419,9 @@ fn start(
             let v = crate::review::start(ait, repo, cfg, workers - running.len() - others)?;
             others += v.len();
             rows.extend(v);
+            let e = crate::evidence::start(ait, repo, cfg, workers - running.len() - others)?;
+            others += e.len();
+            rows.extend(e);
         }
     }
     if let Some(why) = crate::peak::hold(repo, cfg, cfg.number("timeout.build", 150)?)? {

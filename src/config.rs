@@ -44,6 +44,7 @@ const KNOWN: &[&str] = &[
     "prompt_prohibitions_max",
     "review_diff_lines",
     "bug_prefix",
+    "holdout",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).

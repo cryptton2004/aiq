@@ -17,6 +17,7 @@ mod db;
 mod dispatch;
 mod error;
 mod events;
+mod evidence;
 mod gate;
 mod git;
 mod glob;

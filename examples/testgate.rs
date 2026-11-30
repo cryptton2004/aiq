@@ -4,7 +4,7 @@
 //! It appends one line to `<control-file>.calls`: the commit it ran on and
 //! the cited tests. Then it follows the control file, if present:
 //! `exit N` (the exit code, default 0), `fail <key>` (written to
-//! failed-tests.txt), `nopass` (pass no cited test), `redif <path>` (exit 1
+//! failed-tests.txt), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
 //! and fail `<path>` when that file is in the tree it runs on). By default
 //! every cited test is written to passed-tests.txt.
 
@@ -36,12 +36,14 @@ fn main() {
     let mut code = 0;
     let mut pass = true;
     let mut failed = Vec::new();
+    let mut extra: Vec<String> = Vec::new();
     for l in script.lines() {
         let mut w = l.split_whitespace();
         match (w.next(), w.next()) {
             (Some("exit"), Some(n)) => code = n.parse().unwrap_or(1),
             (Some("fail"), Some(k)) => failed.push(k.to_string()),
             (Some("nopass"), _) => pass = false,
+            (Some("passkey"), Some(k)) => extra.push(k.to_string()),
             (Some("redif"), Some(p)) if std::path::Path::new(p).exists() => {
                 code = 1;
                 failed.push(p.to_string());
@@ -57,6 +59,8 @@ fn main() {
     } else {
         Vec::new()
     };
+    let mut passed: Vec<String> = passed.iter().map(|s| s.to_string()).collect();
+    passed.extend(extra);
     let _ = std::fs::write(results.join("passed-tests.txt"), passed.join("\n"));
     if !failed.is_empty() {
         let _ = std::fs::write(results.join("failed-tests.txt"), failed.join("\n"));

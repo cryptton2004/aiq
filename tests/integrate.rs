@@ -33,6 +33,27 @@ fn reviewed_issue_merges_with_no_session_open() {
         &[("thing.txt", "t\n")],
         &["test:Thing.Works", "done in code"],
     );
+    // A holdout command, whose checks workers never see, runs after the
+    // gate; red, it refuses the issue like a red gate.
+    let hold = t.dir.join("holdout.ctl");
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        format!(
+            "{cfg}holdout = \"{}\" \"{}\"\n",
+            common::testgate().display(),
+            hold.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(&hold, "exit 1\nfail Secret.Check\n").unwrap();
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &id)["cause"], "gate-red", "{}", o.stdout);
+    let n = notes(&t, &id);
+    assert!(n.last().unwrap().contains("holdout:Secret.Check"), "{n:?}");
+    std::fs::write(&hold, "").unwrap();
+    t.submit(&id, &sha, &["test:Thing.Works", "done in code"]);
+
     // main moves on meanwhile, so aiq has to merge, not fast-forward.
     t.write("other.txt", "o\n");
     t.git(&["add", "other.txt"]);
@@ -70,8 +91,13 @@ fn reviewed_issue_merges_with_no_session_open() {
     assert_eq!(t.read("other.txt"), "o\n");
     // The gate ran on exactly that commit, with the cited test.
     assert_eq!(
-        t.gate_calls(),
-        vec![format!("head={main} cited=Thing.Works")]
+        t.gate_calls().last().unwrap(),
+        &format!("head={main} cited=Thing.Works")
+    );
+    let holdout = std::fs::read_to_string(t.dir.join("holdout.ctl.calls")).unwrap();
+    assert!(
+        holdout.ends_with(&format!("head={main} cited=Thing.Works\n")),
+        "{holdout}"
     );
 
     // Done in ait with the proof; the task worktree and branch are gone.
@@ -208,7 +234,7 @@ fn conflict_with_main_is_sent_back_for_rework() {
 #[test]
 fn evidence_that_did_not_pass_holds_it_in_review() {
     let t = T::tenant("evidence");
-    ctl(&t, "nopass\n");
+    ctl(&t, "nopass\npasskey Real.Works\n");
     let (id, _) = t.reviewed("Proof", &[("p.txt", "p\n")], &["test:Never.Ran"]);
     let main = t.main_sha();
     let o = t.aiq_cfg(&["tick"]);
@@ -230,6 +256,28 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
         .collect();
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(held[0].starts_with("finish held: "));
+
+    // With workers on, a light-tier evidence job re-points the key to a test
+    // the gate did pass; no new review, no new gate, and it lands.
+    t.with_engine("");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "evidence repoint 1 test:Real.Works\n",
+    )
+    .unwrap();
+    let gates = t.gate_calls().len();
+    t.tick_until(&[], |_| t.issue(&id)["issue"]["state"] == "done");
+    assert_eq!(t.gate_calls().len(), gates, "the cached green gate is used");
+    let calls = t.engine_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].contains("--model haiku"), "{calls:?}");
+    assert!(
+        notes(&t, &id)
+            .iter()
+            .any(|n| n.starts_with("evidence re-pointed by aiq")),
+        "{:?}",
+        notes(&t, &id)
+    );
 }
 
 #[test]

@@ -65,6 +65,8 @@ default file means every default. Unknown keys are refused (exit 2).
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) | S6 |
 | `review_diff_lines` | `800` (diff lines put in a review brief) | S6 |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews | S6 |
+| `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate | S6 |
+| `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) | S6 |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
@@ -353,6 +355,27 @@ issue is in review is reviewed by a headless worker:
   second time the review is `blocked ... wake: owner`.
 - **Risk-low.** An issue labelled `risk-low` gets no review beyond the gate:
   aiq closes its review at once (`risk-low: no review beyond the gate`).
+
+## Holdout checks and evidence jobs (S6)
+
+- **Holdout.** With `holdout` set, it runs after every green gate, in the
+  gate worktree on the same tree (`GATE_RESULTS_DIR` of its own). Red, the
+  gate result is red: failures show as `holdout:<key>`, and the issue is
+  refused like any red gate. Its checks are in no brief, so workers never
+  see them; keep its script outside the repository (a relative script path
+  is protected by default).
+- **A held issue is not gated again** until its submitted tip or its
+  evidence changes (a protected-path hold is checked each tick, for
+  `aiq allow`). Row: `held as before`.
+- **Evidence jobs.** An issue held in review because its evidence does not
+  hold (not a protected path) gets one light-tier job (`tier.light`), as
+  `<session_prefix>evidence-<ID>` in a detached checkout of the submitted
+  commit. Its brief has the criteria, the hold and the tests the last gate
+  passed; it writes `<n>: <evidence>` lines to `AIQ_EVIDENCE`. aiq applies
+  them (`ait criteria --check --force`), notes `evidence re-pointed by aiq`,
+  and the next integration uses the cached green gate. No new review. A job
+  with nothing usable blocks the issue for the owner; a second, different
+  hold after it blocks it too (`finish held twice`).
 
 ## Main red (S6)
 
