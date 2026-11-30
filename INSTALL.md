@@ -67,4 +67,6 @@ cargo test --all-targets
 
 The integration scenarios (tests/integrate.rs) drive the real ait: set
 `AIT_EXE` to an ait binary (issue-tracker's `target/release/ait.exe`) before
-`cargo test`. Without it they fail and say so.
+`cargo test`. Without it they fail and say so. `.\build.ps1 -Gate` sets it
+by itself to the sibling `..\issue-tracker\target\release\ait.exe` when it is
+unset, and stops with a clear message if that file does not exist.

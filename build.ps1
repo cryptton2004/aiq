@@ -9,7 +9,8 @@ repository root, where /aiq.exe is git-ignored).
 .\build.ps1 -Dest D:\code\my-game\tools\aiq\aiq.exe
 .\build.ps1 -Jobs 4
 
--Gate     runs the quality gate (fmt, clippy, tests) before building.
+-Gate     runs the quality gate (fmt, clippy, tests) before building. The
+          scenarios need ait: AIT_EXE, else ..\issue-tracker\target\release\ait.exe.
 -Dest     also copies the new aiq.exe to this path (for example the
           tools\aiq\aiq.exe of a repository that uses aiq).
 -Jobs     build parallelism; default is half the CPU cores so the PC stays
@@ -69,6 +70,16 @@ Push-Location $root
 try {
     if (Test-Path (Join-Path $root "vendor")) { Write-Host "Offline build: using vendor\" -ForegroundColor DarkGray }
     if ($Gate) {
+        # The scenarios drive the real ait. Without AIT_EXE, use the sibling
+        # issue-tracker's release build (..\issue-tracker\target\release\ait.exe).
+        if (-not $env:AIT_EXE) {
+            $ait = Join-Path (Split-Path -Parent $root) "issue-tracker\target\release\ait.exe"
+            if (-not (Test-Path $ait)) {
+                Fail "AIT_EXE is not set and $ait does not exist. Build ait first (cargo build --release in issue-tracker) or set AIT_EXE to an ait.exe."
+            }
+            $env:AIT_EXE = (Resolve-Path $ait).Path
+            Write-Host "AIT_EXE = $($env:AIT_EXE)" -ForegroundColor DarkGray
+        }
         Step "format check" @("fmt", "--all", "--", "--check")
         Step "clippy" @("clippy", "--all-targets", "--all-features", "--", "-D", "warnings")
         Step "tests" @("test", "--all-targets")
