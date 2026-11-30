@@ -86,12 +86,16 @@ pub fn lock(repo: &Repo) -> Result<Lock> {
 /// An OS-held lock on `<git-common-dir>/aiq/<name>`; BUSY (retryable) when
 /// another process holds it.
 pub fn file_lock(repo: &Repo, name: &str, busy: &str) -> Result<Lock> {
-    let path = repo.state_dir()?.join(name);
+    lock_at(&repo.state_dir()?.join(name), busy)
+}
+
+/// An OS-held lock on the file `path`.
+pub fn lock_at(path: &std::path::Path, busy: &str) -> Result<Lock> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(&path)?;
+        .open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Lock { _file: file }),
         Err(TryLockError::WouldBlock) => Err(AiqError::new("BUSY", busy)

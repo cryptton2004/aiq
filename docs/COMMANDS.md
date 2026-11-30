@@ -1,7 +1,8 @@
 # aiq commands
 
-What is built today (slices S1 and S2 of the design). Every command takes `--json`,
-`--repo <path>` (default: the current folder) and `--config <file>`.
+What is built today (slices S1 to S3 of the design). Every command takes `--json`,
+`--repo <path>` (default: the current folder) or `--project <name>` (a
+registered project), and `--config <file>`.
 
 ## Exit codes
 
@@ -39,6 +40,8 @@ default file means every default. Unknown keys are refused (exit 2).
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` | S2 |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) | S2 |
 | `tick_seconds` | `60` | S2 |
+| `protected_paths` | none; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it) | S3 |
+| `stale_tick_minutes` | `5` | S3 |
 
 A command is one line: a program and its arguments, double quotes around an
 argument with spaces; no shell runs it.
@@ -47,17 +50,38 @@ The other keys of the design (`batch_max`, `workers`, `peak_hours`,
 `engine.*`, `tier.*`, ...) are accepted now and used by later slices.
 `default.cfg` in this repository lists them.
 
+## `AIQ_HOME`
+
+Shared by every project on the machine: `AIQ_HOME` if set, else
+`%LOCALAPPDATA%\aiq` (Windows), else `$XDG_DATA_HOME/aiq` or
+`~/.local/share/aiq`. It holds `projects.cfg` (the registry), `aiq.db` (the
+event log, jobs, the gate cache, kv; SQLite in WAL mode, numbered
+migrations), `run.lock` and `heartbeat`.
+
+## `aiq project add <path> [--name <n>] [--weight <w>]`, `aiq project list`
+
+Registers a repository (its config must load) under a name (default: its
+folder name). The same folder under two names is refused (4). `--project
+<name>` then reaches it from anywhere.
+
 ## `aiq install`
 
 Checks the config and adds the gate worktree, `<worktrees>/gate`, detached at
 main. The owner's checkout stays on main and is not touched. Running it again
 changes nothing. Refuses (4) when that folder exists and is not a worktree.
 
-JSON: `{"gate_worktree", "created", "config", "config_keys", "main"}`.
+It also prints the one PowerShell line that registers `aiq run` in Task
+Scheduler (at log on, never a second instance, restarted on failure, no time
+limit).
+
+JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
+"scheduled_task"}`.
 
 ## `aiq status`
 
-Reads only. Held publishes come first, with the paths in the way; then main,
+Reads only. First whether `aiq run` is ticking on this machine
+(`run: {"minutes_ago", "stale"}`; stale after `stale_tick_minutes`, or when
+it never ran), then held publishes, with the paths in the way; then main,
 the owner's checkout (the worktree that has main checked out), the gate
 worktree and the queue.
 
@@ -106,8 +130,12 @@ Issue states:
   today's scripts: `finish refused [<cause>]: ...`.
 - `held`: the proof does not hold (criteria not checked or without evidence,
   no `test:` key, a `commit:` key not on the branch, the evidence check
-  failed, or a cited test did not pass in this gate). It stays in review with
-  one `finish held: ...` note per distinct reason; not counted as a refusal.
+  failed, a cited test did not pass in this gate), or the change touches a
+  protected path. It stays in review with one `finish held: ...` note per
+  distinct reason; not counted as a refusal. A second, different hold of the
+  same issue blocks it (`refused`, `cause` `held-twice`, ` wake: owner`).
+- `interrupted` (with `job`): a gate a crashed aiq left running; the next
+  gate of that tree runs again.
 - `waiting`: not integrable yet (open review, no review, a review closed by
   the submitter, the branch moved since it was submitted, ait's own
   blockers); nothing is written.
@@ -115,10 +143,18 @@ Issue states:
 
 ## `aiq run [--interval <s>] [--ticks <n>]`
 
-A tick every `tick_seconds` (or `--interval`) until stopped, or `--ticks`
-times. One `aiq run` per repository (an OS lock on
-`<git-common-dir>/aiq/run.lock`; a second one exits 5). Prints each tick as it
-runs (`--json`: one `{"tick", "pass"}` line per tick).
+A tick of every registered project (or only the one named by `--repo`,
+`--project` or `--config`; or the current repository when none is
+registered) every `tick_seconds` (or `--interval`) until stopped, or
+`--ticks` times. One `aiq run` per machine (an OS lock on
+`<AIQ_HOME>/run.lock`; a second one exits 5). Each tick writes the heartbeat.
+Prints each tick as it runs (`--json`: one `{"tick", "project", "pass"}` line
+per project per tick).
+
+## `aiq allow <ID>`
+
+The owner lets the current tip of `task/<ID>` change protected paths; it
+lands on the next tick. A new tip needs a new `allow`.
 
 ## Integration (S2)
 
@@ -150,9 +186,22 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    publish stops, the next tick finds the `Issue-ID` merge on main and only
    closes and cleans up.
 
-Every transition is appended to `<git-common-dir>/aiq/events.jsonl` (moved
-into aiq.db in S3). One integration at a time per repository
-(`<git-common-dir>/aiq/gate.lock`).
+Every transition is appended to the `events` table of aiq.db. One
+integration at a time per repository (`<git-common-dir>/aiq/gate.lock`).
+
+## Restarts (S3)
+
+A restart loses at most one gate:
+
+- Each gate result is cached in aiq.db by tree. A tree gated green (with every
+  cited test passed) is never gated again: killed after a green gate, the
+  next tick publishes without one. A red result is charged to the issue once
+  (`charged`), even if aiq died before writing the refusal.
+- A gate job a dead aiq left `running` becomes `interrupted`; its gate
+  process is stopped only when it is proven to be that job's (Linux: the
+  job's token in its environment; Windows: the gate's program image).
+- Killed after the publish, the next tick finds the `Issue-ID` merge on main
+  and only closes the issue and cleans up.
 
 ## The publish rule
 

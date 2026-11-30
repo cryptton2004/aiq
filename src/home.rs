@@ -1,0 +1,177 @@
+//! `AIQ_HOME`, shared by every project aiq serves (design §12): the project
+//! registry `projects.cfg`, the database `aiq.db`, the `run.lock` of the one
+//! `aiq run`, and its `heartbeat`.
+//!
+//! `AIQ_HOME` is the environment variable if set, else `%LOCALAPPDATA%\aiq`
+//! on Windows, else `$XDG_DATA_HOME/aiq` or `~/.local/share/aiq`.
+
+use crate::error::{AiqError, Result};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub fn dir() -> Result<PathBuf> {
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let d = if let Some(h) = var("AIQ_HOME") {
+        PathBuf::from(h)
+    } else if cfg!(windows) {
+        PathBuf::from(
+            var("LOCALAPPDATA")
+                .ok_or_else(|| AiqError::config("neither AIQ_HOME nor LOCALAPPDATA is set"))?,
+        )
+        .join("aiq")
+    } else if let Some(x) = var("XDG_DATA_HOME") {
+        PathBuf::from(x).join("aiq")
+    } else {
+        PathBuf::from(
+            var("HOME").ok_or_else(|| AiqError::config("neither AIQ_HOME nor HOME is set"))?,
+        )
+        .join(".local/share/aiq")
+    };
+    std::fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
+/// One registered project.
+#[derive(Debug, Clone)]
+pub struct Project {
+    pub name: String,
+    pub path: PathBuf,
+    pub weight: u64,
+}
+
+fn registry_path() -> Result<PathBuf> {
+    Ok(dir()?.join("projects.cfg"))
+}
+
+/// The registry: `name = <repo path>` lines, and `name.weight = n`.
+pub fn projects() -> Result<Vec<Project>> {
+    let path = registry_path()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.into()),
+    };
+    parse(&text, &path)
+}
+
+fn parse(text: &str, path: &Path) -> Result<Vec<Project>> {
+    let mut paths: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut weights: BTreeMap<String, u64> = BTreeMap::new();
+    for (i, raw) in text.lines().enumerate() {
+        let l = raw.trim();
+        if l.is_empty() || l.starts_with('#') {
+            continue;
+        }
+        let bad = || {
+            AiqError::config(format!(
+                "{}:{}: expected 'name = path'",
+                path.display(),
+                i + 1
+            ))
+        };
+        let (k, v) = l.split_once('=').ok_or_else(bad)?;
+        let (k, v) = (k.trim(), v.trim());
+        if let Some(name) = k.strip_suffix(".weight") {
+            let w = v.parse::<u64>().map_err(|_| bad())?;
+            weights.insert(name.to_string(), w.max(1));
+        } else if valid_name(k) && !v.is_empty() {
+            paths.insert(k.to_string(), PathBuf::from(v));
+        } else {
+            return Err(bad());
+        }
+    }
+    Ok(paths
+        .into_iter()
+        .map(|(name, path)| Project {
+            weight: weights.get(&name).copied().unwrap_or(1),
+            name,
+            path,
+        })
+        .collect())
+}
+
+pub fn valid_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 40
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Adds (or updates) a project in the registry.
+pub fn register(name: &str, path: &Path, weight: Option<u64>) -> Result<()> {
+    let mut list = projects()?;
+    if let Some(other) = list
+        .iter()
+        .find(|p| p.name != name && same_path(&p.path, path))
+    {
+        return Err(AiqError::new(
+            "REFUSED",
+            format!(
+                "{} is already registered as '{}'",
+                path.display(),
+                other.name
+            ),
+        ));
+    }
+    match list.iter_mut().find(|p| p.name == name) {
+        Some(p) => {
+            p.path = path.to_path_buf();
+            if let Some(w) = weight {
+                p.weight = w.max(1);
+            }
+        }
+        None => list.push(Project {
+            name: name.to_string(),
+            path: path.to_path_buf(),
+            weight: weight.unwrap_or(1).max(1),
+        }),
+    }
+    let mut text = String::from("# aiq projects: name = repository path; name.weight = n\n");
+    for p in &list {
+        text.push_str(&format!("{} = {}\n", p.name, p.path.display()));
+        if p.weight != 1 {
+            text.push_str(&format!("{}.weight = {}\n", p.name, p.weight));
+        }
+    }
+    let path = registry_path()?;
+    let tmp = path.with_extension("cfg.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+/// The registered name of the repository at `root`, if any.
+pub fn name_of(root: &Path) -> Result<Option<String>> {
+    Ok(projects()?
+        .into_iter()
+        .find(|p| same_path(&p.path, root))
+        .map(|p| p.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_names_paths_and_weights() {
+        let p = parse(
+            "# x\ngame = E:\\a b\\game\ngame.weight = 3\nweb = /w\n",
+            Path::new("p"),
+        )
+        .unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].name, "game");
+        assert_eq!(p[0].path, PathBuf::from("E:\\a b\\game"));
+        assert_eq!(p[0].weight, 3);
+        assert_eq!(p[1].weight, 1);
+        assert!(parse("bad name = x", Path::new("p")).is_err());
+        assert!(parse("game.weight = x", Path::new("p")).is_err());
+    }
+}

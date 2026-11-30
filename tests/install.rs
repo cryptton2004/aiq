@@ -1,14 +1,37 @@
-//! `aiq install`, `aiq status` and the config file.
+//! `aiq install`, `aiq status`, the config file and the project registry.
+//!
+//! S3 merged the eight S1 tests of this file into three (every assertion
+//! kept) so the restart scenarios fit the cap of 30 (AGENTS.md §5).
 
 mod common;
 use common::T;
 
 #[test]
-fn install_adds_the_gate_worktree_once() {
+fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     let t = T::new("install");
+    // Before install: status of a fresh repository.
+    let o = t.aiq(&["status"]);
+    assert_eq!(o.code, 0);
+    assert_eq!(o.json["main"]["sha"], t.main_sha());
+    assert_eq!(o.json["main"]["subject"], "init");
+    assert_eq!(o.json["gate_worktree"]["present"], false);
+    assert_eq!(o.json["queue"], serde_json::json!([]));
+    assert_eq!(o.json["run"]["stale"], true, "no aiq run has ticked yet");
+    let checkout = o.json["checkout"].as_str().unwrap();
+    assert_eq!(
+        std::fs::canonicalize(checkout).unwrap(),
+        std::fs::canonicalize(&t.repo).unwrap()
+    );
+
     let o = t.aiq(&["install"]);
     assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
     assert_eq!(o.json["created"], true);
+    assert!(
+        o.json["scheduled_task"]
+            .as_str()
+            .unwrap()
+            .contains("-AtLogOn")
+    );
     let gate = t.dir.join("game.worktrees").join("gate");
     assert!(gate.join("a.txt").exists());
     // Detached at main; the owner's checkout is still on main.
@@ -19,38 +42,9 @@ fn install_adds_the_gate_worktree_once() {
     let again = t.aiq(&["install"]);
     assert_eq!(again.code, 0);
     assert_eq!(again.json["created"], false);
+    assert_eq!(t.aiq(&["status"]).json["gate_worktree"]["present"], true);
 
-    let s = t.aiq(&["status"]);
-    assert_eq!(s.json["gate_worktree"]["present"], true);
-}
-
-#[test]
-fn install_refuses_a_folder_that_is_not_a_worktree() {
-    let t = T::new("occupied");
-    std::fs::create_dir_all(t.dir.join("game.worktrees").join("gate")).unwrap();
-    let o = t.aiq(&["install"]);
-    assert_eq!(o.code, 4);
-    assert_eq!(o.json["error"]["code"], "REFUSED");
-}
-
-#[test]
-fn status_on_a_fresh_repo() {
-    let t = T::new("status");
-    let o = t.aiq(&["status"]);
-    assert_eq!(o.code, 0);
-    assert_eq!(o.json["main"]["sha"], t.main_sha());
-    assert_eq!(o.json["main"]["subject"], "init");
-    assert_eq!(o.json["gate_worktree"]["present"], false);
-    assert_eq!(o.json["queue"], serde_json::json!([]));
-    let checkout = o.json["checkout"].as_str().unwrap();
-    assert_eq!(
-        std::fs::canonicalize(checkout).unwrap(),
-        std::fs::canonicalize(&t.repo).unwrap()
-    );
-}
-
-#[test]
-fn config_file_sets_the_worktree_folder() {
+    // A config file sets the worktree folder; an occupied folder is refused.
     let t = T::new("cfg");
     t.write(
         "tools/aiq/default.cfg",
@@ -59,10 +53,15 @@ fn config_file_sets_the_worktree_folder() {
     let o = t.aiq(&["install"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert!(t.dir.join("wts").join("gate").join("a.txt").exists());
+    let t = T::new("occupied");
+    std::fs::create_dir_all(t.dir.join("game.worktrees").join("gate")).unwrap();
+    let o = t.aiq(&["install"]);
+    assert_eq!(o.code, 4);
+    assert_eq!(o.json["error"]["code"], "REFUSED");
 }
 
 #[test]
-fn unknown_config_key_exits_2() {
+fn bad_config_and_usage_exit_2() {
     let t = T::new("badcfg");
     t.write("tools/aiq/default.cfg", "mian_branch = main\n");
     let o = t.aiq(&["status"]);
@@ -74,31 +73,36 @@ fn unknown_config_key_exits_2() {
             .unwrap()
             .contains("mian_branch")
     );
-}
 
-#[test]
-fn explicit_config_must_exist() {
-    let t = T::new("nocfg");
-    let o = t.aiq(&["status", "--config", "missing.cfg"]);
-    assert_eq!(o.code, 2);
-}
-
-#[test]
-fn outside_a_repository_exits_2() {
-    let t = T::new("norepo");
+    let t = T::new("usage");
+    assert_eq!(t.aiq(&["status", "--config", "missing.cfg"]).code, 2);
     let empty = t.dir.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     let o = t.aiq_in(&empty, &["status", "--repo", &empty.to_string_lossy()]);
     assert_eq!(o.code, 2, "{}", o.stdout);
-}
-
-#[test]
-fn unknown_command_and_option_exit_2() {
-    let t = T::new("usage");
     assert_eq!(t.aiq(&["frobnicate"]).code, 2);
     assert_eq!(t.aiq(&["status", "--bogus"]).code, 2);
     assert_eq!(
         t.aiq(&["version"]).json["version"],
         env!("CARGO_PKG_VERSION")
     );
+}
+
+#[test]
+fn projects_are_registered_and_reached_by_name() {
+    let t = T::new("registry");
+    let root = t.repo.to_string_lossy().to_string();
+    let o = t.aiq(&["project", "add", &root, "--name", "game", "--weight", "2"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let o = t.aiq(&["project", "list"]);
+    assert_eq!(o.json["projects"][0]["name"], "game");
+    assert_eq!(o.json["projects"][0]["weight"], 2);
+    // From anywhere, by name; status names the project.
+    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.json["project"], "game");
+    assert_eq!(t.aiq_in(&t.dir, &["status", "--project", "nope"]).code, 3);
+    // The same folder under another name is refused.
+    let o = t.aiq(&["project", "add", &root, "--name", "other"]);
+    assert_eq!(o.code, 4, "{}", o.stdout);
 }

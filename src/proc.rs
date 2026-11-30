@@ -79,7 +79,12 @@ pub struct Ended {
 
 /// Runs `c` with stdout and stderr written to `log`, stopping it (and the
 /// processes it started, on Windows) after `timeout`.
-pub fn run_logged(mut c: Command, log: &Path, timeout: Duration) -> Result<Ended> {
+pub fn run_logged(
+    mut c: Command,
+    log: &Path,
+    timeout: Duration,
+    on_spawn: &mut dyn FnMut(u32) -> Result<()>,
+) -> Result<Ended> {
     let f = File::create(log)?;
     let g = f.try_clone()?;
     c.stdout(Stdio::from(f)).stderr(Stdio::from(g));
@@ -88,6 +93,7 @@ pub fn run_logged(mut c: Command, log: &Path, timeout: Duration) -> Result<Ended
     let child = c
         .spawn()
         .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
+    on_spawn(child.id())?;
     let code = wait(child, timeout)?;
     Ok(Ended {
         code,

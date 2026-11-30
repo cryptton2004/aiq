@@ -19,9 +19,10 @@ use crate::ait::Ait;
 use crate::config::{Config, Repo};
 use crate::error::Result;
 use crate::gate::{self, Candidate};
+use crate::glob;
 use crate::proof::{self, Submitted};
 use crate::reconcile::{self, short};
-use crate::{events, git, queue};
+use crate::{events, git, jobs, queue};
 use serde_json::{Value, json};
 
 /// One integration pass over the issues in review, in ait's order.
@@ -37,7 +38,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         "another aiq is integrating in this repository",
     )?;
     let queued = reconcile::queued_ids(repo)?;
-    let mut rows = Vec::new();
+    let mut rows = jobs::recover(repo)?;
     let mut gated = false;
     for issue in issues {
         let Some(id) = issue["id"].as_str() else {
@@ -190,8 +191,10 @@ fn integrate(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, auth: Auth) -> Resu
         let msg = format!("{id}'s evidence cannot hold: {}", bad.join("; "));
         return hold(ait, repo, id, &msg, false);
     }
+    if let Some(msg) = protected(repo, cfg, id, &auth.tip)? {
+        return hold(ait, repo, id, &msg, false);
+    }
     let mut seen = Vec::new();
-    let minutes = cfg.number("gate_timeout_minutes", 45)?;
     for _attempt in 0..3 {
         let main = reconcile::read_main(repo, cfg, &mut seen)?;
         if git::is_ancestor(&repo.root, &auth.tip, &main)? {
@@ -227,49 +230,24 @@ fn integrate(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, auth: Auth) -> Resu
             [&subject, &body, &trailer],
         )?;
 
-        let wt = gate::worktree(repo, cfg)?;
-        let dir = gate::run_dir(repo, id)?;
-        gate::checkout(&wt, &merge)?;
         let cited = proof::cited_tests(&crit);
-        let env = [
-            ("GATE_CITED_TESTS", cited.join(" ")),
-            ("AIQ_ISSUE", id.to_string()),
-            ("AIQ_BASE", main.clone()),
-            ("AIQ_TIP", auth.tip.clone()),
-        ];
-        if let Some(r) = gate::run(cfg, "evidence_check", &wt, &dir, &env)?
-            && r.code != Some(0)
-        {
-            let msg = format!(
-                "{id}'s evidence check failed ({}): {}",
-                r.code
-                    .map(|c| format!("exit {c}"))
-                    .unwrap_or_else(|| "timed out".into()),
-                crate::proc::tail(&r.log, 3)
-            );
-            return hold(ait, repo, id, &msg, false);
-        }
-        let Some(ran) = gate::run(cfg, "gate", &wt, &dir, &env)? else {
-            return Err(
-                crate::error::AiqError::config("no gate command is configured")
-                    .next("set `gate = <command>` in tools/aiq/default.cfg"),
-            );
+        let t = jobs::Tree {
+            id,
+            main: &main,
+            tip: &auth.tip,
+            tree: &tree,
+            merge: &merge,
+            cited: &cited,
         };
-        events::append(
-            repo,
-            Some(id),
-            "gate",
-            if ran.code == Some(0) { "green" } else { "red" },
-            json!({"merge": merge, "seconds": ran.seconds, "code": ran.code, "log": ran.log}),
-        )?;
-        if ran.code != Some(0) {
-            let msg = format!(
-                "{}; main is unchanged; the gate's log is {}",
-                gate::red_text(&ran, minutes),
-                ran.log.display()
-            );
-            return rework(ait, repo, cfg, id, "gate-red", &msg, true);
-        }
+        let passed = match jobs::gate_tree(repo, cfg, &t)? {
+            jobs::Outcome::EvidenceFailed(msg) => return hold(ait, repo, id, &msg, false),
+            jobs::Outcome::Red { msg } => {
+                let row = rework(ait, repo, cfg, id, "gate-red", &msg, true)?;
+                jobs::charged(repo, &tree)?;
+                return Ok(row);
+            }
+            jobs::Outcome::Green { passed } => passed,
+        };
 
         // Green. Read everything again: the authority, the criteria, and the
         // evidence against this gate's results.
@@ -297,7 +275,7 @@ fn integrate(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, auth: Auth) -> Resu
         let mut bad: Vec<String> = Vec::new();
         for c in &crit2 {
             for k in proof::keys(c["evidence"].as_str().unwrap_or(""), "test") {
-                if !ran.passed.iter().any(|p| p == k) {
+                if !passed.iter().any(|p| p == k) {
                     bad.push(format!(
                         "criterion {}: test {k} did not pass in this gate",
                         c["n"]
@@ -355,6 +333,7 @@ fn publish(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> Resul
                 "published",
                 json!({"merge": merge}),
             )?;
+            jobs::fault("after_publish");
             let mut r = reconcile::complete(ait, repo, cfg, id, merge)?;
             r["state"] = json!("published");
             r
@@ -384,19 +363,79 @@ fn publish(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> Resul
 fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Result<Value> {
     let body = format!("finish held: {msg}");
     let show = ait.show(id)?;
-    let last = show["notes"]
+    let notes: Vec<&str> = show["notes"]
         .as_array()
         .into_iter()
         .flatten()
-        .rfind(|n| n["body"].as_str().is_some_and(|b| b.starts_with("finish ")))
-        .and_then(|n| n["body"].as_str());
-    if last != Some(body.as_str()) {
-        ait.note(id, &body)?;
-        events::append(repo, Some(id), "integrate", "held", json!({"reason": msg}))?;
-    }
+        .filter_map(|n| n["body"].as_str())
+        .collect();
+    let last = notes.iter().rfind(|b| b.starts_with("finish "));
     let mut row = waiting(id, "held", msg);
     row["gated"] = json!(was_gated);
+    if last == Some(&body.as_str()) {
+        return Ok(row);
+    }
+    // Every loop is bounded (design §14.1): a second, different hold of the
+    // same issue blocks it and wakes the owner.
+    if notes.iter().any(|b| b.starts_with("finish held: ")) {
+        let why = format!("finish held twice: {msg} wake: owner");
+        ait.state(id, "blocked", &why)?;
+        ait.note(id, &body)?;
+        events::append(
+            repo,
+            Some(id),
+            "integrate",
+            "blocked",
+            json!({"reason": msg}),
+        )?;
+        row["state"] = json!("refused");
+        row["cause"] = json!("held-twice");
+        row["to"] = json!("blocked");
+        return Ok(row);
+    }
+    ait.note(id, &body)?;
+    events::append(repo, Some(id), "integrate", "held", json!({"reason": msg}))?;
     Ok(row)
+}
+
+/// Why the change may not ship without the owner: a path it changes matches
+/// `protected_paths` (design §14.4), unless the owner allowed this tip with
+/// `aiq allow <ID>`.
+fn protected(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<String>> {
+    let Some(globs) = cfg.values.get("protected_paths") else {
+        return Ok(None);
+    };
+    let globs: Vec<&str> = globs
+        .split(',')
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .collect();
+    let range = format!("{}...{tip}", repo.main_ref(cfg));
+    let r = git::run(
+        &repo.root,
+        &["diff", "--name-only", "-z", "--no-renames", &range, "--"],
+    )?;
+    if !r.ok {
+        return Err(crate::error::AiqError::git(format!(
+            "git diff failed: {}",
+            r.stderr
+        )));
+    }
+    let hit: Vec<String> = git::split_z(&r.stdout)
+        .into_iter()
+        .filter(|p| globs.iter().any(|g| glob::matches(g, p)))
+        .collect();
+    if hit.is_empty() {
+        return Ok(None);
+    }
+    let c = crate::db::open()?;
+    if crate::db::kv_get(&c, &repo.project, &format!("allow:{id}"))?.as_deref() == Some(tip) {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "protected path {} (the owner ships it with: aiq allow {id})",
+        hit.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+    )))
 }
 
 /// Rework is needed: `ready` with the reason, or `blocked ... wake: owner`

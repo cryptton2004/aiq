@@ -223,3 +223,66 @@ fn owner_edit_on_a_merged_path_queues_it_until_clean() {
     assert_eq!(t.read("src/b.txt"), "b2\n");
     assert_eq!(t.issue(&id)["issue"]["state"], "done");
 }
+
+#[test]
+fn a_change_to_a_protected_path_waits_for_the_owner() {
+    let t = T::tenant("protected");
+    let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    cfg.push_str("protected_paths = tools/aiq/, **/*.ps1\n");
+    std::fs::write(t.cfg(), cfg).unwrap();
+    let (id, _) = t.reviewed("Edit the gate", &[("tools/aiq/x.cfg", "x\n")], &["test:X"]);
+    let main = t.main_sha();
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &id);
+    assert_eq!(r["state"], "held", "{}", o.stdout);
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .contains("protected path tools/aiq/x.cfg")
+    );
+    assert!(t.gate_calls().is_empty());
+    assert_eq!(t.main_sha(), main);
+
+    // The owner lets this tip through.
+    assert_eq!(t.aiq_cfg(&["allow", &id]).code, 0);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);
+}
+
+#[test]
+fn a_second_evidence_hold_blocks_and_wakes_the_owner() {
+    let t = T::tenant("twoholds");
+    ctl(&t, "nopass\n");
+    let (id, _) = t.reviewed("Proof twice", &[("q.txt", "q\n")], &["test:First.Key"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &id)["state"], "held", "{}", o.stdout);
+    // The evidence is re-pointed, and still does not hold.
+    t.ait_ok(&[
+        "criteria",
+        &id,
+        "--check",
+        "1",
+        "--evidence",
+        "test:Second.Key",
+        "--force",
+        "--as",
+        "w1",
+    ]);
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &id);
+    assert_eq!(r["to"], "blocked", "{}", o.stdout);
+    let issue = t.issue(&id);
+    assert_eq!(issue["issue"]["state"], "blocked");
+    assert!(
+        issue["issue"]["reason"]
+            .as_str()
+            .unwrap()
+            .ends_with(" wake: owner")
+    );
+    let held = notes(&t, &id)
+        .into_iter()
+        .filter(|n| n.starts_with("finish held: "))
+        .count();
+    assert_eq!(held, 2);
+}

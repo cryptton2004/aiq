@@ -31,6 +31,8 @@ const KNOWN: &[&str] = &[
     "session_prefix",
     "log_days",
     "tick_seconds",
+    "protected_paths",
+    "stale_tick_minutes",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
@@ -55,6 +57,8 @@ pub struct Repo {
     pub common_dir: PathBuf,
     pub root: PathBuf,
     pub name: String,
+    /// Its name in the project registry, else the folder name.
+    pub project: String,
 }
 
 impl Repo {
@@ -86,10 +90,12 @@ impl Repo {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "repo".to_string());
+        let project = crate::home::name_of(&root)?.unwrap_or_else(|| name.clone());
         Ok(Repo {
             common_dir,
             root,
             name,
+            project,
         })
     }
 

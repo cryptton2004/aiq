@@ -1,0 +1,112 @@
+//! S3: a restart loses at most one gate. aiq is stopped at each point a
+//! crash or a kill could hit (`AIQ_FAULT`, which exits like a kill), then
+//! the next tick must finish the work by itself, and only one `aiq run` may
+//! serve the machine.
+
+mod common;
+use common::T;
+use std::time::{Duration, Instant};
+
+fn row<'a>(o: &'a common::Out, id: &str) -> &'a serde_json::Value {
+    o.json["issues"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["issue"] == id && r["job"].is_null()))
+        .unwrap_or_else(|| panic!("no row for {id}: {}", o.stdout))
+}
+
+fn wait_for(what: &str, f: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn killed_mid_gate_the_next_tick_gates_again() {
+    let t = T::tenant("midgate");
+    let (id, sha) = t.reviewed("Gate me", &[("g.txt", "g\n")], &["test:G"]);
+    let main = t.main_sha();
+    let o = t.aiq_env(&["tick"], &[("AIQ_FAULT", "in_gate")]);
+    assert_eq!(o.code, 9, "{}", o.stdout);
+    assert_eq!(t.main_sha(), main);
+    // The gate it started finishes on its own; nothing was recorded for it.
+    wait_for("the first gate", || t.gate_calls().len() == 1);
+    std::thread::sleep(Duration::from_millis(300));
+
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let job = o.json["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| !r["job"].is_null())
+        .unwrap_or_else(|| panic!("no interrupted job: {}", o.stdout));
+    assert_eq!(job["state"], "interrupted");
+    assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), 2, "gated again, once");
+    assert_eq!(t.git(&["rev-parse", "main^2"]), sha);
+}
+
+#[test]
+fn killed_after_a_green_gate_publishes_from_the_cache() {
+    let t = T::tenant("aftergreen");
+    let (id, _) = t.reviewed("Cached", &[("c.txt", "c\n")], &["test:C"]);
+    let main = t.main_sha();
+    let o = t.aiq_env(&["tick"], &[("AIQ_FAULT", "after_gate")]);
+    assert_eq!(o.code, 9, "{}", o.stdout);
+    assert_eq!(t.main_sha(), main);
+    assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
+
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);
+    assert_eq!(
+        t.gate_calls().len(),
+        1,
+        "no second gate for a tree gated green"
+    );
+    assert_eq!(t.issue(&id)["issue"]["state"], "done");
+}
+
+#[test]
+fn killed_after_the_publish_the_next_tick_closes_the_issue() {
+    let t = T::tenant("afterpub");
+    let (id, _) = t.reviewed("Close me", &[("d.txt", "d\n")], &["test:D"]);
+    let o = t.aiq_env(&["tick"], &[("AIQ_FAULT", "after_publish")]);
+    assert_eq!(o.code, 9, "{}", o.stdout);
+    // main has the merge, ait does not know yet.
+    let msg = t.git(&["log", "-1", "--format=%B", "main"]);
+    assert!(
+        msg.trim_end().ends_with(&format!("Issue-ID: {id}")),
+        "{msg}"
+    );
+    assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
+
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &id)["state"], "done", "{}", o.stdout);
+    assert_eq!(t.issue(&id)["issue"]["state"], "done");
+    assert_eq!(t.git(&["branch", "--list", &format!("task/{id}")]), "");
+    assert_eq!(t.gate_calls().len(), 1);
+}
+
+#[test]
+fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
+    let t = T::new("single");
+    let mut first = t
+        .aiq_cmd(&t.repo, &["run", "--interval", "30"], &[])
+        .spawn()
+        .unwrap();
+    let beat = t.dir.join("aiqhome").join("heartbeat");
+    wait_for("the first run's tick", || beat.exists());
+
+    let o = t.aiq(&["run", "--ticks", "1"]);
+    let _ = first.kill();
+    let _ = first.wait();
+    assert_eq!(o.code, 5, "{}", o.stdout);
+    assert_eq!(o.json["error"]["code"], "BUSY");
+    let s = t.aiq(&["status"]);
+    assert_eq!(s.json["run"]["stale"], false, "{}", s.stdout);
+}

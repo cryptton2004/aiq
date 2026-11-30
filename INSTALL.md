@@ -24,10 +24,15 @@ aiq runs on Windows (it is also built and tested on Linux). You need Rust
 4. `aiq status` shows the queue.
 5. For integration, set `gate` (and `ait` unless `AIT_EXE` or PATH has it)
    in the config, then `aiq tick` once, or `aiq run` to keep going.
+6. `aiq project add .` registers the repository, so the one `aiq run` on this
+   PC serves it. `aiq install` prints the PowerShell line that starts
+   `aiq run` at log on through Task Scheduler; run it once.
+
+aiq keeps its shared state in `AIQ_HOME` (default `%LOCALAPPDATA%\aiq`).
 
 Nothing in the repository changes until you run `aiq land`. To remove aiq:
-`git worktree remove <worktrees>/gate`, and delete any `refs/aiq/*` refs with
-`git update-ref -d`.
+`git worktree remove <worktrees>/gate`, delete any `refs/aiq/*` refs with
+`git update-ref -d`, unregister the scheduled task, and delete `AIQ_HOME`.
 
 ## Quality gate
 

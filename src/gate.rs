@@ -143,6 +143,7 @@ pub fn run(
     gate: &Path,
     dir: &Path,
     env: &[(&str, String)],
+    on_spawn: &mut dyn FnMut(u32) -> Result<()>,
 ) -> Result<Option<Ran>> {
     let Some(line) = cfg.values.get(key) else {
         return Ok(None);
@@ -156,7 +157,12 @@ pub fn run(
     }
     let minutes = cfg.number("gate_timeout_minutes", 45)?;
     let log = dir.join(format!("{key}.log"));
-    let ended = proc::run_logged(c, &log, Duration::from_secs(minutes.saturating_mul(60)))?;
+    let ended = proc::run_logged(
+        c,
+        &log,
+        Duration::from_secs(minutes.saturating_mul(60)),
+        on_spawn,
+    )?;
     let read = |f: &str| -> Vec<String> {
         std::fs::read_to_string(results.join(f))
             .unwrap_or_default()
@@ -177,22 +183,25 @@ pub fn run(
 
 /// `gate red: 2 failed: A, B (exit 1)`, naming at most five tests.
 pub fn red_text(r: &Ran, minutes: u64) -> String {
-    let how = match r.code {
+    red_text_of(r.code, &r.failed, minutes)
+}
+
+pub fn red_text_of(code: Option<i32>, failed: &[String], minutes: u64) -> String {
+    let how = match code {
         Some(c) => format!("exit {c}"),
         None => format!("stopped after {minutes} minutes"),
     };
-    if r.failed.is_empty() {
+    if failed.is_empty() {
         return format!("gate red ({how})");
     }
-    let mut names = r
-        .failed
+    let mut names = failed
         .iter()
         .take(5)
         .cloned()
         .collect::<Vec<_>>()
         .join(", ");
-    if r.failed.len() > 5 {
-        names.push_str(&format!(" and {} more", r.failed.len() - 5));
+    if failed.len() > 5 {
+        names.push_str(&format!(" and {} more", failed.len() - 5));
     }
-    format!("gate red: {} failed: {names} ({how})", r.failed.len())
+    format!("gate red: {} failed: {names} ({how})", failed.len())
 }

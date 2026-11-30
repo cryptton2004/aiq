@@ -18,6 +18,7 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
         std::fs::canonicalize(&w.path).ok() == std::fs::canonicalize(&gate).ok() && gate.exists()
     });
 
+    let run = heartbeat(cfg)?;
     let mut rows: Vec<Value> = Vec::new();
     let mut blocked_by: Option<String> = None;
     for e in queue::list(repo)? {
@@ -37,6 +38,13 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
     }
 
     let mut t = String::new();
+    match run["minutes_ago"].as_u64() {
+        None => t.push_str("aiq run: has never ticked on this machine\n"),
+        Some(m) if run["stale"] == true => {
+            t.push_str(&format!("AIQ RUN STOPPED: its last tick was {m} min ago\n"))
+        }
+        Some(m) => t.push_str(&format!("aiq run: last tick {m} min ago\n")),
+    }
     for r in rows.iter().filter(|r| r["state"] == "held") {
         t.push_str(&format!(
             "HELD {} {}: {}\n",
@@ -94,6 +102,8 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
             "checkout": checkout.map(|p| p.to_string_lossy().to_string()),
             "gate_worktree": {"path": gate.to_string_lossy(), "present": gate_present},
             "queue": rows,
+            "project": repo.project,
+            "run": run,
         }),
         t,
     ))
@@ -101,4 +111,21 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
 
 fn short(v: &Value) -> String {
     v.as_str().unwrap_or("").chars().take(10).collect()
+}
+
+/// When `aiq run` last ticked on this machine (`<AIQ_HOME>/heartbeat`);
+/// stale after `stale_tick_minutes` (design §14.6: silence is never success).
+fn heartbeat(cfg: &Config) -> Result<Value> {
+    let path = crate::home::dir()?.join("heartbeat");
+    let last = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.trim().parse::<i64>().ok());
+    let limit = cfg.number("stale_tick_minutes", 5)?;
+    Ok(match last {
+        None => json!({"last_tick_ms": null, "minutes_ago": null, "stale": true}),
+        Some(ms) => {
+            let ago = u64::try_from((crate::events::now_i64() - ms).max(0) / 60_000).unwrap_or(0);
+            json!({"last_tick_ms": ms, "minutes_ago": ago, "stale": ago >= limit})
+        }
+    })
 }

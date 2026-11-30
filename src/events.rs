@@ -1,11 +1,12 @@
-//! The append-only event log (design §12): one JSON line per transition in
-//! `<git-common-dir>/aiq/events.jsonl`. S3 moves it into aiq.db; until then
-//! this file is the record, and it is never rewritten.
+//! The append-only event log (design §12): one row per transition in the
+//! `events` table of aiq.db, never updated. `aiq status`, the dashboard and
+//! policy replay are views over it.
 
 use crate::config::Repo;
+use crate::db::{self, Db};
 use crate::error::Result;
-use serde_json::{Value, json};
-use std::io::Write;
+use rusqlite::params;
+use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_ms() -> u128 {
@@ -15,22 +16,18 @@ pub fn now_ms() -> u128 {
         .unwrap_or(0)
 }
 
-/// Appends one event. `kind` names the transition (`integrate`, `publish`,
-/// ...), `to` the state it ended in, `data` anything else worth keeping.
+pub fn now_i64() -> i64 {
+    i64::try_from(now_ms()).unwrap_or(i64::MAX)
+}
+
+/// Appends one event. `kind` names the transition (`gate`, `publish`,
+/// `integrate`, ...), `to` the state it ended in, `data` anything else.
 pub fn append(repo: &Repo, issue: Option<&str>, kind: &str, to: &str, data: Value) -> Result<()> {
-    let e = json!({
-        "at_ms": now_ms() as u64,
-        "project": repo.name,
-        "issue": issue,
-        "kind": kind,
-        "to": to,
-        "data": data,
-    });
-    let path = repo.state_dir()?.join("events.jsonl");
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(f, "{e}")?;
+    let c = db::open()?;
+    c.execute(
+        "INSERT INTO events(at_ms, project, issue, kind, to_state, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![now_i64(), repo.project, issue, kind, to, data.to_string()],
+    )
+    .db()?;
     Ok(())
 }

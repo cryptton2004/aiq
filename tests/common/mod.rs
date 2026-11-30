@@ -75,6 +75,8 @@ fn git_env(c: &mut Command, home: &Path) {
         .env("GIT_CEILING_DIRECTORIES", home)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env("AIQ_HOME", home.join("aiqhome"))
+        .env_remove("AIQ_FAULT")
         .env_remove("AIQ_CONFIG");
 }
 
@@ -178,6 +180,19 @@ impl T {
     }
 
     pub fn aiq_in(&self, dir: &Path, args: &[&str]) -> Out {
+        wait(self.aiq_cmd(dir, args, &[]).spawn().unwrap())
+    }
+
+    /// `aiq <args> --config <dir>/aiq.cfg --json` with extra environment.
+    pub fn aiq_env(&self, args: &[&str], env: &[(&str, &str)]) -> Out {
+        let c = self.cfg().to_string_lossy().to_string();
+        let mut a: Vec<&str> = args.to_vec();
+        a.extend(["--config", &c]);
+        wait(self.aiq_cmd(&self.repo, &a, env).spawn().unwrap())
+    }
+
+    /// The aiq command, not started (for tests that start it themselves).
+    pub fn aiq_cmd(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut c = Command::new(BIN);
         c.args(args)
             .arg("--json")
@@ -186,7 +201,10 @@ impl T {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         git_env(&mut c, &self.dir);
-        wait(c.spawn().unwrap())
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        c
     }
 
     /// Short status of the owner's checkout, for "dirt is untouched" checks.

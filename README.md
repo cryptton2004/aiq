@@ -6,7 +6,8 @@ It is being built in slices. When it is done it will also start headless
 `claude` / `codex` workers in their own worktrees, so work moves without a
 scheduled prompt or an open session.
 
-**Today (S1, S2):** publishing to main, and integrating reviewed issues.
+**Today (S1–S3):** publishing to main, integrating reviewed issues, and
+surviving restarts.
 
 - You keep working on `main` in your own checkout. aiq fast-forwards it and
   lets git's own overlap rule decide: your edits, staged files and untracked
@@ -23,6 +24,12 @@ scheduled prompt or an open session.
   issue is closed in ait, and its worktree and branch are removed. A red gate
   or a conflict sends it back for rework (blocked on a repeat); evidence that
   does not hold keeps it in review with a note.
+- A crash or a reboot loses at most one gate: gate results are kept by tree,
+  so a green tree is never gated twice, and whatever was left half-done is
+  finished on the next tick. One `aiq run` serves every registered project;
+  `aiq status` says when it has stopped.
+- Changes to protected paths (your gate scripts, rule files, aiq's own config)
+  wait for your `aiq allow <ID>`.
 
 ```
 aiq install                 # adds the gate worktree beside the repository
@@ -30,6 +37,7 @@ aiq land task/FW-12         # queue a commit and publish it if it can go now
 aiq status                  # what is held, and why
 aiq tick                    # publish what can go, integrate one reviewed issue
 aiq run                     # a tick every minute until stopped
+aiq project add .           # register this repository for aiq run
 ```
 
 Every command also answers in JSON (`--json`) with ait's exit codes. See
@@ -38,7 +46,7 @@ Every command also answers in JSON (`--json`) with ait's exit codes. See
 
 ## Coming next
 
-S3 restart loses at most one gate; S4 batches of up to
+S4 batches of up to
 three; S5–S6 headless build and blind review workers, with a peak-hours
 window; S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
 every run with what it did and its result; S9 a dry run on a copy of the game

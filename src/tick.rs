@@ -93,11 +93,13 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
     Ok(Output::new(p, t))
 }
 
-/// Runs a pass every `interval` seconds until stopped, or `ticks` times.
-/// One `aiq run` per repository (an OS lock on `run.lock`).
+/// Runs a pass over every project every `interval` seconds until stopped,
+/// or `ticks` times. One `aiq run` per machine: an OS lock on
+/// `<AIQ_HOME>/run.lock`. Each tick also writes the heartbeat
+/// (`<AIQ_HOME>/heartbeat` and each project's `last_tick`), so a stopped
+/// run shows as stopped, never as silence (design §14.6).
 pub fn cmd_run(
-    repo: &Repo,
-    cfg: &Config,
+    projects: &[(Repo, Config)],
     interval: Option<&str>,
     ticks: Option<&str>,
     json_mode: bool,
@@ -106,7 +108,10 @@ pub fn cmd_run(
         Some(v) => v.parse::<u64>().map_err(|_| {
             AiqError::usage(format!("--interval {v} is not a whole number of seconds"))
         })?,
-        None => cfg.number("tick_seconds", 60)?,
+        None => match projects.first() {
+            Some((_, cfg)) => cfg.number("tick_seconds", 60)?,
+            None => 60,
+        },
     };
     let max = match ticks {
         Some(v) => Some(
@@ -115,32 +120,43 @@ pub fn cmd_run(
         ),
         None => None,
     };
-    let _run = queue::file_lock(
-        repo,
-        "run.lock",
-        "aiq run is already running for this repository",
+    let home = crate::home::dir()?;
+    let _run = queue::lock_at(
+        &home.join("run.lock"),
+        "aiq run is already running on this machine",
     )?;
     let mut n = 0u64;
     loop {
         n += 1;
-        let row = match pass(repo, cfg) {
-            Ok(p) => p,
-            Err(e) => e.to_json(),
-        };
-        let mut out = std::io::stdout().lock();
-        if json_mode {
-            let _ = writeln!(out, "{}", json!({"tick": n, "pass": row}));
-        } else if row.get("error").is_some() {
-            let _ = writeln!(
-                out,
-                "tick {n}: error: {}",
-                row["error"]["message"].as_str().unwrap_or("")
-            );
-        } else if !empty(&row) {
-            let _ = write!(out, "tick {n}:\n{}", text(&row));
+        let now = crate::events::now_i64().to_string();
+        let _ = std::fs::write(home.join("heartbeat"), &now);
+        for (repo, cfg) in projects {
+            let row = match pass(repo, cfg) {
+                Ok(p) => p,
+                Err(e) => e.to_json(),
+            };
+            if let Ok(c) = crate::db::open() {
+                let _ = crate::db::kv_set(&c, &repo.project, "last_tick", &now);
+            }
+            let mut out = std::io::stdout().lock();
+            if json_mode {
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    json!({"tick": n, "project": repo.project, "pass": row})
+                );
+            } else if row.get("error").is_some() {
+                let _ = writeln!(
+                    out,
+                    "tick {n} {}: error: {}",
+                    repo.project,
+                    row["error"]["message"].as_str().unwrap_or("")
+                );
+            } else if !empty(&row) {
+                let _ = write!(out, "tick {n} {}:\n{}", repo.project, text(&row));
+            }
+            let _ = out.flush();
         }
-        let _ = out.flush();
-        drop(out);
         if max.is_some_and(|m| n >= m) {
             break;
         }

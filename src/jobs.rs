@@ -1,0 +1,282 @@
+//! Gate runs as jobs, the tree-keyed gate cache, and recovery after a crash
+//! (design §3, slice S3). A restart loses at most one gate:
+//!
+//! - killed during a gate: no `gates` row exists, so the next tick gates the
+//!   tree again; the job left `running` becomes `interrupted`, and the gate
+//!   process it left behind is stopped once it is proven to be that job's;
+//! - killed after a green gate: the next tick finds the tree green in the
+//!   cache and publishes without a gate;
+//! - killed after a red gate, before the refusal was written: the cached red
+//!   is charged then (`charged` makes sure it is charged once);
+//! - killed after the publish: the `Issue-ID` merge on main is found and the
+//!   issue is closed (reconcile).
+
+use crate::config::{Config, Repo};
+use crate::db::{self, Db};
+use crate::error::Result;
+use crate::events::{self, now_i64};
+use crate::gate;
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::process::{Command, Stdio};
+
+/// A job left `running`: id, issue, pid, token, program.
+type Running = (i64, Option<String>, Option<u32>, String, Option<String>);
+
+pub enum Outcome {
+    Green {
+        passed: Vec<String>,
+    },
+    Red {
+        msg: String,
+    },
+    /// The project's evidence check failed before the gate.
+    EvidenceFailed(String),
+}
+
+/// Test-only fault points (`AIQ_FAULT`): the process exits with code 9 at
+/// that point, exactly as a crash or a kill would leave things.
+pub fn fault(point: &str) {
+    if std::env::var("AIQ_FAULT").ok().as_deref() == Some(point) {
+        std::process::exit(9);
+    }
+}
+
+fn token() -> String {
+    let n = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{n:x}-{:x}", std::process::id())
+}
+
+pub struct Tree<'a> {
+    pub id: &'a str,
+    pub main: &'a str,
+    pub tip: &'a str,
+    pub tree: &'a str,
+    pub merge: &'a str,
+    pub cited: &'a [String],
+}
+
+/// The gate result for `t.tree`: from the cache when it is green there with
+/// every cited test passed (or red and not yet charged), else by running
+/// the evidence check and the gate on `t.merge` in the gate worktree.
+pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
+    let minutes = cfg.number("gate_timeout_minutes", 45)?;
+    let c = db::open()?;
+    if let Some(g) = db::gate_get(&c, &repo.project, t.tree)? {
+        if g.result == "green" && t.cited.iter().all(|k| g.passed.contains(k)) {
+            events::append(
+                repo,
+                Some(t.id),
+                "gate",
+                "cached",
+                json!({"tree": t.tree, "merge": t.merge}),
+            )?;
+            return Ok(Outcome::Green { passed: g.passed });
+        }
+        if g.result == "red" && !g.charged {
+            let msg = format!(
+                "{}; main is unchanged; the gate's log is {}",
+                gate::red_text_of(g.code, &g.failed, minutes),
+                g.log
+            );
+            return Ok(Outcome::Red { msg });
+        }
+    }
+    let wt = gate::worktree(repo, cfg)?;
+    let dir = gate::run_dir(repo, t.id)?;
+    gate::checkout(&wt, t.merge)?;
+    let tok = token();
+    let env = [
+        ("GATE_CITED_TESTS", t.cited.join(" ")),
+        ("AIQ_ISSUE", t.id.to_string()),
+        ("AIQ_BASE", t.main.to_string()),
+        ("AIQ_TIP", t.tip.to_string()),
+        ("AIQ_JOB_TOKEN", tok.clone()),
+    ];
+    if let Some(r) = gate::run(cfg, "evidence_check", &wt, &dir, &env, &mut |_| Ok(()))?
+        && r.code != Some(0)
+    {
+        return Ok(Outcome::EvidenceFailed(format!(
+            "{}'s evidence check failed ({}): {}",
+            t.id,
+            r.code
+                .map(|c| format!("exit {c}"))
+                .unwrap_or_else(|| "timed out".into()),
+            crate::proc::tail(&r.log, 3)
+        )));
+    }
+    let program = cfg
+        .values
+        .get("gate")
+        .and_then(|l| crate::proc::split(l).ok())
+        .and_then(|w| w.first().cloned())
+        .unwrap_or_default();
+    let job = db::write(&c, |c| {
+        c.execute(
+            "INSERT INTO jobs(project, kind, issue, state, token, program, started, data)
+             VALUES (?1, 'gate', ?2, 'running', ?3, ?4, ?5, ?6)",
+            params![
+                repo.project,
+                t.id,
+                tok,
+                program,
+                now_i64(),
+                json!({"tree": t.tree, "merge": t.merge}).to_string()
+            ],
+        )
+        .db()?;
+        Ok(c.last_insert_rowid())
+    })?;
+    let mut record = |pid: u32| -> Result<()> {
+        c.execute("UPDATE jobs SET pid = ?1 WHERE id = ?2", params![pid, job])
+            .db()?;
+        fault("in_gate");
+        Ok(())
+    };
+    let Some(ran) = gate::run(cfg, "gate", &wt, &dir, &env, &mut record)? else {
+        return Err(
+            crate::error::AiqError::config("no gate command is configured")
+                .next("set `gate = <command>` in tools/aiq/default.cfg"),
+        );
+    };
+    let green = ran.code == Some(0);
+    let log = ran.log.to_string_lossy().to_string();
+    db::write(&c, |c| {
+        c.execute(
+            "INSERT INTO gates(project, tree, base_main, members, result, passed_keys, failed_tests,
+                               code, seconds, finished, log, charged)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0)
+             ON CONFLICT(project, tree) DO UPDATE SET base_main = excluded.base_main,
+               members = excluded.members, result = excluded.result,
+               passed_keys = excluded.passed_keys, failed_tests = excluded.failed_tests,
+               code = excluded.code, seconds = excluded.seconds, finished = excluded.finished,
+               log = excluded.log, charged = 0",
+            params![
+                repo.project,
+                t.tree,
+                t.main,
+                db::json_list(&[t.id.to_string()]),
+                if green { "green" } else { "red" },
+                db::json_list(&ran.passed),
+                db::json_list(&ran.failed),
+                ran.code,
+                i64::try_from(ran.seconds).unwrap_or(0),
+                now_i64(),
+                log,
+            ],
+        )
+        .db()?;
+        c.execute(
+            "UPDATE jobs SET state = ?1, ended = ?2, log = ?3 WHERE id = ?4",
+            params![if green { "ok" } else { "failed" }, now_i64(), log, job],
+        )
+        .db()?;
+        Ok(())
+    })?;
+    events::append(
+        repo,
+        Some(t.id),
+        "gate",
+        if green { "green" } else { "red" },
+        json!({"tree": t.tree, "merge": t.merge, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job}),
+    )?;
+    if green {
+        fault("after_gate");
+        return Ok(Outcome::Green { passed: ran.passed });
+    }
+    let msg = format!(
+        "{}; main is unchanged; the gate's log is {log}",
+        gate::red_text(&ran, minutes)
+    );
+    Ok(Outcome::Red { msg })
+}
+
+/// Records that the red gate of `tree` was written to ait as a refusal.
+pub fn charged(repo: &Repo, tree: &str) -> Result<()> {
+    let c = db::open()?;
+    c.execute(
+        "UPDATE gates SET charged = 1 WHERE project = ?1 AND tree = ?2",
+        params![repo.project, tree],
+    )
+    .db()?;
+    Ok(())
+}
+
+/// After a crash: jobs this project left `running` become `interrupted`, and
+/// a gate process one of them left behind is stopped. The caller holds the
+/// gate lock, so no live aiq owns those jobs.
+pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare("SELECT id, issue, pid, token, program FROM jobs WHERE project = ?1 AND state = 'running'")
+        .db()?;
+    let rows: Vec<Running> = st
+        .query_map(params![repo.project], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    drop(st);
+    let mut out = Vec::new();
+    for (id, issue, pid, tok, program) in rows {
+        let stopped = pid.is_some_and(|p| stop_orphan(p, &tok, program.as_deref().unwrap_or("")));
+        c.execute(
+            "UPDATE jobs SET state = 'interrupted', ended = ?1 WHERE id = ?2 AND state = 'running'",
+            params![now_i64(), id],
+        )
+        .db()?;
+        events::append(
+            repo,
+            issue.as_deref(),
+            "job",
+            "interrupted",
+            json!({"job": id, "pid": pid, "stopped": stopped}),
+        )?;
+        out.push(json!({"job": id, "issue": issue, "state": "interrupted", "stopped": stopped}));
+    }
+    Ok(out)
+}
+
+/// Stops `pid` and its children if it is still the job's process: on Linux
+/// its environment holds the job's token; on Windows its image is the gate
+/// program. Anything else is left alone (a reused pid is never killed).
+fn stop_orphan(pid: u32, token: &str, program: &str) -> bool {
+    let quiet = |c: &mut Command| {
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    };
+    if cfg!(windows) {
+        let image = std::path::Path::new(program)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let listed = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .stdin(Stdio::null())
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
+            .unwrap_or_default();
+        let image = image.trim_end_matches(".exe");
+        if image.is_empty() || !listed.contains(&format!("\"{image}")) {
+            return false;
+        }
+        let mut c = Command::new("taskkill");
+        c.args(["/T", "/F", "/PID", &pid.to_string()]);
+        quiet(&mut c);
+        return c.status().is_ok_and(|s| s.success());
+    }
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    let want = format!("AIQ_JOB_TOKEN={token}");
+    if !environ.split(|b| *b == 0).any(|e| e == want.as_bytes()) {
+        return false;
+    }
+    let mut c = Command::new("kill");
+    c.args(["-KILL", &pid.to_string()]);
+    quiet(&mut c);
+    c.status().is_ok_and(|s| s.success())
+}

@@ -10,14 +10,19 @@
 mod ait;
 mod args;
 mod config;
+mod db;
 mod error;
 mod events;
 mod gate;
 mod git;
+mod glob;
+mod home;
 mod install;
 mod integrate;
+mod jobs;
 mod output;
 mod proc;
+mod project;
 mod proof;
 mod publish;
 mod queue;
@@ -35,7 +40,7 @@ use std::path::PathBuf;
 
 const HELP: &str = "aiq: merge queue for an ait-tracked repository
 
-Usage: aiq <command> [options] [--json] [--repo <path>] [--config <file>]
+Usage: aiq <command> [options] [--json] [--repo <path> | --project <name>] [--config <file>]
 
 Commands:
   install        check the config and add the gate worktree
@@ -43,8 +48,11 @@ Commands:
   land <rev>     queue a commit (a fast-forward of main) and try to publish it
   tick           one pass: publish what the queue can publish, close issues
                  whose merges reached main, integrate one reviewed issue
-  run            a tick every tick_seconds until stopped
-                 [--interval <seconds>] [--ticks <n>]
+  run            a tick of every registered project every tick_seconds
+                 until stopped [--interval <seconds>] [--ticks <n>]
+  project add <path> [--name n] [--weight w] | project list
+                 the projects aiq serves (AIQ_HOME/projects.cfg)
+  allow <ID>     let task/<ID>'s tip change protected paths
   version        print the version
 
 Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
@@ -77,9 +85,43 @@ fn run(raw: &[String]) -> Result<Output> {
         let v = env!("CARGO_PKG_VERSION");
         return Ok(Output::new(json!({"version": v}), format!("aiq {v}")));
     }
-    let start = match a.opt("repo") {
-        Some(p) => PathBuf::from(p),
-        None => std::env::current_dir()?,
+    if a.command == "project" {
+        let sub = a.exactly_at_least(1, "add <path> | list")?;
+        return match sub[0].as_str() {
+            "add" => {
+                a.allow(&["name", "weight"])?;
+                let p = a.exactly(2, "add <path>")?[1].clone();
+                project::cmd_add(&PathBuf::from(p), a.opt("name"), a.opt("weight"))
+            }
+            "list" => {
+                a.allow(&[])?;
+                a.exactly(1, "list")?;
+                project::cmd_list()
+            }
+            other => Err(AiqError::usage(format!("unknown 'project {other}'"))),
+        };
+    }
+    let single = a.opt("repo").is_some() || a.opt("project").is_some() || a.opt("config").is_some();
+    if a.command == "run" && !single {
+        a.allow(&["interval", "ticks"])?;
+        a.exactly(0, "no arguments")?;
+        let mut list = Vec::new();
+        for p in home::projects()? {
+            let repo = Repo::discover(&p.path)?;
+            let cfg = Config::load(&repo, None)?;
+            list.push((repo, cfg));
+        }
+        if list.is_empty() {
+            let repo = Repo::discover(&std::env::current_dir()?)?;
+            let cfg = Config::load(&repo, None)?;
+            list.push((repo, cfg));
+        }
+        return tick::cmd_run(&list, a.opt("interval"), a.opt("ticks"), json_mode);
+    }
+    let start = match (a.opt("project"), a.opt("repo")) {
+        (Some(name), _) => project::root_of(name)?,
+        (None, Some(p)) => PathBuf::from(p),
+        (None, None) => std::env::current_dir()?,
     };
     let repo = Repo::discover(&start)?;
     let cfg = Config::load(&repo, a.opt("config"))?;
@@ -107,7 +149,13 @@ fn run(raw: &[String]) -> Result<Output> {
         "run" => {
             a.allow(&["interval", "ticks"])?;
             a.exactly(0, "no arguments")?;
-            tick::cmd_run(&repo, &cfg, a.opt("interval"), a.opt("ticks"), json_mode)
+            let list = [(repo, cfg)];
+            tick::cmd_run(&list, a.opt("interval"), a.opt("ticks"), json_mode)
+        }
+        "allow" => {
+            a.allow(&[])?;
+            let id = a.exactly(1, "one issue id: aiq allow <ID>")?[0].clone();
+            project::cmd_allow(&repo, &cfg, &id)
         }
         other => Err(AiqError::usage(format!("unknown command '{other}'")).next("aiq help")),
     }

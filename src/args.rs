@@ -9,7 +9,7 @@ use crate::error::{AiqError, Result};
 const BOOL_FLAGS: &[&str] = &["json", "help"];
 
 /// Options accepted by every command.
-const GLOBAL: &[&str] = &["json", "help", "repo", "config"];
+const GLOBAL: &[&str] = &["json", "help", "repo", "config", "project"];
 
 #[derive(Debug, Default)]
 pub struct Args {
@@ -85,6 +85,14 @@ impl Args {
     #[cfg(test)]
     pub fn positionals(&self) -> &[String] {
         &self.pos
+    }
+
+    /// At least `n` positionals, or a usage error naming `what`.
+    pub fn exactly_at_least(&self, n: usize, what: &str) -> Result<&[String]> {
+        if self.pos.len() < n {
+            return Err(AiqError::usage(format!("'{}' takes {what}", self.command)));
+        }
+        Ok(&self.pos)
     }
 
     /// Exactly `n` positionals, or a usage error naming `what`.

@@ -40,11 +40,17 @@ pub fn cmd_install(repo: &Repo, cfg: &Config) -> Result<Output> {
     };
     repo.state_dir()?;
     let config = cfg.file.as_ref().map(|p| p.to_string_lossy().to_string());
+    let registered = crate::home::name_of(&repo.root)?;
+    let task = scheduled_task()?;
     let text = format!(
-        "gate worktree: {} ({})\nconfig: {}\nThe scheduled task for `aiq run` comes with a later version.",
+        "gate worktree: {} ({})\nconfig: {}\nproject: {}\n\nTo start `aiq run` at log on (once per PC, in PowerShell):\n{task}",
         gate.display(),
         if created { "created" } else { "already there" },
-        config.as_deref().unwrap_or("none (defaults)")
+        config.as_deref().unwrap_or("none (defaults)"),
+        match &registered {
+            Some(n) => format!("registered as {n}"),
+            None => format!("not registered: aiq project add {}", repo.root.display()),
+        }
     );
     Ok(Output::new(
         json!({
@@ -53,6 +59,8 @@ pub fn cmd_install(repo: &Repo, cfg: &Config) -> Result<Output> {
             "config": config,
             "config_keys": cfg.values.keys().collect::<Vec<_>>(),
             "main": main,
+            "project": registered,
+            "scheduled_task": task,
         }),
         text,
     ))
@@ -65,4 +73,18 @@ fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
     }
+}
+
+/// The one Task Scheduler registration for `aiq run` (design §5): at log on,
+/// as the owner, never a second instance, restarted on failure, no time
+/// limit.
+fn scheduled_task() -> Result<String> {
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_string_lossy().replace('\'', "''");
+    Ok(format!(
+        "Register-ScheduledTask -TaskName 'aiq run' -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) \
+-Action (New-ScheduledTaskAction -Execute '{exe}' -Argument 'run') \
+-Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 999 \
+-RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero))"
+    ))
 }
