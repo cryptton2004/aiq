@@ -337,7 +337,7 @@ fn lanes(cfg: &Config) -> Vec<Vec<String>> {
 }
 
 /// Owner-facing items that stop new builds at `needs_you_max` (§14.5).
-fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
+pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
     let blocked = ait
         .list("blocked")?
         .iter()

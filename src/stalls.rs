@@ -1,0 +1,188 @@
+//! The stall checks (design §9 S8, the game's Show-Stalls checks 1, 2, 4
+//! and 8) as `aiq status` lines, why each idle worker slot is idle, and the
+//! one-line summary for a SessionStart hook (`aiq status --line`). They only
+//! read; nothing stuck is fixed here.
+
+use crate::ait::Ait;
+use crate::config::{Config, Repo};
+use crate::db::{self, Db};
+use crate::error::Result;
+use crate::events::now_i64;
+use rusqlite::params;
+use serde_json::Value;
+
+const HOUR: i64 = 3_600_000;
+/// 1: in review, every review done, not integrated after this long.
+const REVIEWED_UNFINISHED: i64 = 2 * HOUR;
+/// 2: a review open and unclaimed after this long.
+const OPEN_REVIEW: i64 = HOUR / 2;
+/// 4: no publish for this long while issues are ready.
+const NO_PUBLISH: i64 = 24 * HOUR;
+const MAX_LINES: usize = 3;
+
+/// `2026-11-30T17:33:27Z` (ait's times) as milliseconds since the epoch.
+pub fn iso_ms(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + hh) * 60 + mm) * 60_000 + ss * 1000)
+}
+
+fn age(ms: i64) -> String {
+    let h = ms / HOUR;
+    if h >= 1 {
+        format!("{h} h")
+    } else {
+        format!("{} min", ms / 60_000)
+    }
+}
+
+fn at(v: &Value) -> Option<i64> {
+    v.as_str().and_then(iso_ms)
+}
+
+/// Up to three `STALLED:` lines, the most urgent first; none when ait
+/// cannot be reached (status says so elsewhere) or nothing is stuck.
+pub fn lines(repo: &Repo, cfg: &Config) -> Vec<String> {
+    check(repo, cfg).unwrap_or_default()
+}
+
+fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
+    let ait = Ait::new(repo, cfg)?;
+    let now = now_i64();
+    let mut out = Vec::new();
+    let in_review = ait.in_review()?;
+    // 1. Reviewed but not integrated: integration should have taken it.
+    let mut hits = Vec::new();
+    for i in in_review.iter().filter(|i| i["type"] != "review") {
+        let id = i["id"].as_str().unwrap_or("");
+        let revs = ait.reviews(id)?;
+        if revs.is_empty() || revs.iter().any(|r| r["state"] != "done") {
+            continue;
+        }
+        if let Some(t) = revs.iter().filter_map(|r| at(&r["done_at"])).max()
+            && now - t > REVIEWED_UNFINISHED
+        {
+            hits.push(format!("{id} in review, reviews done {} ago", age(now - t)));
+        }
+    }
+    if !hits.is_empty() {
+        out.push(format!(
+            "STALLED: {}; integration has not taken it (see aiq tick)",
+            hits.join(", ")
+        ));
+    }
+    // 2. A review nobody started.
+    let open: Vec<String> = ait
+        .list("ready")?
+        .iter()
+        .filter(|r| r["type"] == "review" && r["claim"]["status"] != "live")
+        .filter_map(|r| {
+            let t = at(&r["created_at"])?;
+            (now - t > OPEN_REVIEW).then(|| {
+                format!(
+                    "{} (review of {}, unclaimed {})",
+                    r["id"].as_str().unwrap_or(""),
+                    r["parent"].as_str().unwrap_or("?"),
+                    age(now - t)
+                )
+            })
+        })
+        .collect();
+    if !open.is_empty() {
+        out.push(format!(
+            "STALLED: {} open: no reviewer started it",
+            open.join(", ")
+        ));
+    }
+    // 4. Nothing published for a day while work is ready (only once
+    // something was ever published here).
+    let ready = ait
+        .next(None)?
+        .iter()
+        .filter(|i| i["type"] != "review")
+        .count();
+    let c = db::open()?;
+    let last: Option<i64> = c
+        .query_row(
+            "SELECT MAX(at_ms) FROM events WHERE project = ?1 AND kind = 'publish'
+             AND to_state = 'published'",
+            params![repo.project],
+            |r| r.get(0),
+        )
+        .db()?;
+    if let Some(t) = last
+        && ready > 0
+        && now - t > NO_PUBLISH
+    {
+        out.push(format!(
+            "STALLED: nothing published for {} while {ready} issue(s) are ready",
+            age(now - t)
+        ));
+    }
+    out.truncate(MAX_LINES);
+    Ok(out)
+}
+
+/// Why build slots sit idle: paused or peak hours, the owner's queue, or
+/// nothing to build. `None` when every slot is busy, or no engine is set.
+pub fn idle(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
+    if !crate::dispatch::enabled(cfg) {
+        return Ok(None);
+    }
+    let slots = cfg.number("workers", 2)? as usize;
+    let c = db::open()?;
+    let busy: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'build'
+             AND state IN ('starting', 'running')",
+            params![repo.project],
+            |r| r.get(0),
+        )
+        .db()?;
+    let busy = usize::try_from(busy).unwrap_or(0);
+    if busy >= slots {
+        return Ok(None);
+    }
+    let max = cfg.number("needs_you_max", 5)? as usize;
+    let why = if let Some(p) = crate::peak::hold(repo, cfg, 0)? {
+        p
+    } else {
+        let ait = Ait::new(repo, cfg)?;
+        let n = crate::dispatch::needs_you(&ait, repo)?;
+        if n >= max {
+            format!("{n} item(s) wait on you (needs_you_max = {max})")
+        } else {
+            "nothing ready to build".to_string()
+        }
+    };
+    Ok(Some(format!(
+        "{} of {slots} build slot(s) idle: {why}",
+        slots - busy
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iso_times() {
+        assert_eq!(iso_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(iso_ms("2026-11-30T17:33:27Z"), Some(1_796_060_007_000));
+        assert_eq!(iso_ms("2000-03-01T00:00:01Z"), Some(951_868_801_000));
+        assert_eq!(iso_ms("nope"), None);
+    }
+}

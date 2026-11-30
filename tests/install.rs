@@ -43,6 +43,17 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     assert_eq!(again.code, 0);
     assert_eq!(again.json["created"], false);
     assert_eq!(t.aiq(&["status"]).json["gate_worktree"]["present"], true);
+    // One line for a SessionStart hook: here, that aiq run never ticked.
+    let o = t.aiq(&["status", "--line"]);
+    assert_eq!(o.code, 0);
+    assert!(
+        o.json["line"]
+            .as_str()
+            .unwrap()
+            .ends_with("aiq run has never ticked"),
+        "{}",
+        o.stdout
+    );
 
     // A config file sets the worktree folder; an occupied folder is refused.
     let t = T::new("cfg");

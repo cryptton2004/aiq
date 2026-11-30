@@ -45,6 +45,7 @@ mod repairs;
 mod retro;
 mod review;
 mod serve;
+mod stalls;
 mod status;
 mod tick;
 mod views;
@@ -65,7 +66,10 @@ Usage: aiq <command> [options] [--json] [--repo <path> | --project <name>] [--co
 
 Commands:
   install        check the config and add the gate worktree
-  status         main, the owner's checkout, the gate worktree and the queue
+  status [--line]
+                 main, the owner's checkout, the gate worktree, the queue,
+                 alarms, stalls and idle workers; --line: one line for a
+                 SessionStart hook
   land <rev>     queue a commit (a fast-forward of main) and try to publish it
   tick           one pass: publish what the queue can publish, close issues
                  whose merges reached main, integrate reviewed issues (up to
@@ -190,9 +194,13 @@ fn run(raw: &[String]) -> Result<Output> {
             install::cmd_install(&repo, &cfg)
         }
         "status" => {
-            a.allow(&[])?;
+            a.allow(&["line"])?;
             a.exactly(0, "no arguments")?;
-            status::cmd_status(&repo, &cfg)
+            if a.flag("line") {
+                status::cmd_line(&repo, &cfg)
+            } else {
+                status::cmd_status(&repo, &cfg)
+            }
         }
         "land" => {
             a.allow(&[])?;

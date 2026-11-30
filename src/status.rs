@@ -10,6 +10,11 @@ use crate::queue;
 use serde_json::{Value, json};
 
 pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
+    status(repo, cfg, true)
+}
+
+/// `stalls`: run the stall checks, which ask ait (the Bridge has its own).
+pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
     let main = publish::main_sha(repo, cfg)?;
     let main_subject = git::subject(&repo.root, &main).unwrap_or_default();
     let checkout = publish::main_checkout(repo, cfg)?;
@@ -62,6 +67,18 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
     }
     for (_, m) in &alarms {
         t.push_str(&format!("NEEDS YOU: {m}\n"));
+    }
+    let stalled = if stalls {
+        crate::stalls::lines(repo, cfg)
+    } else {
+        Vec::new()
+    };
+    for l in &stalled {
+        t.push_str(&format!("{l}\n"));
+    }
+    let idle = crate::stalls::idle(repo, cfg).ok().flatten();
+    if let Some(i) = &idle {
+        t.push_str(&format!("workers: {i}\n"));
     }
     match run["minutes_ago"].as_u64() {
         None => t.push_str("aiq run: has never ticked on this machine\n"),
@@ -133,6 +150,8 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
             "clean_room": crate::launch::clean_room(repo)?,
             "paused": paused,
             "main_red": main_red,
+            "stalled": stalled,
+            "idle": idle,
         }),
         t,
     ))
@@ -144,6 +163,51 @@ fn short(v: &Value) -> String {
 
 /// When `aiq run` last ticked on this machine (`<AIQ_HOME>/heartbeat`);
 /// stale after `stale_tick_minutes` (design §14.6: silence is never success).
+/// `aiq status --line`: one line for a SessionStart hook, the most urgent
+/// thing first, else a summary.
+pub fn cmd_line(repo: &Repo, cfg: &Config) -> Result<Output> {
+    let o = status(repo, cfg, true)?;
+    let first = o
+        .text
+        .lines()
+        .find(|l| {
+            [
+                "MAIN RED",
+                "PAUSED",
+                "NEEDS YOU",
+                "AIQ RUN",
+                "STALLED",
+                "HELD",
+            ]
+            .iter()
+            .any(|p| l.starts_with(p))
+        })
+        .map(str::to_string);
+    let j = &o.json;
+    let text = first.unwrap_or_else(|| {
+        format!(
+            "aiq {}: main {} green, {} queued, {}",
+            repo.project,
+            short(&j["main"]["sha"]),
+            j["queue"].as_array().map_or(0, Vec::len),
+            match j["run"]["minutes_ago"].as_u64() {
+                Some(m) => format!("last tick {m} min ago"),
+                None => "aiq run has never ticked".to_string(),
+            }
+        )
+    });
+    let text = format!(
+        "{}{}",
+        if text.starts_with("aiq ") {
+            ""
+        } else {
+            "aiq: "
+        },
+        text
+    );
+    Ok(Output::new(json!({"line": text}), text))
+}
+
 fn heartbeat(cfg: &Config) -> Result<Value> {
     let path = crate::home::dir()?.join("heartbeat");
     let last = std::fs::read_to_string(path)

@@ -171,6 +171,7 @@ ${n ? `<div style="margin-top:12px;display:flex;flex-wrap:wrap;align-items:cente
 <span class="sub">Peak hours: <strong style="color:#E6EDF3">${esc(d.peak || "off")}</strong></span>
 ${d.paused ? `<span class="sub">Paused: <strong style="color:${C.warn}">${esc(d.paused)}</strong></span>` : ""}
 <a class="btn" href="#work">Delegate work</a></div></header>
+${d.stalled.map(l => `<div class="panel" role="alert" style="border-color:${C.bad};color:${C.bad};padding:12px 16px">${esc(l)}</div>`).join("")}
 <section aria-label="Status" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
 ${d.tiles.map(t => `<div class="panel tile" style="border-top-color:${t.tone === "plain" ? "#2A313C" : tone(t.tone)}"><div class="l">${esc(t.label)}</div>
 <div class="v" style="color:${tone(t.tone)}">${esc(t.value)}</div><div class="sub" style="margin-top:4px;line-height:1.4">${esc(t.note)}</div></div>`).join("")}</section>
@@ -179,7 +180,7 @@ ${d.tiles.map(t => `<div class="panel tile" style="border-top-color:${t.tone ===
 <section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures, 7 days</h2><span class="sub">computed from aiq's event log</span></div>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
 <div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>${m.note ? `<div class="sub" style="font-size:11px;margin-top:2px">${esc(m.note)}</div>` : ""}</div>`).join("")}</div></section>
-<section id="lanes" class="panel" aria-label="Lanes, running now"><div class="ph"><h2>Lanes, running now</h2><span class="sub">${d.lanes.length} job(s); the bar is the time used of its limit</span></div>
+<section id="lanes" class="panel" aria-label="Lanes, running now"><div class="ph"><h2>Lanes, running now</h2><span class="sub">${d.lanes.length} job(s)${d.idle ? "; " + esc(d.idle) : ""}; the bar is the time used of its limit</span></div>
 <div style="overflow-x:auto"><div style="min-width:640px">${lanes}</div></div></section>
 <section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time, 24 h</h2><span class="sub"><span style="display:inline-block;width:2px;height:12px;background:#F0B44C;margin-right:6px;vertical-align:-2px"></span>markers: setting changes and delegations</span></div>
 <div style="display:flex;flex-direction:column;gap:6px">

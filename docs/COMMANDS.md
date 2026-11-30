@@ -228,7 +228,7 @@ reports per arm the issues built, those published, build tokens per publish
 and the redo rate (issues refused at least once). Turn the trial off to end
 it; nothing else changes.
 
-## `aiq status`
+## `aiq status [--line]`
 
 Reads only. First whether `aiq run` is ticking on this machine
 (`run: {"minutes_ago", "stale"}`; stale after `stale_tick_minutes`, or when
@@ -236,10 +236,23 @@ it never ran), then held publishes, with the paths in the way; then main,
 the owner's checkout (the worktree that has main checked out), the gate
 worktree and the queue.
 
-A standing canary alarm comes first, as `NEEDS YOU: ...`.
+A standing canary alarm comes first, as `NEEDS YOU: ...`. Then up to three
+stall lines (S8), `STALLED: ...`: an issue in review whose reviews have all
+been done for over 2 h but integration has not taken it; a review child
+ready and unclaimed for over 30 min; nothing published for 24 h while
+issues are ready (once anything was ever published). They are left out
+when ait cannot be reached. With an engine set, `workers: N of M build
+slot(s) idle: <why>` says why slots sit idle (paused, peak hours, the
+owner's queue at `needs_you_max`, or nothing ready).
+
+`--line` prints one line for a SessionStart hook: the most urgent line
+(main red, paused, needs you, aiq run stopped, stalled, held), else a
+summary (`aiq <project>: main <sha> green, <n> queued, last tick <m> min
+ago`). JSON: `{"line": ...}`.
 
 JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present"},
-"queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}]}`. Queue states:
+"queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}],
+"stalled": [...], "idle": <text or null>}`. Queue states:
 
 - `ready`: publishing now would fast-forward main.
 - `held`: `paths` lists local changes in the owner's checkout on paths this

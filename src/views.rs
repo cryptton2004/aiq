@@ -137,7 +137,7 @@ pub fn mismatches(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Vec<Value>> {
 pub fn bridge(repo: &Repo, cfg: &Config) -> Result<Value> {
     let p = repo.project.as_str();
     let now = now_i64();
-    let status = crate::status::cmd_status(repo, cfg)?.json;
+    let status = crate::status::status(repo, cfg, false)?.json;
     let ait = Ait::new(repo, cfg)?;
     let waits = crate::views_work::waits(repo, cfg)?["items"]
         .as_array()

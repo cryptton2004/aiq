@@ -86,7 +86,10 @@ another model.
 - `aiq serve` opens a dashboard on http://127.0.0.1:7420/: the Bridge
   (status, link to ait, measures, running jobs, charts, log), Waits on me
   (each decision with its buttons), Work (Delegate on any issue, the burst
-  ceiling, job digests) and Project settings.
+  ceiling, job digests) and Project settings. `aiq status` names stalls
+  (reviewed work not integrated, a review nobody started, a day with no
+  publish) and why worker slots are idle; `aiq status --line` is one line
+  for a SessionStart hook.
 
 ```
 aiq install                 # adds the gate worktree beside the repository
