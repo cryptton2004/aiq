@@ -391,6 +391,11 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
         .unwrap()
         .to_string();
     assert!(why.contains("85% of its token budget"), "{why}");
+    // The owner changes main meanwhile: aiq's handoff names the main it
+    // was written at, so the resumed brief flags it stale.
+    t.write("notes.txt", "owner\n");
+    t.git(&["add", "notes.txt"]);
+    t.git(&["commit", "-q", "-m", "owner notes"]);
     let o = t.tick_until(&fast, |o| state(o, &a) == "resumed");
     let why = worker(&o, &a).unwrap()["reason"]
         .as_str()
@@ -417,6 +422,14 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
     assert!(brief.contains("Keep commits small."), "{brief}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.2"))).unwrap();
+    assert!(brief.contains("## Last handoff (aiq-build-"), "{brief}");
+    assert!(brief.contains("at its token budget"), "{brief}");
+    assert!(
+        brief.contains("Stale: main has moved 1 commit(s) since this handoff"),
+        "{brief}"
+    );
+    assert!(brief.contains("owner notes"), "{brief}");
 
     // It started with 175 tokens, over boot_budget 100: the owner sees it.
     let o = t.aiq_cfg(&["status"]);

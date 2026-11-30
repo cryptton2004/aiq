@@ -37,6 +37,10 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
         let first = first_line(p["issue"]["body"].as_str().unwrap_or(""));
         t.push_str(&format!("Parent {pid} ({pt}): {first}\n"));
     }
+    let main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
+        .trim()
+        .to_string();
+    t.push_str(&format!("Main is at `{main}` as this brief is written.\n"));
     t.push_str("\n## Outcome\n\n");
     let body = issue["body"].as_str().unwrap_or("").trim();
     t.push_str(if body.is_empty() { title } else { body });
@@ -62,6 +66,7 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
          - When you stop with commits and every criterion checked, aiq submits the work for review.\n",
         branch = b.branch
     ));
+    t.push_str(&handoff(repo, &main, &b.show["latest_handoff"])?);
     if let Some(why) = b.resumed {
         t.push_str(&format!(
             "\n## You are resuming\n\nYour previous run stopped: {why}\nContinue from where the branch is.\n"
@@ -276,6 +281,54 @@ pub fn frame(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) ->
         t.push('\n');
         t.push_str(text.trim_end());
         t.push('\n');
+    }
+    Ok(t)
+}
+
+/// The issue's last handoff, bound to the main it was written at: the
+/// `main at <sha>` it names (aiq's own handoffs), else main at its time.
+/// Flagged stale when main has moved since; never refreshed.
+fn handoff(repo: &Repo, main: &str, h: &Value) -> Result<String> {
+    let Some(body) = h["body"].as_str().filter(|b| !b.trim().is_empty()) else {
+        return Ok(String::new());
+    };
+    let mut t = format!(
+        "\n## Last handoff ({}, {})\n\n{}\n",
+        h["session"].as_str().unwrap_or(""),
+        h["at"].as_str().unwrap_or(""),
+        body.trim()
+    );
+    let named = body
+        .split("main at ")
+        .nth(1)
+        .and_then(|r| r.split(|c: char| !c.is_ascii_hexdigit()).next())
+        .filter(|s| s.len() >= 7);
+    let since: Vec<String> = match named {
+        Some(sha) => git::ok(
+            &repo.root,
+            &["log", "--format=%h %s", &format!("{sha}..{main}")],
+        )?
+        .lines()
+        .map(str::to_string)
+        .collect(),
+        None => {
+            let at = h["at_ms"].as_i64().unwrap_or(i64::MAX);
+            git::ok(&repo.root, &["log", "--format=%ct %h %s", "-200", main])?
+                .lines()
+                .filter_map(|l| l.split_once(' '))
+                .filter(|(ct, _)| ct.parse::<i64>().is_ok_and(|s| s * 1000 > at))
+                .map(|(_, rest)| rest.to_string())
+                .collect()
+        }
+    };
+    if !since.is_empty() {
+        t.push_str(&format!(
+            "\nStale: main has moved {} commit(s) since this handoff was written; check them before relying on it:\n",
+            since.len()
+        ));
+        for l in since.iter().take(5) {
+            t.push_str(&format!("- {l}\n"));
+        }
     }
     Ok(t)
 }

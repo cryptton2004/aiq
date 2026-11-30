@@ -316,7 +316,14 @@ workers; nobody needs to be at the PC.
 - **Token budget.** With `budget.build` set, the worker counts the tokens
   of each engine request; at 85% it stops the engine and the job is
   `paused` for `budget_pause_minutes`, then resumed in the same session. A
-  pause is not a stop and is never charged.
+  pause is not a stop and is never charged. aiq writes the issue's handoff
+  as the builder (`ait handoff`): why it stopped, the task tip and the main
+  it was written at, and whether uncommitted changes are left.
+- **Briefs and handoffs are bound to main.** Every build brief says which
+  main it was written against, and shows the issue's last handoff. When
+  main has moved since that handoff (since the main it names, else since
+  its time), the brief marks it stale and lists up to five of the new main
+  commits. Nothing is refreshed automatically.
 - **Start-up cost.** The first request's input tokens are kept for every
   job (`boot_tokens`). Over `boot_budget`, `aiq status` lists a `boot`
   item under `needs_you` until a later job starts under it.

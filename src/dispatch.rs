@@ -194,6 +194,15 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     }
     if let Some(b) = why.strip_prefix("budget: ") {
         // Over its token budget: paused, not charged; resumed later (§11).
+        // aiq leaves the handoff, bound to the commits it was written at.
+        crate::launch::budget_handoff(
+            &me,
+            repo,
+            cfg,
+            id,
+            j.data["dir"].as_str().unwrap_or("."),
+            b,
+        )?;
         let wait = cfg.number("budget_pause_minutes", 60)? * worker::minute_ms();
         let c = db::open()?;
         c.execute(

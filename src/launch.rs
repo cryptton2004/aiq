@@ -375,3 +375,34 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
         why: format!("your work was sent back: {note}"),
     }))
 }
+
+/// The handoff aiq writes (as the builder) when it stops a build at its
+/// token budget: why, and the task tip and main it was written at.
+pub fn budget_handoff(
+    me: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    id: &str,
+    dir: &str,
+    b: &str,
+) -> Result<()> {
+    let branch = reconcile::task_branch(cfg, id);
+    let tip = git::commit(&repo.root, &format!("refs/heads/{branch}"))?.unwrap_or_default();
+    let main = git::commit(&repo.root, &repo.main_ref(cfg))?.unwrap_or_default();
+    let dirty = git::run(Path::new(dir), &["status", "--porcelain"])
+        .map(|r| !r.out().trim().is_empty())
+        .unwrap_or(false);
+    me.call(&[
+            "handoff",
+            id,
+            &format!(
+                "aiq stopped this build at its token budget ({b}). {branch} at {tip}; main at {main}.{}",
+                if dirty {
+                    " Uncommitted changes are in the task folder."
+                } else {
+                    ""
+                }
+            ),
+        ])?;
+    Ok(())
+}
