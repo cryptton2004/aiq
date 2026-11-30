@@ -355,6 +355,12 @@ issue is in review is reviewed by a headless worker:
   `passed`, `changes requested`.
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
+- **Risk-high: a refutation pass.** When the review of an issue labelled
+  `risk-high` fails, a second fresh job (same session, `AIQ_KIND=refute`)
+  gets only the change and the numbered findings and writes `upheld: <n>`
+  or `refuted: <n> | <why>` lines. Only upheld findings (and any it did not
+  answer) fail the change; if every finding is refuted, the review passes
+  ("every finding was refuted"). Row `refuting`.
 - **Risk-low.** An issue labelled `risk-low` gets no review beyond the gate:
   aiq closes its review at once (`risk-low: no review beyond the gate`).
 

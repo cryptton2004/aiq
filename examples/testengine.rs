@@ -10,7 +10,7 @@
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
 //! `question` (a question note and a release), `sleep <seconds>`,
 //! `exit <code>`, `usage <tokens>` (a request of that many input tokens),
-//! `note <text>` (an ait note), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `verdict pass` or `verdict fail <lens> <where>
+//! `note <text>` (an ait note), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `verdict pass` or `verdict fail <lens> <where>
 //! <text>` (written to `AIQ_VERDICT`).
 
 #![forbid(unsafe_code)]
@@ -74,7 +74,7 @@ fn main() {
         if let Some(k) = w
             .first()
             .copied()
-            .filter(|k| ["build", "verify", "evidence"].contains(k))
+            .filter(|k| ["build", "verify", "evidence", "refute"].contains(k))
         {
             if k != kind {
                 continue;
@@ -118,6 +118,10 @@ fn main() {
             ["exit", c] => code = c.parse().unwrap_or(1),
             ["note", text @ ..] => {
                 ait(&["note", &issue, &text.join(" ")]);
+            }
+            ["uphold", n] => {
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                let _ = std::fs::write(to, format!("upheld: {n}\n"));
             }
             ["repoint", n, ev] => {
                 let to = std::env::var("AIQ_EVIDENCE").unwrap_or_default();

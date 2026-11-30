@@ -60,7 +60,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
         if ait.show(parent)?["issue"]["state"] != "in_review" {
             continue;
         }
-        rows.push(launch_one(ait, repo, cfg, &rev, 1, 0)?);
+        rows.push(launch_one(ait, repo, cfg, &rev, 1, 0, None)?);
     }
     Ok(rows)
 }
@@ -110,6 +110,7 @@ fn launch_one(
     rev: &Value,
     attempt: i64,
     stops: i64,
+    refute: Option<&[String]>,
 ) -> Result<Value> {
     let rid = rev["id"].as_str().unwrap_or("");
     let parent = rev["parent"].as_str().unwrap_or("");
@@ -170,7 +171,10 @@ fn launch_one(
         })
         .collect();
     let verdict = logs.join("verdict.txt");
-    let text = crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict)?;
+    let text = match refute {
+        None => crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict)?,
+        Some(f) => crate::brief::refute(&show, &base, &tip, f, &verdict),
+    };
     let brief_path = logs.join("brief.md");
     std::fs::write(&brief_path, &text)?;
     let data = json!({
@@ -184,7 +188,7 @@ fn launch_one(
             ["AIQ_ATTEMPT", attempt.to_string()],
             ["AIQ_VERDICT", verdict.to_string_lossy()],
             ["AIQ_JOB_TOKEN", token],
-            ["AIQ_KIND", "verify"],
+            ["AIQ_KIND", if refute.is_some() { "refute" } else { "verify" }],
         ],
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
@@ -201,6 +205,8 @@ fn launch_one(
         "base": base,
         "generation": generation,
         "stops": stops,
+        "mode": if refute.is_some() { "refute" } else { "review" },
+        "findings": refute.unwrap_or_default(),
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
@@ -279,6 +285,51 @@ fn parse(text: &str) -> std::result::Result<Verdict, String> {
     })
 }
 
+fn risk_high(show: &Value) -> bool {
+    show["issue"]["labels"]
+        .as_array()
+        .is_some_and(|l| l.iter().any(|x| x == "risk-high"))
+}
+
+/// The verdict after a refutation pass: the findings it upheld (all of
+/// them when it wrote nothing usable) fail the change; none, it passes.
+fn refuted(text: &str, findings: &Value) -> Verdict {
+    let all: Vec<String> = findings
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f.as_str().map(str::to_string))
+        .collect();
+    let mut upheld = Vec::new();
+    let mut refuted = Vec::new();
+    for l in text.lines() {
+        let Some((k, v)) = l.split_once(':') else {
+            continue;
+        };
+        let n: Option<usize> = v.split('|').next().and_then(|n| n.trim().parse().ok());
+        match (k.trim().to_lowercase().as_str(), n) {
+            ("upheld", Some(n)) => upheld.push(n),
+            ("refuted", Some(n)) => refuted.push(n),
+            _ => {}
+        }
+    }
+    let kept: Vec<String> = all
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| upheld.contains(&(i + 1)) || !refuted.contains(&(i + 1)))
+        .map(|(_, f)| f.clone())
+        .collect();
+    Verdict {
+        pass: kept.is_empty(),
+        summary: if kept.is_empty() {
+            "every finding was refuted".to_string()
+        } else {
+            format!("{} of {} findings upheld", kept.len(), all.len())
+        },
+        findings: kept,
+    }
+}
+
 /// A verify job not yet collected.
 struct Open {
     id: i64,
@@ -330,7 +381,10 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             Err(e) => json!({"issue": j.issue, "kind": "verify", "job": j.id, "state": "error",
                 "reason": e.message}),
         };
-        if r["state"] == "reviewing" || r["state"] == "started" {
+        if matches!(
+            r["state"].as_str(),
+            Some("reviewing" | "started" | "refuting")
+        ) {
             running += 1;
         }
         rows.push(r);
@@ -373,9 +427,13 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     } else if !held {
         "it no longer holds the review".to_string()
     } else {
-        let read = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""))
-            .map_err(|_| "it wrote no verdict".to_string())
-            .and_then(|t| parse(&t));
+        let text = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""));
+        let read = if j.data["mode"] == "refute" {
+            Ok(refuted(&text.unwrap_or_default(), &j.data["findings"]))
+        } else {
+            text.map_err(|_| "it wrote no verdict".to_string())
+                .and_then(|t| parse(&t))
+        };
         match read {
             Ok(v) => return verdict_done(ait, &me, repo, cfg, j, &g, &v),
             Err(w) => match j.data["why"].as_str().filter(|w| !w.is_empty()) {
@@ -412,7 +470,15 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     set_state(j.id, "failed")?;
     me.call(&["release", rid, "--gen", &g])?;
     let rev = ait.show(rid)?;
-    let mut r = launch_one(ait, repo, cfg, &rev["issue"], j.attempt + 1, stops + 1)?;
+    let mut r = launch_one(
+        ait,
+        repo,
+        cfg,
+        &rev["issue"],
+        j.attempt + 1,
+        stops + 1,
+        None,
+    )?;
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
@@ -472,6 +538,14 @@ fn verdict_done(
             "state": "passed", "summary": summary, "findings": v.findings}),
         );
     }
+    // High risk (§16, item 5): a second blind pass tries to disprove each
+    // finding before a fail can stand.
+    if j.data["mode"] != "refute" && risk_high(&ait.show(parent)?) {
+        let rev = ait.show(rid)?;
+        let mut r = launch_one(ait, repo, cfg, &rev["issue"], 1, 0, Some(&v.findings))?;
+        r["state"] = json!("refuting");
+        return Ok(r);
+    }
     me.note(rid, &format!("changes requested: {summary}{findings}"))?;
     me.state(rid, "dropped", &format!("changes requested: {summary}"))?;
     let msg: String = format!("{summary}; findings:{findings}")
@@ -506,6 +580,10 @@ mod tests {
         assert_eq!(v.findings, ["tests | a.rs:3 | asserts nothing"]);
         assert!(parse("verdict: fail\nscope: none\n").is_err());
         assert!(parse("looks good to me").is_err());
+        let f = json!(["a", "b"]);
+        assert!(refuted("refuted: 1 | no\nrefuted: 2 | no\n", &f).pass);
+        assert_eq!(refuted("refuted: 1 | no\n", &f).findings, ["b"]);
+        assert_eq!(refuted("", &f).findings, ["a", "b"]);
         let v = parse("verdict: pass\nscope: also renames the API\n").unwrap();
         assert_eq!(v.findings, ["scope | | also renames the API"]);
     }

@@ -211,10 +211,12 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     std::fs::write(
         t.dir.join("engine.ctl"),
         "build write built.txt yes\nbuild commit\nbuild check test:Built.Works\n\
-         verify verdict fail tests built.txt:1 nothing runs it\n",
+         verify verdict fail tests built.txt:1 nothing runs it\nrefute uphold 1\n",
     )
     .unwrap();
     let a = t.ready("Build A", "A is built");
+    // High risk: a second blind pass tries to refute each finding first.
+    t.ait_ok(&["edit", &a, "--labels", "risk-high"]);
     t.tick_until(&[], |o| state(o, &a) == "submitted");
 
     // The blind reviewer fails it: the review is dropped and the issue goes
@@ -252,12 +254,22 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let calls = t.engine_calls();
     let first = calls[0].split("--session-id ").nth(1).unwrap().to_string();
     assert!(
-        calls[2].starts_with(&format!("issue={a} attempt=2 session=aiq-build-{a} ")),
+        calls[3].starts_with(&format!("issue={a} attempt=2 session=aiq-build-{a} ")),
         "{calls:?}"
     );
     assert!(
-        calls[2].ends_with(&format!("--resume {first}")),
+        calls[3].ends_with(&format!("--resume {first}")),
         "{calls:?}"
+    );
+    assert!(calls[1].starts_with(&format!("issue={rev} ")), "{calls:?}");
+    assert!(
+        calls[2].starts_with(&format!("issue={rev} ")),
+        "the refutation: {calls:?}"
+    );
+    let refute = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.1"))).unwrap();
+    assert!(
+        refute.contains("1. tests | built.txt:1 | nothing runs it"),
+        "{refute}"
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.2"))).unwrap();
     assert!(brief.contains("your work was sent back"), "{brief}");
