@@ -122,7 +122,8 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert_eq!(t.porcelain(), "");
 
     // The review goes first, blind, to another model (opus); then B starts.
-    t.tick_until(&[], |_| t.engine_calls().len() == 3);
+    // (B's own review may start in the same interval: at least three calls.)
+    t.tick_until(&[], |_| t.engine_calls().len() >= 3);
     let calls = t.engine_calls();
     assert!(
         calls[1].starts_with(&format!(
@@ -141,13 +142,17 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert!(!blind.contains("trust me"), "{blind}");
 
     // Reviewed by aiq's own reviewer, A lands on main with nobody at the PC.
-    t.tick_until(&[], |o| {
-        o.json["issues"].as_array().is_some_and(|a2| {
-            a2.iter()
-                .any(|r| r["issue"] == a.as_str() && r["state"] == "published")
-        })
-    });
-    assert_eq!(t.issue(&a)["issue"]["state"], "done");
+    // (It may land in the same tick that started B: wait on the issue.)
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
+    let land = t.git(&[
+        "log",
+        "-1",
+        "--format=%s",
+        "--grep",
+        &format!("Issue-ID: {a}"),
+        "main",
+    ]);
+    assert!(land.starts_with(&format!("Merge {a}:")), "{land}");
     let r = t.issue(&rev);
     assert_eq!(r["issue"]["state"], "done");
     assert_eq!(r["issue"]["ran"], "opus");
@@ -421,4 +426,39 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     assert_eq!(o.code, 0, "{}", o.stdout);
     let runs = o.json["runs"].as_array().unwrap();
     assert!(runs.iter().all(|r| r["boot_tokens"] == 175), "{}", o.stdout);
+
+    // The refinery: C conflicts with a change that reached main while it
+    // was built. Before charging it, a light job resolves only the
+    // conflicted lines; aiq commits the merge and C lands without rework.
+    std::fs::write(
+        &ctl,
+        "build write shared.txt from C\nbuild sleep 1\nbuild commit\nbuild check test:Built.Works\n\
+         refine write shared.txt from main and from C\n",
+    )
+    .unwrap();
+    let c = t.ready("Build C", "C is built");
+    t.ait_ok(&["edit", &c, "--labels", "risk-low"]);
+    let o = t.aiq_env(&["tick"], &fast);
+    assert_eq!(state(&o, &c), "started", "{}", o.stdout);
+    t.write("shared.txt", "from main\n");
+    t.git(&["add", "shared.txt"]);
+    t.git(&["commit", "-q", "-m", "main changes shared.txt"]);
+    let o = t.tick_until(&fast, |o| {
+        o.json["workers"].as_array().is_some_and(|w| {
+            w.iter()
+                .any(|r| r["issue"] == c.as_str() && r["state"] == "refined")
+        })
+    });
+    let row = o.json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["state"] == "refined")
+        .unwrap();
+    assert_eq!(row["outside"], serde_json::json!([]), "{}", o.stdout);
+    t.tick_until(&fast, |_| t.issue(&c)["issue"]["state"] == "done");
+    assert_eq!(t.read("shared.txt"), "from main and from C\n");
+    let notes = t.issue(&c)["notes"].to_string();
+    assert!(notes.contains("refine job"), "{notes}");
+    assert!(!notes.contains("finish refused"), "{notes}");
 }

@@ -74,7 +74,7 @@ fn main() {
         if let Some(k) = w
             .first()
             .copied()
-            .filter(|k| ["build", "verify", "evidence", "refute", "frame"].contains(k))
+            .filter(|k| ["build", "verify", "evidence", "refute", "frame", "refine"].contains(k))
         {
             if k != kind {
                 continue;

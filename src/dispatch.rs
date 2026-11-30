@@ -80,7 +80,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     rows.extend(evidence);
     let (frames, framing) = crate::frame::collect(&ait, repo)?;
     rows.extend(frames);
-    let verifying = verifying + evidencing + framing;
+    let (refines, refining) = crate::refine::collect(&ait, repo, cfg)?;
+    rows.extend(refines);
+    let verifying = verifying + evidencing + framing + refining;
     rows.extend(start(&ait, repo, cfg, &running, &paused, verifying)?);
     Ok(rows)
 }
@@ -320,6 +322,24 @@ fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -
     let id = j.issue.as_str();
     me.note(id, &format!("submitted {sha}"))?;
     me.state(id, "in_review", "submitted by aiq after a build")?;
+    let (rev, low) = add_review(ait, id, show)?;
+    set_state(j.id, "ok")?;
+    events::append(
+        repo,
+        Some(id),
+        "build",
+        "submitted",
+        json!({"job": j.id, "sha": sha, "review": rev["issue"]["id"]}),
+    )?;
+    Ok(
+        json!({"issue": id, "job": j.id, "state": "submitted", "sha": sha,
+        "review": rev["issue"]["id"], "risk_low": low}),
+    )
+}
+
+/// A review child for `id` (design §3); a risk-low issue's review is closed
+/// at once by aiq (no review beyond the gate, §16 item 4).
+pub fn add_review(ait: &Ait, id: &str, show: &Value) -> Result<(Value, bool)> {
     let prefix = id.split('-').next().unwrap_or(id);
     let title = show["issue"]["title"].as_str().unwrap_or("");
     let rev = ait.call(&[
@@ -333,8 +353,6 @@ fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -
         "--agent",
         &crate::review::review_tier(&show["issue"]),
     ])?;
-    // A risk-low issue gets no review beyond the gate (§16, item 4): aiq
-    // closes its review at once, saying so, and no model reviews it.
     let low = risk_low(show);
     if low && let Some(r) = rev["issue"]["id"].as_str() {
         let g = ait.claim(r, 1)?["claim"]["generation"].to_string();
@@ -347,18 +365,7 @@ fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -
             &g,
         ])?;
     }
-    set_state(j.id, "ok")?;
-    events::append(
-        repo,
-        Some(id),
-        "build",
-        "submitted",
-        json!({"job": j.id, "sha": sha, "review": rev["issue"]["id"]}),
-    )?;
-    Ok(
-        json!({"issue": id, "job": j.id, "state": "submitted", "sha": sha,
-        "review": rev["issue"]["id"], "risk_low": low}),
-    )
+    Ok((rev, low))
 }
 
 /// The lanes: prefix groups from `lanes = A,B | C`; none means one lane

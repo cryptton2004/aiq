@@ -28,7 +28,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{git, integrate, jobs, launch, proof};
+use crate::{git, integrate, jobs, launch};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -115,7 +115,7 @@ fn launch_one(
     let rid = rev["id"].as_str().unwrap_or("");
     let parent = rev["parent"].as_str().unwrap_or("");
     let show = ait.show(parent)?;
-    let Some(sub) = proof::submitted(&show) else {
+    let Some(sub) = crate::integrate::submitted(repo, &show)? else {
         return Ok(json!({"issue": rid, "kind": "verify", "state": "idle",
             "reason": format!("{parent} has no `submitted <sha>` note to review")}));
     };

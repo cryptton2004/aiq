@@ -63,6 +63,9 @@ another model.
   before the issue is built again, and splits issues you approved for
   framing into ready child issues (never adding outcomes). Off, a question
   blocks the issue for you.
+- A conflict with main is first handed to a small job that resolves only
+  the conflicted lines; aiq commits the merge and lands it, with a new review
+  if anything else changed. Only a failed resolution is sent back.
 - If the gate fails on main itself (two different issues red on the same
   test neither touched), nobody is charged: integration waits, aiq files a
   P0 bug that the workers build first, and `aiq status` says main is red.

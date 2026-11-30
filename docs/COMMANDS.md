@@ -71,6 +71,7 @@ default file means every default. Unknown keys are refused (exit 2).
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) | S6 |
 | `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions and split approved issues into children | S6 |
 | `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) | S6 |
+| `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) | S6 |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
@@ -427,6 +428,28 @@ Off unless `frame_jobs = on`.
   `AIQ_PLAN`. `owner:`, or nothing usable, blocks the issue for you.
 - A tick with nothing else to do still names issues it skipped, in the
   `NOTHING_TO_DO` message (`skipped <ID>: <reason>`).
+
+## The refinery for small conflicts (S6)
+
+When an issue in review conflicts with main (git's own merge, which aiq
+always tries first, cannot join them) and an engine is set, aiq does not
+charge it yet. It merges main into the task branch in the task worktree
+and gives the conflicted files to one light-tier `refine` job (row
+`refining`), which edits only the regions between the conflict markers and
+does not commit. Then aiq:
+
+- commits the merge on the task branch (`Merge main into task/<ID> (aiq
+  refine job <n>)`) and records it as the submitted commit's successor, so
+  the next integration gates and publishes it as usual (row `refined`, note
+  `refine job <n> merged main into ...`);
+- adds a new review when the job changed anything outside the conflicted
+  regions (another file, or lines git had merged by itself); `outside`
+  lists those files;
+- charges the normal `conflict` rework when markers remain, the merge is
+  no longer in progress, or the issue was submitted again.
+
+One refine job per submitted commit: a second conflict at the same commit
+is the normal rework. Without an engine, conflicts are charged as before.
 
 ## Main red (S6)
 

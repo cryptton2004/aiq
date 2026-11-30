@@ -172,7 +172,7 @@ pub fn authority(
     if !blockers.is_empty() {
         return Ok(Err(format!("ait says: {}", blockers.join("; "))));
     }
-    let Some(sub) = proof::submitted(&show) else {
+    let Some(sub) = submitted(repo, &show)? else {
         return Ok(Err("no `submitted <sha>` note from its claim".to_string()));
     };
     let all = ait.reviews(id)?;
@@ -240,6 +240,24 @@ pub fn bad_commit_keys(
         }
     }
     Ok(bad)
+}
+
+/// The submitted commit of an issue in review, moved to the merge a refine
+/// job made on top of it when aiq recorded one (kv `refined:<ID>` =
+/// `<submitted> <merge>`); a new submission makes the record stale.
+pub fn submitted(repo: &Repo, show: &Value) -> Result<Option<proof::Submitted>> {
+    let Some(mut s) = proof::submitted(show) else {
+        return Ok(None);
+    };
+    let id = show["issue"]["id"].as_str().unwrap_or("");
+    let c = crate::db::open()?;
+    if let Some(v) = crate::db::kv_get(&c, &repo.project, &format!("refined:{id}"))?
+        && let Some((from, to)) = v.split_once(' ')
+        && from == s.sha
+    {
+        s.sha = to.to_string();
+    }
+    Ok(Some(s))
 }
 
 /// What a hold depends on: the submitted tip and the evidence keys.

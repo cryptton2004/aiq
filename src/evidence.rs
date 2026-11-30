@@ -16,7 +16,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{integrate, jobs, launch, proof, review};
+use crate::{integrate, jobs, launch, review};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -81,7 +81,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
         let Some(hold) = evidence_hold(&show) else {
             continue;
         };
-        let Some(sub) = proof::submitted(&show) else {
+        let Some(sub) = integrate::submitted(repo, &show)? else {
             continue;
         };
         if tried(repo, id, &hold)? {

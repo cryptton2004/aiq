@@ -196,7 +196,11 @@ fn build<'a>(
                             "{branch} conflicts with main ({}): resolve on the branch, re-verify, submit again",
                             list(&paths)
                         );
-                        integrate::rework(ait, repo, cfg, &m.id, "conflict", &msg, false)?
+                        // The refinery first (S6): a light job resolves it.
+                        match crate::refine::on_conflict(ait, repo, cfg, &m.id, tip, main, &paths)? {
+                            Some(r) => r,
+                            None => integrate::rework(ait, repo, cfg, &m.id, "conflict", &msg, false)?,
+                        }
                     }
                     None => {
                         let earlier: Vec<&str> = links.iter().map(|l| l.m.id.as_str()).collect();

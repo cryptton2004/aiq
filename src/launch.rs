@@ -278,7 +278,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
 }
 
 /// `<worktrees>/task-<ID>` on `branch` (made from main if it is new).
-fn task_worktree(repo: &Repo, cfg: &Config, id: &str, branch: &str) -> Result<PathBuf> {
+pub fn task_worktree(repo: &Repo, cfg: &Config, id: &str, branch: &str) -> Result<PathBuf> {
     let dir = repo.worktrees_dir(cfg).join(format!("task-{id}"));
     let full = format!("refs/heads/{branch}");
     let want = std::fs::canonicalize(&dir).ok();

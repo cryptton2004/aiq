@@ -38,6 +38,7 @@ mod proof;
 mod publish;
 mod queue;
 mod reconcile;
+mod refine;
 mod repairs;
 mod review;
 mod status;
