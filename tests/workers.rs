@@ -351,7 +351,7 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     t.with_engine(&format!(
         "clean.claude = \"{}\" \"{}\" --pack {{pack}} --session-id {{session}}\n\
          pack.build = packs/build\nprompt.build = prompts/build.md\n\
-         budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\n",
+         budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\nretro_every = 2\n",
         e.display(),
         ctl.display()
     ));
@@ -433,7 +433,8 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     std::fs::write(
         &ctl,
         "build write shared.txt from C\nbuild sleep 1\nbuild commit\nbuild check test:Built.Works\n\
-         refine write shared.txt from main and from C\n",
+         refine write shared.txt from main and from C\n\
+         retro plan idea: Smaller tasks | the refusals above show it\n",
     )
     .unwrap();
     let c = t.ready("Build C", "C is built");
@@ -461,4 +462,24 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     let notes = t.issue(&c)["notes"].to_string();
     assert!(notes.contains("refine job"), "{notes}");
     assert!(!notes.contains("finish refused"), "{notes}");
+
+    // Two publishes (retro_every = 2): a retrospective reads aiq's digest
+    // and files its proposal as an agent idea the owner decides on.
+    t.tick_until(&fast, |o| {
+        o.json["workers"].as_array().is_some_and(|w| {
+            w.iter()
+                .any(|r| r["kind"] == "retro" && r["state"] == "filed")
+        })
+    });
+    let ideas = t.ait_ok(&["list", "--state", "idea"]);
+    let idea = ideas["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["title"] == "Smaller tasks")
+        .unwrap_or_else(|| panic!("{ideas}"));
+    let notes = t.issue(idea["id"].as_str().unwrap())["notes"].to_string();
+    assert!(notes.contains("origin: agent retro job"), "{notes}");
+    let brief = std::fs::read_to_string(t.dir.join("engine.ctl.brief.retro.1")).unwrap();
+    assert!(brief.contains("- published: 2"), "{brief}");
 }

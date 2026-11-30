@@ -82,7 +82,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     rows.extend(frames);
     let (refines, refining) = crate::refine::collect(&ait, repo, cfg)?;
     rows.extend(refines);
-    let verifying = verifying + evidencing + framing + refining;
+    let (retros, reflecting) = crate::retro::collect(&ait, repo, cfg)?;
+    rows.extend(retros);
+    let verifying = verifying + evidencing + framing + refining + reflecting;
     rows.extend(start(&ait, repo, cfg, &running, &paused, verifying)?);
     Ok(rows)
 }
@@ -435,6 +437,14 @@ fn start(
             let f = crate::frame::start(ait, repo, cfg, workers - running.len() - others)?;
             others += f.iter().filter(|r| r["state"] == "started").count();
             rows.extend(f);
+            let r = crate::retro::start(
+                ait,
+                repo,
+                cfg,
+                workers.saturating_sub(running.len() + others),
+            )?;
+            others += r.len();
+            rows.extend(r);
         }
     }
     if let Some(why) = crate::peak::hold(repo, cfg, cfg.number("timeout.build", 150)?)? {

@@ -1,6 +1,6 @@
 //! Agents do not authorize their own work (design §14.2; slice S6).
 //!
-//! - An issue an agent session filed (`<prefix>build-`, `verify-`,
+//! - An issue an agent session filed (`<prefix>build-`, `verify-`, `refine-`, `retro`,
 //!   `evidence-`, `frame-`) and that an agent session moved to ready is not
 //!   built: only the owner promotes agent work, unless `auto_promote = on`.
 //!   aiq's own filings (the integrator's main-red bug) are not agent work.
@@ -16,7 +16,14 @@ use crate::error::Result;
 use crate::events;
 use serde_json::{Value, json};
 
-const AGENT_KINDS: [&str; 4] = ["build-", "verify-", "evidence-", "frame-"];
+const AGENT_KINDS: [&str; 6] = [
+    "build-",
+    "verify-",
+    "evidence-",
+    "frame-",
+    "refine-",
+    "retro",
+];
 
 fn is_agent(cfg: &Config, session: &str) -> bool {
     let prefix = cfg.get("session_prefix", "aiq-");

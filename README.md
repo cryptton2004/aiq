@@ -66,6 +66,8 @@ another model.
 - A conflict with main is first handed to a small job that resolves only
   the conflicted lines; aiq commits the merge and lands it, with a new review
   if anything else changed. Only a failed resolution is sent back.
+- Every 20 publishes (or weekly), a retrospective reads aiq's own records
+  and proposes up to five changes as ideas for you to accept or drop.
 - If the gate fails on main itself (two different issues red on the same
   test neither touched), nobody is charged: integration waits, aiq files a
   P0 bug that the workers build first, and `aiq status` says main is red.

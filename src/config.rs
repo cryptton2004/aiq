@@ -48,6 +48,7 @@ const KNOWN: &[&str] = &[
     "auto_promote",
     "ideas_per_day",
     "frame_jobs",
+    "retro_every",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).

@@ -72,6 +72,8 @@ default file means every default. Unknown keys are refused (exit 2).
 | `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions and split approved issues into children | S6 |
 | `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) | S6 |
 | `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) | S6 |
+| `retro_every` | `20` publishes (also weekly); `0` turns the retrospective off | S6 |
+| `timeout.retro` / `budget.retro` / `prompt.retro` / `pack.retro` | `30` / `0` / none / none (retro jobs, standard tier) | S6 |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
@@ -391,7 +393,7 @@ issue is in review is reviewed by a headless worker:
 ## Agents do not authorize their own work (S6)
 
 - An issue added by an agent session (`<session_prefix>build-`, `verify-`,
-  `evidence-`, `frame-`, per ait's activity log) and made ready by an agent
+  `evidence-`, `frame-`, `refine-`, `retro`, per ait's activity log) and made ready by an agent
   session is not built (row `skipped`) until a non-agent session (you)
   makes it ready, unless `auto_promote = on`. aiq's own filings, such as
   the main-red bug, are not agent work.
@@ -450,6 +452,20 @@ does not commit. Then aiq:
 
 One refine job per submitted commit: a second conflict at the same commit
 is the normal rework. Without an engine, conflicts are charged as before.
+
+## The retrospective (S6)
+
+Every `retro_every` publishes, or a week after the last one (the clock
+starts at the first pass with workers), outside `peak_hours`, one
+standard-tier `retro` job runs in a checkout of main. Its brief is a digest
+aiq computes from aiq.db since the last retrospective (publishes, refusals
+by cause, evidence holds, jobs by kind and outcome, gates) plus the issues
+blocked now; no model reads a raw log. It writes `idea: <title> | <why>`
+lines to `AIQ_RETRO` (at most five). aiq files each as an idea under the
+prefix of the last published issue (else `bug_prefix`), as the
+`<session_prefix>retro` session, noted `origin: agent retro job <n>`
+(row `filed`). These are agent ideas: `ideas_per_day` caps them and none
+is built or framed until you promote it. The job changes nothing itself.
 
 ## Main red (S6)
 
