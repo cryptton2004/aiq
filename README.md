@@ -100,6 +100,9 @@ another model.
 - `aiq log <job>` says what a job did without reading its log, `aiq stats`
   gives the numbers as JSON, `aiq price` puts money on tokens and
   `aiq marker add` marks a change on the charts.
+- Trials behind chart markers: an impact list in review briefs, a
+  decisions file for planners, and other dispatch orders replayed over the
+  recorded picks (`aiq trial`, `aiq replay`).
 
 ```
 aiq install                 # adds the gate worktree beside the repository

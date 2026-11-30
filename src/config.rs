@@ -50,6 +50,7 @@ const KNOWN: &[&str] = &[
     "frame_jobs",
     "retro_every",
     "prohibition_trial",
+    "impact_trial",
     "burst_max",
     "breaker_failures",
     "breaker_window",

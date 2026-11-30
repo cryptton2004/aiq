@@ -84,6 +84,10 @@ default file means every default. Unknown keys are refused (exit 2).
 | `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) | S8 |
 | `gate_wait_minutes` | `120` (reviews done this long and still not integrated is a `STALLED: gate wait` line) | S8 |
 | `gate_resources` | none; comma-separated names of what the gate holds exclusively (e.g. `localdb`): gates of different projects run at once unless they share a name | S8 |
+| `impact` | none; a command run in the review worktree (`AIQ_ISSUE`, `AIQ_BASE`, `AIQ_TIP` set) whose output (60 lines at most) goes into the verify brief as `## Impact`; a trial (`aiq trial`) | after S8 |
+| `impact_trial` | `off`; `on` splits reviews into two arms by issue, with and without the impact list | after S8 |
+| `decisions` | none; a file in the repository (200 lines at most) put into every frame brief, so planners answer from the owner's decisions before raising a question | after S8 |
+| `policy` | `default` (ait's order); `oldest` (created first) or `smallest` (by size, XS first): the order ready issues are built in; see `aiq replay` | after S8 |
 
 A command is one line: a program and its arguments, double quotes around an
 argument with spaces; no shell runs it.
@@ -673,6 +677,23 @@ and DORA with grades. `--since` takes `30m`, `24h` or `7d`.
 defaults to a tenth of input, cache write to 1.25 times input) and lists
 the prices. A price applies to every model whose name contains it. Without
 prices, money shows `-`.
+
+## Trials: `aiq trial`, `aiq replay --policy <name> [--since 30d]`
+
+Changing `impact`, `impact_trial`, `decisions` or `policy` is a `setting`
+event at the next tick: a marker on the charts, so before and after can be
+compared. `aiq trial` shows, per impact arm, the reviews, how many asked
+for changes and how many reviewed issues were refused at integration all
+the same; and, once a decisions file is set, the planners' questions to
+the owner per week before and after.
+
+Every build start records the issue picked and the ready issues it was
+picked from. `aiq replay --policy <name>` replays those picks under
+another dispatch order: how often it would have picked another issue, and
+how the issues each would have picked fared (published, median hours from
+first build to publish, refused). Nothing changes until the owner sets
+`policy`. The code-graph trial (design §16, item 12) runs only if the
+impact list shows a gain, so it is not built.
 
 ## `aiq marker add <name> [--minutes n]`, `aiq marker list`
 

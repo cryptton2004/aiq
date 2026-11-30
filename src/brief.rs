@@ -251,6 +251,13 @@ pub fn frame(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) ->
     if let Some(goal) = cfg.values.get("goal") {
         t.push_str(&format!("Project goal: {goal}\n\n"));
     }
+    if let Some(d) = crate::trials::decisions(repo, cfg)? {
+        t.push_str(&format!(
+            "## Decisions the owner already made\n\n{}\n\nWhen one of these settles a question, \
+             answer from it and name it; write `owner:` only when none does.\n\n",
+            d.trim_end()
+        ));
+    }
     t.push_str(&format!(
         "## Outcome\n\n{}\n",
         if body.is_empty() { title } else { body }

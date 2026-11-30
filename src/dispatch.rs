@@ -473,6 +473,7 @@ fn start(
         rows.push(idle(&format!("{n} {s} you (needs_you_max = {max})")));
         return Ok(rows);
     }
+    let policy = crate::policy::of(cfg)?;
     let mut taken: Vec<String> = running.iter().map(|(i, _)| i.clone()).collect();
     taken.extend(paused.iter().cloned());
     for (li, lane) in lanes.iter().enumerate() {
@@ -486,14 +487,15 @@ fn start(
             lane.iter().map(|p| Some(p.as_str())).collect()
         };
         'lane: for p in prefixes {
-            for issue in ait.next(p)? {
+            let ready: Vec<Value> = ait.next(p)?.into_iter().filter(buildable).collect();
+            for issue in crate::policy::order(policy, ready.clone()) {
                 if busy >= workers {
                     break 'lane;
                 }
                 let Some(id) = issue["id"].as_str() else {
                     continue;
                 };
-                if !buildable(&issue) || taken.iter().any(|t| t == id) {
+                if taken.iter().any(|t| t == id) {
                     continue;
                 }
                 if crate::frame::open_question(&ait.show(id)?).is_some() {
@@ -506,6 +508,7 @@ fn start(
                 }
                 let back = rework(ait, repo, cfg, id)?;
                 let mut r = launch(ait, repo, cfg, id, li, back.as_ref())?;
+                crate::policy::record(repo, id, &ready, policy)?;
                 if let Some(b) = &back {
                     r["state"] = json!("rework");
                     r["reason"] = json!(b.why);

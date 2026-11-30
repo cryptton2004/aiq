@@ -36,6 +36,7 @@ mod mainred;
 mod measures;
 mod output;
 mod peak;
+mod policy;
 mod proc;
 mod project;
 mod prompts;
@@ -53,6 +54,7 @@ mod stalls;
 mod status;
 mod telemetry;
 mod tick;
+mod trials;
 mod views;
 mod views_charts;
 mod views_pages;
@@ -98,6 +100,8 @@ Commands:
   push [--remote r]
                  ait backup, ait check --git, then main to origin (ff-only)
   prohibitions   the prohibition-list comparison per arm (prohibition_trial)
+  trial          the impact-list and decisions-file trials so far
+  replay --policy <name> [--since 30d]  what another dispatch order would have picked
   clean-room [on|off]
                  workers load only the brief, rules and pack (clean.<engine>)
   boot-cost      measure each engine command's start-up tokens on this PC
@@ -324,6 +328,21 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&["tail", "grep", "digest"])?;
             let job = a.exactly(1, "aiq log <job> [--digest | --tail N | --grep p]")?[0].clone();
             digest::cmd_log(&repo, &job, a.opt("tail"), a.opt("grep"))
+        }
+        "trial" => {
+            a.allow(&[])?;
+            a.exactly(0, "no arguments")?;
+            trials::cmd_trial(&repo, &cfg)
+        }
+        "replay" => {
+            a.allow(&["policy", "since"])?;
+            a.exactly(0, "aiq replay --policy <name> [--since 30d]")?;
+            policy::cmd_replay(
+                &repo,
+                a.opt("policy")
+                    .ok_or_else(|| AiqError::usage("aiq replay --policy <name> [--since 30d]"))?,
+                a.opt("since"),
+            )
         }
         "marker" => {
             a.allow(&["minutes"])?;

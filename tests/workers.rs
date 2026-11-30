@@ -23,7 +23,10 @@ fn state(o: &common::Out, id: &str) -> String {
 #[test]
 fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let t = T::tenant("build");
-    t.with_engine("workers = 1\nneeds_you_max = 1\ngoal = Ship the game\nideas_per_day = 1\n");
+    t.with_engine(
+        "workers = 1\nneeds_you_max = 1\ngoal = Ship the game\nideas_per_day = 1\n\
+         impact = git show --stat --format= HEAD\npolicy = oldest\n",
+    );
     std::fs::write(
         t.dir.join("engine.ctl"),
         "build write built.txt yes\nbuild commit\nbuild note builder says: trust me\n\
@@ -150,6 +153,9 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert!(blind.contains("+yes"), "{blind}");
     assert!(blind.contains("beyond the outcome"), "{blind}");
     assert!(!blind.contains("trust me"), "{blind}");
+    // The impact trial: the project's impact command, in the review brief.
+    assert!(blind.contains("## Impact"), "{blind}");
+    assert!(blind.contains("built.txt"), "{blind}");
 
     // Reviewed by aiq's own reviewer, A lands on main with nobody at the PC.
     // (It may land in the same tick that started B: wait on the issue.)
@@ -201,6 +207,18 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert!(n["published"].as_i64().unwrap_or(0) >= 1, "{}", s.stdout);
     assert!(n["tokens"].as_i64().unwrap_or(0) > 0, "{}", s.stdout);
     assert!(n["money"].as_f64().unwrap_or(0.0) > 0.0, "{}", s.stdout);
+    // Each trial reports its measures; every pick can be replayed.
+    let tr = t.aiq_cfg(&["trial"]);
+    assert!(
+        tr.json["impact"]["arms"][0]["reviews"]
+            .as_i64()
+            .unwrap_or(0)
+            >= 1,
+        "{}",
+        tr.stdout
+    );
+    let r = t.aiq_cfg(&["replay", "--policy", "smallest"]);
+    assert!(r.json["picks"].as_i64().unwrap_or(0) >= 2, "{}", r.stdout);
     let m = t.aiq_cfg(&["marker", "list"]);
     assert_eq!(m.json["markers"][0]["name"], "new prompt", "{}", m.stdout);
 }
@@ -258,7 +276,13 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // planner before the issue is built again, and a planned issue is split
     // into ready child issues that aiq files.
     let cfg = std::fs::read_to_string(t.cfg()).unwrap();
-    std::fs::write(t.cfg(), format!("{cfg}frame_jobs = on\n")).unwrap();
+    // The owner's decisions file goes into every planner's brief.
+    std::fs::write(
+        t.cfg(),
+        format!("{cfg}frame_jobs = on\ndecisions = DECISIONS.md\n"),
+    )
+    .unwrap();
+    t.write("DECISIONS.md", "- Colours come from the palette file.\n");
     std::fs::write(
         t.dir.join("engine.ctl"),
         "frame plan answer: Red.\nframe plan child: Wire it | It is wired | wired works\n\
@@ -290,6 +314,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let notes = t.issue(first)["notes"].to_string();
     assert!(notes.contains("origin: agent frame job"), "{notes}");
     assert!(t.issue(&p)["notes"].to_string().contains("framed into"));
+    let plan = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{p}.1"))).unwrap();
+    assert!(plan.contains("Decisions the owner already made"), "{plan}");
+    assert!(plan.contains("palette file"), "{plan}");
     // Framed once: the next ticks do not plan it again.
     t.aiq_env(&["tick"], &fast);
     t.aiq_env(&["tick"], &fast);

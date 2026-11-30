@@ -172,7 +172,15 @@ fn launch_one(
         .collect();
     let verdict = logs.join("verdict.txt");
     let text = match refute {
-        None => crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict)?,
+        None => crate::trials::with_impact(
+            cfg,
+            &dir,
+            &logs,
+            parent,
+            &base,
+            &tip,
+            crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict)?,
+        )?,
         Some(f) => crate::brief::refute(&show, &base, &tip, f, &verdict),
     };
     let brief_path = logs.join("brief.md");
@@ -206,6 +214,7 @@ fn launch_one(
         "generation": generation,
         "stops": stops,
         "mode": if refute.is_some() { "refute" } else { "review" },
+        "impact": if refute.is_some() { Value::Null } else { crate::trials::arm_value(cfg, parent) },
         "findings": refute.unwrap_or_default(),
     });
     c.execute(
