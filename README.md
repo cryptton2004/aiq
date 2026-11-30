@@ -103,6 +103,9 @@ another model.
 - Trials behind chart markers: an impact list in review briefs, a
   decisions file for planners, and other dispatch orders replayed over the
   recorded picks (`aiq trial`, `aiq replay`).
+- aiq can be its own tenant: `tools/aiq/default.cfg` gates it with its own
+  quality gate (`tools/aiq/gate.ps1`) and protects its gate, tests, config
+  and dependencies.
 
 ```
 aiq install                 # adds the gate worktree beside the repository

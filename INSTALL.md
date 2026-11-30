@@ -45,6 +45,12 @@ aiq runs on Windows (it is also built and tested on Linux). You need Rust
    To show money next to tokens, set your prices once, e.g.
    `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
 
+aiq can build itself the same way: this repository's `tools/aiq/default.cfg`
+runs `tools/aiq/gate.ps1` (the quality gate below) as its gate and protects
+the gate, the tests, the config and the dependency list. To use it, run
+`ait init` here, set `AIT_EXE` where `aiq run` starts, `aiq project add .`,
+and set an `engine.` line when you want workers.
+
 aiq keeps its shared state in `AIQ_HOME` (default `%LOCALAPPDATA%\aiq`).
 
 Nothing in the repository changes until you run `aiq land`. To remove aiq:
