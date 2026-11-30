@@ -1,7 +1,7 @@
 //! `aiq tick` (one pass, then exit) and `aiq run` (a pass every
 //! `tick_seconds`). A pass publishes what the queue can publish, closes
-//! issues whose merges reached main, and integrates at most one reviewed
-//! issue (one gate).
+//! issues whose merges reached main, integrates the reviewed issues (up to
+//! `batch_max` in one gate), and runs the gate canary when it is due.
 
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
@@ -24,8 +24,13 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
     } else {
         Vec::new()
     };
+    let canary = crate::canary::maybe(repo, cfg)?;
     let main = crate::publish::main_sha(repo, cfg)?;
-    Ok(json!({"main": main, "results": q["results"], "issues": issues}))
+    let mut out = json!({"main": main, "results": q["results"], "issues": issues});
+    if let Some(c) = canary {
+        out["canary"] = c;
+    }
+    Ok(out)
 }
 
 fn text(p: &Value) -> String {
@@ -73,12 +78,18 @@ fn text(p: &Value) -> String {
             t.push_str(&format!("  {}\n", line(c.as_str().unwrap_or(""), 300)));
         }
     }
+    if let Some(c) = p["canary"].as_object() {
+        match c.get("reason").and_then(Value::as_str) {
+            Some(r) => t.push_str(&format!("CANARY ALARM: {}\n", line(r, 300))),
+            None => t.push_str("canary: the gate failed the known-bad commit, as it should\n"),
+        }
+    }
     t
 }
 
 fn empty(p: &Value) -> bool {
     let n = |k: &str| p[k].as_array().map(Vec::len).unwrap_or(0);
-    n("results") == 0 && n("issues") == 0
+    n("results") == 0 && n("issues") == 0 && p["canary"].is_null()
 }
 
 pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {

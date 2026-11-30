@@ -1,6 +1,6 @@
 # aiq commands
 
-What is built today (slices S1 to S3 of the design). Every command takes `--json`,
+What is built today (slices S1 to S4 of the design). Every command takes `--json`,
 `--repo <path>` (default: the current folder) or `--project <name>` (a
 registered project), and `--config <file>`.
 
@@ -42,11 +42,14 @@ default file means every default. Unknown keys are refused (exit 2).
 | `tick_seconds` | `60` | S2 |
 | `protected_paths` | none; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it) | S3 |
 | `stale_tick_minutes` | `5` | S3 |
+| `batch_max` | `3` (most issues in one gate) | S4 |
+| `canary_commit` | none (no canary); a commit or ref the gate must fail | S4 |
+| `canary_hours` | `24` (how often the canary runs) | S4 |
 
 A command is one line: a program and its arguments, double quotes around an
 argument with spaces; no shell runs it.
 
-The other keys of the design (`batch_max`, `workers`, `peak_hours`,
+The other keys of the design (`workers`, `peak_hours`,
 `engine.*`, `tier.*`, ...) are accepted now and used by later slices.
 `default.cfg` in this repository lists them.
 
@@ -85,8 +88,10 @@ it never ran), then held publishes, with the paths in the way; then main,
 the owner's checkout (the worktree that has main checked out), the gate
 worktree and the queue.
 
+A standing canary alarm comes first, as `NEEDS YOU: ...`.
+
 JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present"},
-"queue": [{"sha","subject","state", ...}]}`. Queue states:
+"queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}]}`. Queue states:
 
 - `ready`: publishing now would fast-forward main.
 - `held`: `paths` lists local changes in the owner's checkout on paths this
@@ -112,11 +117,15 @@ One pass, then exit:
 1. The queue, oldest first. Each entry (`results`) is `published`, `done`
    (already on main), `dropped` (no longer a fast-forward), `held` or `behind`.
 2. Integration (when the repository has an ait tracker): every issue in
-   review, in ait's order (`issues`), with at most one gate per tick.
+   review, in ait's order (`issues`); up to `batch_max` of them share one
+   gate (see Batches).
+3. The gate canary, when `canary_commit` is set and `canary_hours` have
+   passed since its last run (`canary`).
 
-Nothing in the queue and no issue in review: exit 6.
+Nothing in the queue, no issue in review and no canary run: exit 6.
 
-JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}]}`.
+JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}],
+"canary": {"state": "ok"|"alarm", "commit", "reason"}}`.
 Issue states:
 
 - `published`: merged, gated, on main, done in ait; its task worktree and
@@ -188,6 +197,39 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
 
 Every transition is appended to the `events` table of aiq.db. One
 integration at a time per repository (`<git-common-dir>/aiq/gate.lock`).
+
+## Batches (S4)
+
+Every issue whose authority and proof hold before the gate joins the batch,
+in ait's order, up to `batch_max`:
+
+- Their merges are chained onto main, one proof merge per issue (each with
+  its own `Issue-ID`), and the gate runs once on the last one, with every
+  member's cited tests in `GATE_CITED_TESTS` and their ids in `AIQ_ISSUE`.
+- A member that conflicts with main is a rework refusal. One that conflicts
+  only with an earlier member waits for the next round, and nothing is
+  written on it (`waiting`, the reason names the member). Members past
+  `batch_max` wait for the next tick.
+- Green: every member's authority and evidence are read again, then main
+  moves onto the whole chain at once (all or nothing). If one member changed
+  or its evidence does not hold, nothing is published; that member is held
+  or waits, and the rest are gated again next tick. Published rows carry
+  `batch` (the members).
+- Not green: the batch is split, not bisected. The oldest member is gated
+  alone on main: green, it is published at once and the rest are batched
+  again; red, it alone is refused, then the rest go on. An issue is charged
+  only for a red gate of itself alone. A batch tree already gated red is
+  split from the cache without a gate.
+
+## The gate canary (S4)
+
+With `canary_commit` set to a commit the gate must fail (for example a tag
+on a commit with a deliberately broken test), each tick checks whether
+`canary_hours` have passed since the last canary. If so, it runs the gate on
+that commit in the gate worktree (`AIQ_CANARY=1`, no cited tests). Red is
+`ok`. Green is an `alarm`: the gate may be catching nothing, and
+`aiq status` shows it under `needs_you` until a later canary run is red
+again. No model is called; main is never touched.
 
 ## Restarts (S3)
 

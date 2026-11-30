@@ -43,13 +43,25 @@ pub fn merged_on_main(repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Stri
     Ok(None)
 }
 
-/// The issue ids whose merges wait in the publish queue.
-pub fn queued_ids(repo: &Repo) -> Result<Vec<String>> {
+/// The issue ids whose merges wait in the publish queue: each entry is a
+/// chain of one merge per issue on main's first-parent line (a batch is
+/// queued as its last merge).
+pub fn queued_ids(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
     let mut out = Vec::new();
+    let main = repo.main_ref(cfg);
     for e in queue::list(repo)? {
-        let msg = git::ok(&repo.root, &["log", "-1", "--format=%B", &e.sha])?;
-        if let Some(id) = proof::issue_id(&msg) {
-            out.push(id);
+        let range = format!("{main}..{}", e.sha);
+        let r = git::run(
+            &repo.root,
+            &["log", "--first-parent", "-z", "--format=%B", &range],
+        )?;
+        if !r.ok {
+            return Err(AiqError::git(format!("git log failed: {}", r.stderr)));
+        }
+        for msg in git::split_z(&r.stdout) {
+            if let Some(id) = proof::issue_id(&msg) {
+                out.push(id);
+            }
         }
     }
     Ok(out)

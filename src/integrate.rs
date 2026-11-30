@@ -1,7 +1,8 @@
-//! Single-issue integration (design §3, slice S2): an issue in review whose
-//! reviews are all done is merged with main, gated, and published, with no
-//! session open. One gate per tick; everything else is derived from git and
-//! ait each time, so a crash leaves nothing to repair.
+//! Integration (design §3 and §4, slices S2 and S4): an issue in review
+//! whose reviews are all done is merged with main, gated, and published,
+//! with no session open. Up to `batch_max` such issues share one gate
+//! (`batch.rs`). Everything is derived from git and ait each time, so a
+//! crash leaves nothing to repair.
 //!
 //! Outcomes, per issue (the `state` of its row):
 //! - `published`: the merge is on main, the issue is done in ait, its task
@@ -16,16 +17,18 @@
 //! - `waiting`: not integrable yet (an open review, ...); nothing written.
 
 use crate::ait::Ait;
+use crate::batch;
 use crate::config::{Config, Repo};
 use crate::error::Result;
-use crate::gate::{self, Candidate};
 use crate::glob;
 use crate::proof::{self, Submitted};
 use crate::reconcile::{self, short};
 use crate::{events, git, jobs, queue};
 use serde_json::{Value, json};
 
-/// One integration pass over the issues in review, in ait's order.
+/// One integration pass over the issues in review, in ait's order: every
+/// issue that may land now joins the batch, up to `batch_max`, and the
+/// batch is landed (design §4).
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let ait = Ait::new(repo, cfg)?;
     let issues = ait.in_review()?;
@@ -37,65 +40,98 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         "gate.lock",
         "another aiq is integrating in this repository",
     )?;
-    let queued = reconcile::queued_ids(repo)?;
+    let max = cfg.number("batch_max", 3)?.max(1) as usize;
+    let queued = reconcile::queued_ids(repo, cfg)?;
     let mut rows = jobs::recover(repo)?;
-    let mut gated = false;
+    let mut members: Vec<Member> = Vec::new();
     for issue in issues {
         let Some(id) = issue["id"].as_str() else {
             continue;
         };
-        let row = match one(&ait, repo, cfg, id, &queued, gated) {
-            Ok(r) => r,
-            Err(e) => json!({"issue": id, "state": "error", "reason": e.message, "next": e.next}),
-        };
-        gated |= row["gated"] == true;
-        rows.push(row);
+        match prepare(&ait, repo, cfg, id, &queued) {
+            Ok(Prep::Row(r)) => rows.push(r),
+            Ok(Prep::Ready(m)) => members.push(m),
+            Err(e) => rows.push(error_row(id, &e)),
+        }
+    }
+    if !members.is_empty() {
+        match batch::land(&ait, repo, cfg, &members, max) {
+            Ok(r) => rows.extend(r),
+            Err(e) => rows.extend(members.iter().map(|m| error_row(&m.id, &e))),
+        }
     }
     Ok(rows)
 }
 
-fn one(
-    ait: &Ait,
-    repo: &Repo,
-    cfg: &Config,
-    id: &str,
-    queued: &[String],
-    gated: bool,
-) -> Result<Value> {
+fn error_row(id: &str, e: &crate::error::AiqError) -> Value {
+    json!({"issue": id, "state": "error", "reason": e.message, "next": e.next})
+}
+
+enum Prep {
+    Row(Value),
+    Ready(Member),
+}
+
+/// An issue whose authority and proof hold before any gate: it may join a
+/// batch.
+pub struct Member {
+    pub id: String,
+    pub auth: Auth,
+    pub cited: Vec<String>,
+}
+
+fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
     if let Some(merge) = reconcile::merged_on_main(repo, cfg, id)? {
-        return reconcile::complete(ait, repo, cfg, id, &merge);
+        return Ok(Prep::Row(reconcile::complete(ait, repo, cfg, id, &merge)?));
     }
     if queued.iter().any(|q| q == id) {
-        return Ok(waiting(
+        return Ok(Prep::Row(waiting(
             id,
             "queued",
             "its gated merge waits in the publish queue",
-        ));
+        )));
     }
-    match authority(ait, repo, cfg, id)? {
-        Err(why) => Ok(waiting(id, "waiting", &why)),
-        Ok(_) if gated => Ok(waiting(id, "waiting", "one gate per tick: it goes next")),
-        Ok(auth) => integrate(ait, repo, cfg, id, auth),
+    let auth = match authority(ait, repo, cfg, id)? {
+        Err(why) => return Ok(Prep::Row(waiting(id, "waiting", &why))),
+        Ok(a) => a,
+    };
+    let crit = criteria(&auth.show);
+    if let Some(why) = proof::criteria_refusal(&crit) {
+        let msg = format!("{id} is not proven: {why}");
+        return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
     }
+    let bad = bad_commit_keys(repo, id, &auth.tip, &crit)?;
+    if !bad.is_empty() {
+        let msg = format!("{id}'s evidence cannot hold: {}", bad.join("; "));
+        return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
+    }
+    if let Some(msg) = protected(repo, cfg, id, &auth.tip)? {
+        return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
+    }
+    Ok(Prep::Ready(Member {
+        id: id.to_string(),
+        cited: proof::cited_tests(&crit),
+        auth,
+    }))
 }
 
-fn waiting(id: &str, state: &str, why: &str) -> Value {
+pub fn waiting(id: &str, state: &str, why: &str) -> Value {
     json!({"issue": id, "state": state, "reason": why})
 }
 
 /// Who may integrate the issue, read now.
-struct Auth {
-    show: Value,
-    sub: Submitted,
-    reviews: Vec<(Value, String)>,
-    tip: String,
+pub struct Auth {
+    pub show: Value,
+    pub sub: Submitted,
+    pub reviews: Vec<(Value, String)>,
+    pub tip: String,
 }
 
 /// The authority of an issue in review: the `submitted <sha>` note of its
 /// claim generation, every review done by a session other than the
 /// submitter's, and the task branch still at that commit (or that commit
 /// with only merges of main on top). `Err(reason)` when it does not hold.
-fn authority(
+pub fn authority(
     ait: &Ait,
     repo: &Repo,
     cfg: &Config,
@@ -157,12 +193,17 @@ fn authority(
     }))
 }
 
-fn criteria(show: &Value) -> Vec<Value> {
+pub fn criteria(show: &Value) -> Vec<Value> {
     show["criteria"].as_array().cloned().unwrap_or_default()
 }
 
 /// `commit:` keys that are not in `tip`, as `(criterion, text)`.
-fn bad_commit_keys(repo: &Repo, id: &str, tip: &str, criteria: &[Value]) -> Result<Vec<String>> {
+pub fn bad_commit_keys(
+    repo: &Repo,
+    id: &str,
+    tip: &str,
+    criteria: &[Value],
+) -> Result<Vec<String>> {
     let mut bad = Vec::new();
     for c in criteria {
         for k in proof::keys(c["evidence"].as_str().unwrap_or(""), "commit") {
@@ -181,186 +222,9 @@ fn bad_commit_keys(repo: &Repo, id: &str, tip: &str, criteria: &[Value]) -> Resu
     Ok(bad)
 }
 
-fn integrate(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, auth: Auth) -> Result<Value> {
-    let crit = criteria(&auth.show);
-    if let Some(why) = proof::criteria_refusal(&crit) {
-        return hold(ait, repo, id, &format!("{id} is not proven: {why}"), false);
-    }
-    let bad = bad_commit_keys(repo, id, &auth.tip, &crit)?;
-    if !bad.is_empty() {
-        let msg = format!("{id}'s evidence cannot hold: {}", bad.join("; "));
-        return hold(ait, repo, id, &msg, false);
-    }
-    if let Some(msg) = protected(repo, cfg, id, &auth.tip)? {
-        return hold(ait, repo, id, &msg, false);
-    }
-    let mut seen = Vec::new();
-    for _attempt in 0..3 {
-        let main = reconcile::read_main(repo, cfg, &mut seen)?;
-        if git::is_ancestor(&repo.root, &auth.tip, &main)? {
-            return Ok(waiting(
-                id,
-                "waiting",
-                "main already has the task tip, without an Issue-ID merge: the owner decides",
-            ));
-        }
-        let tree = match gate::candidate(&repo.root, &main, &auth.tip)? {
-            Candidate::Tree(t) => t,
-            Candidate::Conflict(paths) => {
-                let branch = reconcile::task_branch(cfg, id);
-                let msg = format!(
-                    "{branch} conflicts with main ({}): resolve on the branch, re-verify, submit again",
-                    paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
-                );
-                return rework(ait, repo, cfg, id, "conflict", &msg, false);
-            }
-        };
-        let title = auth.show["issue"]["title"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        let body = proof::proof(&crit, &auth.reviews);
-        let subject = format!("Merge {id}: {title}");
-        let trailer = format!("Issue-ID: {id}");
-        let merge = gate::commit(
-            &repo.root,
-            &tree,
-            &main,
-            &auth.tip,
-            [&subject, &body, &trailer],
-        )?;
-
-        let cited = proof::cited_tests(&crit);
-        let t = jobs::Tree {
-            id,
-            main: &main,
-            tip: &auth.tip,
-            tree: &tree,
-            merge: &merge,
-            cited: &cited,
-        };
-        let passed = match jobs::gate_tree(repo, cfg, &t)? {
-            jobs::Outcome::EvidenceFailed(msg) => return hold(ait, repo, id, &msg, false),
-            jobs::Outcome::Red { msg } => {
-                let row = rework(ait, repo, cfg, id, "gate-red", &msg, true)?;
-                jobs::charged(repo, &tree)?;
-                return Ok(row);
-            }
-            jobs::Outcome::Green { passed } => passed,
-        };
-
-        // Green. Read everything again: the authority, the criteria, and the
-        // evidence against this gate's results.
-        let now = match authority(ait, repo, cfg, id)? {
-            Ok(a) if a.sub == auth.sub && a.tip == auth.tip => a,
-            Ok(_) => {
-                return Ok(gated(waiting(
-                    id,
-                    "waiting",
-                    "it was submitted again during the gate",
-                )));
-            }
-            Err(why) => {
-                return Ok(gated(waiting(
-                    id,
-                    "waiting",
-                    &format!("changed during the gate: {why}"),
-                )));
-            }
-        };
-        let crit2 = criteria(&now.show);
-        if let Some(why) = proof::criteria_refusal(&crit2) {
-            return hold(ait, repo, id, &format!("{id} is not proven: {why}"), true);
-        }
-        let mut bad: Vec<String> = Vec::new();
-        for c in &crit2 {
-            for k in proof::keys(c["evidence"].as_str().unwrap_or(""), "test") {
-                if !passed.iter().any(|p| p == k) {
-                    bad.push(format!(
-                        "criterion {}: test {k} did not pass in this gate",
-                        c["n"]
-                    ));
-                }
-            }
-        }
-        bad.extend(bad_commit_keys(repo, id, &auth.tip, &crit2)?);
-        if !bad.is_empty() {
-            let msg = format!(
-                "the evidence does not hold after the gate: {}. Main is unchanged",
-                bad.join("; ")
-            );
-            return hold(ait, repo, id, &msg, true);
-        }
-        if reconcile::read_main(repo, cfg, &mut seen)? != main {
-            continue;
-        }
-        if let Some(row) = publish(ait, repo, cfg, id, &merge)? {
-            return Ok(gated(row));
-        }
-    }
-    Ok(gated(waiting(
-        id,
-        "waiting",
-        "main moved during the gate 3 times; the next tick tries again",
-    )))
-}
-
-fn gated(mut row: Value) -> Value {
-    row["gated"] = json!(true);
-    row
-}
-
-/// Queues the gated merge and runs the queue. `None` when main moved first
-/// (the merge was dropped), so the caller gates again.
-fn publish(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> Result<Option<Value>> {
-    {
-        let _lock = queue::lock(repo)?;
-        queue::add(repo, merge)?;
-    }
-    let pass = queue::tick(repo, cfg)?;
-    let results = pass["results"].as_array().cloned().unwrap_or_default();
-    let mine = results
-        .iter()
-        .find(|r| r["sha"] == merge)
-        .cloned()
-        .unwrap_or(json!({}));
-    let mut row = match mine["state"].as_str().unwrap_or("") {
-        "published" | "done" => {
-            events::append(
-                repo,
-                Some(id),
-                "publish",
-                "published",
-                json!({"merge": merge}),
-            )?;
-            jobs::fault("after_publish");
-            let mut r = reconcile::complete(ait, repo, cfg, id, merge)?;
-            r["state"] = json!("published");
-            r
-        }
-        "dropped" => return Ok(None),
-        _ => {
-            events::append(repo, Some(id), "publish", "queued", json!({"merge": merge}))?;
-            let mut r = waiting(
-                id,
-                "queued",
-                "gated green; its merge waits in the publish queue and lands by itself",
-            );
-            queue::merge(&mut r, json!({"held": mine}));
-            r["merge"] = json!(merge);
-            r
-        }
-    };
-    let others: Vec<Value> = results.into_iter().filter(|r| r["sha"] != merge).collect();
-    if !others.is_empty() {
-        row["queue"] = json!(others);
-    }
-    Ok(Some(row))
-}
-
 /// The proof does not hold: the issue stays in review with a `finish held:`
 /// note (written once per distinct reason; never counted as a refusal).
-fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Result<Value> {
+pub fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Result<Value> {
     let body = format!("finish held: {msg}");
     let show = ait.show(id)?;
     let notes: Vec<&str> = show["notes"]
@@ -442,7 +306,7 @@ fn protected(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<St
 /// on a repeat (design §3). The state is written before the note, so a
 /// failed state change leaves no note to count.
 #[allow(clippy::too_many_arguments)]
-fn rework(
+pub fn rework(
     ait: &Ait,
     repo: &Repo,
     cfg: &Config,

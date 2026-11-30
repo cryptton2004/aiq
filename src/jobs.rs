@@ -51,7 +51,10 @@ fn token() -> String {
 }
 
 pub struct Tree<'a> {
+    /// The issue, or the batch's issues joined by `+`.
     pub id: &'a str,
+    /// The issues whose merges make up the tree, oldest first.
+    pub members: &'a [String],
     pub main: &'a str,
     pub tip: &'a str,
     pub tree: &'a str,
@@ -63,16 +66,18 @@ pub struct Tree<'a> {
 /// every cited test passed (or red and not yet charged), else by running
 /// the evidence check and the gate on `t.merge` in the gate worktree.
 pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
+    // A batch's events name no single issue; their data lists the members.
+    let issue = (t.members.len() == 1).then_some(t.id);
     let minutes = cfg.number("gate_timeout_minutes", 45)?;
     let c = db::open()?;
     if let Some(g) = db::gate_get(&c, &repo.project, t.tree)? {
         if g.result == "green" && t.cited.iter().all(|k| g.passed.contains(k)) {
             events::append(
                 repo,
-                Some(t.id),
+                issue,
                 "gate",
                 "cached",
-                json!({"tree": t.tree, "merge": t.merge}),
+                json!({"tree": t.tree, "merge": t.merge, "members": t.members}),
             )?;
             return Ok(Outcome::Green { passed: g.passed });
         }
@@ -91,7 +96,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     let tok = token();
     let env = [
         ("GATE_CITED_TESTS", t.cited.join(" ")),
-        ("AIQ_ISSUE", t.id.to_string()),
+        ("AIQ_ISSUE", t.members.join(" ")),
         ("AIQ_BASE", t.main.to_string()),
         ("AIQ_TIP", t.tip.to_string()),
         ("AIQ_JOB_TOKEN", tok.clone()),
@@ -158,7 +163,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                 repo.project,
                 t.tree,
                 t.main,
-                db::json_list(&[t.id.to_string()]),
+                db::json_list(t.members),
                 if green { "green" } else { "red" },
                 db::json_list(&ran.passed),
                 db::json_list(&ran.failed),
@@ -178,10 +183,10 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     })?;
     events::append(
         repo,
-        Some(t.id),
+        issue,
         "gate",
         if green { "green" } else { "red" },
-        json!({"tree": t.tree, "merge": t.merge, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job}),
+        json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job}),
     )?;
     if green {
         fault("after_gate");

@@ -4,8 +4,9 @@
 //! It appends one line to `<control-file>.calls`: the commit it ran on and
 //! the cited tests. Then it follows the control file, if present:
 //! `exit N` (the exit code, default 0), `fail <key>` (written to
-//! failed-tests.txt), `nopass` (pass no cited test). By default every cited
-//! test is written to passed-tests.txt.
+//! failed-tests.txt), `nopass` (pass no cited test), `redif <path>` (exit 1
+//! and fail `<path>` when that file is in the tree it runs on). By default
+//! every cited test is written to passed-tests.txt.
 
 #![forbid(unsafe_code)]
 
@@ -41,6 +42,10 @@ fn main() {
             (Some("exit"), Some(n)) => code = n.parse().unwrap_or(1),
             (Some("fail"), Some(k)) => failed.push(k.to_string()),
             (Some("nopass"), _) => pass = false,
+            (Some("redif"), Some(p)) if std::path::Path::new(p).exists() => {
+                code = 1;
+                failed.push(p.to_string());
+            }
             _ => {}
         }
     }

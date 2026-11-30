@@ -33,6 +33,8 @@ const KNOWN: &[&str] = &[
     "tick_seconds",
     "protected_paths",
     "stale_tick_minutes",
+    "canary_commit",
+    "canary_hours",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).

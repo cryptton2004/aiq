@@ -27,6 +27,10 @@ aiq runs on Windows (it is also built and tested on Linux). You need Rust
 6. `aiq project add .` registers the repository, so the one `aiq run` on this
    PC serves it. `aiq install` prints the PowerShell line that starts
    `aiq run` at log on through Task Scheduler; run it once.
+7. Optional, the gate canary: commit a change the gate must fail (a broken
+   test) on a side branch, tag it (`git tag aiq-canary <sha>`), and set
+   `canary_commit = aiq-canary`. aiq then runs the gate on it once a day and
+   tells you in `aiq status` if the gate ever passes it.
 
 aiq keeps its shared state in `AIQ_HOME` (default `%LOCALAPPDATA%\aiq`).
 

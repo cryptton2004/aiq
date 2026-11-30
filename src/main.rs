@@ -9,6 +9,8 @@
 
 mod ait;
 mod args;
+mod batch;
+mod canary;
 mod config;
 mod db;
 mod error;
