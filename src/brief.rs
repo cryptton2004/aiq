@@ -5,10 +5,14 @@
 //! stated positively; the referee's rules are enforced in code, so the
 //! brief does not list prohibitions (§16, item 23). A project may append
 //! its own text with `prompt.build = <file>` (relative to the repository).
+//! The blind review brief (S6) is here too.
 
+use crate::ait::Ait;
 use crate::config::{Config, Repo};
-use crate::error::Result;
+use crate::error::{AiqError, Result};
+use crate::{git, integrate, proof};
 use serde_json::Value;
+use std::path::Path;
 
 pub struct Brief<'a> {
     pub id: &'a str,
@@ -65,7 +69,7 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
     }
     if let Some(file) = cfg.values.get("prompt.build") {
         let text = std::fs::read_to_string(repo.root.join(file))
-            .map_err(|e| crate::error::AiqError::config(format!("prompt.build {file}: {e}")))?;
+            .map_err(|e| AiqError::config(format!("prompt.build {file}: {e}")))?;
         t.push('\n');
         t.push_str(text.trim_end());
         t.push('\n');
@@ -78,4 +82,95 @@ fn first_line(s: &str) -> &str {
         .map(str::trim)
         .find(|l| !l.is_empty())
         .unwrap_or("")
+}
+
+/// The blind review brief (S6): built from the outcome, the criteria and
+/// their evidence keys, the intent chain and the diff; no note, handoff or
+/// summary of the builder's.
+pub fn review(
+    repo: &Repo,
+    cfg: &Config,
+    ait: &Ait,
+    show: &Value,
+    base: &str,
+    tip: &str,
+    verdict: &Path,
+) -> Result<String> {
+    let issue = &show["issue"];
+    let id = issue["id"].as_str().unwrap_or("");
+    let title = issue["title"].as_str().unwrap_or("");
+    let mut t = format!(
+        "# Review {id}: {title}\n\n\
+         You review a change blind: you see what it must achieve and the change itself, \
+         not how it was built. aiq acts on your verdict.\n\n"
+    );
+    if let Some(goal) = cfg.values.get("goal") {
+        t.push_str(&format!("Project goal: {goal}\n"));
+    }
+    if let Some(p) = issue["parent"].as_str() {
+        let ps = ait.show(p)?;
+        let pt = ps["issue"]["title"].as_str().unwrap_or("");
+        let first = first_line(ps["issue"]["body"].as_str().unwrap_or(""));
+        t.push_str(&format!("Parent {p} ({pt}): {first}\n"));
+    }
+    t.push_str("\n## Outcome\n\n");
+    let body = issue["body"].as_str().unwrap_or("").trim();
+    t.push_str(if body.is_empty() { title } else { body });
+    t.push_str("\n\n## Criteria\n\n");
+    let crit = integrate::criteria(show);
+    for c in &crit {
+        t.push_str(&format!(
+            "{}. {} (proof: {})\n",
+            c["n"],
+            c["text"].as_str().unwrap_or(""),
+            c["evidence"].as_str().unwrap_or("none")
+        ));
+    }
+    let stat = git::ok(&repo.root, &["diff", "--stat", base, tip])?;
+    let diff = git::ok(&repo.root, &["diff", base, tip])?;
+    let max = cfg.number("review_diff_lines", 800)? as usize;
+    let lines: Vec<&str> = diff.lines().collect();
+    t.push_str(&format!(
+        "\n## The change\n\n\
+         This folder is a checkout of the change at `{tip}`. Its base on main is `{base}`; \
+         `git diff {base} {tip}` shows it in full.\n\n```\n{}\n```\n\n```diff\n{}\n```\n",
+        stat.trim_end(),
+        lines[..lines.len().min(max)].join("\n")
+    ));
+    if lines.len() > max {
+        t.push_str(&format!(
+            "(The diff is {} lines; the first {max} are shown. Read the rest with git.)\n",
+            lines.len()
+        ));
+    }
+    let tests = proof::cited_tests(&crit);
+    if !tests.is_empty() {
+        t.push_str(&format!(
+            "\n## Door tests\n\nThe tests cited as proof: {}. Check that each exists and tests what its criterion says.\n",
+            tests.join(", ")
+        ));
+    }
+    t.push_str(&format!(
+        "\n## What to check\n\n\
+         1. Criteria: each criterion holds in this change, and its cited test proves it.\n\
+         2. Tests: the tests run the behaviour they name; none was weakened, skipped or removed to pass.\n\
+         3. Wired: new code is reachable from where the outcome needs it, not only from its tests.\n\
+         4. Reuse and legibility: the change uses what the codebase already has and reads clearly.\n\
+         5. Scope: does the diff do anything beyond the outcome? Name it.\n\
+         \n## How to finish\n\n\
+         Write your verdict to `{}`, one item per line:\n\n\
+         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse> | <file:line> | <what is wrong>\nscope: none\n```\n\n\
+         Use `verdict: fail` when the change must be reworked; a fail names at least one finding. \
+         `scope:` says what the diff does beyond the outcome, or `none`. \
+         Changes you make in this folder are discarded. Then stop.\n",
+        verdict.display()
+    ));
+    if let Some(file) = cfg.values.get("prompt.verify") {
+        let text = std::fs::read_to_string(repo.root.join(file))
+            .map_err(|e| AiqError::config(format!("prompt.verify {file}: {e}")))?;
+        t.push('\n');
+        t.push_str(text.trim_end());
+        t.push('\n');
+    }
+    Ok(t)
 }

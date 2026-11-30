@@ -1,6 +1,6 @@
 # aiq commands
 
-What is built today (slices S1 to S5 of the design). Every command takes `--json`,
+What is built today (slices S1 to S5 of the design, and S6's blind review). Every command takes `--json`,
 `--repo <path>` (default: the current folder) or `--project <name>` (a
 registered project), and `--config <file>`.
 
@@ -61,12 +61,17 @@ default file means every default. Unknown keys are refused (exit 2).
 | `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% | S5 |
 | `budget_pause_minutes` | `60` (how long a job paused at its budget waits) | S5 |
 | `boot_budget` | `0` (none); start-up tokens over it raise a Needs-you item | S5 |
+| `verify.<name>` | none (`engine.<name>` reviews) | S6 |
+| `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) | S6 |
+| `review_diff_lines` | `800` (diff lines put in a review brief) | S6 |
+| `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews | S6 |
+| `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
 
 A command is one line: a program and its arguments, double quotes around an
 argument with spaces; no shell runs it.
 
-The other keys of the design (`peak_hours`, `timeout.verify`, `log_days`,
+The other keys of the design (`log_days`,
 ...) are accepted now and used by later slices.
 `default.cfg` in this repository lists them.
 
@@ -315,6 +320,46 @@ workers; nobody needs to be at the PC.
 - Reviews, milestones and releases are never built.
 
 Logs and briefs are kept under `<AIQ_HOME>/logs/<project>/<job>/`.
+
+## Blind review (S6)
+
+Each tick, before new builds, an open review child nobody holds whose
+issue is in review is reviewed by a headless worker:
+
+- **A different model.** The review's tier is set at submit: the issue's
+  `reviewer`, else `deep` (or `standard` when the build was deep); then
+  `tier.<t>`. If that is the builder's own engine and model, the other of
+  deep and standard is used. The command is `verify.<name>`, else
+  `engine.<name>` (`clean.<name>` in the clean room), always a fresh
+  session, as `<session_prefix>verify-<REVIEW>`, in a detached checkout of
+  the submitted commit, `<worktrees>/verify-<REVIEW>`, removed afterwards.
+- **Blind by construction.** aiq writes the brief from the goal and parent,
+  the outcome, the criteria with their evidence keys, the base commit, the
+  diff (up to `review_diff_lines`) and the cited tests. No note or handoff
+  of the builder's is in it. It asks for four lenses (criteria, tests,
+  wired, reuse and legibility) and "does the diff do anything beyond the
+  outcome?", and `prompt.verify` if set.
+- **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
+  `summary:`, `finding: <lens> | <where> | <what>` and `scope:` lines to
+  the file in `AIQ_VERDICT`. Pass: aiq closes the review as the reviewer
+  (`ait done --ran <model>`; findings are noted). Fail (at least one
+  finding): the review is dropped and the issue goes back to ready with
+  `finish refused [review]: <summary>; findings: ...`, counted like a red
+  gate (`refuse_blocked_same`, `refuse_blocked_total`); its rework resumes
+  the builder's session with the findings. Rows: `started`, `reviewing`,
+  `passed`, `changes requested`.
+- A reviewer that leaves no usable verdict is started once more, fresh; a
+  second time the review is `blocked ... wake: owner`.
+- **Risk-low.** An issue labelled `risk-low` gets no review beyond the gate:
+  aiq closes its review at once (`risk-low: no review beyond the gate`).
+
+## `aiq pause [--reason r]`, `aiq resume`
+
+Stops (or restarts) new workers, builds and reviews, in this project.
+Running jobs finish; integration goes on. `aiq status` shows `paused`.
+The `peak_hours` window does the same on a schedule (local time; a worker
+whose time limit would run into the window does not start either). The idle
+row says why (`paused: ...`, `peak hours (...)`).
 
 ## The gate canary (S4)
 

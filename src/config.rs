@@ -42,6 +42,7 @@ const KNOWN: &[&str] = &[
     "boot_budget",
     "budget_pause_minutes",
     "prompt_prohibitions_max",
+    "review_diff_lines",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
@@ -50,6 +51,7 @@ const KNOWN_PREFIXES: &[&str] = &[
     "resume.",
     "clean.",
     "clean-resume.",
+    "verify.",
     "pack.",
     "budget.",
     "tier.",

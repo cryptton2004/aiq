@@ -118,7 +118,7 @@ pub fn launch(
         .join(&repo.project)
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
-    let pack = pack(repo, cfg, id, &logs)?;
+    let pack = pack(repo, cfg, "build", id, &logs)?;
     let words: Vec<String> = crate::proc::split(&template)?
         .into_iter()
         .map(|w| {
@@ -161,6 +161,7 @@ pub fn launch(
             ["AIQ_ATTEMPT", attempt.to_string()],
             ["AIQ_AIT", ait_line],
             ["AIQ_JOB_TOKEN", token],
+            ["AIQ_KIND", "build"],
         ],
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
@@ -182,14 +183,7 @@ pub fn launch(
         params![data.to_string(), job],
     )
     .db()?;
-    Command::new(&exe)
-        .args(["worker", &job.to_string()])
-        .env("AIQ_JOB_TOKEN", &token)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| AiqError::config(format!("could not start aiq worker: {e}")))?;
+    spawn(job, &token)?;
     events::append(
         repo,
         Some(id),
@@ -203,8 +197,21 @@ pub fn launch(
     )
 }
 
+/// Starts `aiq worker <job>` detached.
+pub fn spawn(job: i64, token: &str) -> Result<()> {
+    Command::new(std::env::current_exe()?)
+        .args(["worker", &job.to_string()])
+        .env("AIQ_JOB_TOKEN", token)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| AiqError::config(format!("could not start aiq worker: {e}")))?;
+    Ok(())
+}
+
 /// The engine command for this launch, and whether it resumes a session.
-fn template(
+pub fn template(
     cfg: &Config,
     engine: &str,
     tier: &str,
@@ -234,16 +241,16 @@ fn template(
         })
 }
 
-/// The job's pack folder: a copy of `pack.build.<PREFIX>` (else
-/// `pack.build`), or an empty folder.
-fn pack(repo: &Repo, cfg: &Config, id: &str, logs: &Path) -> Result<PathBuf> {
+/// The job's pack folder: a copy of `pack.<kind>.<PREFIX>` (else
+/// `pack.<kind>`), or an empty folder.
+pub fn pack(repo: &Repo, cfg: &Config, kind: &str, id: &str, logs: &Path) -> Result<PathBuf> {
     let to = logs.join("pack");
     std::fs::create_dir_all(&to)?;
     let prefix = id.split('-').next().unwrap_or(id);
     let from = cfg
         .values
-        .get(&format!("pack.build.{prefix}"))
-        .or_else(|| cfg.values.get("pack.build"));
+        .get(&format!("pack.{kind}.{prefix}"))
+        .or_else(|| cfg.values.get(&format!("pack.{kind}")));
     if let Some(f) = from {
         let src = repo.root.join(f);
         if !src.is_dir() {

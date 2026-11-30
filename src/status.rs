@@ -38,7 +38,13 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
     }
 
     let alarms = crate::canary::standing(repo)?;
+    let paused = crate::peak::paused(repo)?;
     let mut t = String::new();
+    if let Some(p) = &paused {
+        t.push_str(&format!(
+            "PAUSED: no new worker starts ({p}); aiq resume restarts them\n"
+        ));
+    }
     for (_, m) in &alarms {
         t.push_str(&format!("NEEDS YOU: {m}\n"));
     }
@@ -110,6 +116,7 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
             "run": run,
             "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m})).collect::<Vec<_>>(),
             "clean_room": crate::launch::clean_room(repo)?,
+            "paused": paused,
         }),
         t,
     ))

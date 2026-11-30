@@ -5,10 +5,13 @@
 //! (`issue= attempt= session= args=`), saves the brief as
 //! `<control-file>.brief.<issue>.<attempt>`, and prints stream-json lines as a real
 //! engine does. Then it follows the control file, line by line; a line
-//! `on <n> <step>` runs only on attempt n. Steps: `write <path> <text>`,
+//! `on <n> <step>` runs only on attempt n, and a step after `build` or
+//! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
 //! `question` (a question note and a release), `sleep <seconds>`,
-//! `exit <code>`, `usage <tokens>` (a request of that many input tokens).
+//! `exit <code>`, `usage <tokens>` (a request of that many input tokens),
+//! `note <text>` (an ait note), `verdict pass` or `verdict fail <lens> <where>
+//! <text>` (written to `AIQ_VERDICT`).
 
 #![forbid(unsafe_code)]
 
@@ -33,6 +36,7 @@ fn main() {
     let attempt = std::env::var("AIQ_ATTEMPT").unwrap_or_default();
     let session = std::env::var("AIT_SESSION").unwrap_or_default();
     let generation = std::env::var("AIQ_GEN").unwrap_or_default();
+    let kind = std::env::var("AIQ_KIND").unwrap_or_default();
     let mut brief = String::new();
     let _ = std::io::stdin().read_to_string(&mut brief);
     let path = |ext: &str| {
@@ -66,6 +70,16 @@ fn main() {
                 continue;
             }
             w.drain(..2);
+        }
+        if let Some(k) = w
+            .first()
+            .copied()
+            .filter(|k| *k == "build" || *k == "verify")
+        {
+            if k != kind {
+                continue;
+            }
+            w.remove(0);
         }
         match w.as_slice() {
             ["write", p, text @ ..] => {
@@ -102,6 +116,23 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(s));
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
+            ["note", text @ ..] => {
+                ait(&["note", &issue, &text.join(" ")]);
+            }
+            ["verdict", "pass"] => {
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                let _ = std::fs::write(to, "verdict: pass\nsummary: looks right\nscope: none\n");
+            }
+            ["verdict", "fail", lens, at, text @ ..] => {
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                let _ = std::fs::write(
+                    to,
+                    format!(
+                        "verdict: fail\nsummary: changes needed\nfinding: {lens} | {at} | {}\nscope: none\n",
+                        text.join(" ")
+                    ),
+                );
+            }
             ["usage", n] => println!(
                 "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":{n},\"output_tokens\":0}}}}}}"
             ),

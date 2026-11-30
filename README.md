@@ -6,9 +6,10 @@ It is being built in slices. When it is done it will also start headless
 `claude` / `codex` workers in their own worktrees, so work moves without a
 scheduled prompt or an open session.
 
-**Today (S1–S5):** publishing to main, integrating reviewed issues in
+**Today (S1–S6a):** publishing to main, integrating reviewed issues in
 batches, surviving restarts, checking that the gate still fails, and
-building ready issues with headless workers.
+building ready issues with headless workers, and reviewing them blind with
+another model.
 
 - You keep working on `main` in your own checkout. aiq fast-forwards it and
   lets git's own overlap rule decide: your edits, staged files and untracked
@@ -47,6 +48,12 @@ building ready issues with headless workers.
   room (`aiq clean-room on`) where workers load nothing but their brief and
   pack. `aiq status` tells you when workers start up too expensive, and
   `aiq lint-prompts` / `aiq boot-cost` check your prompts and that cost.
+- Submitted work is reviewed by another model that sees only the outcome,
+  the criteria and the diff, never the builder's notes. If it asks for
+  changes, the issue goes back to its builder with the findings. Issues
+  labelled `risk-low` skip the review.
+- `aiq pause` / `aiq resume`, and an optional `peak_hours` window, stop new
+  workers while integration keeps going.
 - The gate canary: on a schedule aiq runs your gate on a commit you know it
   must fail. If the gate passes it, `aiq status` says so until it fails again.
 
@@ -65,8 +72,8 @@ Every command also answers in JSON (`--json`) with ait's exit codes. See
 
 ## Coming next
 
-S4b a second project through aiq (when it exists); S6 blind review build and blind review workers, with a peak-hours
-window; S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
+S4b a second project through aiq (when it exists); the rest of S6 (main-red
+handling, evidence and frame jobs, small-conflict repair, holdout checks); S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
 every run with what it did and its result; S9 a dry run on a copy of the game
 repository, then the switch.
 

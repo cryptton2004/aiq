@@ -26,6 +26,7 @@ mod integrate;
 mod jobs;
 mod launch;
 mod output;
+mod peak;
 mod proc;
 mod project;
 mod prompts;
@@ -33,6 +34,7 @@ mod proof;
 mod publish;
 mod queue;
 mod reconcile;
+mod review;
 mod status;
 mod tick;
 mod worker;
@@ -56,7 +58,7 @@ Commands:
   tick           one pass: publish what the queue can publish, close issues
                  whose merges reached main, integrate reviewed issues (up to
                  batch_max in one gate), collect finished workers and start
-                 builds of ready issues
+                 reviews and builds
   run            a tick of every registered project every tick_seconds
                  until stopped [--interval <seconds>] [--ticks <n>]
   project add <path> [--name n] [--weight w] | project list
@@ -66,6 +68,9 @@ Commands:
                  workers load only the brief, rules and pack (clean.<engine>)
   boot-cost      measure each engine command's start-up tokens on this PC
   lint-prompts   count prohibition lines in the prompt.* files
+  pause [--reason r] | resume
+                 stop or restart new workers in this project (running jobs
+                 finish; integration goes on)
   version        print the version
 
 Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
@@ -188,6 +193,16 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&[])?;
             let to = a.exactly_at_most(1, "clean-room [on|off]")?;
             launch::cmd_clean_room(&repo, to.first().map(String::as_str))
+        }
+        "pause" => {
+            a.allow(&["reason"])?;
+            a.exactly(0, "no arguments")?;
+            peak::cmd_pause(&repo, true, a.opt("reason"))
+        }
+        "resume" => {
+            a.allow(&[])?;
+            a.exactly(0, "no arguments")?;
+            peak::cmd_pause(&repo, false, None)
         }
         "allow" => {
             a.allow(&[])?;

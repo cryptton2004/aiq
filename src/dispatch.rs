@@ -73,7 +73,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             }
         }
     }
-    rows.extend(start(&ait, repo, cfg, &running, &paused)?);
+    let (verify, verifying) = crate::review::collect(&ait, repo, cfg)?;
+    rows.extend(verify);
+    rows.extend(start(&ait, repo, cfg, &running, &paused, verifying)?);
     Ok(rows)
 }
 
@@ -322,7 +324,23 @@ fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -
         "review",
         "--parent",
         id,
+        "--agent",
+        &crate::review::review_tier(&show["issue"]),
     ])?;
+    // A risk-low issue gets no review beyond the gate (§16, item 4): aiq
+    // closes its review at once, saying so, and no model reviews it.
+    let low = risk_low(show);
+    if low && let Some(r) = rev["issue"]["id"].as_str() {
+        let g = ait.claim(r, 1)?["claim"]["generation"].to_string();
+        ait.call(&[
+            "done",
+            r,
+            "--summary",
+            "risk-low: no review beyond the gate",
+            "--gen",
+            &g,
+        ])?;
+    }
     set_state(j.id, "ok")?;
     events::append(
         repo,
@@ -333,7 +351,7 @@ fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -
     )?;
     Ok(
         json!({"issue": id, "job": j.id, "state": "submitted", "sha": sha,
-        "review": rev["issue"]["id"]}),
+        "review": rev["issue"]["id"], "risk_low": low}),
     )
 }
 
@@ -382,15 +400,36 @@ fn start(
     cfg: &Config,
     running: &[(String, i64)],
     paused: &[String],
+    verifying: usize,
 ) -> Result<Vec<Value>> {
     let workers = cfg.number("workers", 2)? as usize;
     let mut running: Vec<(String, i64)> = running.to_vec();
-    if running.len() >= workers {
+    let mut others = verifying;
+    if running.len() + others >= workers {
         return Ok(vec![idle(&format!("all {workers} workers are busy"))]);
+    }
+    let mut rows = Vec::new();
+    // Reviews first (design §6): finished work lands before new work starts.
+    match crate::peak::hold(repo, cfg, cfg.number("timeout.verify", 60)?)? {
+        Some(why) => rows.push(idle(&why)),
+        None => {
+            let v = crate::review::start(ait, repo, cfg, workers - running.len() - others)?;
+            others += v.len();
+            rows.extend(v);
+        }
+    }
+    if let Some(why) = crate::peak::hold(repo, cfg, cfg.number("timeout.build", 150)?)? {
+        if rows.iter().all(|r| r["state"] != "idle") {
+            rows.push(idle(&why));
+        }
+        return Ok(rows);
+    }
+    let workers = workers.saturating_sub(others);
+    if running.len() >= workers {
+        return Ok(rows);
     }
     let lanes = lanes(cfg);
     let laned = cfg.values.contains_key("lanes");
-    let mut rows = Vec::new();
     // Rework first: issues sent back to ready while still claimed by their
     // builder's session go back to that session (deliver before new work).
     let prefix = cfg.get("session_prefix", "aiq-");
@@ -518,6 +557,12 @@ fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Resum
         from: Some(job),
         why: format!("your work was sent back: {note}"),
     }))
+}
+
+pub fn risk_low(show: &Value) -> bool {
+    show["issue"]["labels"]
+        .as_array()
+        .is_some_and(|l| l.iter().any(|x| x == "risk-low"))
 }
 
 /// Reviews go to reviewers (S6), and milestones and releases are not built.

@@ -33,6 +33,8 @@ aiq runs on Windows (it is also built and tested on Linux). You need Rust
    Then run `aiq boot-cost` once on this PC: it tells you how many tokens a
    worker pays before reading its task. `boot_budget` (a bit above that)
    makes `aiq status` tell you if it grows.
+   Reviews run on the same engine with another model (`tier.deep`, opus, by
+   default), so a build is never reviewed by its own model.
 8. Optional, the gate canary: commit a change the gate must fail (a broken
    test) on a side branch, tag it (`git tag aiq-canary <sha>`), and set
    `canary_commit = aiq-canary`. aiq then runs the gate on it once a day and
