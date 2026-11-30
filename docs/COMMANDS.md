@@ -677,7 +677,7 @@ matching lines (at most 50).
 `aiq stats` prints the dashboard's numbers as JSON for every project (or
 the one `--repo`/`--project`/`--config` names): publishes, refusals and
 their causes, jobs, tokens and money (per publish too), redo and escape
-rates, review reject rate, findings per lens, lead time, time to restore
+rates (an escape is main red or a revert on main), review reject rate, findings per lens, lead time, time to restore
 and DORA with grades. `--since` takes `30m`, `24h` or `7d`.
 
 `aiq price` sets what a model costs per million tokens (cache read

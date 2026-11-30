@@ -241,7 +241,7 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         "money_per_publish": money_total.filter(|_| published > 0).map(|m| m / published as f64),
         "redo_rate": pct(refused_issues, published + refused_issues),
         "reverts": reverts,
-        "escape_rate": pct(reds, published),
+        "escape_rate": pct(reds + reverts, published),
         "reviews": reviews, "review_reject_rate": pct(verify_failed.len() as i64, reviews),
         "findings_per_lens": lenses,
         "lead_ms": lead, "restore_ms": restore, "dora": dora,
