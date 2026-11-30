@@ -1,6 +1,6 @@
 # aiq commands
 
-What is built today (slice S1 of the design). Every command takes `--json`,
+What is built today (slices S1 and S2 of the design). Every command takes `--json`,
 `--repo <path>` (default: the current folder) and `--config <file>`.
 
 ## Exit codes
@@ -31,8 +31,19 @@ default file means every default. Unknown keys are refused (exit 2).
 |---|---|---|
 | `main_branch` | `main` | S1 |
 | `worktrees` | `../{repo}.worktrees` (relative to the main worktree; `{repo}` is its folder name) | S1 |
+| `ait` | `AIT_EXE`, else `ait` on PATH | S2 |
+| `gate` | none: integration refuses until it is set | S2 |
+| `gate_timeout_minutes` | `45` | S2 |
+| `evidence_check` | none (skipped) | S2 |
+| `task_branch` | `task/{id}` | S2 |
+| `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` | S2 |
+| `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) | S2 |
+| `tick_seconds` | `60` | S2 |
 
-The other keys of the design (`gate`, `batch_max`, `workers`, `peak_hours`,
+A command is one line: a program and its arguments, double quotes around an
+argument with spaces; no shell runs it.
+
+The other keys of the design (`batch_max`, `workers`, `peak_hours`,
 `engine.*`, `tier.*`, ...) are accepted now and used by later slices.
 `default.cfg` in this repository lists them.
 
@@ -72,9 +83,76 @@ with that commit's state: `published`, `held` (with `paths`) or `behind`.
 
 ## `aiq tick`
 
-One pass over the queue, oldest first. Each entry is `published`, `done`
-(already on main), `dropped` (no longer a fast-forward), `held` or `behind`.
-Empty queue: exit 6.
+One pass, then exit:
+
+1. The queue, oldest first. Each entry (`results`) is `published`, `done`
+   (already on main), `dropped` (no longer a fast-forward), `held` or `behind`.
+2. Integration (when the repository has an ait tracker): every issue in
+   review, in ait's order (`issues`), with at most one gate per tick.
+
+Nothing in the queue and no issue in review: exit 6.
+
+JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}]}`.
+Issue states:
+
+- `published`: merged, gated, on main, done in ait; its task worktree and
+  branch are removed (`cleanup` lists anything kept, and why).
+- `queued`: gated green; its merge waits in the publish queue (`held` says
+  why, e.g. your edit on a path it changes) and is closed once it lands.
+- `done`: its `Issue-ID` merge was already on main; aiq closed it in ait.
+- `refused`: rework needed (`cause` `gate-red` or `conflict`). The issue goes
+  `ready` with the reason (`to`), or `blocked` with ` wake: owner` on the
+  second refusal for the same cause or the third in all. Same note text as
+  today's scripts: `finish refused [<cause>]: ...`.
+- `held`: the proof does not hold (criteria not checked or without evidence,
+  no `test:` key, a `commit:` key not on the branch, the evidence check
+  failed, or a cited test did not pass in this gate). It stays in review with
+  one `finish held: ...` note per distinct reason; not counted as a refusal.
+- `waiting`: not integrable yet (open review, no review, a review closed by
+  the submitter, the branch moved since it was submitted, ait's own
+  blockers); nothing is written.
+- `error`: something failed for this issue only (`reason`, `next`).
+
+## `aiq run [--interval <s>] [--ticks <n>]`
+
+A tick every `tick_seconds` (or `--interval`) until stopped, or `--ticks`
+times. One `aiq run` per repository (an OS lock on
+`<git-common-dir>/aiq/run.lock`; a second one exits 5). Prints each tick as it
+runs (`--json`: one `{"tick", "pass"}` line per tick).
+
+## Integration (S2)
+
+An issue in review is integrated when its authority holds, read from ait
+each time: a `submitted <sha>` note from its claim generation; every review
+done, by a session other than the submitter's; `task/<ID>` still at that
+commit (or with only clean merges of main on top); no ait blocker. Then:
+
+1. Its criteria must prove it: all checked, all with evidence, at least one
+   `test:<name>`; every `commit:<sha>` must be on the branch.
+2. `git merge-tree` merges the tip with main (a conflict is a rework
+   refusal; no gate is spent). `git commit-tree` makes `Merge <ID>: <title>`
+   with main as first parent; the body is the proof (criteria with evidence,
+   reviews with who closed them), the last paragraph `Issue-ID: <ID>`. The
+   task branch is not changed.
+3. The gate worktree is put on that commit (`checkout --detach --force`,
+   `clean -ffd`; ignored build output is kept). `evidence_check`, if set,
+   then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
+   writes `passed-tests.txt`, optionally `failed-tests.txt`),
+   `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
+   `AIQ_BASE`, `AIQ_TIP`. Exit 0 is green. Logs and results are kept under
+   `<git-common-dir>/aiq/runs/`.
+4. After green, everything is read again: the authority, the criteria, and
+   each `test:` key must be in `passed-tests.txt`. If main moved meanwhile, it
+   merges and gates again (three gates at most per tick); main going
+   backwards refuses.
+5. The merge goes through the publish queue (the S1 rule), then
+   `ait done <ID> --summary <proof>` and the cleanup. If any step after the
+   publish stops, the next tick finds the `Issue-ID` merge on main and only
+   closes and cleans up.
+
+Every transition is appended to `<git-common-dir>/aiq/events.jsonl` (moved
+into aiq.db in S3). One integration at a time per repository
+(`<git-common-dir>/aiq/gate.lock`).
 
 ## The publish rule
 

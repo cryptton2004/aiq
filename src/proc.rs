@@ -1,0 +1,147 @@
+//! Running the configured commands (ait, the gate, the evidence check).
+//!
+//! A command in the config is one line: a program and its arguments,
+//! separated by spaces, with double quotes around an argument that holds
+//! spaces. No shell runs it. A relative program path that names a folder
+//! (`tools/x.exe`) is taken from the folder the command runs in.
+
+use crate::error::{AiqError, Result};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// Splits a config command line into its words.
+pub fn split(line: &str) -> Result<Vec<String>> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    let mut any = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    words.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => {
+                cur.push(c);
+                any = true;
+            }
+        }
+    }
+    if quoted {
+        return Err(AiqError::config(format!(
+            "unbalanced quote in command: {line}"
+        )));
+    }
+    if any {
+        words.push(cur);
+    }
+    if words.is_empty() {
+        return Err(AiqError::config("empty command"));
+    }
+    Ok(words)
+}
+
+/// A command ready to run in `dir`.
+pub fn command(words: &[String], dir: &Path) -> Result<Command> {
+    let (prog, args) = words
+        .split_first()
+        .ok_or_else(|| AiqError::config("empty command"))?;
+    let p = PathBuf::from(prog);
+    let prog = if p.is_relative() && (prog.contains('/') || prog.contains('\\')) {
+        dir.join(p)
+    } else {
+        p
+    };
+    let mut c = Command::new(prog);
+    c.args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .stdin(Stdio::null());
+    Ok(c)
+}
+
+/// How a long-running command ended.
+pub struct Ended {
+    /// The exit code, or `None` when it was stopped at the timeout.
+    pub code: Option<i32>,
+    pub seconds: u64,
+}
+
+/// Runs `c` with stdout and stderr written to `log`, stopping it (and the
+/// processes it started, on Windows) after `timeout`.
+pub fn run_logged(mut c: Command, log: &Path, timeout: Duration) -> Result<Ended> {
+    let f = File::create(log)?;
+    let g = f.try_clone()?;
+    c.stdout(Stdio::from(f)).stderr(Stdio::from(g));
+    let start = Instant::now();
+    let prog = c.get_program().to_string_lossy().to_string();
+    let child = c
+        .spawn()
+        .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
+    let code = wait(child, timeout)?;
+    Ok(Ended {
+        code,
+        seconds: start.elapsed().as_secs(),
+    })
+}
+
+fn wait(mut child: Child, timeout: Duration) -> Result<Option<i32>> {
+    let start = Instant::now();
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(Some(st.code().unwrap_or(-1)));
+        }
+        if start.elapsed() > timeout {
+            kill_tree(&mut child);
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn kill_tree(child: &mut Child) {
+    if cfg!(windows) {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// The last `n` lines of a log file, for a refusal message.
+pub fn tail(log: &Path, n: usize) -> String {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let from = lines.len().saturating_sub(n);
+    lines[from..].join(" / ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_words_and_quotes() {
+        assert_eq!(
+            split(r#"pwsh -NoProfile -File "a b/x.ps1""#).unwrap(),
+            vec!["pwsh", "-NoProfile", "-File", "a b/x.ps1"]
+        );
+        assert_eq!(split(r#"x """#).unwrap(), vec!["x", ""]);
+        assert!(split("x \"y").is_err());
+        assert!(split("   ").is_err());
+    }
+}

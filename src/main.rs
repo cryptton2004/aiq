@@ -7,15 +7,23 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod ait;
 mod args;
 mod config;
 mod error;
+mod events;
+mod gate;
 mod git;
 mod install;
+mod integrate;
 mod output;
+mod proc;
+mod proof;
 mod publish;
 mod queue;
+mod reconcile;
 mod status;
+mod tick;
 
 use args::Args;
 use config::{Config, Repo};
@@ -33,7 +41,10 @@ Commands:
   install        check the config and add the gate worktree
   status         main, the owner's checkout, the gate worktree and the queue
   land <rev>     queue a commit (a fast-forward of main) and try to publish it
-  tick           one pass: publish every queued commit that can go now
+  tick           one pass: publish what the queue can publish, close issues
+                 whose merges reached main, integrate one reviewed issue
+  run            a tick every tick_seconds until stopped
+                 [--interval <seconds>] [--ticks <n>]
   version        print the version
 
 Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
@@ -56,6 +67,7 @@ fn main() {
 }
 
 fn run(raw: &[String]) -> Result<Output> {
+    let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
     let a = Args::parse(raw)?;
     if a.command.is_empty() || a.command == "help" || a.flag("help") {
         return Ok(Output::new(json!({"help": HELP}), HELP));
@@ -90,7 +102,12 @@ fn run(raw: &[String]) -> Result<Output> {
         "tick" => {
             a.allow(&[])?;
             a.exactly(0, "no arguments")?;
-            cmd_tick(&repo, &cfg)
+            tick::cmd_tick(&repo, &cfg)
+        }
+        "run" => {
+            a.allow(&["interval", "ticks"])?;
+            a.exactly(0, "no arguments")?;
+            tick::cmd_run(&repo, &cfg, a.opt("interval"), a.opt("ticks"), json_mode)
         }
         other => Err(AiqError::usage(format!("unknown command '{other}'")).next("aiq help")),
     }
@@ -169,37 +186,4 @@ fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
     j["queued"] = json!(queued);
     j["main"] = pass["main"].clone();
     Ok(Output::new(j, text))
-}
-
-fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
-    let pass = queue::tick(repo, cfg)?;
-    let results = pass["results"].as_array().cloned().unwrap_or_default();
-    if results.is_empty() {
-        return Err(AiqError::new("NOTHING_TO_DO", "the queue is empty"));
-    }
-    let mut t = String::new();
-    for r in &results {
-        t.push_str(&format!(
-            "{} {} {}",
-            r["state"].as_str().unwrap_or(""),
-            r["sha"]
-                .as_str()
-                .unwrap_or("")
-                .chars()
-                .take(10)
-                .collect::<String>(),
-            line(r["subject"].as_str().unwrap_or(""), 60)
-        ));
-        if let Some(reason) = r["reason"].as_str() {
-            t.push_str(&format!(": {reason}"));
-        }
-        t.push('\n');
-        for p in r["paths"].as_array().into_iter().flatten() {
-            t.push_str(&format!(
-                "  path: {}\n",
-                line(p.as_str().unwrap_or(""), 200)
-            ));
-        }
-    }
-    Ok(Output::new(pass, t))
 }

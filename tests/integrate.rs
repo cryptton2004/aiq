@@ -1,0 +1,225 @@
+//! S2: a reviewed issue merges with no session open. Each test runs the real
+//! aiq binary and the real ait (AIT_EXE) against a temporary repository,
+//! with a scripted gate (examples/testgate.rs).
+
+mod common;
+use common::T;
+
+fn ctl(t: &T, script: &str) {
+    std::fs::write(t.ctl(), script).unwrap();
+}
+
+fn row<'a>(o: &'a common::Out, id: &str) -> &'a serde_json::Value {
+    o.json["issues"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["issue"] == id))
+        .unwrap_or_else(|| panic!("no row for {id}: {}", o.stdout))
+}
+
+fn notes(t: &T, id: &str) -> Vec<String> {
+    t.issue(id)["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["body"].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
+fn reviewed_issue_merges_with_no_session_open() {
+    let t = T::tenant("merges");
+    let (id, sha) = t.reviewed(
+        "Add the thing",
+        &[("thing.txt", "t\n")],
+        &["test:Thing.Works", "done in code"],
+    );
+    // main moves on meanwhile, so aiq has to merge, not fast-forward.
+    t.write("other.txt", "o\n");
+    t.git(&["add", "other.txt"]);
+    t.git(&["commit", "-qm", "owner work"]);
+    let before = t.main_sha();
+
+    // One tick of `aiq run`, as the scheduled service runs it.
+    let o = t.aiq_cfg(&["run", "--ticks", "1"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let tick: serde_json::Value = serde_json::from_str(o.stdout.lines().next().unwrap()).unwrap();
+    let r = tick["pass"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["issue"] == id)
+        .unwrap();
+    assert_eq!(r["state"], "published", "{}", o.stdout);
+
+    // main is the proof merge: main then the task tip, the gated tree.
+    let main = t.main_sha();
+    assert_eq!(t.git(&["rev-parse", "main^1"]), before);
+    assert_eq!(t.git(&["rev-parse", "main^2"]), sha);
+    let msg = t.git(&["log", "-1", "--format=%B", "main"]);
+    assert!(
+        msg.starts_with(&format!("Merge {id}: Add the thing")),
+        "{msg}"
+    );
+    assert!(msg.contains("1. criterion 1: test:Thing.Works"), "{msg}");
+    assert!(msg.contains("by r1 (opus, high): looks right"), "{msg}");
+    assert!(
+        msg.trim_end().ends_with(&format!("Issue-ID: {id}")),
+        "{msg}"
+    );
+    assert_eq!(t.read("thing.txt"), "t\n");
+    assert_eq!(t.read("other.txt"), "o\n");
+    // The gate ran on exactly that commit, with the cited test.
+    assert_eq!(
+        t.gate_calls(),
+        vec![format!("head={main} cited=Thing.Works")]
+    );
+
+    // Done in ait with the proof; the task worktree and branch are gone.
+    let issue = t.issue(&id);
+    assert_eq!(issue["issue"]["state"], "done");
+    assert!(
+        issue["issue"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Reviews:")
+    );
+    assert_eq!(t.git(&["branch", "--list", &format!("task/{id}")]), "");
+    assert!(!t.dir.join(format!("wt-task-{id}")).exists());
+    // Nothing left to do.
+    assert_eq!(t.aiq_cfg(&["tick"]).code, 6);
+}
+
+#[test]
+fn open_review_waits_and_writes_nothing() {
+    let t = T::tenant("openreview");
+    let (id, _) = t.reviewed("One", &[("one.txt", "1\n")], &["test:One"]);
+    t.ait_ok(&[
+        "add",
+        "CORE",
+        "Second review",
+        "--type",
+        "review",
+        "--parent",
+        &id,
+    ]);
+    let main = t.main_sha();
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(row(&o, &id)["state"], "waiting");
+    assert!(
+        row(&o, &id)["reason"]
+            .as_str()
+            .unwrap()
+            .contains("open reviews")
+    );
+    assert_eq!(t.main_sha(), main);
+    assert!(t.gate_calls().is_empty());
+    assert_eq!(notes(&t, &id).len(), 1, "only the submit note");
+}
+
+#[test]
+fn red_gate_sends_it_back_then_blocks_on_the_repeat() {
+    let t = T::tenant("red");
+    ctl(&t, "exit 1\nfail Thing.Works\n");
+    let (id, sha) = t.reviewed("Red", &[("r.txt", "r\n")], &["test:Thing.Works"]);
+    let main = t.main_sha();
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &id);
+    assert_eq!(r["state"], "refused", "{}", o.stdout);
+    assert_eq!(r["cause"], "gate-red");
+    assert_eq!(r["to"], "ready");
+    assert_eq!(t.main_sha(), main);
+    let issue = t.issue(&id);
+    assert_eq!(issue["issue"]["state"], "ready");
+    let n = notes(&t, &id);
+    let last = n.last().unwrap();
+    assert!(
+        last.starts_with("finish refused [gate-red]: gate red: 1 failed: Thing.Works (exit 1)"),
+        "{last}"
+    );
+    // The branch is kept for the rework.
+    assert_eq!(t.git(&["rev-parse", &format!("task/{id}")]), sha);
+
+    // Submitted again unchanged: the second red for the same cause blocks
+    // it and wakes the owner.
+    t.submit(&id, &sha, &["test:Thing.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &id)["to"], "blocked", "{}", o.stdout);
+    let issue = t.issue(&id);
+    assert_eq!(issue["issue"]["state"], "blocked");
+    assert!(
+        issue["issue"]["reason"]
+            .as_str()
+            .unwrap()
+            .ends_with(" wake: owner")
+    );
+}
+
+#[test]
+fn conflict_with_main_is_sent_back_for_rework() {
+    let t = T::tenant("conflict");
+    let (id, _) = t.reviewed("Clash", &[("a.txt", "theirs\n")], &["test:A"]);
+    t.write("a.txt", "mine\n");
+    t.git(&["commit", "-qam", "owner edits a.txt"]);
+    let main = t.main_sha();
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &id);
+    assert_eq!(r["state"], "refused", "{}", o.stdout);
+    assert_eq!(r["cause"], "conflict");
+    assert!(r["reason"].as_str().unwrap().contains("a.txt"));
+    assert_eq!(t.main_sha(), main);
+    assert!(t.gate_calls().is_empty(), "no gate is spent on a conflict");
+    assert_eq!(t.issue(&id)["issue"]["state"], "ready");
+}
+
+#[test]
+fn evidence_that_did_not_pass_holds_it_in_review() {
+    let t = T::tenant("evidence");
+    ctl(&t, "nopass\n");
+    let (id, _) = t.reviewed("Proof", &[("p.txt", "p\n")], &["test:Never.Ran"]);
+    let main = t.main_sha();
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &id);
+    assert_eq!(r["state"], "held", "{}", o.stdout);
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .contains("test Never.Ran did not pass")
+    );
+    assert_eq!(t.main_sha(), main);
+    assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
+    // Held is not a refusal, and the same reason is noted once.
+    t.aiq_cfg(&["tick"]);
+    let held: Vec<String> = notes(&t, &id)
+        .into_iter()
+        .filter(|n| n.starts_with("finish "))
+        .collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(held[0].starts_with("finish held: "));
+}
+
+#[test]
+fn owner_edit_on_a_merged_path_queues_it_until_clean() {
+    let t = T::tenant("ownerdirt");
+    let (id, _) = t.reviewed("Touch b", &[("src/b.txt", "b2\n")], &["test:B"]);
+    t.write("src/b.txt", "owner edit\n");
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &id);
+    assert_eq!(r["state"], "queued", "{}", o.stdout);
+    assert_eq!(r["held"]["paths"], serde_json::json!(["src/b.txt"]));
+    assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
+    assert_eq!(t.read("src/b.txt"), "owner edit\n");
+
+    // Still queued, not gated again.
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &id)["state"], "queued");
+    assert_eq!(t.gate_calls().len(), 1);
+
+    // The owner drops the edit: it lands and the issue is closed.
+    t.git(&["checkout", "--", "src/b.txt"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &id)["state"], "done", "{}", o.stdout);
+    assert_eq!(t.read("src/b.txt"), "b2\n");
+    assert_eq!(t.issue(&id)["issue"]["state"], "done");
+}

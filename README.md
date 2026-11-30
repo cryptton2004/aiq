@@ -6,7 +6,7 @@ It is being built in slices. When it is done it will also start headless
 `claude` / `codex` workers in their own worktrees, so work moves without a
 scheduled prompt or an open session.
 
-**Today (S1):** publishing to main.
+**Today (S1, S2):** publishing to main, and integrating reviewed issues.
 
 - You keep working on `main` in your own checkout. aiq fast-forwards it and
   lets git's own overlap rule decide: your edits, staged files and untracked
@@ -17,12 +17,19 @@ scheduled prompt or an open session.
   that path is clean. Nothing of yours is stashed, reset or overwritten.
 - The queue is stored in git itself (`refs/aiq/queue/`), so a crash loses
   nothing.
+- An issue in review whose reviews are done is merged with main, gated, and
+  published by `aiq tick` / `aiq run`, with no session open: the merge
+  carries its proof (criteria with evidence, reviews) and `Issue-ID`, the
+  issue is closed in ait, and its worktree and branch are removed. A red gate
+  or a conflict sends it back for rework (blocked on a repeat); evidence that
+  does not hold keeps it in review with a note.
 
 ```
 aiq install                 # adds the gate worktree beside the repository
 aiq land task/FW-12         # queue a commit and publish it if it can go now
 aiq status                  # what is held, and why
-aiq tick                    # publish whatever can go now
+aiq tick                    # publish what can go, integrate one reviewed issue
+aiq run                     # a tick every minute until stopped
 ```
 
 Every command also answers in JSON (`--json`) with ait's exit codes. See
@@ -31,8 +38,7 @@ Every command also answers in JSON (`--json`) with ait's exit codes. See
 
 ## Coming next
 
-S2 a reviewed issue merges with no session open (gate, evidence, proof
-commit, `ait done`); S3 restart loses at most one gate; S4 batches of up to
+S3 restart loses at most one gate; S4 batches of up to
 three; S5–S6 headless build and blind review workers, with a peak-hours
 window; S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
 every run with what it did and its result; S9 a dry run on a copy of the game

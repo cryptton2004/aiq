@@ -202,3 +202,174 @@ impl Drop for T {
         }
     }
 }
+
+/// The real ait binary the integration scenarios drive (built from the
+/// owner's issue-tracker). The scenarios cannot run without it.
+pub fn ait_exe() -> String {
+    match std::env::var("AIT_EXE") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => panic!(
+            "set AIT_EXE to the ait binary (issue-tracker's target/release/ait) to run these scenarios"
+        ),
+    }
+}
+
+/// The scripted gate (examples/testgate.rs), built next to the aiq binary.
+pub fn testgate() -> PathBuf {
+    let bin = PathBuf::from(BIN);
+    let dir = bin.parent().map(Path::to_path_buf).unwrap_or_default();
+    let name = if cfg!(windows) {
+        "testgate.exe"
+    } else {
+        "testgate"
+    };
+    dir.join("examples").join(name)
+}
+
+impl T {
+    /// A repository with an ait tracker, an aiq config whose gate is the
+    /// scripted gate (controlled by `<dir>/gate.ctl`), and the gate worktree.
+    pub fn tenant(name: &str) -> T {
+        let t = T::new(name);
+        t.ait_ok(&["init"]);
+        let cfg = format!(
+            "ait = \"{}\"\ngate = \"{}\" \"{}\"\n",
+            ait_exe(),
+            testgate().display(),
+            t.ctl().display()
+        );
+        std::fs::write(t.cfg(), cfg).unwrap();
+        let o = t.aiq_cfg(&["install"]);
+        assert_eq!(o.code, 0, "install: {}", o.stdout);
+        t
+    }
+
+    pub fn cfg(&self) -> PathBuf {
+        self.dir.join("aiq.cfg")
+    }
+
+    /// The scripted gate's control file; `<ctl>.calls` records each run.
+    pub fn ctl(&self) -> PathBuf {
+        self.dir.join("gate.ctl")
+    }
+
+    pub fn gate_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("gate.ctl.calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// `aiq <args> --config <dir>/aiq.cfg --json`.
+    pub fn aiq_cfg(&self, args: &[&str]) -> Out {
+        let c = self.cfg().to_string_lossy().to_string();
+        let mut a: Vec<&str> = args.to_vec();
+        a.extend(["--config", &c]);
+        self.aiq(&a)
+    }
+
+    pub fn ait(&self, args: &[&str]) -> Out {
+        let mut c = Command::new(ait_exe());
+        c.args(args)
+            .arg("--json")
+            .current_dir(&self.repo)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_remove("AIT_SESSION");
+        git_env(&mut c, &self.dir);
+        wait(c.spawn().unwrap())
+    }
+
+    pub fn ait_ok(&self, args: &[&str]) -> Value {
+        let o = self.ait(args);
+        assert_eq!(o.code, 0, "ait {args:?}: {} {}", o.stdout, o.stderr);
+        o.json
+    }
+
+    pub fn issue(&self, id: &str) -> Value {
+        self.ait_ok(&["show", id, "--notes", "100"])
+    }
+
+    /// An issue built on `task/<ID>` by session w1 (its worktree is left in
+    /// place, as a worker leaves it), each criterion checked with the given
+    /// evidence, submitted, and its review closed by session r1. Returns
+    /// the id and the submitted sha.
+    pub fn reviewed(
+        &self,
+        title: &str,
+        files: &[(&str, &str)],
+        evidence: &[&str],
+    ) -> (String, String) {
+        let crit: Vec<String> = (1..=evidence.len())
+            .map(|n| format!("criterion {n}"))
+            .collect();
+        let id =
+            self.ait_ok(&["add", "CORE", title, "--criteria", &crit.join("\n")])["issue"]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+        let wt = self.dir.join(format!("wt-task-{id}"));
+        let w = wt.to_string_lossy().to_string();
+        let branch = format!("task/{id}");
+        self.git(&["worktree", "add", "-q", "-b", &branch, &w, "main"]);
+        for (rel, text) in files {
+            let p = wt.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        self.git_in(&wt, &["add", "-A"]);
+        self.git_in(&wt, &["commit", "-q", "-m", &format!("build {id}")]);
+        let sha = self.git_in(&wt, &["rev-parse", "HEAD"]);
+        self.submit(&id, &sha, evidence);
+        let rev = self.ait_ok(&[
+            "add",
+            "CORE",
+            &format!("Review {id}"),
+            "--type",
+            "review",
+            "--parent",
+            &id,
+        ])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        self.ait_ok(&["claim", &rev, "--as", "r1"]);
+        self.ait_ok(&[
+            "done",
+            &rev,
+            "--summary",
+            "looks right",
+            "--gen",
+            "1",
+            "--ran",
+            "opus, high",
+            "--as",
+            "r1",
+        ]);
+        (id, sha)
+    }
+
+    /// Session w1 claims `id`, checks its criteria and submits `sha`.
+    pub fn submit(&self, id: &str, sha: &str, evidence: &[&str]) {
+        let g = self.ait_ok(&["claim", id, "--as", "w1"])["claim"]["generation"].to_string();
+        for (i, ev) in evidence.iter().enumerate() {
+            let n = (i + 1).to_string();
+            self.ait_ok(&[
+                "criteria",
+                id,
+                "--check",
+                &n,
+                "--evidence",
+                ev,
+                "--gen",
+                &g,
+                "--as",
+                "w1",
+            ]);
+        }
+        self.ait_ok(&["note", id, &format!("submitted {sha}"), "--as", "w1"]);
+        self.ait_ok(&["state", id, "in_review", "--as", "w1"]);
+    }
+}

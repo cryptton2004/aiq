@@ -1,7 +1,7 @@
 # Installing aiq
 
 aiq runs on Windows (it is also built and tested on Linux). You need Rust
-(stable, from https://rustup.rs) and git 2.36 or newer.
+(stable, from https://rustup.rs) and git 2.38 or newer (for `git merge-tree --write-tree`).
 
 ## Build
 
@@ -22,6 +22,8 @@ aiq runs on Windows (it is also built and tested on Linux). You need Rust
 3. From the repository: `aiq install`. It adds `../<repo>.worktrees/gate`
    and leaves your checkout on main.
 4. `aiq status` shows the queue.
+5. For integration, set `gate` (and `ait` unless `AIT_EXE` or PATH has it)
+   in the config, then `aiq tick` once, or `aiq run` to keep going.
 
 Nothing in the repository changes until you run `aiq land`. To remove aiq:
 `git worktree remove <worktrees>/gate`, and delete any `refs/aiq/*` refs with
@@ -34,3 +36,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets
 ```
+
+The integration scenarios (tests/integrate.rs) drive the real ait: set
+`AIT_EXE` to an ait binary (issue-tracker's `target/release/ait.exe`) before
+`cargo test`. Without it they fail and say so.

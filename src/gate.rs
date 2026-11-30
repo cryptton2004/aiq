@@ -1,0 +1,198 @@
+//! The candidate an integration gates, and the gate run itself.
+//!
+//! The candidate is the merge aiq will publish: the task tip merged with
+//! main by `git merge-tree` (no checkout, no change to the task branch),
+//! committed with `git commit-tree` as `Merge <ID>: <title>` with main as
+//! its first parent. The gate runs on exactly that commit in the gate
+//! worktree, so main only ever receives a tree gated as published.
+//!
+//! The gate contract (design §4): the config's `gate` command, run from the
+//! gate worktree; exit 0 means green. `GATE_RESULTS_DIR` names a fresh
+//! folder where the gate writes `passed-tests.txt` (and, if it can,
+//! `failed-tests.txt`), one key per line. `GATE_CITED_TESTS` lists the tests
+//! the criteria cite, space-separated, so the gate never skips them.
+
+use crate::config::{Config, Repo};
+use crate::error::{AiqError, Result};
+use crate::events::now_ms;
+use crate::{git, proc};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub enum Candidate {
+    Tree(String),
+    /// The paths that conflict with main.
+    Conflict(Vec<String>),
+}
+
+/// The tree of `tip` merged with `main`.
+pub fn candidate(root: &Path, main: &str, tip: &str) -> Result<Candidate> {
+    if git::is_ancestor(root, main, tip)? {
+        return Ok(Candidate::Tree(git::ok(
+            root,
+            &["rev-parse", &format!("{tip}^{{tree}}")],
+        )?));
+    }
+    let r = git::run(
+        root,
+        &[
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "--no-messages",
+            main,
+            tip,
+        ],
+    )?;
+    let text = String::from_utf8_lossy(&r.stdout).to_string();
+    let mut lines = text.lines();
+    let tree = lines.next().unwrap_or("").trim().to_string();
+    if r.ok && !tree.is_empty() {
+        return Ok(Candidate::Tree(tree));
+    }
+    if !tree.is_empty() && r.stderr.is_empty() {
+        let paths: Vec<String> = lines
+            .take_while(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect();
+        return Ok(Candidate::Conflict(paths));
+    }
+    Err(AiqError::git(format!(
+        "git merge-tree failed (it needs git 2.38 or later): {}",
+        r.stderr
+    )))
+}
+
+/// Commits `tree` with parents main and the task tip.
+pub fn commit(root: &Path, tree: &str, main: &str, tip: &str, msg: [&str; 3]) -> Result<String> {
+    let sha = git::ok(
+        root,
+        &[
+            "commit-tree",
+            tree,
+            "-p",
+            main,
+            "-p",
+            tip,
+            "-m",
+            msg[0],
+            "-m",
+            msg[1],
+            "-m",
+            msg[2],
+        ],
+    )?;
+    if sha.len() < 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AiqError::git(format!("git commit-tree printed '{sha}'")));
+    }
+    Ok(sha)
+}
+
+/// The gate worktree, checked to be one of the repository's worktrees.
+pub fn worktree(repo: &Repo, cfg: &Config) -> Result<PathBuf> {
+    let gate = repo.gate_worktree(cfg);
+    let want = std::fs::canonicalize(&gate).ok();
+    let found = want.is_some()
+        && git::worktrees(&repo.root)?
+            .iter()
+            .any(|w| std::fs::canonicalize(&w.path).ok() == want);
+    if !found {
+        return Err(
+            AiqError::config(format!("the gate worktree {} is missing", gate.display()))
+                .next("aiq install"),
+        );
+    }
+    Ok(gate)
+}
+
+/// A folder for one integration attempt's logs and results.
+pub fn run_dir(repo: &Repo, id: &str) -> Result<PathBuf> {
+    let d = repo
+        .state_dir()?
+        .join("runs")
+        .join(format!("{:020}-{id}", now_ms()));
+    std::fs::create_dir_all(d.join("results"))?;
+    Ok(d)
+}
+
+/// Puts the gate worktree on `commit`, discarding what a previous gate left
+/// (ignored build output is kept, so builds stay incremental).
+pub fn checkout(gate: &Path, commit: &str) -> Result<()> {
+    git::ok(
+        gate,
+        &["checkout", "--detach", "--force", "--quiet", commit],
+    )?;
+    git::ok(gate, &["clean", "-ffd", "--quiet"])?;
+    Ok(())
+}
+
+pub struct Ran {
+    /// `None` when it was stopped at the timeout.
+    pub code: Option<i32>,
+    pub seconds: u64,
+    pub log: PathBuf,
+    pub passed: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+/// Runs the config command `key` (`gate` or `evidence_check`) in the gate
+/// worktree. `None` when the key is not set.
+pub fn run(
+    cfg: &Config,
+    key: &str,
+    gate: &Path,
+    dir: &Path,
+    env: &[(&str, String)],
+) -> Result<Option<Ran>> {
+    let Some(line) = cfg.values.get(key) else {
+        return Ok(None);
+    };
+    let words = proc::split(line)?;
+    let results = dir.join("results");
+    let mut c = proc::command(&words, gate)?;
+    c.env("GATE_RESULTS_DIR", &results);
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let minutes = cfg.number("gate_timeout_minutes", 45)?;
+    let log = dir.join(format!("{key}.log"));
+    let ended = proc::run_logged(c, &log, Duration::from_secs(minutes.saturating_mul(60)))?;
+    let read = |f: &str| -> Vec<String> {
+        std::fs::read_to_string(results.join(f))
+            .unwrap_or_default()
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    Ok(Some(Ran {
+        code: ended.code,
+        seconds: ended.seconds,
+        passed: read("passed-tests.txt"),
+        failed: read("failed-tests.txt"),
+        log,
+    }))
+}
+
+/// `gate red: 2 failed: A, B (exit 1)`, naming at most five tests.
+pub fn red_text(r: &Ran, minutes: u64) -> String {
+    let how = match r.code {
+        Some(c) => format!("exit {c}"),
+        None => format!("stopped after {minutes} minutes"),
+    };
+    if r.failed.is_empty() {
+        return format!("gate red ({how})");
+    }
+    let mut names = r
+        .failed
+        .iter()
+        .take(5)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if r.failed.len() > 5 {
+        names.push_str(&format!(" and {} more", r.failed.len() - 5));
+    }
+    format!("gate red: {} failed: {names} ({how})", r.failed.len())
+}

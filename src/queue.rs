@@ -76,7 +76,17 @@ pub struct Lock {
 }
 
 pub fn lock(repo: &Repo) -> Result<Lock> {
-    let path = repo.state_dir()?.join("publish.lock");
+    file_lock(
+        repo,
+        "publish.lock",
+        "another aiq is publishing in this repository",
+    )
+}
+
+/// An OS-held lock on `<git-common-dir>/aiq/<name>`; BUSY (retryable) when
+/// another process holds it.
+pub fn file_lock(repo: &Repo, name: &str, busy: &str) -> Result<Lock> {
+    let path = repo.state_dir()?.join(name);
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -84,12 +94,9 @@ pub fn lock(repo: &Repo) -> Result<Lock> {
         .open(&path)?;
     match file.try_lock() {
         Ok(()) => Ok(Lock { _file: file }),
-        Err(TryLockError::WouldBlock) => Err(AiqError::new(
-            "BUSY",
-            "another aiq is publishing in this repository",
-        )
-        .retryable()
-        .next("wait a few seconds and run the command again")),
+        Err(TryLockError::WouldBlock) => Err(AiqError::new("BUSY", busy)
+            .retryable()
+            .next("wait a few seconds and run the command again")),
         Err(TryLockError::Error(e)) => Err(e.into()),
     }
 }

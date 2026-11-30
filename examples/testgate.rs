@@ -1,0 +1,61 @@
+//! A scripted gate for aiq's scenario tests (built by `cargo test`, never
+//! shipped). Usage: `testgate <control-file>`.
+//!
+//! It appends one line to `<control-file>.calls`: the commit it ran on and
+//! the cited tests. Then it follows the control file, if present:
+//! `exit N` (the exit code, default 0), `fail <key>` (written to
+//! failed-tests.txt), `nopass` (pass no cited test). By default every cited
+//! test is written to passed-tests.txt.
+
+#![forbid(unsafe_code)]
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn main() {
+    let ctl = PathBuf::from(std::env::args().nth(1).unwrap_or_default());
+    let results = PathBuf::from(std::env::var("GATE_RESULTS_DIR").unwrap_or_default());
+    let cited = std::env::var("GATE_CITED_TESTS").unwrap_or_default();
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    let mut calls_path = ctl.clone().into_os_string();
+    calls_path.push(".calls");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(PathBuf::from(calls_path))
+    {
+        let _ = writeln!(f, "head={head} cited={cited}");
+    }
+    let script = std::fs::read_to_string(&ctl).unwrap_or_default();
+    let mut code = 0;
+    let mut pass = true;
+    let mut failed = Vec::new();
+    for l in script.lines() {
+        let mut w = l.split_whitespace();
+        match (w.next(), w.next()) {
+            (Some("exit"), Some(n)) => code = n.parse().unwrap_or(1),
+            (Some("fail"), Some(k)) => failed.push(k.to_string()),
+            (Some("nopass"), _) => pass = false,
+            _ => {}
+        }
+    }
+    let passed: Vec<&str> = if pass {
+        cited
+            .split_whitespace()
+            .filter(|k| !failed.iter().any(|f| f == k))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let _ = std::fs::write(results.join("passed-tests.txt"), passed.join("\n"));
+    if !failed.is_empty() {
+        let _ = std::fs::write(results.join("failed-tests.txt"), failed.join("\n"));
+    }
+    println!("testgate: exit {code}");
+    std::process::exit(code);
+}

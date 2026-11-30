@@ -10,7 +10,7 @@ use crate::git;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Every key the design defines. S1 uses `main_branch` and `worktrees`;
+/// Every key the design defines. S1 and S2 use some (docs/COMMANDS.md);
 /// the rest are accepted now so a consuming repo can keep one config file.
 const KNOWN: &[&str] = &[
     "ait",
@@ -30,6 +30,7 @@ const KNOWN: &[&str] = &[
     "denied_tools",
     "session_prefix",
     "log_days",
+    "tick_seconds",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
@@ -166,6 +167,25 @@ impl Config {
             main_branch,
             worktrees,
         })
+    }
+}
+
+impl Config {
+    /// A whole-number key, or `default` when it is not set.
+    pub fn number(&self, key: &str, default: u64) -> Result<u64> {
+        match self.values.get(key) {
+            None => Ok(default),
+            Some(v) => v
+                .parse::<u64>()
+                .map_err(|_| AiqError::config(format!("{key} = {v} is not a whole number"))),
+        }
+    }
+
+    pub fn get(&self, key: &str, default: &str) -> String {
+        self.values
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| default.to_string())
     }
 }
 
