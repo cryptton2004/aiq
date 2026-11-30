@@ -1,0 +1,155 @@
+//! S5: a ready issue is being built within a tick, by a headless worker aiq
+//! starts itself (here the scripted engine, examples/testengine.rs), and
+//! aiq submits it; a worker that stops without finishing is resumed once in
+//! the same session, then the issue is blocked for the owner.
+
+mod common;
+use common::T;
+
+fn worker<'a>(o: &'a common::Out, id: &str) -> Option<&'a serde_json::Value> {
+    o.json["workers"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["issue"] == id))
+}
+
+fn state(o: &common::Out, id: &str) -> String {
+    worker(o, id)
+        .and_then(|r| r["state"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+#[test]
+fn a_ready_issue_is_built_submitted_and_lands_with_no_session_open() {
+    let t = T::tenant("build");
+    t.with_engine("workers = 1\nneeds_you_max = 1\ngoal = Ship the game\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "write built.txt yes\ncommit\ncheck test:Built.Works\n",
+    )
+    .unwrap();
+    let a = t.ready("Build A", "A is built");
+    let b = t.ready("Build B", "B is built");
+    let main = t.main_sha();
+
+    // One item waits on the owner and needs_you_max is 1: no build starts.
+    let q = t.ready("Owner question", "decided");
+    t.ait_ok(&["state", &q, "blocked", "--reason", "which one? wake: owner"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(o.code, 6, "{}", o.stdout);
+    let msg = o.json["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("workers: 1 item needs you"), "{msg}");
+    assert!(t.engine_calls().is_empty());
+    t.ait_ok(&["state", &q, "planned", "--force"]);
+
+    // Within a tick, A is claimed and built; one worker, so B waits.
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(state(&o, &a), "started", "{}", o.stdout);
+    assert_eq!(worker(&o, &a).unwrap()["model"], "sonnet");
+    assert!(worker(&o, &b).is_none(), "{}", o.stdout);
+    let o = t.tick_until(&[], |o| state(o, &a) == "submitted");
+    let tip = t.git(&["rev-parse", &format!("task/{a}")]);
+    assert_eq!(worker(&o, &a).unwrap()["sha"], tip.as_str());
+
+    // aiq, not the worker, submitted it: the note, in review, a review.
+    let issue = t.issue(&a);
+    assert_eq!(issue["issue"]["state"], "in_review");
+    let notes: Vec<&str> = issue["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["body"].as_str())
+        .collect();
+    assert!(
+        notes.contains(&format!("submitted {tip}").as_str()),
+        "{notes:?}"
+    );
+    let revs = t.ait_ok(&["list", "--parent", &a, "--type", "review"]);
+    let rev = revs["issues"][0]["id"].as_str().unwrap().to_string();
+    let calls = t.engine_calls();
+    assert!(
+        calls[0].starts_with(&format!(
+            "issue={a} attempt=1 session=aiq-build-{a} args=--model sonnet --session-id "
+        )),
+        "{calls:?}"
+    );
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
+    assert!(brief.contains("Project goal: Ship the game"), "{brief}");
+    assert!(brief.contains("1. A is built"), "{brief}");
+    // The owner's checkout and main are untouched by the build.
+    assert_eq!(t.main_sha(), main);
+    assert_eq!(t.porcelain(), "");
+
+    // The next ready issue is started as the slot frees.
+    t.tick_until(&[], |_| t.engine_calls().len() == 2);
+    assert!(t.engine_calls()[1].starts_with(&format!("issue={b} ")));
+
+    // Reviewed by another session, A lands on main with nobody at the PC.
+    t.ait_ok(&["claim", &rev, "--as", "r1"]);
+    t.ait_ok(&[
+        "done",
+        &rev,
+        "--summary",
+        "looks right",
+        "--gen",
+        "1",
+        "--ran",
+        "opus, high",
+        "--as",
+        "r1",
+    ]);
+    t.tick_until(&[], |o| {
+        o.json["issues"].as_array().is_some_and(|a2| {
+            a2.iter()
+                .any(|r| r["issue"] == a.as_str() && r["state"] == "published")
+        })
+    });
+    assert_eq!(t.issue(&a)["issue"]["state"], "done");
+    assert_eq!(t.read("built.txt"), "yes\n");
+}
+
+#[test]
+fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
+    let t = T::tenant("resume");
+    // A minute lasts 300 ms here, so "no output for 2 minutes" is 0.6 s.
+    let fast = [("AIQ_TEST_MINUTE_MS", "300")];
+    t.with_engine("stall_minutes = 2\n");
+    std::fs::write(t.dir.join("engine.ctl"), "on 1 sleep 30\non 2 exit 3\n").unwrap();
+    let a = t.ready("Stuck", "it is done");
+
+    let o = t.aiq_env(&["tick"], &fast);
+    assert_eq!(state(&o, &a), "started", "{}", o.stdout);
+    let o = t.tick_until(&fast, |o| state(o, &a) == "resumed");
+    let why = worker(&o, &a).unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("no new output"), "{why}");
+    let o = t.tick_until(&fast, |o| state(o, &a) == "blocked");
+    let why = worker(&o, &a).unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("exited with code 3"), "{why}");
+
+    let issue = t.issue(&a);
+    assert_eq!(issue["issue"]["state"], "blocked");
+    let reason = issue["issue"]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("build stopped twice: "), "{reason}");
+    assert!(reason.ends_with(" wake: owner"), "{reason}");
+    // The same ait session and the same engine session, resumed.
+    let calls = t.engine_calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let first = calls[0].split("--session-id ").nth(1).unwrap().to_string();
+    assert!(calls[1].starts_with(&format!("issue={a} attempt=2 session=aiq-build-{a} ")));
+    assert!(
+        calls[1].ends_with(&format!("--resume {first}")),
+        "{calls:?}"
+    );
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.2"))).unwrap();
+    assert!(brief.contains("You are resuming"), "{brief}");
+    assert!(brief.contains("no new output"), "{brief}");
+    // Blocked issues are not built again.
+    let o = t.aiq_env(&["tick"], &fast);
+    assert_eq!(t.engine_calls().len(), 2, "{}", o.stdout);
+}

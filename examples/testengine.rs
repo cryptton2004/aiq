@@ -1,0 +1,109 @@
+//! A scripted model engine for aiq's worker scenarios (built by `cargo
+//! test`, never shipped). Usage: `testengine <control-file> [args...]`.
+//!
+//! It reads the brief on stdin, appends one line to `<control-file>.calls`
+//! (`issue= attempt= session= args=`), saves the brief as
+//! `<control-file>.brief.<issue>.<attempt>`, and prints stream-json lines as a real
+//! engine does. Then it follows the control file, line by line; a line
+//! `on <n> <step>` runs only on attempt n. Steps: `write <path> <text>`,
+//! `commit`, `check <evidence>` (checks every criterion, through ait),
+//! `question` (a question note and a release), `sleep <seconds>`,
+//! `exit <code>`.
+
+#![forbid(unsafe_code)]
+
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::Command;
+
+fn ait(args: &[&str]) -> String {
+    let exe = std::env::var("AIT_EXE").unwrap_or_else(|_| "ait".into());
+    Command::new(exe)
+        .args(args)
+        .arg("--json")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let ctl = PathBuf::from(args.first().cloned().unwrap_or_default());
+    let issue = std::env::var("AIQ_ISSUE").unwrap_or_default();
+    let attempt = std::env::var("AIQ_ATTEMPT").unwrap_or_default();
+    let session = std::env::var("AIT_SESSION").unwrap_or_default();
+    let generation = std::env::var("AIQ_GEN").unwrap_or_default();
+    let mut brief = String::new();
+    let _ = std::io::stdin().read_to_string(&mut brief);
+    let path = |ext: &str| {
+        let mut p = ctl.clone().into_os_string();
+        p.push(ext);
+        PathBuf::from(p)
+    };
+    let _ = std::fs::write(path(&format!(".brief.{issue}.{attempt}")), &brief);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path(".calls"))
+    {
+        let _ = writeln!(
+            f,
+            "issue={issue} attempt={attempt} session={session} args={}",
+            args[1..].join(" ")
+        );
+    }
+    println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
+    let script = std::fs::read_to_string(&ctl).unwrap_or_default();
+    let mut code = 0;
+    for l in script.lines() {
+        let mut w: Vec<&str> = l.split_whitespace().collect();
+        if w.first() == Some(&"on") {
+            if w.get(1) != Some(&attempt.as_str()) {
+                continue;
+            }
+            w.drain(..2);
+        }
+        match w.as_slice() {
+            ["write", p, text @ ..] => {
+                let _ = std::fs::write(p, format!("{}\n", text.join(" ")));
+            }
+            ["commit"] => {
+                let _ = Command::new("git").args(["add", "-A"]).status();
+                let _ = Command::new("git")
+                    .args(["commit", "-q", "-m", &format!("build {issue}")])
+                    .status();
+            }
+            ["check", ev] => {
+                let show = ait(&["show", &issue]);
+                let n = show.matches("\"done_by\"").count().max(1);
+                for i in 1..=n {
+                    ait(&[
+                        "criteria",
+                        &issue,
+                        "--check",
+                        &i.to_string(),
+                        "--evidence",
+                        ev,
+                        "--gen",
+                        &generation,
+                    ]);
+                }
+            }
+            ["question"] => {
+                ait(&["note", &issue, "question: which colour?"]);
+                ait(&["release", &issue, "--gen", &generation]);
+            }
+            ["sleep", s] => {
+                let s: u64 = s.parse().unwrap_or(1);
+                std::thread::sleep(std::time::Duration::from_secs(s));
+            }
+            ["exit", c] => code = c.parse().unwrap_or(1),
+            _ => {}
+        }
+        println!("{{\"type\":\"assistant\",\"step\":\"{}\"}}", l.trim());
+    }
+    println!(
+        "{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s-{attempt}\",\"result\":\"done\",\"usage\":{{\"input_tokens\":10,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":3000,\"output_tokens\":40}}}}"
+    );
+    std::process::exit(code);
+}

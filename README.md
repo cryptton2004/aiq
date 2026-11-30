@@ -6,8 +6,9 @@ It is being built in slices. When it is done it will also start headless
 `claude` / `codex` workers in their own worktrees, so work moves without a
 scheduled prompt or an open session.
 
-**Today (S1–S4):** publishing to main, integrating reviewed issues in
-batches, surviving restarts, and checking that the gate still fails.
+**Today (S1–S5):** publishing to main, integrating reviewed issues in
+batches, surviving restarts, checking that the gate still fails, and
+building ready issues with headless workers.
 
 - You keep working on `main` in your own checkout. aiq fast-forwards it and
   lets git's own overlap rule decide: your edits, staged files and untracked
@@ -34,6 +35,12 @@ batches, surviving restarts, and checking that the gate still fails.
   oldest is gated alone: green, it lands at once and the rest are batched
   again; red, it alone goes back for rework. An issue is never charged for a
   batch's red.
+- Ready issues are built by headless `claude` (or any engine you configure)
+  in their own worktrees, up to `workers` at once: aiq claims the issue,
+  writes the brief, watches the worker (time limit, no-progress stop) and
+  submits the finished work for review itself. A worker that stops is
+  resumed once in the same session; a second stop blocks the issue and
+  wakes you. No new build starts while too many items wait on you.
 - The gate canary: on a schedule aiq runs your gate on a commit you know it
   must fail. If the gate passes it, `aiq status` says so until it fails again.
 
@@ -52,7 +59,9 @@ Every command also answers in JSON (`--json`) with ait's exit codes. See
 
 ## Coming next
 
-S4b a second project through aiq; S5–S6 headless build and blind review workers, with a peak-hours
+S4b a second project through aiq (when it exists); the rest of S5 (skill packs per job, start-up token
+measurement, a clean-room launch switch, token budgets, rework resumed in
+the builder's session); S6 blind review build and blind review workers, with a peak-hours
 window; S7 interactive sessions; S8 `aiq serve`, a local dashboard listing
 every run with what it did and its result; S9 a dry run on a copy of the game
 repository, then the switch.

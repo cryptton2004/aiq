@@ -216,7 +216,7 @@ pub fn charged(repo: &Repo, tree: &str) -> Result<()> {
 pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
     let c = db::open()?;
     let mut st = c
-        .prepare("SELECT id, issue, pid, token, program FROM jobs WHERE project = ?1 AND state = 'running'")
+        .prepare("SELECT id, issue, pid, token, program FROM jobs WHERE project = ?1 AND kind = 'gate' AND state = 'running'")
         .db()?;
     let rows: Vec<Running> = st
         .query_map(params![repo.project], |r| {
@@ -246,15 +246,10 @@ pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// Stops `pid` and its children if it is still the job's process: on Linux
-/// its environment holds the job's token; on Windows its image is the gate
-/// program. Anything else is left alone (a reused pid is never killed).
-fn stop_orphan(pid: u32, token: &str, program: &str) -> bool {
-    let quiet = |c: &mut Command| {
-        c.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-    };
+/// True when `pid` is still the job's process: on Linux its environment
+/// holds the job's token; on Windows its image is the job's program. A
+/// reused pid is never taken for the job.
+pub fn is_ours(pid: u32, token: &str, program: &str) -> bool {
     if cfg!(windows) {
         let image = std::path::Path::new(program)
             .file_name()
@@ -267,21 +262,30 @@ fn stop_orphan(pid: u32, token: &str, program: &str) -> bool {
             .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
             .unwrap_or_default();
         let image = image.trim_end_matches(".exe");
-        if image.is_empty() || !listed.contains(&format!("\"{image}")) {
-            return false;
-        }
-        let mut c = Command::new("taskkill");
-        c.args(["/T", "/F", "/PID", &pid.to_string()]);
-        quiet(&mut c);
-        return c.status().is_ok_and(|s| s.success());
+        return !image.is_empty() && listed.contains(&format!("\"{image}"));
     }
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let want = format!("AIQ_JOB_TOKEN={token}");
-    if !environ.split(|b| *b == 0).any(|e| e == want.as_bytes()) {
+    environ.split(|b| *b == 0).any(|e| e == want.as_bytes())
+}
+
+/// Stops `pid` and its children if it is still the job's process
+/// ([`is_ours`]). Anything else is left alone.
+pub fn stop_orphan(pid: u32, token: &str, program: &str) -> bool {
+    if !is_ours(pid, token, program) {
         return false;
     }
-    let mut c = Command::new("kill");
-    c.args(["-KILL", &pid.to_string()]);
-    quiet(&mut c);
+    let mut c = if cfg!(windows) {
+        let mut c = Command::new("taskkill");
+        c.args(["/T", "/F", "/PID", &pid.to_string()]);
+        c
+    } else {
+        let mut c = Command::new("kill");
+        c.args(["-KILL", &pid.to_string()]);
+        c
+    };
+    c.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     c.status().is_ok_and(|s| s.success())
 }

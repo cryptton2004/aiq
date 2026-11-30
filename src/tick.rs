@@ -24,9 +24,17 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
     } else {
         Vec::new()
     };
+    let workers = if has_tracker(repo, cfg) {
+        crate::dispatch::pass(repo, cfg)?
+    } else {
+        Vec::new()
+    };
     let canary = crate::canary::maybe(repo, cfg)?;
     let main = crate::publish::main_sha(repo, cfg)?;
     let mut out = json!({"main": main, "results": q["results"], "issues": issues});
+    if !workers.is_empty() {
+        out["workers"] = json!(workers);
+    }
     if let Some(c) = canary {
         out["canary"] = c;
     }
@@ -78,6 +86,17 @@ fn text(p: &Value) -> String {
             t.push_str(&format!("  {}\n", line(c.as_str().unwrap_or(""), 300)));
         }
     }
+    for w in p["workers"].as_array().into_iter().flatten() {
+        t.push_str(&format!(
+            "worker {} {}",
+            w["state"].as_str().unwrap_or(""),
+            line(w["issue"].as_str().unwrap_or(""), 40)
+        ));
+        if let Some(r) = w["reason"].as_str() {
+            t.push_str(&format!(": {}", line(r, 300)));
+        }
+        t.push('\n');
+    }
     if let Some(c) = p["canary"].as_object() {
         match c.get("reason").and_then(Value::as_str) {
             Some(r) => t.push_str(&format!("CANARY ALARM: {}\n", line(r, 300))),
@@ -89,15 +108,24 @@ fn text(p: &Value) -> String {
 
 fn empty(p: &Value) -> bool {
     let n = |k: &str| p[k].as_array().map(Vec::len).unwrap_or(0);
-    n("results") == 0 && n("issues") == 0 && p["canary"].is_null()
+    let working = p["workers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|w| w["state"] != "idle");
+    n("results") == 0 && n("issues") == 0 && p["canary"].is_null() && !working
 }
 
 pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
     let p = pass(repo, cfg)?;
     if empty(&p) {
+        let idle = p["workers"][0]["reason"]
+            .as_str()
+            .map(|r| format!("; workers: {r}"))
+            .unwrap_or_default();
         return Err(AiqError::new(
             "NOTHING_TO_DO",
-            "the queue is empty and no issue is in review",
+            format!("the queue is empty and no issue is in review{idle}"),
         ));
     }
     let t = text(&p);

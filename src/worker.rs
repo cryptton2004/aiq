@@ -1,0 +1,193 @@
+//! `aiq worker <job>`: the process that runs one headless model job (design
+//! §3, §11, slice S5). `aiq tick` starts it detached and returns; it outlives
+//! the tick, runs the engine with the brief on its standard input, and
+//! records how the engine ended. The next tick reads that record.
+//!
+//! The watchdog lives here, since this process owns the engine: past
+//! `timeout.<kind>` minutes, or with no new log output for `stall_minutes`,
+//! the engine is stopped. Token usage is read from the engine's
+//! stream-json log (the last `result` message).
+
+use crate::db::{self, Db};
+use crate::error::{AiqError, Result};
+use crate::events::now_i64;
+use crate::output::Output;
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::fs::File;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// One minute, in milliseconds. Tests shorten it with `AIQ_TEST_MINUTE_MS`
+/// so a timeout or a stall takes seconds; nothing else reads it.
+pub fn minute_ms() -> u64 {
+    std::env::var("AIQ_TEST_MINUTE_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(60_000)
+}
+
+pub fn cmd_worker(job: i64) -> Result<Output> {
+    let c = db::open()?;
+    let (state, data): (String, String) = c
+        .query_row(
+            "SELECT state, data FROM jobs WHERE id = ?1",
+            params![job],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .db()?;
+    if state != "starting" {
+        return Err(AiqError::new(
+            "REFUSED",
+            format!("job {job} is {state}, not starting"),
+        ));
+    }
+    let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+    c.execute(
+        "UPDATE jobs SET state = 'running', pid = ?1 WHERE id = ?2",
+        params![std::process::id(), job],
+    )
+    .db()?;
+    let ended = run(&d);
+    let (code, why) = match &ended {
+        Ok((code, why)) => (*code, why.clone()),
+        Err(e) => (None, format!("could not run the engine: {}", e.message)),
+    };
+    let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
+    let usage = usage(&log);
+    db::write(&c, |c| {
+        c.execute(
+            "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
+                    tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6))
+             WHERE id = ?7",
+            params![
+                code,
+                now_i64(),
+                usage.0,
+                usage.1,
+                why,
+                usage.2.to_string(),
+                job
+            ],
+        )
+        .db()?;
+        Ok(())
+    })?;
+    Ok(Output::new(
+        json!({"job": job, "code": code, "why": why}),
+        format!("job {job}: {why}"),
+    ))
+}
+
+/// Runs the engine; returns its exit code (`None` when it was stopped) and
+/// why it ended.
+fn run(d: &Value) -> Result<(Option<i32>, String)> {
+    let words: Vec<String> = d["words"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w.as_str().map(str::to_string))
+        .collect();
+    let dir = PathBuf::from(d["dir"].as_str().unwrap_or("."));
+    let mut c = crate::proc::command(&words, &dir)?;
+    for pair in d["env"].as_array().into_iter().flatten() {
+        if let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) {
+            c.env(k, v);
+        }
+    }
+    let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
+    let f = File::create(&log)?;
+    let g = f.try_clone()?;
+    let brief = File::open(d["brief"].as_str().unwrap_or(""))?;
+    c.stdin(Stdio::from(brief))
+        .stdout(Stdio::from(f))
+        .stderr(Stdio::from(g));
+    let prog = words.first().cloned().unwrap_or_default();
+    let child = c
+        .spawn()
+        .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
+    let minute = minute_ms();
+    let timeout = Duration::from_millis(d["timeout_min"].as_u64().unwrap_or(150) * minute);
+    let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
+    watch(child, &log, timeout, stall)
+}
+
+fn watch(
+    mut child: Child,
+    log: &std::path::Path,
+    timeout: Duration,
+    stall: Duration,
+) -> Result<(Option<i32>, String)> {
+    let start = Instant::now();
+    let mut size = 0u64;
+    let mut moved = Instant::now();
+    loop {
+        if let Some(st) = child.try_wait()? {
+            let code = st.code().unwrap_or(-1);
+            return Ok((Some(code), format!("the engine exited with code {code}")));
+        }
+        let now = std::fs::metadata(log).map(|m| m.len()).unwrap_or(0);
+        if now != size {
+            size = now;
+            moved = Instant::now();
+        }
+        let why = if start.elapsed() > timeout {
+            Some(format!(
+                "stopped at the time limit ({} min)",
+                timeout.as_secs() / 60
+            ))
+        } else if moved.elapsed() > stall {
+            Some(format!(
+                "stopped: no new output for {} min (no progress)",
+                stall.as_secs() / 60
+            ))
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            kill_tree(&mut child);
+            return Ok((None, why));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn kill_tree(child: &mut Child) {
+    if cfg!(windows) {
+        let _ = Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Tokens in (fresh, cache writes and cache reads) and out, and the engine's
+/// own result line, from the last `result` message of a stream-json log.
+fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let Some(r) = text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .rfind(|v| v["type"] == "result")
+    else {
+        return (None, None, Value::Null);
+    };
+    let u = &r["usage"];
+    let n = |k: &str| u[k].as_i64().unwrap_or(0);
+    let tin = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+    let keep = json!({
+        "session_id": r["session_id"],
+        "subtype": r["subtype"],
+        "usage": r["usage"],
+        "result": r["result"].as_str().map(|s| s.chars().take(2000).collect::<String>()),
+    });
+    if u.is_null() {
+        return (None, None, keep);
+    }
+    (Some(tin), Some(n("output_tokens")), keep)
+}

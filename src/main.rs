@@ -10,9 +10,11 @@
 mod ait;
 mod args;
 mod batch;
+mod brief;
 mod canary;
 mod config;
 mod db;
+mod dispatch;
 mod error;
 mod events;
 mod gate;
@@ -31,6 +33,7 @@ mod queue;
 mod reconcile;
 mod status;
 mod tick;
+mod worker;
 
 use args::Args;
 use config::{Config, Repo};
@@ -49,7 +52,9 @@ Commands:
   status         main, the owner's checkout, the gate worktree and the queue
   land <rev>     queue a commit (a fast-forward of main) and try to publish it
   tick           one pass: publish what the queue can publish, close issues
-                 whose merges reached main, integrate one reviewed issue
+                 whose merges reached main, integrate reviewed issues (up to
+                 batch_max in one gate), collect finished workers and start
+                 builds of ready issues
   run            a tick of every registered project every tick_seconds
                  until stopped [--interval <seconds>] [--ticks <n>]
   project add <path> [--name n] [--weight w] | project list
@@ -102,6 +107,15 @@ fn run(raw: &[String]) -> Result<Output> {
             }
             other => Err(AiqError::usage(format!("unknown 'project {other}'"))),
         };
+    }
+    if a.command == "worker" {
+        // Started by aiq itself for one job (design §3); not for people.
+        a.allow(&[])?;
+        let job = a.exactly(1, "worker <job>")?[0].clone();
+        let job = job
+            .parse::<i64>()
+            .map_err(|_| AiqError::usage(format!("'{job}' is not a job number")))?;
+        return worker::cmd_worker(job);
     }
     let single = a.opt("repo").is_some() || a.opt("project").is_some() || a.opt("config").is_some();
     if a.command == "run" && !single {

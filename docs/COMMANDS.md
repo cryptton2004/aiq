@@ -1,6 +1,6 @@
 # aiq commands
 
-What is built today (slices S1 to S4 of the design). Every command takes `--json`,
+What is built today (slices S1 to S5 of the design; S5 is the worker core). Every command takes `--json`,
 `--repo <path>` (default: the current folder) or `--project <name>` (a
 registered project), and `--config <file>`.
 
@@ -45,12 +45,22 @@ default file means every default. Unknown keys are refused (exit 2).
 | `batch_max` | `3` (most issues in one gate) | S4 |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail | S4 |
 | `canary_hours` | `24` (how often the canary runs) | S4 |
+| `engine.<name>` | none: build dispatch is off until one is set | S5 |
+| `resume.<name>` | none (a resume starts the engine afresh, same ait session) | S5 |
+| `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`) | S5 |
+| `workers` | `2` (builds at once in this project) | S5 |
+| `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes | S5 |
+| `timeout.build` | `150` minutes | S5 |
+| `stall_minutes` | `20` (no new engine output that long stops it) | S5 |
+| `needs_you_max` | `5` (owner items at which no new build starts) | S5 |
+| `goal` | none; one line put at the top of every brief | S5 |
+| `prompt.build` | none; a file (in the repository) appended to every build brief | S5 |
 
 A command is one line: a program and its arguments, double quotes around an
 argument with spaces; no shell runs it.
 
-The other keys of the design (`workers`, `peak_hours`,
-`engine.*`, `tier.*`, ...) are accepted now and used by later slices.
+The other keys of the design (`peak_hours`, `timeout.verify`, `log_days`,
+...) are accepted now and used by later slices.
 `default.cfg` in this repository lists them.
 
 ## `AIQ_HOME`
@@ -119,10 +129,13 @@ One pass, then exit:
 2. Integration (when the repository has an ait tracker): every issue in
    review, in ait's order (`issues`); up to `batch_max` of them share one
    gate (see Batches).
-3. The gate canary, when `canary_commit` is set and `canary_hours` have
+3. Workers (when an `engine.<name>` is set; see Workers): finished build
+   jobs are collected, then ready issues are started (`workers`).
+4. The gate canary, when `canary_commit` is set and `canary_hours` have
    passed since its last run (`canary`).
 
-Nothing in the queue, no issue in review and no canary run: exit 6.
+Nothing in the queue, no issue in review, no worker running or started and
+no canary run: exit 6 (the message says why no build started).
 
 JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}],
 "canary": {"state": "ok"|"alarm", "commit", "reason"}}`.
@@ -220,6 +233,42 @@ in ait's order, up to `batch_max`:
   again; red, it alone is refused, then the rest go on. An issue is charged
   only for a red gate of itself alone. A batch tree already gated red is
   split from the cache without a gate.
+
+## Workers (S5)
+
+`aiq tick` (and so `aiq run`) builds ready issues with headless model
+workers; nobody needs to be at the PC.
+
+- **Start.** While fewer than `workers` builds run, and fewer than
+  `needs_you_max` items wait on the owner (issues `blocked ... wake: owner`,
+  a canary alarm), the next issue `ait next` offers (per lane, in order) is
+  claimed as the session `<session_prefix>build-<ID>`, gets the worktree
+  `<worktrees>/task-<ID>` on `task/<ID>` (from main; reused if it exists),
+  and a job. aiq starts `aiq worker <job>` detached, which runs the engine of
+  the issue's tier (`tier.<agent>`, default standard) in that worktree with
+  the brief on stdin and `AIT_SESSION`, `AIQ_ISSUE`, `AIQ_GEN`,
+  `AIQ_ATTEMPT` set. The tick does not wait. Rows (`workers`): `started`,
+  `building` (with `minutes`), `idle` (with why).
+- **The brief** (written by aiq): the project's `goal`, the parent issue's
+  outcome, the outcome, the criteria, how to finish (commit on the branch,
+  check each criterion with `test:` evidence, a question goes in a note and
+  the issue is released), and `prompt.build` if set.
+- **The watchdog** is the worker process itself: past `timeout.build`
+  minutes, or with no new engine output for `stall_minutes`, it stops the
+  engine. It records the exit and the token usage of the engine's last
+  stream-json `result` line in aiq.db.
+- **Collect.** An engine that exited 0 with commits on the branch, every
+  criterion checked with evidence, and a passing `evidence_check` (run in
+  the task worktree) is submitted by aiq: the note `submitted <sha>`, state
+  `in_review` (as the builder's session), and a review child. Row
+  `submitted`. A worker that released the issue: `released`.
+- **One resume.** Anything else (no commit, criteria not proven, stopped by
+  the watchdog, a worker that died) resumes the same ait session, and the
+  same engine session through `resume.<name>` if set, with the reason in
+  the brief (`resumed`). A second stop sets the issue
+  `blocked` with `build stopped twice: <why> wake: owner` (`blocked`).
+
+Logs and briefs are kept under `<AIQ_HOME>/logs/<project>/<job>/`.
 
 ## The gate canary (S4)
 

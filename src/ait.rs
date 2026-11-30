@@ -9,6 +9,7 @@ use crate::proc;
 use serde_json::Value;
 use std::path::PathBuf;
 
+#[derive(Clone)]
 pub struct Ait {
     words: Vec<String>,
     dir: PathBuf,
@@ -46,6 +47,18 @@ impl Ait {
             dir: repo.root.clone(),
             session: format!("{prefix}integrator"),
         })
+    }
+
+    /// The same ait, writing as `session`.
+    pub fn as_session(&self, session: &str) -> Ait {
+        let mut a = self.clone();
+        a.session = session.to_string();
+        a
+    }
+
+    /// The ait command line, for a worker's environment.
+    pub fn words(&self) -> &[String] {
+        &self.words
     }
 
     /// Runs `ait <args> --json --as <session>` and returns its JSON.
@@ -123,6 +136,29 @@ impl Ait {
 
     pub fn done(&self, id: &str, summary: &str) -> Result<()> {
         self.call(&["done", id, "--summary", summary]).map(|_| ())
+    }
+}
+
+impl Ait {
+    pub fn list(&self, state: &str) -> Result<Vec<Value>> {
+        let v = self.call(&["list", "--state", state, "--limit", "1000"])?;
+        Ok(v["issues"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// What `ait next` would offer for `prefix` (or any prefix), in order.
+    pub fn next(&self, prefix: Option<&str>) -> Result<Vec<Value>> {
+        let mut args = vec!["next", "--limit", "20"];
+        if let Some(p) = prefix {
+            args.extend(["--prefix", p]);
+        }
+        let v = self.call(&args)?;
+        Ok(v["issues"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// Claims `id` for this session (again, if it holds it already).
+    pub fn claim(&self, id: &str, lease_hours: u64) -> Result<Value> {
+        let lease = format!("{}h", lease_hours.max(1));
+        self.call(&["claim", id, "--lease", &lease])
     }
 }
 

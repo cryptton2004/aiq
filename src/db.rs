@@ -61,6 +61,15 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (project, key)
     );
     ",
+    // 2: worker jobs (S5): the ait session, the attempt, the exit code and
+    // token usage
+    "
+    ALTER TABLE jobs ADD COLUMN session TEXT;
+    ALTER TABLE jobs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE jobs ADD COLUMN code INTEGER;
+    ALTER TABLE jobs ADD COLUMN tokens_in INTEGER;
+    ALTER TABLE jobs ADD COLUMN tokens_out INTEGER;
+    ",
 ];
 
 fn dberr(e: rusqlite::Error) -> AiqError {

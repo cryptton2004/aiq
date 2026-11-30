@@ -35,10 +35,13 @@ const KNOWN: &[&str] = &[
     "stale_tick_minutes",
     "canary_commit",
     "canary_hours",
+    "goal",
+    "stall_minutes",
+    "needs_you_max",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
-const KNOWN_PREFIXES: &[&str] = &["engine.", "tier.", "prompt.", "timeout."];
+const KNOWN_PREFIXES: &[&str] = &["engine.", "resume.", "tier.", "prompt.", "timeout."];
 
 pub const DEFAULT_CONFIG: &str = "tools/aiq/default.cfg";
 

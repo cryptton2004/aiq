@@ -244,6 +244,73 @@ pub fn testgate() -> PathBuf {
     dir.join("examples").join(name)
 }
 
+/// The scripted engine (examples/testengine.rs).
+pub fn testengine() -> PathBuf {
+    let bin = PathBuf::from(BIN);
+    let dir = bin.parent().map(Path::to_path_buf).unwrap_or_default();
+    let name = if cfg!(windows) {
+        "testengine.exe"
+    } else {
+        "testengine"
+    };
+    dir.join("examples").join(name)
+}
+
+impl T {
+    /// A ready issue with one criterion per line of `criteria`.
+    pub fn ready(&self, title: &str, criteria: &str) -> String {
+        let id = self.ait_ok(&["add", "CORE", title, "--criteria", criteria])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        self.ait_ok(&["state", &id, "ready"]);
+        id
+    }
+
+    /// Adds the scripted engine (controlled by `<dir>/engine.ctl`) to the
+    /// config, with the given extra lines.
+    pub fn with_engine(&self, extra: &str) {
+        let e = testengine();
+        let ctl = self.dir.join("engine.ctl");
+        let mut cfg = std::fs::read_to_string(self.cfg()).unwrap();
+        cfg.push_str(&format!(
+            "engine.claude = \"{}\" \"{}\" --model {{model}} --session-id {{session}}\n\
+             resume.claude = \"{}\" \"{}\" --resume {{session}}\n{extra}",
+            e.display(),
+            ctl.display(),
+            e.display(),
+            ctl.display()
+        ));
+        std::fs::write(self.cfg(), cfg).unwrap();
+    }
+
+    pub fn engine_calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("engine.ctl.calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Ticks (with `env`) until `done` holds for a tick's output; panics
+    /// after 30 s.
+    pub fn tick_until(&self, env: &[(&str, &str)], done: impl Fn(&Out) -> bool) -> Out {
+        let start = Instant::now();
+        loop {
+            let o = self.aiq_env(&["tick"], env);
+            if done(&o) {
+                return o;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "timed out; last tick: {}",
+                o.stdout
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 impl T {
     /// A repository with an ait tracker, an aiq config whose gate is the
     /// scripted gate (controlled by `<dir>/gate.ctl`), and the gate worktree.
