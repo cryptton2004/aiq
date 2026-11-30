@@ -90,6 +90,8 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             return Ok(Outcome::Red { msg });
         }
     }
+    // Another project's gate may hold a resource this one needs.
+    let _held = crate::share::gate_resources(cfg)?;
     let wt = gate::worktree(repo, cfg)?;
     let dir = gate::run_dir(repo, t.id)?;
     gate::checkout(&wt, t.merge)?;

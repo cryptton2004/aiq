@@ -104,6 +104,11 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         idle.clone().unwrap_or_else(|| "none".into()),
                         "why slots are idle now",
                     ),
+                    card(
+                        "Fair share",
+                        format!("{:.0} min", crate::share::share(p)? / 60_000.0),
+                        "worker time per weight, 24 h; the lowest project gets a free slot first",
+                    ),
                 ],
                 crate::views_charts::charts(repo, cfg, range)?,
                 vec![table(

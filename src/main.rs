@@ -48,6 +48,7 @@ mod repairs;
 mod retro;
 mod review;
 mod serve;
+mod share;
 mod stalls;
 mod status;
 mod telemetry;

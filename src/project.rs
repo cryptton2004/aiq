@@ -121,8 +121,8 @@ fn machine_cap() -> Result<Option<usize>> {
 }
 
 /// The worker slots this project may use: its `workers`, lowered by the
-/// machine-wide cap less the jobs running in other projects. The reason is
-/// set when the machine cap is what binds.
+/// machine-wide cap less the jobs running in other projects and the slots
+/// kept for hungrier projects. The reason is set when the cap binds.
 pub fn worker_slots(repo: &Repo, own: usize) -> Result<(usize, Option<String>)> {
     let Some(cap) = machine_cap()? else {
         return Ok((own, None));
@@ -136,13 +136,21 @@ pub fn worker_slots(repo: &Repo, own: usize) -> Result<(usize, Option<String>)> 
         )
         .db()?;
     let free = cap.saturating_sub(usize::try_from(elsewhere).unwrap_or(usize::MAX));
-    Ok(if free < own {
-        (
-            free,
-            Some(format!(
-                "the machine's {cap} workers are busy ({elsewhere} in other projects)"
-            )),
-        )
+    // Fair share (design §12): a slot is kept for each project that waits
+    // with less recent worker time for its weight.
+    let kept = crate::share::kept_for_others(&repo.project)?;
+    let mine = free.saturating_sub(kept.len());
+    Ok(if mine < own {
+        let why = if kept.is_empty() || free >= own {
+            format!("the machine's {cap} workers are busy ({elsewhere} in other projects)")
+        } else {
+            format!(
+                "fair share: {} slot(s) kept for {} (less recent worker time for its weight)",
+                kept.len().min(free),
+                kept.join(", ")
+            )
+        };
+        (mine, Some(why))
     } else {
         (own, None)
     })
