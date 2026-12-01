@@ -780,3 +780,9 @@ A restart loses at most one gate:
   `<git-common-dir>/aiq/publish.lock`, released when the process ends.
 
 ## `aiq version`, `aiq help`
+
+`aiq version --json` answers `{"version", "schema", "api", "features"}`:
+the release, the aiq.db schema (migrations applied), the JSON contract
+version (`api`, see docs/API.md) and the optional abilities this build has
+(`serve`, `workers`, `delegate`, `trials`, `replay`, `fair-share`). A client
+uses an optional ability only when its name is listed.

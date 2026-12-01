@@ -148,6 +148,9 @@ fn version(c: &Connection) -> Result<usize> {
     Ok(usize::try_from(v).unwrap_or(0))
 }
 
+/// aiq.db's schema: how many migrations this aiq applies.
+pub const SCHEMA: usize = MIGRATIONS.len();
+
 fn migrate(conn: &Connection) -> Result<()> {
     if version(conn)? == MIGRATIONS.len() {
         return Ok(());
