@@ -56,7 +56,20 @@ fn killed_mid_gate_the_next_tick_gates_again() {
         common::wait(c.spawn().unwrap())
     };
     let o = update();
-    assert_eq!(o.code, 5, "{}", o.stdout);
+    if o.code != 5 {
+        // What Windows saw, to tell a dead gate from a missed one.
+        let tasks = std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        let gates: Vec<&str> = tasks.lines().filter(|l| l.contains("testgate")).collect();
+        let s = t.aiq_cfg(&["status"]);
+        panic!(
+            "update was not BUSY: {}\ntestgate processes: {gates:?}\nstatus: {}",
+            o.stdout, s.stdout
+        );
+    }
     assert_eq!(o.json["error"]["code"], "BUSY");
     assert!(!bin.join(format!("aiq.previous{x}")).exists());
     wait_for("the update after the gate", || update().code == 0);
