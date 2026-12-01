@@ -791,17 +791,7 @@ them. A page you open again shows its last answer at once, with a
   what is asked, what changes, why it is the owner's, its buttons and the
   command that does the same. Every item has a button: a held publish can
   be taken out of the queue, a sampled transcript opens in the page, an
-  alarm opens the setting it names. An item leads with a one-line plain
-  headline; a review's refusal follows with its summary and its findings
-  as a list (kind, `file:line`, which copies on click, and text); an
-  alarm is split into what happened, the likely cause and the next step
-  (the part after `NEXT:`); the whole text opens under **Full text**.
-  Text is never cut mid-word: a long refusal kept on the issue ends at a
-  whole word with `…`. A config `aiq run` cannot read is an alarm here too.
-- **Stat cards** (the Bridge's tiles and each page's cards): a value too
-  long for its card (a path, the gate command) shows on one line in
-  smaller type, cut with `…`; hovering the card shows its label, full
-  value and note.
+  alarm opens the setting it names.
 - **Work**: every open issue in ait's board order (backlog, ready, waiting,
   running, in review; within each, ait's own priority, rank and id), with
   chips (priority, the running job, who holds the claim), what delegating
@@ -1035,7 +1025,6 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |
 | `src/views_work.rs` | Waits on me, Work, Project settings, and the page's actions |
-| `src/waits_text.rs` | a Waits on me item's headline, findings and alarm parts |
 | `src/controls.rs` | the page's settings, Stop, the queue's X and push |
 | `src/weekly.rs` | the Measures page: goal measures week by week |
 | `src/dashboard.html` | the dashboard page itself |

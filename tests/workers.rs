@@ -346,9 +346,6 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let o = t.aiq_env(&["tick"], &fast);
     assert!(t.issue(&k)["claim"]["session"].is_null(), "{}", o.stdout);
     assert_eq!(t.issue(&k)["issue"]["state"], "blocked");
-    // Out of the owner's queue again, so it does not count toward
-    // needs_you_max below.
-    t.ait_ok(&["state", &k, "dropped", "--reason", "test", "--force"]);
     // The same ait session and the same engine session, resumed.
     let calls = t.engine_calls();
     assert_eq!(calls.len(), 2, "{calls:?}");

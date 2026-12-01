@@ -143,12 +143,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     }
     items.extend(transcript_sample(repo)?);
     for (kind, m) in crate::canary::standing(repo)? {
-        let kind = match kind {
-            "canary" => "Gate canary",
-            "config" => "Config unreadable",
-            _ => "Start-up cost",
-        };
-        items.push(json!({"kind": kind,
+        items.push(json!({"kind": if kind == "canary" { "Gate canary" } else { "Start-up cost" },
             "tone": "bad", "id": "", "title": "", "since": "", "ask": m,
             "change": "Nothing changes until you fix what it names; the alarm clears on the next good run.",
             "why": "The referee itself looks wrong, and only you change the referee.",
@@ -160,7 +155,6 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
         "AND kind = 'owner'",
         50,
     )?;
-    items.iter_mut().for_each(crate::waits_text::shape);
     Ok(
         json!({"project": repo.project, "items": items, "answered": answered,
         "pause_at": cfg.number("needs_you_max", 5)?}),
@@ -531,7 +525,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
             owner(repo, id, "dropped", why)?;
             Ok(json!({"issue": id, "state": "dropped"}))
         }
-        "fix_link" => crate::claims::fix_link(repo, cfg, &ait),
+        "fix_link" => fix_link(repo, cfg, &ait),
         "set" => crate::controls::set(repo, body),
         "stop" => crate::controls::stop(repo, body),
         "unqueue" => crate::controls::unqueue(repo, body),
@@ -557,4 +551,47 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
         }
         other => Err(AiqError::usage(format!("unknown action '{other}'"))),
     }
+}
+
+/// The link card's "Delegate fix attempt": the mismatches aiq can repair
+/// from what both sides say, repaired; the rest left for the owner.
+fn fix_link(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Value> {
+    let mut fixed = Vec::new();
+    let mut left = Vec::new();
+    for m in crate::views::mismatches(repo, cfg, ait)? {
+        let id = m["id"].as_str().unwrap_or("");
+        match m["kind"].as_str().unwrap_or("") {
+            // An aiq claim nothing works under: give the issue back.
+            "claim" => {
+                ait.call(&["release", id, "--force"])?;
+                fixed.push(json!({"id": id, "text": "released the claim no job held"}));
+            }
+            // Waiting for the owner, held by a worker that is gone.
+            "orphan" => {
+                crate::claims::free_for_owner(ait, repo, cfg, id)?;
+                fixed.push(json!({"id": id, "text": "released the claim its gone worker left"}));
+            }
+            // In review with its branch gone: there is nothing to review.
+            "branch" => {
+                ait.call(&[
+                    "state",
+                    id,
+                    "ready",
+                    "--reason",
+                    "its task branch is gone: build it again",
+                    "--force",
+                ])?;
+                fixed.push(json!({"id": id, "text": "sent back to ready: its branch is gone"}));
+            }
+            _ => left.push(m.clone()),
+        }
+    }
+    events::append(
+        repo,
+        None,
+        "link",
+        "fixed",
+        json!({"reason": format!("{} fixed, {} left for the owner", fixed.len(), left.len())}),
+    )?;
+    Ok(json!({"fixed": fixed, "left": left}))
 }

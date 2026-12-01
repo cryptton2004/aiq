@@ -65,7 +65,6 @@ mod views;
 mod views_charts;
 mod views_pages;
 mod views_work;
-mod waits_text;
 mod weekly;
 mod worker;
 
