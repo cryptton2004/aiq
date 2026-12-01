@@ -187,6 +187,31 @@ fn open_review_waits_and_writes_nothing() {
     assert_eq!(t.main_sha(), main);
     assert!(t.gate_calls().is_empty());
     assert_eq!(notes(&t, &id).len(), 1, "only the submit note");
+
+    // S9 dry run: an issue submitted while its id group was full got no
+    // review (ait numbers a child in its parent's group) and sat in review.
+    // aiq adds the missing review in the newest group with room.
+    let full = "CORE-005-00";
+    t.ait_ok(&["add", full, "Full group", "--criteria", "criterion 1"]);
+    for n in 1..=99 {
+        t.ait_ok(&["add", &format!("CORE-005-{n:02}"), "Filler"]);
+    }
+    let sha = t.branch_commit(&format!("task/{full}"), &[("full.txt", "1\n")]);
+    t.submit(full, &sha, &["test:Full"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let r = row(&o, full);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    let rev = r["review"].as_str().unwrap().to_string();
+    assert!(!rev.starts_with("CORE-005-"), "{rev}");
+    assert_eq!(t.issue(&rev)["issue"]["parent"], full);
+    let o = t.aiq_cfg(&["tick"]);
+    assert!(
+        row(&o, full)["reason"]
+            .as_str()
+            .unwrap()
+            .contains("open reviews")
+    );
 }
 
 #[test]

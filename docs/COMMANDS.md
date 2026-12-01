@@ -351,7 +351,9 @@ Issue states:
   gate of that tree runs again.
 - `waiting`: not integrable yet (open review, no review, a review closed by
   the submitter, the branch moved since it was submitted, ait's own
-  blockers); nothing is written.
+  blockers); nothing is written. An issue with a `submitted <sha>` note
+  and no review child gets its review now (`review added` event, reason
+  `it had no review; aiq added one`).
 - `error`: something failed for this issue only (`reason`, `next`).
 
 ## `aiq run [--interval <s>] [--ticks <n>]`
@@ -459,7 +461,10 @@ workers; nobody needs to be at the PC.
   criterion checked with evidence, and a passing `evidence_check` (run in
   the task worktree) is submitted by aiq: the note `submitted <sha>`, state
   `in_review` (as the builder's session), and a review child. Row
-  `submitted`. A worker that released the issue: `released`.
+  `submitted`. A worker that released the issue: `released`. When ait
+  refuses the review's id because the parent's id group is full
+  (`GROUP_FULL`), the review goes to the prefix's newest group with room,
+  or a new group. A collect that fails is an `error` event in the log.
 - **No progress after a refusal.** A rework whose changes (since the commit
   that was refused) touch none of the files the refusal named (or, after a
   red gate, none of the tests it named) is not submitted: it counts as a

@@ -101,6 +101,9 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
             "its gated merge waits in the publish queue",
         )));
     }
+    if let Some(r) = missing_review(ait, repo, id)? {
+        return Ok(Prep::Row(r));
+    }
     let auth = match authority(ait, repo, cfg, id)? {
         Err(why) => return Ok(Prep::Row(waiting(id, "waiting", &why))),
         Ok(a) => a,
@@ -133,6 +136,28 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
         cited: proof::cited_tests(&crit),
         auth,
     }))
+}
+
+/// An issue submitted for review with no review child (adding it failed
+/// after the move to in_review) gets its review now.
+fn missing_review(ait: &Ait, repo: &Repo, id: &str) -> Result<Option<Value>> {
+    if !ait.reviews(id)?.is_empty() {
+        return Ok(None);
+    }
+    let show = ait.show(id)?;
+    if proof::submitted(&show).is_none() {
+        return Ok(None);
+    }
+    let rev = crate::launch::add_review(ait, id, &show)?.0["issue"]["id"].clone();
+    events::append(
+        repo,
+        Some(id),
+        "review",
+        "added",
+        json!({"review": rev, "late": true}),
+    )?;
+    Ok(Some(json!({"issue": id, "state": "waiting", "review": rev,
+        "reason": "it had no review; aiq added one"})))
 }
 
 pub fn waiting(id: &str, state: &str, why: &str) -> Value {

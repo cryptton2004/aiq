@@ -69,6 +69,14 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
                 rows.push(r);
             }
             Err(e) => {
+                // A failed collect is an event too, so the log shows it.
+                events::append(
+                    repo,
+                    Some(&id),
+                    "error",
+                    "error",
+                    json!({"job": j.id, "reason": e.message, "code": e.code}),
+                )?;
                 rows.push(json!({"issue": id, "job": j.id, "state": "error", "reason": e.message}))
             }
         }

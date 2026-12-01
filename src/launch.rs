@@ -424,17 +424,33 @@ pub fn budget_handoff(
 pub fn add_review(ait: &Ait, id: &str, show: &Value) -> Result<(Value, bool)> {
     let prefix = id.split('-').next().unwrap_or(id);
     let title = show["issue"]["title"].as_str().unwrap_or("");
-    let rev = ait.call(&[
-        "add",
-        prefix,
-        &format!("Review {id}: {title}"),
-        "--type",
-        "review",
-        "--parent",
-        id,
-        "--agent",
-        &crate::review::review_tier(&show["issue"]),
-    ])?;
+    let title = format!("Review {id}: {title}");
+    let tier = crate::review::review_tier(&show["issue"]);
+    let add = |spec: &str| {
+        ait.call(&[
+            "add", spec, &title, "--type", "review", "--parent", id, "--agent", &tier,
+        ])
+    };
+    let rev = match add(prefix) {
+        // ait numbers a child in its parent's group; when that group has no
+        // free number left, the review goes to the prefix's newest group
+        // with room (a new one when that is full too).
+        Err(e)
+            if e.details
+                .as_ref()
+                .is_some_and(|d| d["code"] == "GROUP_FULL") =>
+        {
+            let v = ait.call(&["list", "--prefix", prefix, "--all", "--limit", "100000"])?;
+            let ids: Vec<&str> = v["issues"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|i| i["id"].as_str())
+                .collect();
+            add(&format!("{prefix}-{}", group_with_room(&ids)))?
+        }
+        r => r?,
+    };
     let low = crate::dispatch::risk_low(show);
     if low && let Some(r) = rev["issue"]["id"].as_str() {
         let g = ait.claim(r, 1)?["claim"]["generation"].to_string();
@@ -448,6 +464,27 @@ pub fn add_review(ait: &Ait, id: &str, show: &Value) -> Result<(Value, bool)> {
         ])?;
     }
     Ok((rev, low))
+}
+
+/// The newest id group (`PREFIX-<group>-NN`) among `ids` with a free
+/// number, or the one after it when it is full.
+pub fn group_with_room(ids: &[&str]) -> u32 {
+    let mut used: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    for i in ids {
+        let mut parts = i.split('-').skip(1);
+        if let (Some(Ok(g)), Some(Ok(n))) = (
+            parts.next().map(str::parse::<u32>),
+            parts.next().map(str::parse::<u32>),
+        ) {
+            let e = used.entry(g).or_insert(0);
+            *e = (*e).max(n);
+        }
+    }
+    match used.iter().next_back() {
+        None => 1,
+        Some((g, n)) if *n < 99 => *g,
+        Some((g, _)) => g + 1,
+    }
 }
 
 /// What must hold before aiq submits a build (a worker's or an interactive
@@ -494,4 +531,21 @@ pub fn submit_checks(
         }
     }
     Ok(Ok(tip))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_group_sends_the_review_to_the_newest_group_with_room() {
+        let full: Vec<String> = (0..100).map(|n| format!("FW-100-{n:02}")).collect();
+        let mut ids: Vec<&str> = full.iter().map(String::as_str).collect();
+        ids.extend(["FW-008-01", "FW-009-01"]);
+        assert_eq!(group_with_room(&ids), 101);
+        ids.push("FW-101-00");
+        assert_eq!(group_with_room(&ids), 101);
+        assert_eq!(group_with_room(&["FW-003-07"]), 3);
+        assert_eq!(group_with_room(&[]), 1);
+    }
 }
