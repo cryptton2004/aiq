@@ -235,7 +235,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let t = T::tenant("resume");
     // A minute lasts 300 ms here, so "no output for 2 minutes" is 0.6 s.
     let fast = [("AIQ_TEST_MINUTE_MS", "300")];
-    t.with_engine("stall_minutes = 2\n");
+    // boot_budget is above the fresh session's start-up (175) and below
+    // the resume's first request, which replays the history (90,175).
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\n");
     std::fs::write(
         t.dir.join("engine.ctl"),
         "on 1 build sleep 30\non 2 build exit 3\n",
@@ -278,6 +280,10 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // Blocked issues are not built again.
     let o = t.aiq_env(&["tick"], &fast);
     assert_eq!(t.engine_calls().len(), 2, "{}", o.stdout);
+    // The resume's replayed history is not start-up cost: no boot alarm.
+    let o = t.aiq_cfg(&["status"]);
+    let needs = o.json["needs_you"].as_array().unwrap();
+    assert!(!needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
 
     // Frame jobs (frame_jobs = on): a worker's question is answered by a
     // planner before the issue is built again, and a planned issue is split
@@ -545,7 +551,7 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     let e = common::testengine();
     let ctl = t.dir.join("engine.ctl");
     t.with_engine(&format!(
-        "clean.claude = \"{}\" \"{}\" --pack {{pack}} --session-id {{session}}\n\
+        "clean.claude = \"{}\" \"{}\" --tools Read,Edit,Write --pack {{pack}} --session-id {{session}}\n\
          pack.build = packs/build\nprompt.build = prompts/build.md\n\
          budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\nretro_every = 2\nprohibition_trial = on\n\
          tools.build = --tools Read,Edit,Bash\n",
@@ -606,9 +612,12 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     // The clean-room command ran, with the pack copied into the job's folder.
     let calls = t.engine_calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
-    // tools.build trims the build's tools, on the resume too.
+    // tools.build trims the build's tools, on the resume too, in place of
+    // the command's own --tools (a second one would add to it).
     assert!(
-        calls.iter().all(|c| c.ends_with(" --tools Read,Edit,Bash")),
+        calls
+            .iter()
+            .all(|c| c.ends_with(" --tools Read,Edit,Bash") && !c.contains("Read,Edit,Write")),
         "{calls:?}"
     );
     let pack = calls[0]
@@ -652,7 +661,18 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     // It started with 175 tokens, over boot_budget 100: the owner sees it.
     let o = t.aiq_cfg(&["status"]);
     let needs = o.json["needs_you"].as_array().unwrap();
-    assert!(needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
+    let boot = needs
+        .iter()
+        .find(|n| n["kind"] == "boot")
+        .unwrap_or_else(|| panic!("{}", o.stdout));
+    // It names a fresh session and sends the owner to boot-cost, without
+    // blaming the rules file or pack alone.
+    let why = boot["reason"].as_str().unwrap();
+    assert!(
+        why.contains("started a fresh session with 175 tokens"),
+        "{why}"
+    );
+    assert!(why.contains("NEXT: run aiq boot-cost"), "{why}");
     let o = t.aiq_cfg(&["boot-cost"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     let runs = o.json["runs"].as_array().unwrap();

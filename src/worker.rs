@@ -53,8 +53,11 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     )
     .db()?;
     let ended = run(&d);
+    // Start-up is measured on fresh sessions only: a resumed one replays
+    // its earlier conversation in its first request.
+    let fresh = d["resumed_session"] != true;
     let (code, why, boot) = match &ended {
-        Ok((code, why, boot)) => (*code, why.clone(), *boot),
+        Ok((code, why, boot)) => (*code, why.clone(), boot.filter(|_| fresh)),
         Err(e) => (
             None,
             format!("could not run the engine: {}", e.message),

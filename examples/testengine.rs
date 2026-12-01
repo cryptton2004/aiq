@@ -4,7 +4,8 @@
 //! It reads the brief on stdin, appends one line to `<control-file>.calls`
 //! (`issue= attempt= session= args=`), saves the brief as
 //! `<control-file>.brief.<issue>.<attempt>`, and prints stream-json lines as a real
-//! engine does. Then it follows the control file, line by line; a line
+//! engine does (a `--resume` run's first request replays 90,000 tokens of
+//! history). Then it follows the control file, line by line; a line
 //! `on <n> <step>` runs only on attempt n, and a step after `build` or
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
@@ -57,9 +58,17 @@ fn main() {
         );
     }
     println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
-    // The first request: what the engine loaded before the brief (175).
+    // The first request: what the engine loaded before the brief (175). A
+    // resumed session replays its earlier conversation too (90,000 more,
+    // read from the cache).
+    let replay = if args.iter().any(|a| a == "--resume") {
+        90_000
+    } else {
+        0
+    };
     println!(
-        "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":150,\"output_tokens\":1}}}}}}"
+        "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":{},\"output_tokens\":1}}}}}}",
+        150 + replay
     );
     let script = std::fs::read_to_string(&ctl).unwrap_or_default();
     let mut code = 0;
