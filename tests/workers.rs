@@ -365,6 +365,59 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         "{}",
         o.stdout
     );
+
+    // The owner watches a running build on the dashboard and stops it: it
+    // is not resumed, and the issue waits for them with a take-over line.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build tool Bash ls\non 1 build sleep 300\n",
+    )
+    .unwrap();
+    let s = t.ready("Stop me", "it is stopped");
+    // Delegated from the page. (On Windows a worker inherits the stdout of
+    // the process that starts it, so reading `aiq delegate`'s output here
+    // would wait for the whole build.)
+    let srv = t.serve();
+    let p = srv.json("/api/projects")["projects"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (code, o) = srv.act(&p, &format!(r#"{{"do":"delegate","ids":["{s}"]}}"#));
+    assert_eq!(code, 200, "{o}");
+    assert_eq!(o["delegated"][0]["state"], "building", "{o}");
+    // Builders lists it with a Stop button, and so does its job card.
+    let job = o["delegated"][0]["job"].as_i64().unwrap();
+    let builders = srv.json(&format!("/api/{p}/page/builders"));
+    let running = builders["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "Running now")
+        .unwrap_or_else(|| panic!("{builders}"));
+    let row = running["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r[0]["job"] == job)
+        .unwrap_or_else(|| panic!("{running}"));
+    assert_eq!(row[4]["do"], "stop", "{running}");
+    let view = srv.json(&format!("/api/{p}/job/{job}"));
+    assert_eq!(view["stoppable"], true, "{view}");
+    assert!(view["steps"].is_array(), "{view}");
+    // Only a running build can be stopped.
+    let (code, _) = srv.act(&p, r#"{"do":"stop","id":"999999"}"#);
+    assert_ne!(code, 200);
+    let (code, r) = srv.act(&p, &format!(r#"{{"do":"stop","id":"{job}"}}"#));
+    assert_eq!(code, 200, "{r}");
+    let o = t.tick_until(&[], |o| state(o, &s) == "blocked");
+    let why = worker(&o, &s).unwrap()["reason"].as_str().unwrap();
+    assert!(why.contains("stopped by the owner"), "{why}");
+    let issue = t.issue(&s);
+    assert_eq!(issue["issue"]["state"], "blocked", "{issue}");
+    let view = srv.json(&format!("/api/{p}/job/{job}"));
+    assert_eq!(view["stoppable"], false, "{view}");
+    assert!(view["dir"].is_string(), "{view}");
+    assert!(view["steps"].to_string().contains("Bash ls"), "{view}");
 }
 
 #[test]

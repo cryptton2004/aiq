@@ -16,6 +16,36 @@ fn table(title: &str, columns: &[&str], rows: Vec<Vec<Value>>) -> Value {
     json!({"title": title, "columns": columns, "rows": rows})
 }
 
+/// Main's commits that origin does not have, each with "Push up to here",
+/// and "Push all" on the table.
+fn push_table(rows: Option<Vec<Value>>) -> Value {
+    let Some(rows) = rows else {
+        return json!({"title": "Not on GitHub yet", "columns": ["Commit"],
+            "rows": [], "note": "no remote main to compare with (origin)"});
+    };
+    let body: Vec<Vec<Value>> = rows
+        .iter()
+        .map(|r| {
+            vec![
+                r[0].clone(),
+                r[1].clone(),
+                r[2].clone(),
+                crate::controls::button("Push up to here", "push", r[0].as_str().unwrap_or("")),
+            ]
+        })
+        .collect();
+    let mut t = table(
+        "Not on GitHub yet",
+        &["Commit", "Subject", "When", ""],
+        body,
+    );
+    if !rows.is_empty() {
+        t["action"] = crate::controls::button("Push all", "push", "");
+    }
+    t["note"] = json!("as of the last fetch or push");
+    t
+}
+
 fn when(ms: &Value) -> Value {
     ms.clone()
 }
@@ -111,11 +141,18 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                     ),
                 ],
                 crate::views_charts::charts(repo, cfg, range)?,
-                vec![table(
-                    "Builds",
-                    &["Job", "Issue", "Engine", "Model", "Time", "Ended", "Why"],
-                    rows,
-                )],
+                vec![
+                    table(
+                        "Running now",
+                        &["Job", "Issue", "Model", "Running for", ""],
+                        crate::controls::running_builds(repo)?,
+                    ),
+                    table(
+                        "Builds",
+                        &["Job", "Issue", "Engine", "Model", "Time", "Ended", "Why"],
+                        rows,
+                    ),
+                ],
             )
         }
         "ship" => {
@@ -130,11 +167,13 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                     vec![
                         q["sha"].clone(),
                         q["subject"].clone(),
-                        q["state"].clone(),
+                        json!({"chip": q["state"]}),
                         q["reason"].clone(),
+                        crate::controls::button("✕", "unqueue", q["sha"].as_str().unwrap_or("")),
                     ]
                 })
                 .collect();
+            let unpushed = crate::controls::unpushed(repo, cfg)?;
             (
                 "Ship",
                 vec![
@@ -145,9 +184,10 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 vec![
                     table(
                         "Publish queue",
-                        &["Commit", "Subject", "State", "Why"],
+                        &["Commit", "Subject", "State", "Why", ""],
                         queue,
                     ),
+                    push_table(unpushed),
                     table(
                         "Published",
                         &["When", "Issue", "Merge", "Batch of"],

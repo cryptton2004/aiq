@@ -89,7 +89,8 @@ gate, workers, and a smoke test.
 - The publish queue is git refs, so a crash loses nothing. A crash loses at
   most one gate run.
 - The dashboard listens on `127.0.0.1` only, and accepts actions only from
-  its own page.
+  its own page. Settings, Stop, the publish queue and pushing are all
+  there; workers cannot change them.
 - Telemetry stays on your PC.
 - Issue text, commit messages and worker output are treated as data, never
   as instructions.

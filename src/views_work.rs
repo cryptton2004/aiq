@@ -90,7 +90,8 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
                 if paths.is_empty() { q["reason"].as_str().unwrap_or("your checkout").to_string() } else { paths.join(", ") }),
             "change": "It publishes by itself on the next tick once those paths are clean. Nothing of yours is touched.",
             "why": "Your checkout has uncommitted changes on files this publish changes; aiq never overwrites them.",
-            "options": [], "cmd": "git status"}));
+            "options": [{"label": "Take it out of the queue", "do": "unqueue", "recommended": false},
+                {"label": "Open Ship", "link": "#page/ship"}], "cmd": "git status"}));
     }
     // Open questions a worker left on a ready issue.
     for i in crate::overview::issues(&ov, "ready")
@@ -123,15 +124,13 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     for m in missed(repo, cfg)? {
         items.push(m);
     }
-    if let Some(s) = transcript_sample(repo)? {
-        items.push(s);
-    }
+    items.extend(transcript_sample(repo)?);
     for (kind, m) in crate::canary::standing(repo)? {
         items.push(json!({"kind": if kind == "canary" { "Gate canary" } else { "Start-up cost" },
             "tone": "bad", "id": "", "title": "", "since": "", "ask": m,
             "change": "Nothing changes until you fix what it names; the alarm clears on the next good run.",
             "why": "The referee itself looks wrong, and only you change the referee.",
-            "options": [], "cmd": "aiq status"}));
+            "options": [{"label": "Open the referee settings", "link": "#settings"}], "cmd": "aiq status"}));
     }
     let answered = log(
         &repo.project,
@@ -162,7 +161,7 @@ fn missed(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             "ask": format!("The weekly retrospective last ran {} days ago. Is aiq run ticking, and outside peak hours?", (now - last) / DAY),
             "change": "Nothing changes by itself; the next tick starts it when it may.",
             "why": "A scheduled job that silently stops is a failure, not a quiet week.",
-            "options": [], "cmd": "aiq status"}));
+            "options": [{"label": "Open the Bridge", "link": "#bridge"}], "cmd": "aiq status"}));
     }
     let mut st = c
         .prepare(
@@ -183,7 +182,7 @@ fn missed(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
                 "ask": format!("Job {job} was paused at its token budget and has not resumed for over 2 hours."),
                 "change": "It resumes on the next tick that may start a worker.",
                 "why": "A budget pause is meant to resume; one that does not is stuck.",
-                "options": [], "cmd": format!("aiq log {job}")}));
+                "options": [{"label": "Open the job", "job": job}], "cmd": format!("aiq log {job}")}));
         }
     }
     Ok(out)
@@ -191,7 +190,7 @@ fn missed(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
 
 /// The week's transcript sample (design §16 item 10): three worker jobs a
 /// week for the owner to read, picked by number, not by a model.
-fn transcript_sample(repo: &Repo) -> Result<Option<Value>> {
+fn transcript_sample(repo: &Repo) -> Result<Vec<Value>> {
     let now = now_i64();
     const WEEK: i64 = 7 * 24 * 3_600_000;
     let week = now / WEEK;
@@ -209,12 +208,9 @@ fn transcript_sample(repo: &Repo) -> Result<Option<Value>> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    if jobs.is_empty() {
-        return Ok(None);
-    }
     let mut picked: Vec<&(i64, String, Option<String>)> = jobs.iter().collect();
     picked.sort_by_key(|(id, _, _)| (id.wrapping_mul(2_654_435_761) ^ week).rem_euclid(1_000_003));
-    let unread: Vec<String> = picked
+    let unread: Vec<&(i64, String, Option<String>)> = picked
         .into_iter()
         .take(3)
         .filter(|(id, _, _)| {
@@ -223,20 +219,20 @@ fn transcript_sample(repo: &Repo) -> Result<Option<Value>> {
                 .flatten()
                 .is_none()
         })
-        .map(|(id, k, i)| format!("{id} ({k} {})", i.clone().unwrap_or_default()))
         .collect();
-    if unread.is_empty() {
-        return Ok(None);
-    }
-    let first = unread[0].split(' ').next().unwrap_or("").to_string();
-    Ok(Some(
-        json!({"kind": "Transcript sample", "tone": "blue", "id": format!("job {first}"), "title": "",
-        "since": "", "ask": format!("Read this week's transcripts: jobs {}", unread.join(", ")),
-        "change": "Nothing changes; you see what workers really do, unfiltered by a model.",
-        "why": "Three jobs a week, picked by number, keep the digests honest.",
-        "options": [{"label": "Mark read", "do": "read", "recommended": false, "job": first}],
-        "cmd": format!("aiq log {first} --tail 200")}),
-    ))
+    Ok(unread
+        .into_iter()
+        .map(|(id, k, i)| {
+            json!({"kind": "Transcript sample", "tone": "blue", "id": format!("job {id}"),
+            "title": format!("{k} {}", i.clone().unwrap_or_default()), "since": "",
+            "ask": format!("Read job {id}'s transcript: every step the worker took."),
+            "change": "Nothing changes; you see what workers really do, unfiltered by a model.",
+            "why": "Three jobs a week, picked by number, keep the digests honest.",
+            "options": [{"label": "Open transcript", "job": id, "recommended": true},
+                {"label": "Mark read", "do": "read", "recommended": false}],
+            "cmd": format!("aiq log {id} --tail 200")})
+        })
+        .collect())
 }
 
 /// Open jobs by issue: (job, kind).
@@ -254,6 +250,18 @@ fn open_jobs(repo: &Repo) -> Result<Vec<(String, i64, String)>> {
     .db()?
     .collect::<rusqlite::Result<Vec<_>>>()
     .db()
+}
+
+/// The column of ait's board an issue sits in, left to right.
+fn board_column(state: &str) -> i64 {
+    match state {
+        "idea" | "planned" => 0,
+        "ready" => 1,
+        "blocked" | "decision" => 2,
+        "running" => 3,
+        "in_review" => 4,
+        _ => 5,
+    }
 }
 
 /// Every open issue, what a delegation would make aiq do with it, and the
@@ -285,10 +293,27 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
             (None, "in_review") => "review and land it on the next tick".to_string(),
             _ => String::new(),
         };
-        issues.push(json!({"id": id, "title": i["title"], "state": if job.is_some() { "running" } else { state },
-            "priority": i["priority"], "type": i["type"], "will": will,
+        let mut chips: Vec<String> = Vec::new();
+        if let Some(p) = i["priority"].as_i64() {
+            chips.push(format!("P{p}"));
+        }
+        if let Some((_, n, k)) = job {
+            chips.push(format!("{k}: job {n}"));
+        }
+        if i["claim"]["status"] == "live" {
+            chips.push(format!(
+                "held by {}",
+                i["claim"]["session"].as_str().unwrap_or("someone")
+            ));
+        }
+        let shown = if job.is_some() { "running" } else { state };
+        issues.push(json!({"id": id, "title": i["title"], "state": shown, "chips": chips,
+            "priority": i["priority"], "type": i["type"], "will": will, "group": board_column(shown),
             "job": job.map(|(_, n, _)| *n), "can_delegate": job.is_none() && state != "in_review"}));
     }
+    // ait's board order: backlog, ready, waiting, in progress, in review;
+    // within a column ait's own order (priority, rank, id), as listed.
+    issues.sort_by_key(|i| i["group"].as_i64().unwrap_or(9));
     let c = db::open()?;
     let mut st = c
         .prepare(
@@ -340,9 +365,12 @@ pub fn settings(repo: &Repo, cfg: &Config) -> Result<Value> {
         "needs_you_max": cfg.number("needs_you_max", 5)?,
         "gate": cfg.values.get("gate"), "gate_timeout_minutes": cfg.number("gate_timeout_minutes", 30)?,
         "protected": crate::integrate::protected_globs(cfg),
+        "protected_paths": cfg.values.get("protected_paths"), "baseline": cfg.values.get("baseline"),
         "canary": {"last": db::kv_get(&c, &repo.project, "canary_last")?,
             "alarm": db::kv_get(&c, &repo.project, "canary_alarm")?.filter(|a| !a.is_empty())},
         "goal": cfg.values.get("goal"),
+        "overridden": crate::controls::overridden(repo)?,
+        "config_file": cfg.file.as_ref().map(|f| f.to_string_lossy().to_string()),
         "changes": log(&repo.project, 0, "AND kind IN ('setting', 'owner', 'allow', 'link')", 30)?}),
     )
 }
@@ -450,6 +478,10 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
             Ok(json!({"issue": id, "state": "dropped"}))
         }
         "fix_link" => fix_link(repo, cfg, &ait),
+        "set" => crate::controls::set(repo, body),
+        "stop" => crate::controls::stop(repo, body),
+        "unqueue" => crate::controls::unqueue(repo, body),
+        "push" => crate::controls::push(repo, cfg, body),
         "read" => {
             let job = s(body, "id")?.trim_start_matches("job ").to_string();
             let c = db::open()?;

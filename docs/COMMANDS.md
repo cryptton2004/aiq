@@ -48,6 +48,7 @@ default file means every default. Unknown keys are refused (exit 2).
 | `stale_tick_minutes` | `5` |
 | `batch_max` | `3` (most issues in one gate) |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
+| `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
 | `engine.<name>` | none: build dispatch is off until one is set |
 | `resume.<name>` | none (a resume starts the engine afresh, same ait session) |
@@ -690,10 +691,29 @@ them. A page you open again shows its last answer at once, with a
   resume time passed 2 h ago), the canary and start-up alarms, and three
   job transcripts a week to read (marked read from the page), each with
   what is asked, what changes, why it is the owner's, its buttons and the
-  command that does the same.
-- **Work**: every open issue with what delegating it would do, a Delegate
-  button, the burst ceiling (`burst_max`) and recent jobs with the digest
-  kept at each job's end (see `aiq log`) and its start-up tokens.
+  command that does the same. Every item has a button: a held publish can
+  be taken out of the queue, a sampled transcript opens in the page, an
+  alarm opens the setting it names.
+- **Work**: every open issue in ait's board order (backlog, ready, waiting,
+  running, in review; within each, ait's own priority, rank and id), with
+  chips (priority, the running job, who holds the claim), what delegating
+  it would do, a Delegate button, the burst ceiling (`burst_max`) and
+  recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
+  and its latest steps (what the worker said, each tool call, errors),
+  refreshed every 4 s while it runs; "Open transcript" shows every step. A
+  running build has a Stop button: the worker stops the engine, the issue
+  is blocked `stopped by the owner ... wake: owner` (not resumed), and the
+  card gives the line to take the session over in your own terminal
+  (`cd "<worktree>"; claude --resume <session>`). A headless run takes no
+  input, so Stop and take over is how you step in.
+- **Measures**: the goal measures week by week (Monday to Sunday, UTC), one
+  chart per question: faster (median hours from first build to publish),
+  cheaper (tokens and money per publish), quality (publishes never sent
+  back; publishes followed by main red or a revert), your time (your
+  answers per 10 publishes) and comparable (publishes per week; risk share,
+  not measured yet). The weeks before aiq come from the `baseline` setting
+  (typed in on the page), markers such as "switch to aiq" are drawn, and a
+  week aiq has no record for shows "n/m" (not measured), never a zero.
 - **Pages**: Time (where the time went, idle slot hours, counted only
   outside pauses and peak hours), Builders (slots,
   builds, why slots are idle), Ship (publish queue, published, refused),
@@ -705,12 +725,22 @@ them. A page you open again shows its last answer at once, with a
   re-route by it), Cost (tokens per day, costliest jobs, costliest issues
   with their reviews and gate minutes charged to them, prices) and DORA
   (7 and 30 days, graded Elite to Low; a change failure is a publish
-  followed by main red, or a `Revert ...` commit on main).
-- **Project settings**: clean room, pause/resume, automatic promotion and
-  the burst ceiling as switches; the referee (gate, protected paths,
-  canary) and goal line read-only; every change so far.
+  followed by main red, or a `Revert ...` commit on main). Builders lists
+  the builds running now, each with Stop. Ship shows the publish queue with
+  a state chip and an X that takes a commit out of the queue (it stays in
+  git), and main's commits the remote does not have yet (as of the last
+  fetch or push) with "Push all" and "Push up to here", which run
+  `aiq push`'s checks.
+- **Project settings**: clean room, pause/resume and automatic promotion as
+  switches, the burst ceiling as a stepper, and the workers, peak hours,
+  pause-at count, gate, gate timeout, protected paths and goal line as
+  fields, each saved on its own, checked first (a bad value is refused
+  with why), stored in aiq.db where it wins over the config file, and
+  logged; "Reset to file" goes back to the file's value. aiq's own config
+  stays protected whatever `protected_paths` says. Every change so far is
+  listed.
 
-`GET /api/projects`, `GET /api/<project>/{bridge,waits,work,settings}`,
+`GET /api/projects`, `GET /api/<project>/{bridge,waits,work,settings,measures}`,
 `GET /api/*/bridge` (every project), `GET /api/<project>/page/<name>`
 (`time`, `builders`, `ship`, `gate`, `health`, `machines`, `agents`,
 `cost`, `dora`), each taking `?range=24h|7d|30d`,
@@ -722,10 +752,15 @@ note as the session `owner`, and ready again if blocked), `refuse` (`id`,
 planned, or ready if planned with criteria), `drop` (`id`), `fix_link`
 (releases aiq claims no job holds, sends in-review issues whose branch is
 gone back to ready, and lists what is left), `marker` (`text`, `minutes`),
-`read` (`id`: a sampled transcript read). Each action takes its
+`read` (`id`: a sampled transcript read), `set` (`key`, `value`: one of
+`auto_promote`, `burst_max`, `workers`, `peak_hours`, `needs_you_max`,
+`goal`, `gate`, `gate_timeout_minutes`, `protected_paths`, `baseline`; an
+empty value goes back to the file), `stop` (`id`: a running build's job),
+`unqueue` (`id`: a queued commit, or its start), `push` (`id`: a commit on
+main to push up to, or empty for all of main). Each action takes its
 command's own path and is an event. A POST must carry `X-Aiq: 1` and, if
 it has one, a same-origin `Origin`, so another site cannot act (403).
-`burst_max` and `auto_promote` set here (aiq.db) win over the config file.
+Settings set here (aiq.db) win over the config file.
 
 ### The breaker
 
@@ -882,4 +917,6 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |
 | `src/views_work.rs` | Waits on me, Work, Project settings, and the page's actions |
+| `src/controls.rs` | the page's settings, Stop, the queue's X and push |
+| `src/weekly.rs` | the Measures page: goal measures week by week |
 | `src/dashboard.html` | the dashboard page itself |

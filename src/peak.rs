@@ -58,6 +58,11 @@ fn days(s: &str) -> Option<[bool; 7]> {
     Some(out)
 }
 
+/// Why `spec` is not a valid `peak_hours` value, if it is not.
+pub fn check(spec: &str) -> std::result::Result<(), String> {
+    parse(spec).map(|_| ())
+}
+
 fn parse(spec: &str) -> std::result::Result<Vec<Window>, String> {
     let mut out = Vec::new();
     for w in spec.split(';').map(str::trim).filter(|w| !w.is_empty()) {

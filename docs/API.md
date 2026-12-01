@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "workers", "delegate", "trials", "replay", "fair-share"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -150,9 +150,10 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
 | `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits"}` |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
-| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "ask", "options", ...}]}`) |
+| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
+| `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
 | `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `time`, `builders`, `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
-| `/api/<p>/job/<n>` | one job |
+| `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree) and `stoppable` |
 
 ### Writing (POST `/api/<p>/action`)
 
@@ -160,12 +161,20 @@ The body is `{"do": <action>, ...}`. A POST is accepted only from the
 dashboard page itself: the `X-Aiq: 1` header, and an `Origin` that is
 absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`.
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
-`refuse`, `drop`, `allow`, `promote` (`id`, `text`), `fix_link`, and the
-settings and delegation actions the pages use. Their answers are not part
-of the contract yet.
+`refuse`, `drop`, `allow`, `promote` (`id`, `text`), `fix_link`, `set`
+(`key`, `value`; a value it refuses answers `USAGE`), `stop` (`id`: a job;
+only a running build, else `REFUSED`), `unqueue` (`id`: a commit or its
+start; 404 when not queued), `push` (`id`: a commit on main, or empty), and
+the delegation actions the pages use. A table cell `{"button", "do", "id"}`
+is a button that posts that action. Their answers are not part of the
+contract yet.
 
 ## 6. Changelog
 
+- **2026-12-01, api 1**: `aiq serve` gains `/api/<p>/measures`, the actions
+  `set`, `stop`, `unqueue` and `push`, the job fields `steps`, `dir` and
+  `stoppable`, and option kinds `job` and `link` on Waits items. New config
+  key `baseline`. Feature `dashboard-controls`.
 - **2026-12-01, api 1**: first written contract. `aiq version --json` gains
   `schema`, `api` and `features`. `aiq serve` gains `/api/<p>/bridge_core`
   and `/api/<p>/bridge_ait`.

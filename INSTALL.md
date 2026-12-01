@@ -113,6 +113,9 @@ ever passes it.
 reach it). Stop it with Ctrl+C. `--port <n>` picks another port. To show
 money next to tokens, set your prices once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
+To compare with how things went before aiq, type the old weeks into the
+Measures page ("Weeks before aiq"), and add a marker on switch day
+(`aiq marker add "switch to aiq"`).
 
 ## 9. Smoke test (run once after installing)
 
