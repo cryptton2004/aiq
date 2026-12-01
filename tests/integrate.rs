@@ -454,6 +454,12 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
             .find(|i| i["id"] == id.as_str())
             .unwrap_or_else(|| panic!("not waiting on the owner: {waits}"));
         assert_eq!(item["kind"], "Protected path");
+        // Every item has a one-line headline and keeps its whole text.
+        assert!(
+            item["headline"].as_str().is_some_and(|h| !h.is_empty()),
+            "{item}"
+        );
+        assert_eq!(item["detail"], item["ask"], "{item}");
         let bridge = s.json(&format!("/api/{p}/bridge"));
         assert_eq!(bridge["links"][0]["state"], "in sync", "{bridge}");
         assert!(s.json(&format!("/api/{p}/work"))["issues"].is_array());
