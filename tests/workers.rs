@@ -375,25 +375,33 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     let s = t.ready("Stop me", "it is stopped");
     let o = t.aiq_cfg(&["delegate", &s]);
-    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.json["delegated"][0]["state"], "building", "{}", o.stdout);
     let srv = t.serve();
     let p = srv.json("/api/projects")["projects"][0]["name"]
         .as_str()
         .unwrap()
         .to_string();
-    let builders = srv.json(&format!("/api/{p}/page/builders"));
-    let running = builders["tables"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["title"] == "Running now")
-        .unwrap_or_else(|| panic!("{builders}"));
-    let row = running["rows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r[1] == s.as_str())
-        .unwrap_or_else(|| panic!("{running}"));
+    // The build shows under Builders' "Running now" with its Stop button.
+    let start = std::time::Instant::now();
+    let row = loop {
+        let builders = srv.json(&format!("/api/{p}/page/builders"));
+        let found = builders["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["title"] == "Running now")
+            .flat_map(|t| t["rows"].as_array().unwrap().clone())
+            .find(|r| r[1] == s.as_str());
+        if let Some(r) = found {
+            break r;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "not running: {builders}\njobs: {}",
+            srv.json(&format!("/api/{p}/work"))["jobs"]
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    };
     let job = row[0]["job"].as_i64().unwrap();
     assert_eq!(row[4]["do"], "stop", "{row:?}");
     let view = srv.json(&format!("/api/{p}/job/{job}"));
