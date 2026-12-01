@@ -65,7 +65,7 @@ textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text)
 <nav aria-label="aiq pages">
 <div class="brand">
 <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="none" stroke="#F0B44C" stroke-width="2"/><path d="M7 17 L11 9 L15 15 L19 8" fill="none" stroke="#F0B44C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-<div><div style="font-weight:700;font-size:16px">aiq</div><div class="sub" id="host"></div></div>
+<div><div style="font-weight:700;font-size:16px">aiq <span class="sub mono" id="ver" style="font-weight:400;font-size:12px"></span></div><div class="sub" id="host"></div></div>
 </div>
 <a class="navlink" href="#bridge" data-v="bridge">Bridge</a>
 <a class="navlink" href="#waits" data-v="waits">Waits on me <span class="badge" id="nwait" hidden></span></a>
@@ -484,10 +484,36 @@ function settings(d) {
 <div class="sub" style="margin-top:6px">In force now (aiq always adds its own config):</div><ul class="mono" style="margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.7">${d.protected.map(p => `<li>${esc(p)}</li>`).join("")}</ul>
 <div class="sub" style="font-weight:600;margin-top:14px">Gate canary</div><div style="font-size:13px;margin-top:4px">${d.canary.last ? "Last run " + esc(when(+d.canary.last)) : "Not run yet"}
 ${d.canary.alarm ? `<div class="err" style="margin-top:4px">${esc(d.canary.alarm)}</div>` : d.canary.last ? ` <span style="color:${C.ok};font-weight:600">OK</span>` : ""}</div></section>
+${updatePanel()}
 <section class="panel" aria-label="Goal"><h2 style="margin-bottom:6px">Goal line</h2><p style="margin:0;font-size:13px;line-height:1.55;color:#C9D1D9">Planners see it; builders and reviewers get only their ticket.</p>${field("goal", d.goal, "one line")}
 <a href="#measures" style="display:inline-block;margin-top:10px;font-size:13px">Measures, week by week</a></section></aside></div>
 <section class="panel" aria-label="Changes"><h2 style="margin-bottom:10px">Changes to this project</h2>
 ${d.changes.map(c => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(c.at_ms))}</span><span style="color:#C9D1D9">${esc(c.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
+}
+
+// ---- Update aiq ----
+let ver = {}, latest = null, updFile = null; async function loadVersion() { ver = await get("/api/version").catch(() => ver); $("#ver").textContent = ver.version ? "v" + ver.version : ""; }
+function updatePanel() {
+  const btn = (k, t) => `<button class="opt" style="min-height:34px;padding:6px 12px" data-upd="${k}" data-label="${esc(t)}">${esc(t)}</button>`;   const rel = !latest ? "" : latest.newer ? `Release ${esc(latest.tag)} is newer. ${btn("latest", "Update to " + latest.tag)}` : `Up to date: the latest release is ${esc(latest.tag)}.`;
+  return `<section class="panel" aria-label="Update aiq"><h2 style="margin-bottom:6px">aiq version</h2>
+<div style="font-size:13px;line-height:1.6">Running <span class="mono">${esc(ver.version || "?")}</span> (API ${esc(ver.api)}, schema ${esc(ver.schema)})<div class="sub mono" style="word-break:break-all">${esc(ver.exe || "")}</div></div>
+<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px">${btn("check", "Check for a release")} ${rel}</div>
+<div class="field" style="margin-top:10px"><input type="file" id="upd-file" accept=".exe,.zip" aria-label="aiq exe or release zip">${updFile ? `<span class="sub mono">${esc(updFile.name)}</span>` : ""}${btn("upload", "Install this file")}</div>
+${ver.previous ? `<div style="margin-top:10px">${btn("rollback", "Roll back to " + ver.previous)}</div>` : ""} <p class="sub" style="margin:10px 0 0;font-size:12px;line-height:1.5">The new aiq is tested before it replaces this one. Running workers finish on the old one, aiq run restarts after its current tick, and this page reloads.</p></section>`;
+}
+async function update(b) { const k = b.dataset.upd;
+  if (k === "check") { latest = await get("/api/update/latest").catch(x => (toast(x.message, true), latest)); return render(); }
+  if (k === "upload" && !updFile) return toast("Choose an aiq.exe or a release zip first.", true);
+  if (!confirmDrop(b)) return;
+  b.disabled = true; toast("Installing; this page reloads when the new aiq answers.");
+  const r = k === "upload"
+    ? await fetch("/api/update/upload", {method: "POST", headers: {"Content-Type": "application/octet-stream", "X-Aiq": "1"}, body: updFile})
+    : await fetch("/api/update", {method: "POST", headers: {"Content-Type": "application/json", "X-Aiq": "1"}, body: JSON.stringify(k === "rollback" ? {rollback: true} : {})});
+  const j = await r.json().catch(() => ({}));   if (!r.ok) { b.disabled = false; toast(j.error ? j.error.message : r.statusText, true); return; }
+  if (j.up_to_date) { toast("Already up to date."); return render(); }
+  // The dashboard restarts on the new exe: reload once another process answers.
+  for (let i = 0, pid = ver.pid; i < 60; i++) { await new Promise(ok => setTimeout(ok, 1000)); const v = await get("/api/version").catch(() => null); if (v && v.pid !== pid) return location.reload(); }
+  toast("Installed " + j.to + ", but the dashboard did not come back: start aiq serve again.", true);
 }
 
 // ---- events ----
@@ -498,6 +524,7 @@ document.addEventListener("click", async e => {
   if (ds.project) { project = ds.project; picked = null; try { localStorage.setItem("aiq.project", project); } catch (_) {} return render(); }
   if (ds.filter) { workFilter = ds.filter; return render(); }
   if (ds.range) { range = ds.range; return render(); }
+  if (ds.upd) return update(b);
   if (ds.job !== undefined) {
     e.preventDefault();
     fullJob = ds.full === "1";
@@ -546,11 +573,12 @@ function confirmDrop(b) {
   if (b.dataset.armed) return true;
   b.dataset.armed = "1"; b.textContent = "Click again: " + (b.dataset.label || "drop"); return false;
 }
-document.addEventListener("change", e => { if (e.target.id === "now") { delegateNow = e.target.checked; render(); } });
+document.addEventListener("change", e => { if (e.target.id === "now") { delegateNow = e.target.checked; render(); } if (e.target.id === "upd-file") updFile = e.target.files[0] || null; });
 window.addEventListener("hashchange", render);
 
 (async function start() {
   try {
+    loadVersion();
     projects = (await get("/api/projects")).projects;
     let saved = null; try { saved = localStorage.getItem("aiq.project"); } catch (_) {}
     project = (projects.find(p => p.name === saved) || projects[0] || {}).name;

@@ -193,7 +193,12 @@ impl T {
 
     /// The aiq command, not started (for tests that start it themselves).
     pub fn aiq_cmd(&self, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
-        let mut c = Command::new(BIN);
+        self.exe_cmd(Path::new(BIN), dir, args, env)
+    }
+
+    /// The same, for a copy of aiq at `exe` (the update tests swap copies).
+    pub fn exe_cmd(&self, exe: &Path, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
+        let mut c = Command::new(exe);
         c.args(args)
             .arg("--json")
             .current_dir(dir)

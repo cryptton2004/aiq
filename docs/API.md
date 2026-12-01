@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -39,11 +39,13 @@ listed:
 | Feature | What it means |
 |---|---|
 | `serve` | `aiq serve` and the HTTP API in section 5 |
+| `dashboard-controls` | the dashboard's settings, Stop, queue and push controls, and `/api/<p>/measures` |
 | `workers` | headless workers (`aiq workers`, build jobs in `tick` rows) |
 | `delegate` | `aiq delegate` and `aiq start/submit/release` for interactive sessions |
 | `trials` | `aiq trial` |
 | `replay` | `aiq replay --policy` |
 | `fair-share` | several projects sharing one machine's worker slots (`aiq project add --weight`) |
+| `update` | `aiq update` and the update routes in section 5 |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -96,6 +98,7 @@ message goes to stderr, ending in `NEXT: <command>` when there is one.
 | `IO_ERROR` | 1 | 500 | a file could not be read or written |
 | `DB_ERROR` | 1 | 500 | aiq.db failed |
 | `AIT` | 1 | 500 | an ait call failed (`details` carries ait's own error) |
+| `UNAVAILABLE` | 1 | 500 | a download (`aiq update`) could not be made; `retryable` is true |
 | `USAGE` | 2 | 500 | a wrong command, option or value |
 | `CONFIG` | 2 | 500 | the config, or a tool it names, is wrong or missing |
 | `NOT_FOUND` | 3 | 404 | no such project, job, route or commit |
@@ -128,6 +131,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `log <job>` | `--digest`: `{"digest": {"result": ...}}`; `--tail n`: `{"tail": [lines]}` |
 | `trial` | `{"impact": {"arms": [{"arm", "reviews", "rejected", "passed", "missed"}]}, "decisions", "policy"}` |
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
+| `update` | `{"from", "to", "exe", "previous"}`; with `--check`, or when nothing is newer: `{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`; `--rollback` answers like an update |
 | `marker add` / `marker list` | `{"markers": [{"name", "at_ms"}]}` |
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
@@ -153,6 +157,8 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
 | `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
 | `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `time`, `builders`, `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
+| `/api/version` | `{"version", "api", "schema", "exe", "pid", "previous"}` (`previous`: the version a rollback brings back, or null) |
+| `/api/update/latest` | `{"tag", "newer": bool, "zip", "sha256"}` |
 | `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree) and `stoppable` |
 
 ### Writing (POST `/api/<p>/action`)
@@ -165,11 +171,20 @@ Anything else answers 403. Actions include `marker` (`text`), `answer`,
 (`key`, `value`; a value it refuses answers `USAGE`), `stop` (`id`: a job;
 only a running build, else `REFUSED`), `unqueue` (`id`: a commit or its
 start; 404 when not queued), `push` (`id`: a commit on main, or empty), and
-the delegation actions the pages use. A table cell `{"button", "do", "id"}`
+the delegation actions the pages use. `POST /api/update` (`{}`: the latest
+release; `{"rollback": true}`) and `POST /api/update/upload` (the exe or
+zip as the body) follow the same rule and answer like `aiq update`, plus
+`"restart": true` when the server is about to restart itself on the new
+exe (same port; `pid` in `/api/version` changes when it is back). A table cell `{"button", "do", "id"}`
 is a button that posts that action. Their answers are not part of the
 contract yet.
 
 ## 6. Changelog
+
+- **2026-12-01, api 1**: `aiq update`, `GET /api/version`,
+  `GET /api/update/latest`, `POST /api/update` and
+  `POST /api/update/upload`; error code `UNAVAILABLE`; feature `update`.
+  `aiq run` restarts itself after an update.
 
 - **2026-12-01, api 1**: `aiq status --json` gains `warnings`; a published
   queue row may carry `missing`. An untracked file identical to the one a

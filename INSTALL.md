@@ -155,12 +155,15 @@ If `tick` answers `CONFIG`, the message says which key or tool is missing.
 
 ## 10. Upgrading `aiq`
 
-1. Stop `aiq run` and `aiq serve`.
-2. Replace `aiq.exe` with the newer one.
-3. Start them again. aiq.db upgrades itself on first use. An older aiq
-   refuses a newer aiq.db, so copy `AIQ_HOME\aiq.db` first if you might go
-   back.
-4. Re-paste the block from step 6 into AGENTS.md if it changed.
+1. Run `aiq update` (the latest release, checked against its sha256) or
+   `aiq update --from <aiq.exe or zip>`; the owner can use the Update
+   panel on the dashboard's Project settings instead. `aiq run` keeps
+   going and restarts on the new exe after its current tick.
+2. Restart an `aiq serve` started from a terminal (one updated from its
+   own panel restarts itself).
+3. Re-paste the block from step 6 into AGENTS.md if it changed.
+
+`aiq update --rollback` puts the previous exe back.
 
 ## Removing aiq
 
@@ -190,6 +193,7 @@ gate, the tests, the config and the dependency list. To use it, run
 | `aiq delegate <ID>...` | hands issues to aiq at once |
 | `aiq pause` / `aiq resume` | stops / restarts new workers (integration keeps going) |
 | `aiq serve` | the dashboard |
+| `aiq update [--check\|--from f\|--rollback]` | installs a newer aiq, or goes back to the one before |
 | `aiq log <job>`, `aiq stats`, `aiq price`, `aiq marker add` | what a job did, the numbers, prices, chart markers |
 | `aiq trial`, `aiq replay --policy <p>` | trials and other dispatch orders |
 | `aiq lint-prompts`, `aiq boot-cost`, `aiq clean-room` | prompt checks and worker start-up cost |

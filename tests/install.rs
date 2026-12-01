@@ -69,6 +69,93 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     let o = t.aiq(&["install"]);
     assert_eq!(o.code, 4);
     assert_eq!(o.json["error"]["code"], "REFUSED");
+
+    // aiq update: a copy of aiq takes in another aiq, keeps the one before
+    // as aiq.previous, asks aiq run to restart, and rolls back. A file that
+    // is not aiq, or a release whose zip does not match its sha256, changes
+    // nothing.
+    let x = std::env::consts::EXE_SUFFIX;
+    let bin = t.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join(format!("aiq{x}"));
+    let prev = bin.join(format!("aiq.previous{x}"));
+    std::fs::copy(common::BIN, &exe).unwrap();
+    let cand = t.dir.join(format!("candidate{x}"));
+    std::fs::copy(common::BIN, &cand).unwrap();
+    let up = |args: &[&str], env: &[(&str, &str)]| {
+        common::wait(t.exe_cmd(&exe, &t.repo, args, env).spawn().unwrap())
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    let o = up(&["update", "--from", cand.to_str().unwrap()], &[]);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    assert_eq!(o.json["to"], version);
+    assert!(exe.exists() && prev.exists());
+    assert!(t.dir.join("aiqhome").join("restart").exists());
+    let o = up(&["version"], &[]);
+    assert_eq!(o.json["version"], version);
+    assert!(
+        o.json["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "update")
+    );
+    let a = t.path("a.txt");
+    let o = up(&["update", "--from", a.to_str().unwrap()], &[]);
+    assert_eq!(o.code, 2, "{}", o.stdout);
+    assert!(
+        o.json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("is not aiq")
+    );
+    // A stand-in for GitHub's latest-release answer.
+    let url = |p: &std::path::Path| {
+        format!(
+            "file:///{}",
+            p.to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        )
+    };
+    let rel = t.dir.join("latest.json");
+    let release = |tag: &str| {
+        let zip = t.dir.join("aiq.zip");
+        std::fs::write(&zip, "PK not a zip").unwrap();
+        std::fs::write(
+            t.dir.join("aiq.zip.sha256"),
+            format!("{}  aiq.zip\n", "0".repeat(64)),
+        )
+        .unwrap();
+        let assets = serde_json::json!([
+            {"name": "aiq-windows-x64.zip", "browser_download_url": url(&zip)},
+            {"name": "aiq-windows-x64.zip.sha256", "browser_download_url": url(&t.dir.join("aiq.zip.sha256"))}]);
+        std::fs::write(
+            &rel,
+            serde_json::json!({"tag_name": tag, "assets": assets}).to_string(),
+        )
+        .unwrap();
+    };
+    let env = [("AIQ_RELEASES_URL", url(&rel))];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    release(&format!("v{version}"));
+    let o = up(&["update", "--check"], &env);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    assert_eq!(o.json["newer"], false, "{}", o.stdout);
+    release("v99.0.0");
+    let o = up(&["update"], &env);
+    assert_eq!(o.code, 4, "{}", o.stdout);
+    assert!(
+        o.json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("sha256")
+    );
+    let o = up(&["update", "--rollback"], &[]);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    assert_eq!(o.json["to"], version);
+    assert!(exe.exists() && prev.exists());
+    assert_eq!(up(&["version"], &[]).json["version"], version);
 }
 
 #[test]
