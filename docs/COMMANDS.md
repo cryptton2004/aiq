@@ -162,6 +162,9 @@ process tree, so a scheduled task keeps seeing it. A running `aiq serve`
 is restarted from the dashboard's own Update panel; one started before an
 update from the command line keeps the old code until you start it again.
 A download that cannot be made answers `UNAVAILABLE` (exit 1, retryable).
+While a gate runs in any project, nothing is swapped (an update or a
+rollback answers `BUSY`, exit 5, retryable, and changes nothing): update
+again once the gate has ended. A gate so never runs while aiq is replaced.
 
 ## Publishing to main
 
@@ -240,6 +243,20 @@ JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present
 
 The owner lets the current tip of `task/<ID>` change protected paths; it
 lands on the next tick. A new tip needs a new `allow`.
+
+### `aiq regate <ID>`
+
+The owner gates again an issue a red gate sent back, on the branch it
+already has, with no rebuild: for a red that was not the change's fault
+(the gate or a tool it calls was broken at the time). The issue goes back
+to review (`ait state <ID> in_review`, written as session `owner`, with a
+note saying why), and the next tick gates it again exactly as integration
+always does. Refused (`REFUSED`, exit 4) unless the issue is `ready` or
+`blocked`, its last refusal was a red gate, its branch is still at the
+commit it submitted and every review is done; `BUSY` while someone works on
+it again. Answer: `{"issue", "state": "in_review", "from", "tip"}`. A red
+again counts like any other red gate. The dashboard's Waits on me offers it
+as **Gate it again** on an issue blocked by red gates.
 
 ## Running the queue
 
@@ -329,7 +346,10 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
    writes `passed-tests.txt`, optionally `failed-tests.txt`),
    `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
-   `AIQ_BASE`, `AIQ_TIP`. Exit 0 is green. Logs and results are kept under
+   `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the config's `ait`, when it names
+   one program file, so a gate step that calls ait asks the same ait, with
+   its config, as aiq does, whatever `AIT_EXE` the shell that started
+   `aiq run` had). Exit 0 is green. Logs and results are kept under
    `<git-common-dir>/aiq/runs/`.
 4. After green, everything is read again: the authority, the criteria, and
    each `test:` key must be in `passed-tests.txt`. If main moved meanwhile, it
@@ -739,7 +759,8 @@ them. A page you open again shows its last answer at once, with a
   shipped, breaker open, paused) with the owner's markers and automatic
   ones (setting changes, delegations, breaker), the last 24 h, DORA and the
   event log. A marker is added from the chart (name, optional minutes).
-- **Waits on me**: blocked issues that wake the owner, holds on a protected
+- **Waits on me**: blocked issues that wake the owner (one blocked by red
+  gates also offers **Gate it again**, `aiq regate`), holds on a protected
   path, held publishes, open questions on ready issues, agent ideas not yet
   promoted (unless `auto_promote = on`), missed scheduled jobs (a
   retrospective more than 8 days overdue, a job paused at its budget whose
@@ -964,6 +985,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |
 | `src/refine.rs` | the refinery for small conflicts |
+| `src/regate.rs` | `aiq regate`: gate a falsely red issue again, no rebuild |
 | `src/retro.rs` | the retrospective |
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |

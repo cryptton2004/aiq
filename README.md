@@ -35,7 +35,7 @@ work in between, and keeps your own checkout usable while it does.
 | Workers | Headless builds in their own worktrees: briefs, time limits, a no-progress stop, token budgets, one resume, rework in the builder's own session |
 | Reviews | Blind review by another model, a second pass for `risk-high`, optional holdout checks, evidence jobs |
 | Planning | Optional frame jobs answer workers' questions and split approved issues. Agents' ideas wait for you |
-| Safety rails | Protected paths wait for `aiq allow`. The breaker stops new builds on main red, repeated failures, a plan limit or too much ceremony. Pause and peak hours too. A gate canary checks the gate still fails what it must |
+| Safety rails | Protected paths wait for `aiq allow`. A red gate that was not the change's fault is gated again with `aiq regate` (no rebuild). The breaker stops new builds on main red, repeated failures, a plan limit or too much ceremony. Pause and peak hours too. A gate canary checks the gate still fails what it must |
 | Dashboard | `aiq serve`: the Bridge, Waits on me (each decision with its buttons), Work (delegate any issue), and pages for time, builders, shipping, gate, machines, agents, cost, code health and DORA |
 | Several projects | One `aiq run` serves every registered project. Free slots go to the project with the least recent worker time for its weight |
 | Machine contract | `--json` everywhere, stable error and exit codes, a versioned HTTP API ([API.md](docs/API.md)) |
@@ -101,6 +101,8 @@ In the dashboard, open Project settings: the **aiq version** panel checks
 for a newer release and installs it, installs an `aiq.exe` or release zip
 from your PC, or rolls back to the one before. From a terminal,
 `aiq update` does the same (`--check`, `--from <file>`, `--rollback`).
+An update waits for a running gate: while one runs it changes nothing and
+says so.
 
 The new aiq is tested before it replaces the old one, and the release zip
 is checked against its published sha256. Workers already running finish on

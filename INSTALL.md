@@ -171,7 +171,12 @@ If `tick` answers `CONFIG`, the message says which key or tool is missing.
    own panel restarts itself).
 3. Re-paste the block from step 6 into AGENTS.md if it changed.
 
-`aiq update --rollback` puts the previous exe back.
+`aiq update --rollback` puts the previous exe back. Neither runs while a
+gate runs: they answer `BUSY`; try again when the gate has ended.
+
+Set `ait = <path to ait.exe>` in the config. aiq hands that path to the
+gate as `AIT_EXE`, so a gate step that calls ait uses the same ait (with the
+`default.cfg` beside it) as aiq, whatever `AIT_EXE` the shell had.
 
 ## Removing aiq
 
@@ -196,6 +201,7 @@ gate, the tests, the config and the dependency list. To use it, run
 | `aiq status [--line]` | what is held and why, stalls, why slots are idle |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |
 | `aiq allow <ID>` | lets a change to a protected path land |
+| `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
 | `aiq workers <n>\|off` | caps workers across every project on this PC |
 | `aiq start\|submit\|release <ID> --as <s>` | work an issue by hand through the same checks |
 | `aiq delegate <ID>...` | hands issues to aiq at once |

@@ -48,6 +48,7 @@ mod publish;
 mod queue;
 mod reconcile;
 mod refine;
+mod regate;
 mod repairs;
 mod retro;
 mod review;
@@ -97,6 +98,8 @@ Commands:
   workers [<n>|off]
                  the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s tip change protected paths
+  regate <ID>    gate an issue a red gate sent back again, on the branch
+                 it has (no rebuild): for a red that was not its fault
   start|submit|release <ID> --as <session> [--note t]
                  work an issue by hand through aiq's own paths: claim it and
                  get its worktree and brief; submit it for review; give it back
@@ -155,7 +158,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 8] = [
+const FEATURES: [&str; 9] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -164,6 +167,7 @@ const FEATURES: [&str; 8] = [
     "trials",
     "replay",
     "fair-share",
+    "regate",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {
@@ -389,6 +393,11 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&[])?;
             let id = a.exactly(1, "one issue id: aiq allow <ID>")?[0].clone();
             project::cmd_allow(&repo, &cfg, &id)
+        }
+        "regate" => {
+            a.allow(&[])?;
+            let id = a.exactly(1, "one issue id: aiq regate <ID>")?[0].clone();
+            regate::cmd_regate(&repo, &cfg, &id)
         }
         other => Err(AiqError::usage(format!("unknown command '{other}'")).next("aiq help")),
     }

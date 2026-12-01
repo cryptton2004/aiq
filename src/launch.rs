@@ -538,8 +538,15 @@ pub fn submit_checks(
             ("AIQ_TIP", tip.clone()),
             ("GATE_CITED_TESTS", proof::cited_tests(&crit).join(" ")),
         ];
-        if let Some(r) = crate::gate::run(cfg, "evidence_check", dir, &run, &env, &mut |_| Ok(()))?
-            && r.code != Some(0)
+        if let Some(r) = crate::gate::run(
+            repo,
+            cfg,
+            "evidence_check",
+            dir,
+            &run,
+            &env,
+            &mut |_| Ok(()),
+        )? && r.code != Some(0)
         {
             return Ok(Err(format!(
                 "its evidence check failed: {}",

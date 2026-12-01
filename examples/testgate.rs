@@ -5,8 +5,10 @@
 //! the cited tests. Then it follows the control file, if present:
 //! `exit N` (the exit code, default 0), `fail <key>` (written to
 //! failed-tests.txt), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
-//! and fail `<path>` when that file is in the tree it runs on). By default
-//! every cited test is written to passed-tests.txt.
+//! and fail `<path>` when that file is in the tree it runs on), `sleep N`
+//! (seconds, at most 30, before it ends). By default every cited test is
+//! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
+//! was given.
 
 #![forbid(unsafe_code)]
 
@@ -32,6 +34,12 @@ fn main() {
     {
         let _ = writeln!(f, "head={head} cited={cited}");
     }
+    let mut ait_path = ctl.clone().into_os_string();
+    ait_path.push(".ait");
+    let _ = std::fs::write(
+        PathBuf::from(ait_path),
+        std::env::var("AIT_EXE").unwrap_or_default(),
+    );
     let script = std::fs::read_to_string(&ctl).unwrap_or_default();
     let mut code = 0;
     let mut pass = true;
@@ -44,6 +52,9 @@ fn main() {
             (Some("fail"), Some(k)) => failed.push(k.to_string()),
             (Some("nopass"), _) => pass = false,
             (Some("passkey"), Some(k)) => extra.push(k.to_string()),
+            (Some("sleep"), Some(n)) => std::thread::sleep(std::time::Duration::from_secs(
+                n.parse::<u64>().unwrap_or(1).min(30),
+            )),
             (Some("redif"), Some(p)) if std::path::Path::new(p).exists() => {
                 code = 1;
                 failed.push(p.to_string());

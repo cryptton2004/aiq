@@ -283,6 +283,31 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert_eq!(row(&o, &y)["state"], "published", "{}", o.stdout);
     assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
     assert_eq!(t.issue(&bug)["issue"]["state"], "dropped");
+
+    // Incident 2026-12-01 (FW-100-66 and FW-100-67): a gate step ran an
+    // ait.exe without the project's ait config, so every old done issue
+    // looked unmerged and two good changes were blocked. The owner gates it
+    // again on the branch it has, with no rebuild; the gate is handed the
+    // configured ait as AIT_EXE, whatever AIT_EXE the shell had.
+    let o = t.aiq_cfg(&["regate", "CORE-99-99"]);
+    assert_ne!(o.code, 0, "{}", o.stdout);
+    let gates = t.gate_calls().len();
+    let o = t.aiq_cfg(&["regate", &id]);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    assert_eq!(o.json["state"], "in_review");
+    assert_eq!(o.json["tip"], sha);
+    assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
+    let o = t.aiq_cfg(&["regate", &id]);
+    assert_eq!(o.code, 4, "only a red gate's refusal: {}", o.stdout);
+    assert_eq!(o.json["error"]["code"], "REFUSED");
+    let o = t.aiq_env(&["tick"], &[("AIT_EXE", "/nowhere/ait")]);
+    assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), gates + 1, "gated once more");
+    assert_eq!(t.git(&["rev-parse", "main^2"]), sha, "the same commit");
+    assert_eq!(
+        std::fs::read_to_string(t.dir.join("gate.ctl.ait")).unwrap(),
+        common::ait_exe()
+    );
 }
 
 #[test]

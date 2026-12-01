@@ -50,7 +50,7 @@ pub fn maybe(repo: &Repo, cfg: &Config) -> Result<Option<Value>> {
         ("GATE_CITED_TESTS", String::new()),
         ("AIQ_CANARY", "1".to_string()),
     ];
-    let Some(ran) = gate::run(cfg, "gate", &wt, &dir, &env, &mut |_| Ok(()))? else {
+    let Some(ran) = gate::run(repo, cfg, "gate", &wt, &dir, &env, &mut |_| Ok(()))? else {
         return Ok(None);
     };
     let log = ran.log.to_string_lossy().to_string();
