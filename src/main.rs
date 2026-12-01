@@ -256,7 +256,7 @@ fn run(raw: &[String]) -> Result<Output> {
             let cfg = Config::load(&repo, None)?;
             list.push((repo, cfg));
         }
-        return tick::cmd_run(&list, a.opt("interval"), a.opt("ticks"), json_mode);
+        return tick::cmd_run(&list, None, a.opt("interval"), a.opt("ticks"), json_mode);
     }
     let start = match (a.opt("project"), a.opt("repo")) {
         (Some(name), _) => project::root_of(name)?,
@@ -295,7 +295,13 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&["interval", "ticks"])?;
             a.exactly(0, "no arguments")?;
             let list = [(repo, cfg)];
-            tick::cmd_run(&list, a.opt("interval"), a.opt("ticks"), json_mode)
+            tick::cmd_run(
+                &list,
+                a.opt("config"),
+                a.opt("interval"),
+                a.opt("ticks"),
+                json_mode,
+            )
         }
         "lint-prompts" => {
             a.allow(&[])?;

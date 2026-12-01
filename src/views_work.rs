@@ -493,6 +493,8 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
             } else {
                 format!("answer: {text}")
             };
+            // A worker that is gone may still hold it (a restart).
+            crate::claims::free_for_owner(&ait, repo, cfg, id)?;
             me.note(id, &note)?;
             let state = ait.show(id)?["issue"]["state"].clone();
             if refuse || state == "blocked" || state == "decision" {
@@ -563,6 +565,11 @@ fn fix_link(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Value> {
             "claim" => {
                 ait.call(&["release", id, "--force"])?;
                 fixed.push(json!({"id": id, "text": "released the claim no job held"}));
+            }
+            // Waiting for the owner, held by a worker that is gone.
+            "orphan" => {
+                crate::claims::free_for_owner(ait, repo, cfg, id)?;
+                fixed.push(json!({"id": id, "text": "released the claim its gone worker left"}));
             }
             // In review with its branch gone: there is nothing to review.
             "branch" => {

@@ -51,6 +51,10 @@ branch, then `aiq land <branch>` from the target repository. Copies of the
 same files already in your checkout (byte for byte) do not hold that
 publish.
 
+A running `aiq run` reads the config again before each tick, so a change
+applies without a restart. If the file stops reading, it keeps the last
+good values and `aiq status` says so until you fix it.
+
 ## 3. Install
 
 From the target repository:

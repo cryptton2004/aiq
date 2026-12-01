@@ -32,6 +32,15 @@ The JSON answers, error codes and HTTP API that programs may rely on are in
 else `tools/aiq/default.cfg` in the repository's main worktree. A missing
 default file means every default. Unknown keys are refused (exit 2).
 
+`aiq run` reads the config again before every tick, so a change to the
+file (or a setting changed on the dashboard) applies from the next tick,
+with no restart; `tick_seconds` too. The keys that changed are logged as a
+`config reloaded` event. If the file no longer reads (a typo, an unknown
+key), the run keeps the values it read last and `aiq status` shows a
+`config` item under `needs_you` (also on the dashboard's Needs you list)
+until the file reads again. No setting needs a restart. `aiq serve`
+reads it again for each request.
+
 | Key | Default |
 |---|---|
 | `main_branch` | `main` |
@@ -274,6 +283,13 @@ One pass, then exit:
    it: an `issues` row `released` per claim. aiq also gives up its claim at
    once when it drops a review that asks for changes, and when the owner
    drops an issue from the dashboard.
+   A claim one of aiq's worker sessions still holds on an issue that waits
+   for the owner (`blocked` or `decision`), while no job of aiq's runs as
+   that session, is given up too: its worker is gone (a crash, a reboot or
+   a stopped `aiq run`), and the claim would refuse the owner's answer
+   (`NOT_CLAIMANT`). The issue stays where it is; only the claim goes. The
+   first tick after a restart does this, and so does answering the issue
+   on the dashboard.
 3. Workers (when an `engine.<name>` is set; see Workers): finished build
    jobs are collected, then ready issues are started (`workers`).
 4. The gate canary, when `canary_commit` is set and `canary_hours` have
@@ -836,7 +852,8 @@ them. A page you open again shows its last answer at once, with a
 note as the session `owner`, and ready again if blocked), `refuse` (`id`,
 `text`: back to ready with the reason), `allow` (`id`), `promote` (`id`:
 planned, or ready if planned with criteria), `drop` (`id`), `fix_link`
-(releases aiq claims no job holds, sends in-review issues whose branch is
+(releases aiq claims no job holds, including claims left on blocked
+issues by a worker that is gone, sends in-review issues whose branch is
 gone back to ready, and lists what is left), `marker` (`text`, `minutes`),
 `read` (`id`: a sampled transcript read), `set` (`key`, `value`: one of
 `auto_promote`, `burst_max`, `workers`, `peak_hours`, `needs_you_max`,

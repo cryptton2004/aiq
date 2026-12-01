@@ -307,6 +307,45 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let reason = issue["issue"]["reason"].as_str().unwrap();
     assert!(reason.starts_with("build stopped twice: "), "{reason}");
     assert!(reason.ends_with(" wake: owner"), "{reason}");
+    // The worker is gone but its claim is not (as after a stopped aiq
+    // run): the link card names it and its fix releases it.
+    assert_eq!(issue["claim"]["status"], "live", "{issue}");
+    {
+        let srv = t.serve();
+        let p = srv.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let slow = srv.json(&format!("/api/{p}/bridge_ait"));
+        let orphan = slow["links"][0]["mismatches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == a.as_str() && m["kind"] == "orphan");
+        assert!(orphan, "{slow}");
+        let (code, r) = srv.act(&p, r#"{"do":"fix_link"}"#);
+        assert_eq!(code, 200, "{r}");
+        let fixed = r["fixed"].as_array().unwrap();
+        assert!(fixed.iter().any(|f| f["id"] == a.as_str()), "{r}");
+        assert!(t.issue(&a)["claim"]["session"].is_null());
+    }
+    // A tick releases such a claim by itself, as the session that holds it.
+    let k = t.ready("Killed", "it is done");
+    let ks = format!("aiq-build-{k}");
+    t.ait_as(&ks, &["claim", &k]);
+    t.ait_as(
+        &ks,
+        &[
+            "state",
+            &k,
+            "blocked",
+            "--reason",
+            "the worker process is gone wake: owner",
+        ],
+    );
+    let o = t.aiq_env(&["tick"], &fast);
+    assert!(t.issue(&k)["claim"]["session"].is_null(), "{}", o.stdout);
+    assert_eq!(t.issue(&k)["issue"]["state"], "blocked");
     // The same ait session and the same engine session, resumed.
     let calls = t.engine_calls();
     assert_eq!(calls.len(), 2, "{calls:?}");
@@ -462,6 +501,14 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(why.contains("stopped by the owner"), "{why}");
     let issue = t.issue(&s);
     assert_eq!(issue["issue"]["state"], "blocked", "{issue}");
+    // Its claim outlived the worker; the owner's answer still goes through.
+    assert_eq!(issue["claim"]["status"], "live", "{issue}");
+    let (code, r) = srv.act(
+        &p,
+        &format!(r#"{{"do":"answer","id":"{s}","text":"go on"}}"#),
+    );
+    assert_eq!(code, 200, "{r}");
+    assert_eq!(t.issue(&s)["issue"]["state"], "ready");
     let view = srv.json(&format!("/api/{p}/job/{job}"));
     assert_eq!(view["stoppable"], false, "{view}");
     assert!(view["dir"].is_string(), "{view}");

@@ -184,6 +184,13 @@ contract yet.
 
 ## 6. Changelog
 
+- **2026-12-01, api 1**: the link card's `mismatches` gains the kind
+  `orphan` (an issue waiting for the owner still claimed by an aiq worker
+  session no job runs as); `fix_link` and each tick release it, and the
+  action `answer` releases it first. `aiq run` reads its config before
+  every tick; a config it cannot read is a `needs_you` item of kind
+  `config` (until it reads again) and a `config refused` event; changed
+  keys are a `config reloaded` event with `keys`.
 - **2026-12-01, api 1**: `aiq regate <ID>` and the action `regate` (a
   `Blocked on you` item blocked by red gates offers it); feature `regate`.
   The gate gets `AIT_EXE` (the config's `ait`, when it is one program

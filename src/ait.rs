@@ -83,6 +83,12 @@ impl Ait {
         v
     }
 
+    /// A read that never comes from `aiq serve`'s memory: for a check
+    /// that a write right after depends on.
+    pub fn fresh(&self, args: &[&str]) -> Result<Value> {
+        self.run(args)
+    }
+
     fn run(&self, args: &[&str]) -> Result<Value> {
         let mut c = proc::command(&self.words, &self.dir)?;
         c.args(args)

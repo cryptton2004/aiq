@@ -95,7 +95,7 @@ pub const DASHBOARD: &[&str] = &[
 
 pub const DEFAULT_CONFIG: &str = "tools/aiq/default.cfg";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Where the values came from, or `None` for all defaults.
     pub file: Option<PathBuf>,
@@ -249,6 +249,21 @@ impl Config {
 }
 
 impl Config {
+    /// The keys whose values differ between `self` and `newer` (set,
+    /// changed or removed), in key order.
+    pub fn changed(&self, newer: &Config) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .values
+            .keys()
+            .chain(newer.values.keys())
+            .filter(|k| self.values.get(*k) != newer.values.get(*k))
+            .cloned()
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
     /// A whole-number key, or `default` when it is not set.
     pub fn number(&self, key: &str, default: u64) -> Result<u64> {
         match self.values.get(key) {
@@ -309,6 +324,14 @@ mod tests {
         let c = cfg("# x\nmain_branch = trunk\nengine.claude = claude -p\n").unwrap();
         assert_eq!(c.main_branch, "trunk");
         assert_eq!(c.values["engine.claude"], "claude -p");
+    }
+
+    #[test]
+    fn names_the_keys_a_reload_changed() {
+        let old = cfg("boot_budget = 33000\nworkers = 2\ngoal = g\n").unwrap();
+        let new = cfg("boot_budget = 35000\nworkers = 2\nburst_max = 3\n").unwrap();
+        assert_eq!(old.changed(&new), ["boot_budget", "burst_max", "goal"]);
+        assert!(new.changed(&new.clone()).is_empty());
     }
 
     #[test]

@@ -80,11 +80,15 @@ pub fn maybe(repo: &Repo, cfg: &Config) -> Result<Option<Value>> {
 }
 
 /// Standing alarms the owner must see (kind, message): the canary's and
-/// the start-up cost's (`boot_budget`).
+/// the start-up cost's (`boot_budget`) and a config `aiq run` cannot read.
 pub fn standing(repo: &Repo) -> Result<Vec<(&'static str, String)>> {
     let c = db::open()?;
     let mut out = Vec::new();
-    for (kind, key) in [("canary", ALARM), ("boot", "boot_alarm")] {
+    for (kind, key) in [
+        ("canary", ALARM),
+        ("boot", "boot_alarm"),
+        ("config", crate::tick::CONFIG_ALARM),
+    ] {
         if let Some(m) = db::kv_get(&c, &repo.project, key)?.filter(|m| !m.is_empty()) {
             out.push((kind, m));
         }
