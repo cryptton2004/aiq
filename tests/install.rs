@@ -151,11 +151,70 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
             .unwrap()
             .contains("sha256")
     );
+    // A real release, packed like the Release workflow packs it (aiq inside
+    // a folder), with a matching sha256, installs. Its zip unpacks into a
+    // folder that does not exist yet (once broken on Windows: tar -C).
+    let pack = t.dir.join("pack");
+    let inner = pack.join("aiq-v99.0.0-windows-x64");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::copy(common::BIN, inner.join(format!("aiq{x}"))).unwrap();
+    let zip = t.dir.join("aiq.zip");
+    std::fs::remove_file(&zip).unwrap();
+    let packed = if cfg!(windows) {
+        std::process::Command::new("tar")
+            .arg("-a")
+            .arg("-cf")
+            .arg(&zip)
+            .arg("-C")
+            .arg(&pack)
+            .arg("aiq-v99.0.0-windows-x64")
+            .status()
+    } else {
+        std::process::Command::new("zip")
+            .arg("-qr")
+            .arg(&zip)
+            .arg("aiq-v99.0.0-windows-x64")
+            .current_dir(&pack)
+            .status()
+    };
+    assert!(packed.unwrap().success());
+    std::fs::write(
+        t.dir.join("aiq.zip.sha256"),
+        format!("{}  aiq.zip\n", sha256_of(&zip)),
+    )
+    .unwrap();
+    let o = up(&["update"], &env);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    assert_eq!(o.json["to"], version);
+    assert!(exe.exists() && prev.exists());
     let o = up(&["update", "--rollback"], &[]);
     assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
     assert_eq!(o.json["to"], version);
     assert!(exe.exists() && prev.exists());
     assert_eq!(up(&["version"], &[]).json["version"], version);
+}
+
+/// A file's sha256 in hex, from the tools every machine has.
+fn sha256_of(f: &std::path::Path) -> String {
+    let out = if cfg!(windows) {
+        std::process::Command::new("certutil")
+            .arg("-hashfile")
+            .arg(f)
+            .arg("SHA256")
+            .output()
+    } else {
+        std::process::Command::new("sha256sum").arg(f).output()
+    }
+    .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let hex = if cfg!(windows) {
+        text.lines().nth(1).unwrap_or("").replace(' ', "")
+    } else {
+        text.split_whitespace().next().unwrap_or("").to_string()
+    };
+    assert_eq!(hex.len(), 64, "{text}");
+    hex.to_lowercase()
 }
 
 #[test]
