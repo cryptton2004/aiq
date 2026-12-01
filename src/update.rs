@@ -275,8 +275,9 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Value> {
 }
 
 /// The gates running now, in any project: `<issue> in <project>`. A job
-/// row counts while its process is alive (or, before its pid is written,
-/// for its first five minutes).
+/// row counts while its process may be alive (or, before its pid is
+/// written, for its first five minutes). Erring towards "running" only
+/// delays an update.
 fn running_gates() -> Result<Vec<String>> {
     use crate::db::Db;
     let c = crate::db::open()?;
@@ -312,7 +313,7 @@ fn running_gates() -> Result<Vec<String>> {
     Ok(rows
         .into_iter()
         .filter(|(_, _, pid, tok, prog, started)| match pid {
-            Some(p) => crate::jobs::is_ours(*p, tok, prog.as_deref().unwrap_or("")),
+            Some(p) => crate::jobs::may_be_ours(*p, tok, prog.as_deref().unwrap_or("")),
             None => now - started < 300_000,
         })
         .map(|(project, issue, ..)| format!("{} in {project}", issue.unwrap_or_default()))

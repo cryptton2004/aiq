@@ -302,6 +302,21 @@ pub fn is_ours(pid: u32, token: &str, program: &str) -> bool {
     environ.split(|b| *b == 0).any(|e| e == want.as_bytes())
 }
 
+/// Like [`is_ours`], but on Windows any live process with that pid counts
+/// (the image name check can miss, and a wrong "yes" here only makes an
+/// update wait).
+pub fn may_be_ours(pid: u32, token: &str, program: &str) -> bool {
+    if !cfg!(windows) {
+        return is_ours(pid, token, program);
+    }
+    Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+        .stdin(Stdio::null())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
+        .unwrap_or(false)
+}
+
 /// Stops `pid` and its children if it is still the job's process
 /// ([`is_ours`]). Anything else is left alone.
 pub fn stop_orphan(pid: u32, token: &str, program: &str) -> bool {
