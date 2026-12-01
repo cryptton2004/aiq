@@ -1,0 +1,171 @@
+# aiq API contract — version 1
+
+This is the stable contract for programs that drive `aiq`: agents and
+scripts using the CLI with `--json`, and pages using the local HTTP API of
+`aiq serve`. Everything written here is asserted by the integration tests in
+`tests/`. Anything not written here is internal and may change at any time.
+That covers text output, the dashboard's HTML, aiq.db's tables, and any
+field of an answer that is not listed below.
+
+- Contract version: **1** (`aiq version --json` → `"api": 1`)
+- aiq.db schema it was written against: the `schema` number `aiq version`
+  reports (every change since is additive)
+
+## 1. Versioning rules
+
+Within API version 1, aiq only makes **additive** changes:
+
+- new commands, endpoints, options, fields in an object, error codes and
+  row states;
+- longer or reworded `message` and `reason` texts.
+
+Clients must therefore ignore fields they do not know, and handle an unknown
+error `code` by its exit code or HTTP status. An unknown row `state` means
+"not finished, look again later". Any other change raises the version to 2,
+gets a note in this file, and the old behaviour stays documented until it is
+removed. That includes removing or renaming a field, changing a field's type
+or meaning, and changing an exit code.
+
+Check compatibility at start-up with `aiq version --json`:
+
+```json
+{"version": "0.1.0", "schema": 9, "api": 1,
+ "features": ["serve", "workers", "delegate", "trials", "replay", "fair-share"]}
+```
+
+`features` names optional abilities, so a client uses one only when it is
+listed:
+
+| Feature | What it means |
+|---|---|
+| `serve` | `aiq serve` and the HTTP API in section 5 |
+| `workers` | headless workers (`aiq workers`, build jobs in `tick` rows) |
+| `delegate` | `aiq delegate` and `aiq start/submit/release` for interactive sessions |
+| `trials` | `aiq trial` |
+| `replay` | `aiq replay --policy` |
+| `fair-share` | several projects sharing one machine's worker slots (`aiq project add --weight`) |
+
+Every new optional ability adds a name here and a changelog line.
+
+## 2. Common shapes
+
+**Issue ids** are ait's (`CORE-1-00`). **Commits** are full 40-character
+hex SHAs. **Times** in `*_ms` fields are milliseconds since 1970 (UTC);
+ISO strings come from ait unchanged.
+
+**An issue row** (in `aiq tick`'s `issues`, `aiq land`'s `results`, and
+`aiq status`'s `queue`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `issue` | string | the issue id (absent on a publish-queue row, which has `sha`) |
+| `state` | string | what happened or why it waits, see below |
+| `reason` | string, optional | why, in plain English |
+| `job` | number, optional | the aiq job this row is about |
+
+Row states the tests assert: `published`, `held`, `behind`, `queued`,
+`dropped`, `waiting`, `refused`, `submitted`, `interrupted`, `released`,
+`conflict`, `error`. A row in state `error` also has `next` when aiq knows
+what to run.
+
+**A publish** (`aiq land`'s answer, and each row of `results`):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | string | `published`, `held`, `behind`, `queued`, `dropped` |
+| `how` | string | `ff` (main fast-forwarded and the checkout updated) or `ref` (main moved, checkout not on main) |
+| `paths` | array of strings | with `held`: the owner's dirty paths in the way |
+| `behind` | string | with `behind`: the queued publish it waits for |
+| `queued` | boolean | whether the publish waits in the queue |
+
+## 3. Errors and exit codes
+
+Every failure prints one object on stdout with `--json`:
+
+```json
+{"error": {"code": "REFUSED", "message": "...", "retryable": false, "next": "aiq allow CORE-1-00"}}
+```
+
+`next` (what to run next) and `details` are optional. Without `--json` the
+message goes to stderr, ending in `NEXT: <command>` when there is one.
+
+| Code | Exit | HTTP | Meaning |
+|---|---|---|---|
+| (none) | 0 | 200 | ok |
+| `GIT` | 1 | 500 | a git command failed |
+| `IO_ERROR` | 1 | 500 | a file could not be read or written |
+| `DB_ERROR` | 1 | 500 | aiq.db failed |
+| `AIT` | 1 | 500 | an ait call failed (`details` carries ait's own error) |
+| `USAGE` | 2 | 500 | a wrong command, option or value |
+| `CONFIG` | 2 | 500 | the config, or a tool it names, is wrong or missing |
+| `NOT_FOUND` | 3 | 404 | no such project, job, route or commit |
+| `REFUSED` | 4 | 500 | a rule says no (see `message` and `next`) |
+| `NOT_FAST_FORWARD` | 4 | 500 | the commit does not contain main; rebase it |
+| `BUSY` | 5 | 500 | another aiq holds the lock, or aiq.db is busy; `retryable` is true |
+| `NOTHING_TO_DO` | 6 | 500 | there is nothing to publish or run |
+| `CHECK_FAILED` | 7 | 500 | a check found problems (`lint-prompts`, `submit`) |
+
+`retryable: true` means the same call may succeed later unchanged.
+
+## 4. CLI with `--json`
+
+Every command takes `--json`, `--repo <path>` or `--project <name>`, and
+`--config <file>`. Only the fields listed here are part of the contract.
+
+| Command | Answer |
+|---|---|
+| `version` | `{"version", "schema", "api", "features"}` (section 1) |
+| `install` | `{"created": bool, "gate_worktree": string, "scheduled_task": string}` |
+| `status` | `{"main": {"sha", "subject"}, "checkout": string, "gate_worktree": {"present": bool}, "queue": [publish rows], "run": {"stale": bool, "minutes_ago": number or null}, "main_red": null or {"bug", "tests"}, "needs_you": [{"kind", ...}], "paused": null or string}`; with `--line`, `{"line": string}` |
+| `land <rev>` | a publish (section 2) |
+| `tick` | `{"issues": [issue rows], "results": [publish rows], "canary": {"state": "ok" or "alarm"}}` |
+| `run` | one `{"tick", "project", "pass"}` object per line, `pass` being a `tick` answer; `BUSY` when another `aiq run` holds the machine |
+| `project add` / `project list` | `{"project": name}` / `{"projects": [{"name", "path", "weight"}]}` |
+| `workers [<n>\|off]` | `{"workers": number or null}` |
+| `start <ID> --as <s>` | `{"dir": string, "generation": string, "brief": path}` |
+| `submit <ID> --as <s>` | `{"state": "submitted"}`, or `CHECK_FAILED` naming what is missing |
+| `delegate <ID>...` | `{"delegated": [{"issue", "state": "building"\|"framing"\|"waits on you", ...}]}` |
+| `log <job>` | `--digest`: `{"digest": {"result": ...}}`; `--tail n`: `{"tail": [lines]}` |
+| `trial` | `{"impact": {"arms": [{"arm", "reviews", "rejected", "passed", "missed"}]}, "decisions", "policy"}` |
+| `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
+| `marker add` / `marker list` | `{"markers": [{"name", "at_ms"}]}` |
+| `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
+| `clean-room [on\|off]` | `{"clean_room": bool}` |
+| `lint-prompts` | `{"prompts": [{"prohibitions": [...]}]}`, `CHECK_FAILED` when one breaks a rule |
+| `stats`, `price`, `push`, `allow`, `prohibitions`, `boot-cost` | an object; their fields are not part of the contract yet |
+
+## 5. HTTP API (`aiq serve`)
+
+`aiq serve [--port n]` listens on `127.0.0.1` only (default port 7420). The
+first line it prints is `{"url": "http://127.0.0.1:<port>/"}`. Each request
+runs on its own thread. Answers are JSON. An error answers
+`{"error": {"code", "message"}}` with the HTTP status from section 3.
+
+### Reading (GET)
+
+| Path | Answer |
+|---|---|
+| `/api/projects` | `{"projects": [{"name", "path"}]}` |
+| `/api/<p>/bridge?range=24h\|7d\|30d` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers", ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
+| `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
+| `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits"}` |
+| `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
+| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "ask", "options", ...}]}`) |
+| `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `time`, `builders`, `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
+| `/api/<p>/job/<n>` | one job |
+
+### Writing (POST `/api/<p>/action`)
+
+The body is `{"do": <action>, ...}`. A POST is accepted only from the
+dashboard page itself: the `X-Aiq: 1` header, and an `Origin` that is
+absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`.
+Anything else answers 403. Actions include `marker` (`text`), `answer`,
+`refuse`, `drop`, `allow`, `promote` (`id`, `text`), `fix_link`, and the
+settings and delegation actions the pages use. Their answers are not part
+of the contract yet.
+
+## 6. Changelog
+
+- **2026-12-01, api 1**: first written contract. `aiq version --json` gains
+  `schema`, `api` and `features`. `aiq serve` gains `/api/<p>/bridge_core`
+  and `/api/<p>/bridge_ait`.

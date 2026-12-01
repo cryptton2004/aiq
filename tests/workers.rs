@@ -70,7 +70,9 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let self_made = filed("Agent made this ready", "ready");
 
     // Paused, or in the peak-hours window, no worker starts either.
-    t.aiq_cfg(&["pause", "--reason", "away today"]);
+    let p = t.aiq_cfg(&["pause", "--reason", "away today"]);
+    assert_eq!(p.json["paused"], true, "{}", p.stdout);
+    assert_eq!(p.json["reason"], "away today");
     let o = t.aiq_cfg(&["tick"]);
     let msg = o.json["error"]["message"].as_str().unwrap_or("");
     assert!(msg.contains("workers: paused: away today"), "{}", o.stdout);
@@ -221,6 +223,11 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert!(r.json["picks"].as_i64().unwrap_or(0) >= 2, "{}", r.stdout);
     let m = t.aiq_cfg(&["marker", "list"]);
     assert_eq!(m.json["markers"][0]["name"], "new prompt", "{}", m.stdout);
+    assert!(
+        m.json["markers"][0]["at_ms"].as_i64().is_some(),
+        "{}",
+        m.stdout
+    );
 }
 
 #[test]
