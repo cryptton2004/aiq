@@ -174,6 +174,8 @@ fn find_exe(dir: &Path, depth: usize) -> Option<PathBuf> {
 }
 
 fn unzip(zip: &Path, into: &Path) -> Result<PathBuf> {
+    // bsdtar's -C cannot enter a folder that is not there yet.
+    std::fs::create_dir_all(into)?;
     // Windows 10 and later ship bsdtar, which reads zip files.
     let out = if cfg!(windows) {
         Command::new("tar")
