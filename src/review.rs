@@ -557,6 +557,7 @@ fn verdict_done(
     }
     me.note(rid, &format!("changes requested: {summary}{findings}"))?;
     me.state(rid, "dropped", &format!("changes requested: {summary}"))?;
+    crate::claims::release_dropped(ait, repo, cfg, rid)?;
     let msg: String = format!("{summary}; findings:{findings}")
         .chars()
         .take(1500)

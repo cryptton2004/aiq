@@ -452,6 +452,13 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     assert_eq!(row["to"], "ready", "{}", o.stdout);
     let rev = row["issue"].as_str().unwrap().to_string();
     assert_eq!(t.issue(&rev)["issue"]["state"], "dropped");
+    // Dropping its review, aiq gave up the reviewer's claim too, so a push
+    // is not refused for a claim on a closed issue.
+    assert!(
+        t.issue(&rev)["claim"]["session"].is_null(),
+        "{}",
+        t.issue(&rev)
+    );
     let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
     assert!(reason.starts_with("finish refused [review]: "), "{reason}");
     assert!(reason.contains("nothing runs it"), "{reason}");
@@ -507,6 +514,27 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     assert!(
         reason.contains("build stopped twice: no progress"),
         "{reason}"
+    );
+    // The blocked issue keeps its builder's claim. The owner drops it in
+    // ait itself: the next tick releases aiq's claim, and ait's own check
+    // has nothing left to report about it.
+    assert_eq!(t.issue(&a)["claim"]["session"], format!("aiq-build-{a}"));
+    t.ait_ok(&["state", &a, "dropped", "--reason", "not wanted", "--force"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let row = o.json["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["issue"] == a.as_str() && r["state"] == "released")
+        .unwrap_or_else(|| panic!("no released row: {}", o.stdout));
+    assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+    assert!(t.issue(&a)["claim"]["session"].is_null(), "{}", t.issue(&a));
+    let check = t.ait(&["check"]);
+    assert!(
+        !check.stdout.contains("CLAIM_ON_CLOSED"),
+        "{}",
+        check.stdout
     );
 }
 

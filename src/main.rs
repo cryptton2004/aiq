@@ -13,6 +13,7 @@ mod batch;
 mod breaker;
 mod brief;
 mod canary;
+mod claims;
 mod config;
 mod controls;
 mod db;
