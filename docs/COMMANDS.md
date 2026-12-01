@@ -251,7 +251,12 @@ One pass, then exit:
    (already on main), `dropped` (no longer a fast-forward), `held` or `behind`.
 2. Integration (when the repository has an ait tracker): every issue in
    review, in ait's order (`issues`); up to `batch_max` of them share one
-   gate (see Batches).
+   gate (see Batches). Then each claim one of aiq's sessions still holds
+   on a dropped (or done, or released) issue is given up, so `ait check
+   --git` has no `CLAIM_ON_CLOSED` to report and a push is not refused for
+   it: an `issues` row `released` per claim. aiq also gives up its claim at
+   once when it drops a review that asks for changes, and when the owner
+   drops an issue from the dashboard.
 3. Workers (when an `engine.<name>` is set; see Workers): finished build
    jobs are collected, then ready issues are started (`workers`).
 4. The gate canary, when `canary_commit` is set and `canary_hours` have

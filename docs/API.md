@@ -181,6 +181,10 @@ contract yet.
 
 ## 6. Changelog
 
+- **2026-12-01, api 1**: `aiq tick` gives up the claims aiq's sessions
+  still hold on dropped, done or released issues, one `released` row each
+  in `issues`.
+
 - **2026-12-01, api 1**: `aiq update`, `GET /api/version`,
   `GET /api/update/latest`, `POST /api/update` and
   `POST /api/update/upload`; error code `UNAVAILABLE`; feature `update`.

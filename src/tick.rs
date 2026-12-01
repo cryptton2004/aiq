@@ -20,7 +20,10 @@ fn has_tracker(repo: &Repo, cfg: &Config) -> bool {
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
     let q = queue::tick(repo, cfg)?;
     let issues = if has_tracker(repo, cfg) {
-        integrate::pass(repo, cfg)?
+        let mut rows = integrate::pass(repo, cfg)?;
+        let ait = crate::ait::Ait::new(repo, cfg)?;
+        rows.extend(crate::claims::sweep(&ait, repo, cfg)?);
+        rows
     } else {
         Vec::new()
     };

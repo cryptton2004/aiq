@@ -474,6 +474,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
             let id = s(body, "id")?;
             let why = body["text"].as_str().unwrap_or("dropped by the owner");
             me.call(&["state", id, "dropped", "--reason", why, "--force"])?;
+            crate::claims::release_dropped(&ait, repo, cfg, id)?;
             owner(repo, id, "dropped", why)?;
             Ok(json!({"issue": id, "state": "dropped"}))
         }
