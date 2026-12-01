@@ -30,7 +30,12 @@ This repository is **`aiq`**: one Rust binary that owns the merge queue (and, in
 - Never commit with a failing gate. If you must stop mid-change, commit nothing and describe the state in your report instead.
 - Forbidden without the owner's explicit OK in the current conversation: `git push --force`, `git reset --hard`, `git clean`, `git rebase` of pushed history, `git checkout -- <file>` / `git restore` on files you did not change, deleting branches, rewriting tags.
 - Never commit: `target/`, `tmp/`, `design/`, databases (`*.db`, `*.db-wal`, `*.db-shm`), secrets or tokens.
-- If a remote is configured, push after each completed task.
+- **One branch and one pull request per change.** Name the branch for the change in kebab case (`overview-command`, `fix-flaky-brief-test`). Never commit straight to `main`: a change reaches `main` only through a pull request with green CI, merged by the owner (or by an agent the owner tells to).
+- Commit subjects are a plain-English sentence saying what changed for the user, imperative mood, no prefixes. The body says why, and which tests prove it.
+- Work tracked in ait carries an `Issue-ID: <ID>` line (one per issue) in the **last paragraph** of the commit message.
+- Commit identity is the owner's, set per repository: `git config user.name "MrCryptton"` and `git config user.email "3240344+cryptton2004@users.noreply.github.com"`. Agent attribution goes in a `Co-Authored-By:` trailer, never in the author field.
+- **Never bump the version by hand.** Release commits (`Release vX.Y.Z`) are made only by the Release workflow.
+- Push your branch after each completed task.
 
 ## 4. Protecting the owner's machine
 
@@ -76,4 +81,4 @@ End every task with a short plain-English summary for a non-Rust owner:
 2. Which tests prove it, and the gate result.
 3. What is not done, known risks, and anything that needs the owner's decision.
 
-If you changed behaviour, update README.md, INSTALL.md and docs/COMMANDS.md in the same commit; if the local design notes exist, update them as well (they are never committed). Decisions that change the goal, the stack or the dependency list belong to the owner: ask, don't decide.
+If you changed behaviour, update README.md, INSTALL.md and docs/COMMANDS.md in the same commit; if the local design notes exist, update them as well (they are never committed). Any change a program could notice (a command, option, JSON field, error code, HTTP route) also updates docs/API.md and adds a dated line to its changelog; a new optional ability also adds a name to `features` in `aiq version`. Docs describe behaviour in plain English; slice names and plans stay in the design notes. Decisions that change the goal, the stack or the dependency list belong to the owner: ask, don't decide.
