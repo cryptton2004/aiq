@@ -12,6 +12,7 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui
 a{color:var(--blue)}a:hover{color:#B3D6FF}
 .mono{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace}
 .sub{font-size:12px;color:var(--sub)}
+.mk.hot .mkl{stroke-width:5}rect.hot{fill:rgba(188,140,255,.34)}span.hot{outline:2px solid var(--text)}div.hot{background:#1C2330}
 .wrap{max-width:1440px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:flex-start}
 nav{flex:1 1 200px;max-width:232px;padding:22px 14px;display:flex;flex-direction:column;gap:4px}
 .brand{display:flex;align-items:center;gap:10px;padding:4px 12px 18px}
@@ -86,6 +87,7 @@ textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text)
 <main id="main" aria-live="polite"></main>
 </div>
 <div id="toast" role="status"></div>
+<!-- The page ends in serve.rs: the charts script (dashboard_charts.js), then </body></html>. -->
 <script>
 "use strict";
 const $ = (s, el) => (el || document).querySelector(s);
@@ -203,32 +205,6 @@ function fill(d) {
 // ---- Bridge ----
 const NAMES = {builders: "Builders running", waiting: "Waiting for you", shipped: "Shipped, rolling 24 h", breaker: "Breaker open", paused: "Paused"};
 const COLORS = {builders: "#58A6FF", waiting: "#F0B44C", shipped: "#56D364", breaker: "#F47067", paused: "#9AA6B2"};
-function spark(name, note, vals, color, cap, ch) {
-  const n = vals.length, max = Math.max(1, cap || 0, ...vals), h = 64, span = ch.to_ms - ch.from_ms;
-  let d = "";
-  vals.forEach((v, i) => { const x = Math.round(i * 1000 / n), y = Math.round(h - 3 - v / max * (h - 10)); d += i ? ` H${x} V${y}` : `M0 ${y}`; });
-  d += " H1000";
-  const capY = cap ? Math.round(h - 3 - cap / max * (h - 10)) : -10;
-  const xs = ms => Math.round((ms - ch.from_ms) / span * 1000);
-  const marks = (ch.markers || []).map(m => {
-    const x = xs(m.at_ms);
-    if (m.until_ms) { const x2 = Math.min(1000, xs(m.until_ms)); return x2 > 0 ? `<rect x="${Math.max(0, x)}" y="0" width="${Math.max(2, x2 - Math.max(0, x))}" height="64" fill="rgba(188,140,255,0.16)"><title>${esc(m.name)}</title></rect>` : ""; }
-    return x >= 0 && x <= 1000 ? `<line x1="${x}" x2="${x}" y1="0" y2="64" stroke="${m.auto ? "#F0B44C" : "#BC8CFF"}" stroke-width="2" vector-effect="non-scaling-stroke"><title>${esc(hhmm(m.at_ms) + " " + m.name)}</title></line>` : "";
-  }).join("");
-  return `<div style="display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px;align-items:center">
-<div><div style="font-size:13px;font-weight:600">${esc(name)}</div><div class="sub">${esc(note)}</div></div>
-<svg viewBox="0 0 1000 64" preserveAspectRatio="none" style="width:100%;height:64px;display:block;background:#11161D;border-radius:6px" role="img" aria-label="${esc(name + ", now " + vals[n - 1])}">
-<line x1="0" x2="1000" y1="${capY}" y2="${capY}" stroke="#6E7681" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>${marks}
-<path d="${d} V64 H0 Z" fill="${color}" fill-opacity=".18"/><path d="${d}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg></div>`;
-}
-function axis(ch) {
-  const span = ch.to_ms - ch.from_ms, fmt = ms => span > 2 * 864e5 ? new Date(ms).toLocaleDateString(undefined, {day: "numeric", month: "short"}) : hhmm(ms);
-  return `<div style="display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px"><span></span><div class="sub mono" style="display:flex;justify-content:space-between;font-size:11px">
-${[0, 1, 2, 3, 4, 5].map(i => `<span>${fmt(ch.from_ms + i * span / 6)}</span>`).join("")}<span>now ${hhmm(Date.now())}</span></div></div>`;
-}
-function charts(ch) {
-  return ch.series.map(s => spark(NAMES[s.name] || s.name, s.name === "builders" ? "dashed line: cap " + ch.cap : s.name === "breaker" || s.name === "paused" ? "share of each bucket" : "", s.values, COLORS[s.name] || C.blue, s.name === "builders" ? ch.cap : 0, ch)).join("") + axis(ch);
-}
 function tiles(d) {
   return `<section id="tiles" aria-label="Status" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
 ${d.tiles.map(t => `<div class="panel tile" style="border-top-color:${t.tone === "plain" ? "#2A313C" : t.tone === "blue" ? "#58A6FF" : tone(t.tone)}"><div class="l">${esc(t.label)}</div>
@@ -291,7 +267,6 @@ ${linkPanel(d)}
 ${lanesPanel(d)}
 <section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time</h2>
 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${ranges()}<input type="text" id="mname" aria-label="Marker name" placeholder="marker name" style="width:150px;padding:6px 10px"><button class="pill" style="border-style:dashed" data-do="marker">+ Marker</button></div></div>
-<div class="sub" style="display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px"><span><span style="display:inline-block;width:2px;height:12px;background:#BC8CFF;margin-right:6px;vertical-align:-2px"></span>your markers</span><span><span style="display:inline-block;width:2px;height:12px;background:#F0B44C;margin-right:6px;vertical-align:-2px"></span>setting changes, delegations, breaker</span></div>
 <div style="display:flex;flex-direction:column;gap:6px">${charts(d.charts)}</div></section>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:18px">
 <section id="ship" class="panel" aria-label="Last 24 hours"><div class="ph"><h2>Last 24 h</h2><span class="sub">${esc(d.project)}</span></div>
@@ -595,5 +570,3 @@ window.addEventListener("hashchange", render);
   } catch (e) { $("#main").innerHTML = `<div class="panel err">aiq serve is not answering: ${esc(e.message)}</div>`; }
 })();
 </script>
-</body>
-</html>

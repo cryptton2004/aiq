@@ -775,6 +775,10 @@ them. A page you open again shows its last answer at once, with a
   shipped, breaker open, paused) with the owner's markers and automatic
   ones (setting changes, delegations, breaker), the last 24 h, DORA and the
   event log. A marker is added from the chart (name, optional minutes).
+  Every Over time chart colours markers by kind (yours purple, setting
+  changes yellow, delegations teal, breaker red) with a legend, numbers
+  each one on a tag above the charts, lights it up on hover and lists the
+  window's markers under the chart (number, time, kind, name).
 - **Waits on me**: blocked issues that wake the owner (one blocked by red
   gates also offers **Gate it again**, `aiq regate`), holds on a protected
   path, held publishes, open questions on ready issues, agent ideas not yet
@@ -1024,3 +1028,4 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/controls.rs` | the page's settings, Stop, the queue's X and push |
 | `src/weekly.rs` | the Measures page: goal measures week by week |
 | `src/dashboard.html` | the dashboard page itself |
+| `src/dashboard_charts.js` | the dashboard's Over time charts and their markers |

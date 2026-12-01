@@ -22,7 +22,13 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const PAGE: &str = include_str!("dashboard.html");
+// The page is split to keep each file short: the main page, then the charts.
+const PAGE: &str = concat!(
+    include_str!("dashboard.html"),
+    "<script>\n",
+    include_str!("dashboard_charts.js"),
+    "</script>\n</body>\n</html>\n"
+);
 
 /// The projects the dashboard shows: the registry, else the repository it
 /// was started in.

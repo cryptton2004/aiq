@@ -152,7 +152,7 @@ runs on its own thread. Answers are JSON. An error answers
 | Path | Answer |
 |---|---|
 | `/api/projects` | `{"projects": [{"name", "path"}]}` |
-| `/api/<p>/bridge?range=24h\|7d\|30d` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers", ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
+| `/api/<p>/bridge?range=24h\|7d\|30d` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers": [{"name", "at_ms", "until_ms", "auto", "kind": "owner"\|"setting"\|"delegate"\|"breaker"}], ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
 | `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits"}` |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
@@ -191,6 +191,11 @@ contract yet.
   every tick; a config it cannot read is a `needs_you` item of kind
   `config` (until it reads again) and a `config refused` event; changed
   keys are a `config reloaded` event with `keys`.
+
+- **2026-12-01, api 1**: each chart marker in `GET /api/<p>/bridge` (and
+  the pages with an Over time chart) gains `kind`: `owner`, `setting`,
+  `delegate` or `breaker`; markers come oldest first.
+
 - **2026-12-01, api 1**: `aiq regate <ID>` and the action `regate` (a
   `Blocked on you` item blocked by red gates offers it); feature `regate`.
   The gate gets `AIT_EXE` (the config's `ait`, when it is one program
