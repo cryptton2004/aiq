@@ -1,10 +1,12 @@
 # aiq commands
 
-What is built today (slices S1 to S5 of the design, and S6's blind review). Every command takes `--json`,
+Every command aiq has, what it does, and its options, grouped by what you do. Every command takes `--json`,
 `--repo <path>` (default: the current folder) or `--project <name>` (a
 registered project), and `--config <file>`.
 
-## Exit codes
+## Setting up
+
+### Exit codes
 
 The same as ait's:
 
@@ -24,81 +26,80 @@ Errors print `{"error":{"code","message","retryable","next"}}` on stdout with
 The JSON answers, error codes and HTTP API that programs may rely on are in
 [API.md](API.md).
 
-## Config
+### Config
 
 `key = value` lines, `#` comments. Read from `--config`, else `AIQ_CONFIG`,
 else `tools/aiq/default.cfg` in the repository's main worktree. A missing
 default file means every default. Unknown keys are refused (exit 2).
 
-| Key | Default | Used from |
-|---|---|---|
-| `main_branch` | `main` | S1 |
-| `worktrees` | `../{repo}.worktrees` (relative to the main worktree; `{repo}` is its folder name) | S1 |
-| `ait` | `AIT_EXE`, else `ait` on PATH | S2 |
-| `gate` | none: integration refuses until it is set | S2 |
-| `gate_timeout_minutes` | `45` | S2 |
-| `evidence_check` | none (skipped) | S2 |
-| `task_branch` | `task/{id}` | S2 |
-| `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` | S2 |
-| `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) | S2 |
-| `tick_seconds` | `60` | S2 |
-| `protected_paths` | `tools/aiq/*.cfg` and the gate script's path (when relative); comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it) | S3 |
-| `stale_tick_minutes` | `5` | S3 |
-| `batch_max` | `3` (most issues in one gate) | S4 |
-| `canary_commit` | none (no canary); a commit or ref the gate must fail | S4 |
-| `canary_hours` | `24` (how often the canary runs) | S4 |
-| `engine.<name>` | none: build dispatch is off until one is set | S5 |
-| `resume.<name>` | none (a resume starts the engine afresh, same ait session) | S5 |
-| `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`) | S5 |
-| `workers` | `2` (builds at once in this project) | S5 |
-| `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes | S5 |
-| `timeout.build` | `150` minutes | S5 |
-| `stall_minutes` | `20` (no new engine output that long stops it) | S5 |
-| `needs_you_max` | `5` (owner items at which no new build starts) | S5 |
-| `goal` | none; one line put at the top of every brief | S5 |
-| `prompt.build` | none; a file (in the repository) appended to every build brief | S5 |
-| `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) | S5 |
-| `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file) | S8 |
-| `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` | S5 |
-| `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on | S5 |
-| `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% | S5 |
-| `budget_pause_minutes` | `60` (how long a job paused at its budget waits) | S5 |
-| `boot_budget` | `0` (none); start-up tokens over it raise a Needs-you item | S5 |
-| `verify.<name>` | none (`engine.<name>` reviews) | S6 |
-| `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) | S6 |
-| `review_diff_lines` | `800` (diff lines put in a review brief) | S6 |
-| `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews | S6 |
-| `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate | S6 |
-| `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) | S6 |
-| `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built | S6 |
-| `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) | S6 |
-| `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions and split approved issues into children | S6 |
-| `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) | S6 |
-| `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) | S6 |
-| `retro_every` | `20` publishes (also weekly); `0` turns the retrospective off | S6 |
-| `timeout.retro` / `budget.retro` / `prompt.retro` / `pack.retro` | `30` / `0` / none / none (retro jobs, standard tier) | S6 |
-| `prohibition_trial` | `off`; `on` splits issues into two arms, with and without the prompt's marked prohibition block (`aiq prohibitions`) | S5 |
-| `burst_max` | `10` (jobs on the machine above which `aiq delegate` waits) | S7 |
-| `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) | S6 |
-| `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts | S6 |
-| `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) | S5 |
-| `breaker_failures` / `breaker_window` | `3` / `30` minutes (failed jobs in the window that open the breaker; `0` turns this cause off) | S8 |
-| `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) | S8 |
-| `gate_wait_minutes` | `120` (reviews done this long and still not integrated is a `STALLED: gate wait` line) | S8 |
-| `gate_resources` | none; comma-separated names of what the gate holds exclusively (e.g. `localdb`): gates of different projects run at once unless they share a name | S8 |
-| `impact` | none; a command run in the review worktree (`AIQ_ISSUE`, `AIQ_BASE`, `AIQ_TIP` set) whose output (60 lines at most) goes into the verify brief as `## Impact`; a trial (`aiq trial`) | after S8 |
-| `impact_trial` | `off`; `on` splits reviews into two arms by issue, with and without the impact list | after S8 |
-| `decisions` | none; a file in the repository (200 lines at most) put into every frame brief, so planners answer from the owner's decisions before raising a question | after S8 |
-| `policy` | `default` (ait's order); `oldest` (created first) or `smallest` (by size, XS first): the order ready issues are built in; see `aiq replay` | after S8 |
+| Key | Default |
+|---|---|
+| `main_branch` | `main` |
+| `worktrees` | `../{repo}.worktrees` (relative to the main worktree; `{repo}` is its folder name) |
+| `ait` | `AIT_EXE`, else `ait` on PATH |
+| `gate` | none: integration refuses until it is set |
+| `gate_timeout_minutes` | `45` |
+| `evidence_check` | none (skipped) |
+| `task_branch` | `task/{id}` |
+| `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
+| `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
+| `tick_seconds` | `60` |
+| `protected_paths` | `tools/aiq/*.cfg` and the gate script's path (when relative); comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it) |
+| `stale_tick_minutes` | `5` |
+| `batch_max` | `3` (most issues in one gate) |
+| `canary_commit` | none (no canary); a commit or ref the gate must fail |
+| `canary_hours` | `24` (how often the canary runs) |
+| `engine.<name>` | none: build dispatch is off until one is set |
+| `resume.<name>` | none (a resume starts the engine afresh, same ait session) |
+| `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`) |
+| `workers` | `2` (builds at once in this project) |
+| `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
+| `timeout.build` | `150` minutes |
+| `stall_minutes` | `20` (no new engine output that long stops it) |
+| `needs_you_max` | `5` (owner items at which no new build starts) |
+| `goal` | none; one line put at the top of every brief |
+| `prompt.build` | none; a file (in the repository) appended to every build brief |
+| `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) |
+| `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file) |
+| `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` |
+| `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on |
+| `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% |
+| `budget_pause_minutes` | `60` (how long a job paused at its budget waits) |
+| `boot_budget` | `0` (none); start-up tokens over it raise a Needs-you item |
+| `verify.<name>` | none (`engine.<name>` reviews) |
+| `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
+| `review_diff_lines` | `800` (diff lines put in a review brief) |
+| `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
+| `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
+| `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
+| `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
+| `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) |
+| `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions and split approved issues into children |
+| `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) |
+| `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) |
+| `retro_every` | `20` publishes (also weekly); `0` turns the retrospective off |
+| `timeout.retro` / `budget.retro` / `prompt.retro` / `pack.retro` | `30` / `0` / none / none (retro jobs, standard tier) |
+| `prohibition_trial` | `off`; `on` splits issues into two arms, with and without the prompt's marked prohibition block (`aiq prohibitions`) |
+| `burst_max` | `10` (jobs on the machine above which `aiq delegate` waits) |
+| `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) |
+| `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts |
+| `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) |
+| `breaker_failures` / `breaker_window` | `3` / `30` minutes (failed jobs in the window that open the breaker; `0` turns this cause off) |
+| `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) |
+| `gate_wait_minutes` | `120` (reviews done this long and still not integrated is a `STALLED: gate wait` line) |
+| `gate_resources` | none; comma-separated names of what the gate holds exclusively (e.g. `localdb`): gates of different projects run at once unless they share a name |
+| `impact` | none; a command run in the review worktree (`AIQ_ISSUE`, `AIQ_BASE`, `AIQ_TIP` set) whose output (60 lines at most) goes into the verify brief as `## Impact`; a trial (`aiq trial`) |
+| `impact_trial` | `off`; `on` splits reviews into two arms by issue, with and without the impact list |
+| `decisions` | none; a file in the repository (200 lines at most) put into every frame brief, so planners answer from the owner's decisions before raising a question |
+| `policy` | `default` (ait's order); `oldest` (created first) or `smallest` (by size, XS first): the order ready issues are built in; see `aiq replay` |
 
 A command is one line: a program and its arguments, double quotes around an
 argument with spaces; no shell runs it.
 
-The other keys of the design (`log_days`,
-...) are accepted now and used by later slices.
-`default.cfg` in this repository lists them.
+A few more keys (`log_days`, ...) are accepted but not used yet.
+`default.cfg` in this repository lists every key with a comment.
 
-## `AIQ_HOME`
+### `AIQ_HOME`
 
 Shared by every project on the machine: `AIQ_HOME` if set, else
 `%LOCALAPPDATA%\aiq` (Windows), else `$XDG_DATA_HOME/aiq` or
@@ -106,13 +107,246 @@ Shared by every project on the machine: `AIQ_HOME` if set, else
 event log, jobs, the gate cache, kv; SQLite in WAL mode, numbered
 migrations), `run.lock` and `heartbeat`.
 
-## `aiq project add <path> [--name <n>] [--weight <w>]`, `aiq project list`
+### `aiq install`
+
+Checks the config and adds the gate worktree, `<worktrees>/gate`, detached at
+main. The owner's checkout stays on main and is not touched. Running it again
+changes nothing. Refuses (4) when that folder exists and is not a worktree.
+
+It also prints the one PowerShell line that registers `aiq run` in Task
+Scheduler (at log on, never a second instance, restarted on failure, no time
+limit).
+
+JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
+"scheduled_task"}`.
+
+### `aiq project add <path> [--name <n>] [--weight <w>]`, `aiq project list`
 
 Registers a repository (its config must load) under a name (default: its
 folder name). The same folder under two names is refused (4). `--project
 <name>` then reaches it from anywhere.
 
-## `aiq workers [<n>|off]`
+### `aiq version`, `aiq help`
+
+`aiq version --json` answers `{"version", "schema", "api", "features"}`:
+the release, the aiq.db schema (migrations applied), the JSON contract
+version (`api`, see docs/API.md) and the optional abilities this build has
+(`serve`, `workers`, `delegate`, `trials`, `replay`, `fair-share`). A client
+uses an optional ability only when its name is listed.
+## Publishing to main
+
+### The publish rule
+
+- With main checked out in the owner's checkout, a publish is
+  `git merge --ff-only` there, after checking that the checkout is still at
+  the main aiq read. Staged, unstaged and untracked changes on paths the
+  publish does not change are kept as they are.
+- It is held when a local change sits on a path the publish changes (the same
+  rule git applies), when a file on disk sits where the publish adds a tracked
+  file or folder (git would overwrite an ignored file silently), or while a
+  merge, rebase, cherry-pick, revert or bisect is paused in that checkout.
+- With no checkout on main, only the branch moves, by a compare-and-swap
+  `git update-ref`.
+- The queue lives in git as refs under `refs/aiq/queue/`. An entry is removed
+  only after main has the commit, so a crash at any point loses nothing.
+- One publish at a time per repository: an OS lock on
+  `<git-common-dir>/aiq/publish.lock`, released when the process ends.
+
+### `aiq land <rev>`
+
+Queues a commit that is a fast-forward of main, then runs one tick. Answers
+with that commit's state: `published`, `held` (with `paths`) or `behind`.
+`queued` is false when it was already in the queue.
+
+- Already on main: exit 6.
+- Not a fast-forward of main: exit 4, `NOT_FAST_FORWARD`.
+- Not a commit: exit 3.
+
+### `aiq status [--line]`
+
+Reads only. First whether `aiq run` is ticking on this machine
+(`run: {"minutes_ago", "stale"}`; stale after `stale_tick_minutes`, or when
+it never ran), then held publishes, with the paths in the way; then main,
+the owner's checkout (the worktree that has main checked out), the gate
+worktree and the queue.
+
+A standing canary alarm comes first, as `NEEDS YOU: ...`. Then up to three
+stall lines, `STALLED: ...`: an issue in review whose reviews have all
+been done for over 2 h but integration has not taken it; a review child
+ready and unclaimed for over 30 min; nothing published for 24 h while
+issues are ready (once anything was ever published). They are left out
+when ait cannot be reached. With an engine set, `workers: N of M build
+slot(s) idle: <why>` says why slots sit idle (paused, peak hours, the
+owner's queue at `needs_you_max`, or nothing ready).
+
+`--line` prints one line for a SessionStart hook: the most urgent line
+(main red, paused, needs you, aiq run stopped, stalled, held), else a
+summary (`aiq <project>: main <sha> green, <n> queued, last tick <m> min
+ago`). JSON: `{"line": ...}`.
+
+JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present"},
+"queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}],
+"stalled": [...], "idle": <text or null>}`. Queue states:
+
+- `ready`: publishing now would fast-forward main.
+- `held`: `paths` lists local changes in the owner's checkout on paths this
+  publish changes, or `reason` names an operation in progress there (a merge,
+  rebase, cherry-pick, revert or bisect).
+- `behind`: waits for the held entry named in `behind` (main is linear).
+- `stale`: not a fast-forward of main any more; the next tick drops it.
+
+### `aiq allow <ID>`
+
+The owner lets the current tip of `task/<ID>` change protected paths; it
+lands on the next tick. A new tip needs a new `allow`.
+
+## Running the queue
+
+### `aiq tick`
+
+One pass, then exit:
+
+1. The queue, oldest first. Each entry (`results`) is `published`, `done`
+   (already on main), `dropped` (no longer a fast-forward), `held` or `behind`.
+2. Integration (when the repository has an ait tracker): every issue in
+   review, in ait's order (`issues`); up to `batch_max` of them share one
+   gate (see Batches).
+3. Workers (when an `engine.<name>` is set; see Workers): finished build
+   jobs are collected, then ready issues are started (`workers`).
+4. The gate canary, when `canary_commit` is set and `canary_hours` have
+   passed since its last run (`canary`).
+
+Nothing in the queue, no issue in review, no worker running or started and
+no canary run: exit 6 (the message says why no build started).
+
+JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}],
+"canary": {"state": "ok"|"alarm", "commit", "reason"}}`.
+Issue states:
+
+- `published`: merged, gated, on main, done in ait; its task worktree and
+  branch are removed (`cleanup` lists anything kept, and why).
+- `queued`: gated green; its merge waits in the publish queue (`held` says
+  why, e.g. your edit on a path it changes) and is closed once it lands.
+- `done`: its `Issue-ID` merge was already on main; aiq closed it in ait.
+- `refused`: rework needed (`cause` `gate-red` or `conflict`). The issue goes
+  `ready` with the reason (`to`), or `blocked` with ` wake: owner` on the
+  second refusal for the same cause or the third in all. Same note text as
+  today's scripts: `finish refused [<cause>]: ...`.
+- `held`: the proof does not hold (criteria not checked or without evidence,
+  no `test:` key, a `commit:` key not on the branch, the evidence check
+  failed, a cited test did not pass in this gate), or the change touches a
+  protected path. It stays in review with one `finish held: ...` note per
+  distinct reason; not counted as a refusal. A second, different hold of the
+  same issue blocks it (`refused`, `cause` `held-twice`, ` wake: owner`).
+- `interrupted` (with `job`): a gate a crashed aiq left running; the next
+  gate of that tree runs again.
+- `waiting`: not integrable yet (open review, no review, a review closed by
+  the submitter, the branch moved since it was submitted, ait's own
+  blockers); nothing is written. An issue with a `submitted <sha>` note
+  and no review child gets its review now (`review added` event, reason
+  `it had no review; aiq added one`).
+- `error`: something failed for this issue only (`reason`, `next`).
+
+### `aiq run [--interval <s>] [--ticks <n>]`
+
+A tick of every registered project (or only the one named by `--repo`,
+`--project` or `--config`; or the current repository when none is
+registered) every `tick_seconds` (or `--interval`) until stopped, or
+`--ticks` times. One `aiq run` per machine (an OS lock on
+`<AIQ_HOME>/run.lock`; a second one exits 5). Each tick writes the heartbeat.
+While it is stale, any other command in a registered project prints
+`WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
+their own way).
+Prints each tick as it runs (`--json`: one `{"tick", "project", "pass"}` line
+per project per tick). Each project ticks on its own thread, so a long gate
+in one project does not hold up another; gates whose `gate_resources` share
+a name wait for each other (a lock per name in `AIQ_HOME`), and projects
+take turns to dispatch so the machine cap holds.
+
+### Integration
+
+An issue in review is integrated when its authority holds, read from ait
+each time: a `submitted <sha>` note from its claim generation; every review
+done, by a session other than the submitter's; `task/<ID>` still at that
+commit (or with only clean merges of main on top); no ait blocker. Then:
+
+1. Its criteria must prove it: all checked, all with evidence, at least one
+   `test:<name>`; every `commit:<sha>` must be on the branch.
+2. `git merge-tree` merges the tip with main (a conflict is a rework
+   refusal; no gate is spent). `git commit-tree` makes `Merge <ID>: <title>`
+   with main as first parent; the body is the proof (criteria with evidence,
+   reviews with who closed them), the last paragraph `Issue-ID: <ID>`. The
+   task branch is not changed.
+3. The gate worktree is put on that commit (`checkout --detach --force`,
+   `clean -ffd`; ignored build output is kept). `evidence_check`, if set,
+   then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
+   writes `passed-tests.txt`, optionally `failed-tests.txt`),
+   `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
+   `AIQ_BASE`, `AIQ_TIP`. Exit 0 is green. Logs and results are kept under
+   `<git-common-dir>/aiq/runs/`.
+4. After green, everything is read again: the authority, the criteria, and
+   each `test:` key must be in `passed-tests.txt`. If main moved meanwhile, it
+   merges and gates again (three gates at most per tick); main going
+   backwards refuses.
+5. The merge goes through the publish queue (the publish rule), then
+   `ait done <ID> --summary <proof>` and the cleanup. If any step after the
+   publish stops, the next tick finds the `Issue-ID` merge on main and only
+   closes and cleans up.
+
+Every transition is appended to the `events` table of aiq.db. One
+integration at a time per repository (`<git-common-dir>/aiq/gate.lock`).
+
+### Batches
+
+Every issue whose authority and proof hold before the gate joins the batch,
+in ait's order, up to `batch_max`:
+
+- Their merges are chained onto main, one proof merge per issue (each with
+  its own `Issue-ID`), and the gate runs once on the last one, with every
+  member's cited tests in `GATE_CITED_TESTS` and their ids in `AIQ_ISSUE`.
+- A member that conflicts with main is a rework refusal. One that conflicts
+  only with an earlier member waits for the next round, and nothing is
+  written on it (`waiting`, the reason names the member). Members past
+  `batch_max` wait for the next tick.
+- Green: every member's authority and evidence are read again, then main
+  moves onto the whole chain at once (all or nothing). If one member changed
+  or its evidence does not hold, nothing is published; that member is held
+  or waits, and the rest are gated again next tick. Published rows carry
+  `batch` (the members).
+- Not green: the batch is split, not bisected. The oldest member is gated
+  alone on main: green, it is published at once and the rest are batched
+  again; red, it alone is refused, then the rest go on. An issue is charged
+  only for a red gate of itself alone. A batch tree already gated red is
+  split from the cache without a gate.
+
+### Main red
+
+When two consecutive gates of single issues, of different issues, fail on
+the same test, and that test names none of the files either branch
+changed, aiq gates main's own tree. If main is red:
+
+- the second issue is not charged: it waits in review (`waiting`, "main is
+  red (...)"), and so does every other issue;
+- aiq files one ready P0 bug (`<bug_prefix>-...`, "Main is red: <tests>",
+  note `origin: aiq main-red`); the workers build it first, whatever its
+  lane, and it is the only issue integration takes;
+- `aiq status` shows `main_red` (`MAIN RED` in text);
+- no gate runs while main has not moved. Once it moves (the bug's fix, or
+  your own commit), main is gated again; green clears it, and a bug still
+  open is dropped as moot.
+
+### `aiq pause [--reason r]`, `aiq resume`
+
+Stops (or restarts) new workers, builds and reviews, in this project.
+Running jobs finish; integration goes on. `aiq status` shows `paused`.
+`aiq resume` also closes the breaker.
+The `peak_hours` window does the same on a schedule (local time; a worker
+whose time limit would run into the window does not start either). The idle
+row says why (`paused: ...`, `peak hours (...)`).
+
+## Workers
+
+### `aiq workers [<n>|off]`
 
 The machine-wide cap on worker processes (build, review, evidence, frame,
 refine and retro jobs), over every project on this PC; kept in aiq.db.
@@ -126,44 +360,79 @@ worker time over the last 24 h for its `weight` (`aiq project add --weight`).
 The idle row then says `fair share: ... slot(s) kept for <project>`; the
 Builders page shows each project's worker minutes per weight.
 
-## `aiq install`
+### How workers build
 
-Checks the config and adds the gate worktree, `<worktrees>/gate`, detached at
-main. The owner's checkout stays on main and is not touched. Running it again
-changes nothing. Refuses (4) when that folder exists and is not a worktree.
+`aiq tick` (and so `aiq run`) builds ready issues with headless model
+workers; nobody needs to be at the PC.
 
-It also prints the one PowerShell line that registers `aiq run` in Task
-Scheduler (at log on, never a second instance, restarted on failure, no time
-limit).
+- **Start.** While fewer than `workers` builds run, and fewer than
+  `needs_you_max` items wait on the owner (issues `blocked ... wake: owner`,
+  a canary alarm), the next issue `ait next` offers (per lane, in order) is
+  claimed as the session `<session_prefix>build-<ID>`, gets the worktree
+  `<worktrees>/task-<ID>` on `task/<ID>` (from main; reused if it exists),
+  and a job. aiq starts `aiq worker <job>` detached, which runs the engine of
+  the issue's tier (`tier.<agent>`, default standard) in that worktree with
+  the brief on stdin and `AIT_SESSION`, `AIQ_ISSUE`, `AIQ_GEN`,
+  `AIQ_ATTEMPT` set. The tick does not wait. Rows (`workers`): `started`,
+  `building` (with `minutes`), `idle` (with why).
+- **The brief** (written by aiq): the project's `goal`, the parent issue's
+  outcome, the outcome, the criteria, how to finish (commit on the branch,
+  check each criterion with `test:` evidence, a question goes in a note and
+  the issue is released), and `prompt.build` if set.
+- **The watchdog** is the worker process itself: past `timeout.build`
+  minutes, with no new engine output for `stall_minutes`, or when the
+  engine makes the same tool call (same name and input) 3 times with no
+  commit in the task folder in between, it stops the engine (no progress). It records the exit and the token usage of the engine's last
+  stream-json `result` line in aiq.db.
+- **Collect.** An engine that exited 0 with commits on the branch, every
+  criterion checked with evidence, and a passing `evidence_check` (run in
+  the task worktree) is submitted by aiq: the note `submitted <sha>`, state
+  `in_review` (as the builder's session), and a review child. Row
+  `submitted`. A worker that released the issue: `released`. The review
+  is added with `--group auto` when ait lists the `group-auto` feature;
+  with an older ait that refuses the review's id because the parent's id
+  group is full (`GROUP_FULL`), the review goes to the prefix's newest
+  group with room, or a new group. A collect that fails is an `error` event in the log.
+- **No progress after a refusal.** A rework whose changes (since the commit
+  that was refused) touch none of the files the refusal named (or, after a
+  red gate, none of the tests it named) is not submitted: it counts as a
+  stop, with the reason `no progress: ...`.
+- **One resume.** Anything else (no commit, criteria not proven, stopped by
+  the watchdog, a worker that died) resumes the same ait session, and the
+  same engine session through `resume.<name>` if set, with the reason in
+  the brief (`resumed`). A second stop sets the issue
+  `blocked` with `build stopped twice: <why> wake: owner` (`blocked`).
+- **Rework goes back to its builder.** An issue refused (red gate, conflict)
+  or held after its build comes back to ready; its next build resumes the
+  same engine session if the last build ended within `resume_hours`, with
+  the refusal in the brief (`rework`). Issues still claimed by their
+  builder's session are started before new work.
+- **Token budget.** With `budget.build` set, the worker counts the tokens
+  of each engine request; at 85% it stops the engine and the job is
+  `paused` for `budget_pause_minutes`, then resumed in the same session. A
+  pause is not a stop and is never charged. aiq writes the issue's handoff
+  as the builder (`ait handoff`): why it stopped, the task tip and the main
+  it was written at, and whether uncommitted changes are left.
+- **Briefs and handoffs are bound to main.** Every build brief says which
+  main it was written against, and shows the issue's last handoff. When
+  main has moved since that handoff (since the main it names, else since
+  its time), the brief marks it stale and lists up to five of the new main
+  commits. Nothing is refreshed automatically.
+- **Start-up cost.** The first request's input tokens are kept for every
+  job (`boot_tokens`). Over `boot_budget`, `aiq status` lists a `boot`
+  item under `needs_you` until a later job starts under it.
+- **Packs.** `pack.build.<PREFIX>` (else `pack.build`) names a folder in the
+  repository; it is copied into the job's folder and its path is filled in
+  where the command says `{pack}`. aiq does not pick skills itself.
+- **Clean room.** Off by default. `aiq clean-room on` (per project, an event
+  marks the change) makes builds use `clean.<name>` and
+  `clean-resume.<name>`, so the worker loads only the brief, the rules file
+  and its pack. `aiq status` shows `clean_room`.
+- Reviews, milestones and releases are never built.
 
-JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
-"scheduled_task"}`.
+Logs and briefs are kept under `<AIQ_HOME>/logs/<project>/<job>/`.
 
-## `aiq clean-room [on|off]`
-
-Shows, or sets, the clean room for this project (see Workers).
-
-## `aiq lint-prompts`
-
-For every `prompt.*` file: its lines, words, and the lines that are
-prohibitions ("never", "don't", "do not", "must not"). The referee's rules
-are enforced in code, so a prompt with more than `prompt_prohibitions_max`
-of them fails (exit 7).
-
-## `aiq boot-cost`
-
-Runs every `engine.*` and `clean.*` command once in the repository with a
-one-line brief, and reports the input tokens of its first request: what
-every worker pays before it reads its task. Each `tools.<kind>` is measured
-on each of those commands too (`engine.claude + tools.build`), so the
-saving from trimming a kind's tools shows next to the plain command. Run it on the PC where the
-workers run; it calls the model. Logs go under the repository's
-`.git/aiq/boot-cost/`. A command that exits non-zero (not signed in, a
-wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),
-naming the command and its log. An engine's own placeholder messages
-(`<synthetic>`) are never counted as a request.
-
-## `aiq start|submit|release <ID> --as <session>` (S7)
+### `aiq start|submit|release <ID> --as <session>`
 
 An interactive session (you, or an agent you run by hand) works an issue
 through aiq's own paths. `--as` defaults to `AIT_SESSION`.
@@ -180,7 +449,7 @@ through aiq's own paths. `--as` defaults to `AIT_SESSION`.
   worker; aiq reviews and integrates it from there.
 - `release [--note t]` gives the issue back (the note first).
 
-## `aiq delegate <ID>... [--now]` (S7)
+### `aiq delegate <ID>... [--now]`
 
 Hands issues to aiq in any state (design §15): idea or planned becomes a
 frame job (your order is the approval, whatever `frame_jobs` says); ready
@@ -192,14 +461,199 @@ with an open question or without criteria, is not started: the row says
 `burst_max` jobs running on the machine; peak hours and `aiq pause` refuse
 (5) unless `--now`. Each one is an event (`delegate`, by the owner).
 
-## `aiq push [--remote r]` (S7)
+### `aiq push [--remote r]`
 
 The owner's push of main (default remote `origin`): `ait backup`, `ait
 check --git` (problems refuse with 7), then a fast-forward-only push of
 main; git refuses anything else (4) and aiq never forces. Refused (4)
 inside a worker (`AIQ_JOB_TOKEN` set).
 
-## `aiq serve [--port n]` (S8)
+### Frame jobs
+
+Off unless `frame_jobs = on`.
+
+- **Questions.** A worker that needs an answer releases its issue with a
+  `question: ...` note. The issue is not built again until a later
+  `answer: ...` note. With frame jobs on, a planning job answers it (note
+  `answer: <text> (frame job <n>)`, row `answered`), and the next build's
+  brief lists the questions and answers. With them off, the issue is
+  blocked `question: ... wake: owner` at once (it is never rebuilt in a loop).
+- **Planning.** An issue `ait next --frame` offers (idea or planned, approved
+  for framing) that no agent filed and that has no children yet gets one
+  planning job in a checkout of main. aiq files the children it proposes as
+  ready issues under it, with their `needs` links and the note
+  `origin: agent frame job <n>`; they inherit the parent's approval, and the
+  brief forbids outcomes beyond the parent's. The parent gets
+  `framed into ...` (an idea moves to planned) and is never planned twice.
+- The planner writes `child: <title> | <outcome> | <criterion>; ...`,
+  `needs: <n> <m>`, `answer: <text>` or `owner: <question>` lines to
+  `AIQ_PLAN`. `owner:`, or nothing usable, blocks the issue for you.
+- A tick with nothing else to do still names issues it skipped, in the
+  `NOTHING_TO_DO` message (`skipped <ID>: <reason>`).
+
+### The refinery for small conflicts
+
+When an issue in review conflicts with main (git's own merge, which aiq
+always tries first, cannot join them) and an engine is set, aiq does not
+charge it yet. It merges main into the task branch in the task worktree
+and gives the conflicted files to one light-tier `refine` job (row
+`refining`), which edits only the regions between the conflict markers and
+does not commit. Then aiq:
+
+- commits the merge on the task branch (`Merge main into task/<ID> (aiq
+  refine job <n>)`) and records it as the submitted commit's successor, so
+  the next integration gates and publishes it as usual (row `refined`, note
+  `refine job <n> merged main into ...`);
+- adds a new review when the job changed anything outside the conflicted
+  regions (another file, or lines git had merged by itself); `outside`
+  lists those files;
+- charges the normal `conflict` rework when markers remain, the merge is
+  no longer in progress, or the issue was submitted again.
+
+One refine job per submitted commit: a second conflict at the same commit
+is the normal rework. Without an engine, conflicts are charged as before.
+
+### The retrospective
+
+Every `retro_every` publishes, or a week after the last one (the clock
+starts at the first pass with workers), outside `peak_hours`, one
+standard-tier `retro` job runs in a checkout of main. Its brief is a digest
+aiq computes from aiq.db since the last retrospective (publishes, refusals
+by cause, evidence holds, jobs by kind and outcome, gates) plus the issues
+blocked now; no model reads a raw log. It writes `idea: <title> | <why>`
+lines to `AIQ_RETRO` (at most five). aiq files each as an idea under the
+prefix of the last published issue (else `bug_prefix`), as the
+`<session_prefix>retro` session, noted `origin: agent retro job <n>`
+(row `filed`). These are agent ideas: `ideas_per_day` caps them and none
+is built or framed until you promote it. The job changes nothing itself.
+
+### Agents do not authorize their own work
+
+- An issue added by an agent session (`<session_prefix>build-`, `verify-`,
+  `evidence-`, `frame-`, `refine-`, `retro`, per ait's activity log) and made ready by an agent
+  session is not built (row `skipped`) until a non-agent session (you)
+  makes it ready, unless `auto_promote = on`. aiq's own filings, such as
+  the main-red bug, are not agent work.
+- Ideas agent sessions file beyond `ideas_per_day` in 24 hours are dropped,
+  with the reason (row `dropped`).
+
+### Verified-repair memory
+
+When an issue that was refused lands, aiq records each refusal cause it
+overcame with the refusal and the files the landed change touched (event
+`repair`). A rework brief for a refusal lists up to three such records of
+the same cause: most files in common with the branch first, then the most
+recent. Only landed (gate-verified) work is recorded.
+
+### `aiq clean-room [on|off]`
+
+Shows, or sets, the clean room for this project (see Workers).
+
+### `aiq lint-prompts`
+
+For every `prompt.*` file: its lines, words, and the lines that are
+prohibitions ("never", "don't", "do not", "must not"). The referee's rules
+are enforced in code, so a prompt with more than `prompt_prohibitions_max`
+of them fails (exit 7).
+
+### `aiq boot-cost`
+
+Runs every `engine.*` and `clean.*` command once in the repository with a
+one-line brief, and reports the input tokens of its first request: what
+every worker pays before it reads its task. Each `tools.<kind>` is measured
+on each of those commands too (`engine.claude + tools.build`), so the
+saving from trimming a kind's tools shows next to the plain command. Run it on the PC where the
+workers run; it calls the model. Logs go under the repository's
+`.git/aiq/boot-cost/`. A command that exits non-zero (not signed in, a
+wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),
+naming the command and its log. An engine's own placeholder messages
+(`<synthetic>`) are never counted as a request.
+
+### `aiq prohibitions`
+
+The prohibition-list comparison (design §16, item 24). With
+`prohibition_trial = on`, each issue falls in one arm by its id (every build
+of an issue in the same arm): `with` keeps the block between the lines
+`<!-- prohibitions -->` and `<!-- /prohibitions -->` of `prompt.build`,
+`without` drops it (the marker lines never reach a brief). The command
+reports per arm the issues built, those published, build tokens per publish
+and the redo rate (issues refused at least once). Turn the trial off to end
+it; nothing else changes.
+
+## Reviews and checks
+
+### Blind review
+
+Each tick, before new builds, an open review child nobody holds whose
+issue is in review is reviewed by a headless worker:
+
+- **A different model.** The review's tier is set at submit: the issue's
+  `reviewer`, else `deep` (or `standard` when the build was deep); then
+  `tier.<t>`. If that is the builder's own engine and model, the other of
+  deep and standard is used. The command is `verify.<name>`, else
+  `engine.<name>` (`clean.<name>` in the clean room), always a fresh
+  session, as `<session_prefix>verify-<REVIEW>`, in a detached checkout of
+  the submitted commit, `<worktrees>/verify-<REVIEW>`, removed afterwards.
+- **Blind by construction.** aiq writes the brief from the goal and parent,
+  the outcome, the criteria with their evidence keys, the base commit, the
+  diff (up to `review_diff_lines`) and the cited tests. No note or handoff
+  of the builder's is in it. It asks for four lenses (criteria, tests,
+  wired, reuse and legibility) and "does the diff do anything beyond the
+  outcome?", and `prompt.verify` if set.
+- **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
+  `summary:`, `finding: <lens> | <where> | <what>` and `scope:` lines to
+  the file in `AIQ_VERDICT`. Pass: aiq closes the review as the reviewer
+  (`ait done --ran <model>`; findings are noted). Fail (at least one
+  finding): the review is dropped and the issue goes back to ready with
+  `finish refused [review]: <summary>; findings: ...`, counted like a red
+  gate (`refuse_blocked_same`, `refuse_blocked_total`); its rework resumes
+  the builder's session with the findings. Rows: `started`, `reviewing`,
+  `passed`, `changes requested`.
+- A reviewer that leaves no usable verdict is started once more, fresh; a
+  second time the review is `blocked ... wake: owner`.
+- **Risk-high: a refutation pass.** When the review of an issue labelled
+  `risk-high` fails, a second fresh job (same session, `AIQ_KIND=refute`)
+  gets only the change and the numbered findings and writes `upheld: <n>`
+  or `refuted: <n> | <why>` lines. Only upheld findings (and any it did not
+  answer) fail the change; if every finding is refuted, the review passes
+  ("every finding was refuted"). Row `refuting`.
+- **Risk-low.** An issue labelled `risk-low` gets no review beyond the gate:
+  aiq closes its review at once (`risk-low: no review beyond the gate`).
+
+### Holdout checks and evidence jobs
+
+- **Holdout.** With `holdout` set, it runs after every green gate, in the
+  gate worktree on the same tree (`GATE_RESULTS_DIR` of its own). Red, the
+  gate result is red: failures show as `holdout:<key>`, and the issue is
+  refused like any red gate. Its checks are in no brief, so workers never
+  see them; keep its script outside the repository (a relative script path
+  is protected by default).
+- **A held issue is not gated again** until its submitted tip or its
+  evidence changes (a protected-path hold is checked each tick, for
+  `aiq allow`). Row: `held as before`.
+- **Evidence jobs.** An issue held in review because its evidence does not
+  hold (not a protected path) gets one light-tier job (`tier.light`), as
+  `<session_prefix>evidence-<ID>` in a detached checkout of the submitted
+  commit. Its brief has the criteria, the hold and the tests the last gate
+  passed; it writes `<n>: <evidence>` lines to `AIQ_EVIDENCE`. aiq applies
+  them (`ait criteria --check --force`), notes `evidence re-pointed by aiq`,
+  and the next integration uses the cached green gate. No new review. A job
+  with nothing usable blocks the issue for the owner; a second, different
+  hold after it blocks it too (`finish held twice`).
+
+### The gate canary
+
+With `canary_commit` set to a commit the gate must fail (for example a tag
+on a commit with a deliberately broken test), each tick checks whether
+`canary_hours` have passed since the last canary. If so, it runs the gate on
+that commit in the gate worktree (`AIQ_CANARY=1`, no cited tests). Red is
+`ok`. Green is an `alarm`: the gate may be catching nothing, and
+`aiq status` shows it under `needs_you` until a later canary run is red
+again. No model is called; main is never touched.
+
+## The dashboard and the numbers
+
+### `aiq serve [--port n]`
 
 The dashboard, on `http://127.0.0.1:<port>/` only (default 7420; `--port 0`
 picks a free one). The first line it prints is `{"url": ...}`; it runs until
@@ -273,407 +727,7 @@ command's own path and is an event. A POST must carry `X-Aiq: 1` and, if
 it has one, a same-origin `Origin`, so another site cannot act (403).
 `burst_max` and `auto_promote` set here (aiq.db) win over the config file.
 
-## `aiq prohibitions`
-
-The prohibition-list comparison (design §16, item 24). With
-`prohibition_trial = on`, each issue falls in one arm by its id (every build
-of an issue in the same arm): `with` keeps the block between the lines
-`<!-- prohibitions -->` and `<!-- /prohibitions -->` of `prompt.build`,
-`without` drops it (the marker lines never reach a brief). The command
-reports per arm the issues built, those published, build tokens per publish
-and the redo rate (issues refused at least once). Turn the trial off to end
-it; nothing else changes.
-
-## `aiq status [--line]`
-
-Reads only. First whether `aiq run` is ticking on this machine
-(`run: {"minutes_ago", "stale"}`; stale after `stale_tick_minutes`, or when
-it never ran), then held publishes, with the paths in the way; then main,
-the owner's checkout (the worktree that has main checked out), the gate
-worktree and the queue.
-
-A standing canary alarm comes first, as `NEEDS YOU: ...`. Then up to three
-stall lines (S8), `STALLED: ...`: an issue in review whose reviews have all
-been done for over 2 h but integration has not taken it; a review child
-ready and unclaimed for over 30 min; nothing published for 24 h while
-issues are ready (once anything was ever published). They are left out
-when ait cannot be reached. With an engine set, `workers: N of M build
-slot(s) idle: <why>` says why slots sit idle (paused, peak hours, the
-owner's queue at `needs_you_max`, or nothing ready).
-
-`--line` prints one line for a SessionStart hook: the most urgent line
-(main red, paused, needs you, aiq run stopped, stalled, held), else a
-summary (`aiq <project>: main <sha> green, <n> queued, last tick <m> min
-ago`). JSON: `{"line": ...}`.
-
-JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present"},
-"queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}],
-"stalled": [...], "idle": <text or null>}`. Queue states:
-
-- `ready`: publishing now would fast-forward main.
-- `held`: `paths` lists local changes in the owner's checkout on paths this
-  publish changes, or `reason` names an operation in progress there (a merge,
-  rebase, cherry-pick, revert or bisect).
-- `behind`: waits for the held entry named in `behind` (main is linear).
-- `stale`: not a fast-forward of main any more; the next tick drops it.
-
-## `aiq land <rev>`
-
-Queues a commit that is a fast-forward of main, then runs one tick. Answers
-with that commit's state: `published`, `held` (with `paths`) or `behind`.
-`queued` is false when it was already in the queue.
-
-- Already on main: exit 6.
-- Not a fast-forward of main: exit 4, `NOT_FAST_FORWARD`.
-- Not a commit: exit 3.
-
-## `aiq tick`
-
-One pass, then exit:
-
-1. The queue, oldest first. Each entry (`results`) is `published`, `done`
-   (already on main), `dropped` (no longer a fast-forward), `held` or `behind`.
-2. Integration (when the repository has an ait tracker): every issue in
-   review, in ait's order (`issues`); up to `batch_max` of them share one
-   gate (see Batches).
-3. Workers (when an `engine.<name>` is set; see Workers): finished build
-   jobs are collected, then ready issues are started (`workers`).
-4. The gate canary, when `canary_commit` is set and `canary_hours` have
-   passed since its last run (`canary`).
-
-Nothing in the queue, no issue in review, no worker running or started and
-no canary run: exit 6 (the message says why no build started).
-
-JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}],
-"canary": {"state": "ok"|"alarm", "commit", "reason"}}`.
-Issue states:
-
-- `published`: merged, gated, on main, done in ait; its task worktree and
-  branch are removed (`cleanup` lists anything kept, and why).
-- `queued`: gated green; its merge waits in the publish queue (`held` says
-  why, e.g. your edit on a path it changes) and is closed once it lands.
-- `done`: its `Issue-ID` merge was already on main; aiq closed it in ait.
-- `refused`: rework needed (`cause` `gate-red` or `conflict`). The issue goes
-  `ready` with the reason (`to`), or `blocked` with ` wake: owner` on the
-  second refusal for the same cause or the third in all. Same note text as
-  today's scripts: `finish refused [<cause>]: ...`.
-- `held`: the proof does not hold (criteria not checked or without evidence,
-  no `test:` key, a `commit:` key not on the branch, the evidence check
-  failed, a cited test did not pass in this gate), or the change touches a
-  protected path. It stays in review with one `finish held: ...` note per
-  distinct reason; not counted as a refusal. A second, different hold of the
-  same issue blocks it (`refused`, `cause` `held-twice`, ` wake: owner`).
-- `interrupted` (with `job`): a gate a crashed aiq left running; the next
-  gate of that tree runs again.
-- `waiting`: not integrable yet (open review, no review, a review closed by
-  the submitter, the branch moved since it was submitted, ait's own
-  blockers); nothing is written. An issue with a `submitted <sha>` note
-  and no review child gets its review now (`review added` event, reason
-  `it had no review; aiq added one`).
-- `error`: something failed for this issue only (`reason`, `next`).
-
-## `aiq run [--interval <s>] [--ticks <n>]`
-
-A tick of every registered project (or only the one named by `--repo`,
-`--project` or `--config`; or the current repository when none is
-registered) every `tick_seconds` (or `--interval`) until stopped, or
-`--ticks` times. One `aiq run` per machine (an OS lock on
-`<AIQ_HOME>/run.lock`; a second one exits 5). Each tick writes the heartbeat.
-While it is stale, any other command in a registered project prints
-`WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
-their own way).
-Prints each tick as it runs (`--json`: one `{"tick", "project", "pass"}` line
-per project per tick). Each project ticks on its own thread, so a long gate
-in one project does not hold up another; gates whose `gate_resources` share
-a name wait for each other (a lock per name in `AIQ_HOME`), and projects
-take turns to dispatch so the machine cap holds.
-
-## `aiq allow <ID>`
-
-The owner lets the current tip of `task/<ID>` change protected paths; it
-lands on the next tick. A new tip needs a new `allow`.
-
-## Integration (S2)
-
-An issue in review is integrated when its authority holds, read from ait
-each time: a `submitted <sha>` note from its claim generation; every review
-done, by a session other than the submitter's; `task/<ID>` still at that
-commit (or with only clean merges of main on top); no ait blocker. Then:
-
-1. Its criteria must prove it: all checked, all with evidence, at least one
-   `test:<name>`; every `commit:<sha>` must be on the branch.
-2. `git merge-tree` merges the tip with main (a conflict is a rework
-   refusal; no gate is spent). `git commit-tree` makes `Merge <ID>: <title>`
-   with main as first parent; the body is the proof (criteria with evidence,
-   reviews with who closed them), the last paragraph `Issue-ID: <ID>`. The
-   task branch is not changed.
-3. The gate worktree is put on that commit (`checkout --detach --force`,
-   `clean -ffd`; ignored build output is kept). `evidence_check`, if set,
-   then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
-   writes `passed-tests.txt`, optionally `failed-tests.txt`),
-   `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
-   `AIQ_BASE`, `AIQ_TIP`. Exit 0 is green. Logs and results are kept under
-   `<git-common-dir>/aiq/runs/`.
-4. After green, everything is read again: the authority, the criteria, and
-   each `test:` key must be in `passed-tests.txt`. If main moved meanwhile, it
-   merges and gates again (three gates at most per tick); main going
-   backwards refuses.
-5. The merge goes through the publish queue (the S1 rule), then
-   `ait done <ID> --summary <proof>` and the cleanup. If any step after the
-   publish stops, the next tick finds the `Issue-ID` merge on main and only
-   closes and cleans up.
-
-Every transition is appended to the `events` table of aiq.db. One
-integration at a time per repository (`<git-common-dir>/aiq/gate.lock`).
-
-## Batches (S4)
-
-Every issue whose authority and proof hold before the gate joins the batch,
-in ait's order, up to `batch_max`:
-
-- Their merges are chained onto main, one proof merge per issue (each with
-  its own `Issue-ID`), and the gate runs once on the last one, with every
-  member's cited tests in `GATE_CITED_TESTS` and their ids in `AIQ_ISSUE`.
-- A member that conflicts with main is a rework refusal. One that conflicts
-  only with an earlier member waits for the next round, and nothing is
-  written on it (`waiting`, the reason names the member). Members past
-  `batch_max` wait for the next tick.
-- Green: every member's authority and evidence are read again, then main
-  moves onto the whole chain at once (all or nothing). If one member changed
-  or its evidence does not hold, nothing is published; that member is held
-  or waits, and the rest are gated again next tick. Published rows carry
-  `batch` (the members).
-- Not green: the batch is split, not bisected. The oldest member is gated
-  alone on main: green, it is published at once and the rest are batched
-  again; red, it alone is refused, then the rest go on. An issue is charged
-  only for a red gate of itself alone. A batch tree already gated red is
-  split from the cache without a gate.
-
-## Workers (S5)
-
-`aiq tick` (and so `aiq run`) builds ready issues with headless model
-workers; nobody needs to be at the PC.
-
-- **Start.** While fewer than `workers` builds run, and fewer than
-  `needs_you_max` items wait on the owner (issues `blocked ... wake: owner`,
-  a canary alarm), the next issue `ait next` offers (per lane, in order) is
-  claimed as the session `<session_prefix>build-<ID>`, gets the worktree
-  `<worktrees>/task-<ID>` on `task/<ID>` (from main; reused if it exists),
-  and a job. aiq starts `aiq worker <job>` detached, which runs the engine of
-  the issue's tier (`tier.<agent>`, default standard) in that worktree with
-  the brief on stdin and `AIT_SESSION`, `AIQ_ISSUE`, `AIQ_GEN`,
-  `AIQ_ATTEMPT` set. The tick does not wait. Rows (`workers`): `started`,
-  `building` (with `minutes`), `idle` (with why).
-- **The brief** (written by aiq): the project's `goal`, the parent issue's
-  outcome, the outcome, the criteria, how to finish (commit on the branch,
-  check each criterion with `test:` evidence, a question goes in a note and
-  the issue is released), and `prompt.build` if set.
-- **The watchdog** is the worker process itself: past `timeout.build`
-  minutes, with no new engine output for `stall_minutes`, or when the
-  engine makes the same tool call (same name and input) 3 times with no
-  commit in the task folder in between, it stops the engine (no progress). It records the exit and the token usage of the engine's last
-  stream-json `result` line in aiq.db.
-- **Collect.** An engine that exited 0 with commits on the branch, every
-  criterion checked with evidence, and a passing `evidence_check` (run in
-  the task worktree) is submitted by aiq: the note `submitted <sha>`, state
-  `in_review` (as the builder's session), and a review child. Row
-  `submitted`. A worker that released the issue: `released`. The review
-  is added with `--group auto` when ait lists the `group-auto` feature;
-  with an older ait that refuses the review's id because the parent's id
-  group is full (`GROUP_FULL`), the review goes to the prefix's newest
-  group with room, or a new group. A collect that fails is an `error` event in the log.
-- **No progress after a refusal.** A rework whose changes (since the commit
-  that was refused) touch none of the files the refusal named (or, after a
-  red gate, none of the tests it named) is not submitted: it counts as a
-  stop, with the reason `no progress: ...`.
-- **One resume.** Anything else (no commit, criteria not proven, stopped by
-  the watchdog, a worker that died) resumes the same ait session, and the
-  same engine session through `resume.<name>` if set, with the reason in
-  the brief (`resumed`). A second stop sets the issue
-  `blocked` with `build stopped twice: <why> wake: owner` (`blocked`).
-- **Rework goes back to its builder.** An issue refused (red gate, conflict)
-  or held after its build comes back to ready; its next build resumes the
-  same engine session if the last build ended within `resume_hours`, with
-  the refusal in the brief (`rework`). Issues still claimed by their
-  builder's session are started before new work.
-- **Token budget.** With `budget.build` set, the worker counts the tokens
-  of each engine request; at 85% it stops the engine and the job is
-  `paused` for `budget_pause_minutes`, then resumed in the same session. A
-  pause is not a stop and is never charged. aiq writes the issue's handoff
-  as the builder (`ait handoff`): why it stopped, the task tip and the main
-  it was written at, and whether uncommitted changes are left.
-- **Briefs and handoffs are bound to main.** Every build brief says which
-  main it was written against, and shows the issue's last handoff. When
-  main has moved since that handoff (since the main it names, else since
-  its time), the brief marks it stale and lists up to five of the new main
-  commits. Nothing is refreshed automatically.
-- **Start-up cost.** The first request's input tokens are kept for every
-  job (`boot_tokens`). Over `boot_budget`, `aiq status` lists a `boot`
-  item under `needs_you` until a later job starts under it.
-- **Packs.** `pack.build.<PREFIX>` (else `pack.build`) names a folder in the
-  repository; it is copied into the job's folder and its path is filled in
-  where the command says `{pack}`. aiq does not pick skills itself.
-- **Clean room.** Off by default. `aiq clean-room on` (per project, an event
-  marks the change) makes builds use `clean.<name>` and
-  `clean-resume.<name>`, so the worker loads only the brief, the rules file
-  and its pack. `aiq status` shows `clean_room`.
-- Reviews, milestones and releases are never built.
-
-Logs and briefs are kept under `<AIQ_HOME>/logs/<project>/<job>/`.
-
-## Blind review (S6)
-
-Each tick, before new builds, an open review child nobody holds whose
-issue is in review is reviewed by a headless worker:
-
-- **A different model.** The review's tier is set at submit: the issue's
-  `reviewer`, else `deep` (or `standard` when the build was deep); then
-  `tier.<t>`. If that is the builder's own engine and model, the other of
-  deep and standard is used. The command is `verify.<name>`, else
-  `engine.<name>` (`clean.<name>` in the clean room), always a fresh
-  session, as `<session_prefix>verify-<REVIEW>`, in a detached checkout of
-  the submitted commit, `<worktrees>/verify-<REVIEW>`, removed afterwards.
-- **Blind by construction.** aiq writes the brief from the goal and parent,
-  the outcome, the criteria with their evidence keys, the base commit, the
-  diff (up to `review_diff_lines`) and the cited tests. No note or handoff
-  of the builder's is in it. It asks for four lenses (criteria, tests,
-  wired, reuse and legibility) and "does the diff do anything beyond the
-  outcome?", and `prompt.verify` if set.
-- **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
-  `summary:`, `finding: <lens> | <where> | <what>` and `scope:` lines to
-  the file in `AIQ_VERDICT`. Pass: aiq closes the review as the reviewer
-  (`ait done --ran <model>`; findings are noted). Fail (at least one
-  finding): the review is dropped and the issue goes back to ready with
-  `finish refused [review]: <summary>; findings: ...`, counted like a red
-  gate (`refuse_blocked_same`, `refuse_blocked_total`); its rework resumes
-  the builder's session with the findings. Rows: `started`, `reviewing`,
-  `passed`, `changes requested`.
-- A reviewer that leaves no usable verdict is started once more, fresh; a
-  second time the review is `blocked ... wake: owner`.
-- **Risk-high: a refutation pass.** When the review of an issue labelled
-  `risk-high` fails, a second fresh job (same session, `AIQ_KIND=refute`)
-  gets only the change and the numbered findings and writes `upheld: <n>`
-  or `refuted: <n> | <why>` lines. Only upheld findings (and any it did not
-  answer) fail the change; if every finding is refuted, the review passes
-  ("every finding was refuted"). Row `refuting`.
-- **Risk-low.** An issue labelled `risk-low` gets no review beyond the gate:
-  aiq closes its review at once (`risk-low: no review beyond the gate`).
-
-## Holdout checks and evidence jobs (S6)
-
-- **Holdout.** With `holdout` set, it runs after every green gate, in the
-  gate worktree on the same tree (`GATE_RESULTS_DIR` of its own). Red, the
-  gate result is red: failures show as `holdout:<key>`, and the issue is
-  refused like any red gate. Its checks are in no brief, so workers never
-  see them; keep its script outside the repository (a relative script path
-  is protected by default).
-- **A held issue is not gated again** until its submitted tip or its
-  evidence changes (a protected-path hold is checked each tick, for
-  `aiq allow`). Row: `held as before`.
-- **Evidence jobs.** An issue held in review because its evidence does not
-  hold (not a protected path) gets one light-tier job (`tier.light`), as
-  `<session_prefix>evidence-<ID>` in a detached checkout of the submitted
-  commit. Its brief has the criteria, the hold and the tests the last gate
-  passed; it writes `<n>: <evidence>` lines to `AIQ_EVIDENCE`. aiq applies
-  them (`ait criteria --check --force`), notes `evidence re-pointed by aiq`,
-  and the next integration uses the cached green gate. No new review. A job
-  with nothing usable blocks the issue for the owner; a second, different
-  hold after it blocks it too (`finish held twice`).
-
-## Agents do not authorize their own work (S6)
-
-- An issue added by an agent session (`<session_prefix>build-`, `verify-`,
-  `evidence-`, `frame-`, `refine-`, `retro`, per ait's activity log) and made ready by an agent
-  session is not built (row `skipped`) until a non-agent session (you)
-  makes it ready, unless `auto_promote = on`. aiq's own filings, such as
-  the main-red bug, are not agent work.
-- Ideas agent sessions file beyond `ideas_per_day` in 24 hours are dropped,
-  with the reason (row `dropped`).
-
-## Verified-repair memory (S6)
-
-When an issue that was refused lands, aiq records each refusal cause it
-overcame with the refusal and the files the landed change touched (event
-`repair`). A rework brief for a refusal lists up to three such records of
-the same cause: most files in common with the branch first, then the most
-recent. Only landed (gate-verified) work is recorded.
-
-## Frame jobs (S6)
-
-Off unless `frame_jobs = on`.
-
-- **Questions.** A worker that needs an answer releases its issue with a
-  `question: ...` note. The issue is not built again until a later
-  `answer: ...` note. With frame jobs on, a planning job answers it (note
-  `answer: <text> (frame job <n>)`, row `answered`), and the next build's
-  brief lists the questions and answers. With them off, the issue is
-  blocked `question: ... wake: owner` at once (it is never rebuilt in a loop).
-- **Planning.** An issue `ait next --frame` offers (idea or planned, approved
-  for framing) that no agent filed and that has no children yet gets one
-  planning job in a checkout of main. aiq files the children it proposes as
-  ready issues under it, with their `needs` links and the note
-  `origin: agent frame job <n>`; they inherit the parent's approval, and the
-  brief forbids outcomes beyond the parent's. The parent gets
-  `framed into ...` (an idea moves to planned) and is never planned twice.
-- The planner writes `child: <title> | <outcome> | <criterion>; ...`,
-  `needs: <n> <m>`, `answer: <text>` or `owner: <question>` lines to
-  `AIQ_PLAN`. `owner:`, or nothing usable, blocks the issue for you.
-- A tick with nothing else to do still names issues it skipped, in the
-  `NOTHING_TO_DO` message (`skipped <ID>: <reason>`).
-
-## The refinery for small conflicts (S6)
-
-When an issue in review conflicts with main (git's own merge, which aiq
-always tries first, cannot join them) and an engine is set, aiq does not
-charge it yet. It merges main into the task branch in the task worktree
-and gives the conflicted files to one light-tier `refine` job (row
-`refining`), which edits only the regions between the conflict markers and
-does not commit. Then aiq:
-
-- commits the merge on the task branch (`Merge main into task/<ID> (aiq
-  refine job <n>)`) and records it as the submitted commit's successor, so
-  the next integration gates and publishes it as usual (row `refined`, note
-  `refine job <n> merged main into ...`);
-- adds a new review when the job changed anything outside the conflicted
-  regions (another file, or lines git had merged by itself); `outside`
-  lists those files;
-- charges the normal `conflict` rework when markers remain, the merge is
-  no longer in progress, or the issue was submitted again.
-
-One refine job per submitted commit: a second conflict at the same commit
-is the normal rework. Without an engine, conflicts are charged as before.
-
-## The retrospective (S6)
-
-Every `retro_every` publishes, or a week after the last one (the clock
-starts at the first pass with workers), outside `peak_hours`, one
-standard-tier `retro` job runs in a checkout of main. Its brief is a digest
-aiq computes from aiq.db since the last retrospective (publishes, refusals
-by cause, evidence holds, jobs by kind and outcome, gates) plus the issues
-blocked now; no model reads a raw log. It writes `idea: <title> | <why>`
-lines to `AIQ_RETRO` (at most five). aiq files each as an idea under the
-prefix of the last published issue (else `bug_prefix`), as the
-`<session_prefix>retro` session, noted `origin: agent retro job <n>`
-(row `filed`). These are agent ideas: `ideas_per_day` caps them and none
-is built or framed until you promote it. The job changes nothing itself.
-
-## Main red (S6)
-
-When two consecutive gates of single issues, of different issues, fail on
-the same test, and that test names none of the files either branch
-changed, aiq gates main's own tree. If main is red:
-
-- the second issue is not charged: it waits in review (`waiting`, "main is
-  red (...)"), and so does every other issue;
-- aiq files one ready P0 bug (`<bug_prefix>-...`, "Main is red: <tests>",
-  note `origin: aiq main-red`); the workers build it first, whatever its
-  lane, and it is the only issue integration takes;
-- `aiq status` shows `main_red` (`MAIN RED` in text);
-- no gate runs while main has not moved. Once it moves (the bug's fix, or
-  your own commit), main is gated again; green clears it, and a bug still
-  open is dropped as moot.
-
-## The breaker (S8)
+### The breaker
 
 While the breaker is open no new build starts in the project; reviews,
 evidence, integration, publishes and the main-red fix go on. It opens on
@@ -686,7 +740,7 @@ and closing is an event and a marker on the charts; the idle row says
 `breaker open: ...`. Any cause but main red is also a Waits-on-me item
 (close it there, as `aiq resume`).
 
-## `aiq log <job> [--digest | --tail n | --grep text]`
+### `aiq log <job> [--digest | --tail n | --grep text]`
 
 What a job did without reading its log. The digest (default) is kept at
 the job's end: tool calls by name, denied calls, files changed, commits,
@@ -694,7 +748,7 @@ criteria checked, errors (repeats counted), the engine's result and the
 last text. `--tail n` gives the last lines (at most 200), `--grep text` the
 matching lines (at most 50).
 
-## `aiq stats [--since 7d]`, `aiq price [<model> <in> <out> [<cache read> [<cache write>]]]`
+### `aiq stats [--since 7d]`, `aiq price [<model> <in> <out> [<cache read> [<cache write>]]]`
 
 `aiq stats` prints the dashboard's numbers as JSON for every project (or
 the one `--repo`/`--project`/`--config` names): publishes, refusals and
@@ -707,7 +761,7 @@ defaults to a tenth of input, cache write to 1.25 times input) and lists
 the prices. A price applies to every model whose name contains it. Without
 prices, money shows `-`.
 
-## Trials: `aiq trial`, `aiq replay --policy <name> [--since 30d]`
+### Trials: `aiq trial`, `aiq replay --policy <name> [--since 30d]`
 
 Changing `impact`, `impact_trial`, `decisions` or `policy` is a `setting`
 event at the next tick: a marker on the charts, so before and after can be
@@ -724,33 +778,16 @@ first build to publish, refused). Nothing changes until the owner sets
 `policy`. The code-graph trial (design §16, item 12) runs only if the
 impact list shows a gain, so it is not built.
 
-## `aiq marker add <name> [--minutes n]`, `aiq marker list`
+### `aiq marker add <name> [--minutes n]`, `aiq marker list`
 
 A marker on the dashboard's charts (a new prompt, a model change), with an
 optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
 paused, breaker) once a minute for the charts and the Machines page.
 
-## `aiq pause [--reason r]`, `aiq resume`
+## Data safety and restarts
 
-Stops (or restarts) new workers, builds and reviews, in this project.
-Running jobs finish; integration goes on. `aiq status` shows `paused`.
-`aiq resume` also closes the breaker.
-The `peak_hours` window does the same on a schedule (local time; a worker
-whose time limit would run into the window does not start either). The idle
-row says why (`paused: ...`, `peak hours (...)`).
-
-## The gate canary (S4)
-
-With `canary_commit` set to a commit the gate must fail (for example a tag
-on a commit with a deliberately broken test), each tick checks whether
-`canary_hours` have passed since the last canary. If so, it runs the gate on
-that commit in the gate worktree (`AIQ_CANARY=1`, no cited tests). Red is
-`ok`. Green is an `alarm`: the gate may be catching nothing, and
-`aiq status` shows it under `needs_you` until a later canary run is red
-again. No model is called; main is never touched.
-
-## Restarts (S3)
+### Restarts
 
 A restart loses at most one gate:
 
@@ -764,27 +801,85 @@ A restart loses at most one gate:
 - Killed after the publish, the next tick finds the `Issue-ID` merge on main
   and only closes the issue and cleans up.
 
-## The publish rule
 
-- With main checked out in the owner's checkout, a publish is
-  `git merge --ff-only` there, after checking that the checkout is still at
-  the main aiq read. Staged, unstaged and untracked changes on paths the
-  publish does not change are kept as they are.
-- It is held when a local change sits on a path the publish changes (the same
-  rule git applies), when a file on disk sits where the publish adds a tracked
-  file or folder (git would overwrite an ignored file silently), or while a
-  merge, rebase, cherry-pick, revert or bisect is paused in that checkout.
-- With no checkout on main, only the branch moves, by a compare-and-swap
-  `git update-ref`.
-- The queue lives in git as refs under `refs/aiq/queue/`. An entry is removed
-  only after main has the commit, so a crash at any point loses nothing.
-- One publish at a time per repository: an OS lock on
-  `<git-common-dir>/aiq/publish.lock`, released when the process ends.
+## For developers (agents)
 
-## `aiq version`, `aiq help`
+The rules for changing aiq are in [AGENTS.md](../AGENTS.md). Every commit
+passes the quality gate, which CI also runs on Windows and Linux:
 
-`aiq version --json` answers `{"version", "schema", "api", "features"}`:
-the release, the aiq.db schema (migrations applied), the JSON contract
-version (`api`, see docs/API.md) and the optional abilities this build has
-(`serve`, `workers`, `delegate`, `trials`, `replay`, `fair-share`). A client
-uses an optional ability only when its name is listed.
+```
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets
+```
+
+**How the tests work.** The scenarios in `tests/` run the real `aiq`
+binary against a temporary git repository under `target/`, with a real ait
+tracker, and assert on its JSON answer, exit code and the resulting git
+state. They need an ait binary in `AIT_EXE`. `.\build.ps1 -Gate` (and
+`tools/aiq/gate.ps1`) set it to the sibling `..\issue-tracker\target\release\ait.exe`
+when it is unset. CI builds the ait pinned in `tools/aiq/ait-version` (a
+commit or tag of cryptton2004/ait). To move to a newer ait, put its commit
+or tag in that file in the same pull request as any change that needs it.
+The helpers the scenarios run are in `examples/`: `testgate.rs` is a
+scripted gate (controlled by a `gate.ctl` file) and `testengine.rs` a
+scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
+
+| File | What it holds |
+|---|---|
+| `src/main.rs` | the command line: commands, help, `version` |
+| `src/args.rs` | the argument parser |
+| `src/error.rs` | error codes, exit codes and the error JSON |
+| `src/output.rs` | a command's JSON answer and its short text |
+| `src/config.rs` | the repository aiq serves and its config file |
+| `src/home.rs` | `AIQ_HOME` and the project registry |
+| `src/db.rs` | aiq.db: migrations, jobs, key-values |
+| `src/events.rs` | the append-only event log |
+| `src/proc.rs` | running configured commands (ait, the gate, checks) |
+| `src/git.rs` | git through its command line |
+| `src/glob.rs` | path globs for `protected_paths` |
+| `src/ait.rs` | ait through its command line, and the dashboard's cache of its answers |
+| `src/overview.rs` | one picture of the tracker (`ait overview`, or older calls) |
+| `src/install.rs` | `aiq install` |
+| `src/project.rs` | `aiq project`, `aiq workers` and the machine's worker slots |
+| `src/share.rs` | sharing one PC's slots and gate resources between projects |
+| `src/publish.rs` | publishing to main (the overlap rule) |
+| `src/queue.rs` | the publish queue in `refs/aiq/queue/` |
+| `src/status.rs` | `aiq status` |
+| `src/tick.rs` | `aiq tick` and `aiq run` |
+| `src/integrate.rs` | integrating reviewed issues |
+| `src/batch.rs` | landing several issues in one gate |
+| `src/gate.rs` | the candidate an integration gates, and the gate run |
+| `src/jobs.rs` | gate jobs, the tree-keyed gate cache, recovery after a crash |
+| `src/reconcile.rs` | what git already says about an issue |
+| `src/proof.rs` | the rules an integration reads from ait (pure functions) |
+| `src/mainred.rs` | main red: the bug aiq files, and waiting for its fix |
+| `src/canary.rs` | the gate canary |
+| `src/dispatch.rs` | building ready issues with workers |
+| `src/launch.rs` | starting one build job, adding its review |
+| `src/worker.rs` | `aiq worker`: the process around one headless model job |
+| `src/brief.rs` | the brief a build worker reads |
+| `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
+| `src/review.rs` | blind review jobs |
+| `src/evidence.rs` | evidence jobs |
+| `src/frame.rs` | frame (planning) jobs |
+| `src/refine.rs` | the refinery for small conflicts |
+| `src/retro.rs` | the retrospective |
+| `src/repairs.rs` | verified-repair memory |
+| `src/guard.rs` | agents do not authorize their own work |
+| `src/interactive.rs` | `aiq start`, `submit`, `release` |
+| `src/delegate.rs` | `aiq delegate` |
+| `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |
+| `src/breaker.rs` | the breaker |
+| `src/stalls.rs` | the stall checks and why slots are idle |
+| `src/digest.rs` | `aiq log`: a job's digest |
+| `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |
+| `src/telemetry.rs` | samples, `aiq price`, markers |
+| `src/trials.rs` | `aiq trial` and the trial settings |
+| `src/policy.rs` | dispatch orders and `aiq replay` |
+| `src/serve.rs` | `aiq serve`: the HTTP server and its routes |
+| `src/views.rs` | the Bridge and job views |
+| `src/views_charts.rs` | the Bridge's charts |
+| `src/views_pages.rs` | the dashboard's detail pages |
+| `src/views_work.rs` | Waits on me, Work, Project settings, and the page's actions |
+| `src/dashboard.html` | the dashboard page itself |
