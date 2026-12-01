@@ -30,15 +30,37 @@ fn killed_mid_gate_the_next_tick_gates_again() {
     let t = T::tenant("midgate");
     let (id, sha) = t.reviewed("Gate me", &[("g.txt", "g\n")], &["test:G"]);
     let main = t.main_sha();
-    std::fs::write(t.ctl(), "sleep 8\n").unwrap();
     let o = t.aiq_env(&["tick"], &[("AIQ_FAULT", "in_gate")]);
     assert_eq!(o.code, 9, "{}", o.stdout);
     assert_eq!(t.main_sha(), main);
     // The gate it started finishes on its own; nothing was recorded for it.
     wait_for("the first gate", || t.gate_calls().len() == 1);
 
-    // While that gate runs, an update changes nothing (BUSY); once it has
-    // ended, the same update goes through.
+    std::thread::sleep(Duration::from_millis(300));
+
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let job = o.json["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| !r["job"].is_null())
+        .unwrap_or_else(|| panic!("no interrupted job: {}", o.stdout));
+    assert_eq!(job["state"], "interrupted");
+    assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), 2, "gated again, once");
+    assert_eq!(t.git(&["rev-parse", "main^2"]), sha);
+
+    // While a gate runs, an update changes nothing (BUSY); once the gate
+    // has ended, the same update goes through.
+    t.reviewed("Gate slowly", &[("s.txt", "s\n")], &["test:S"]);
+    std::fs::write(t.ctl(), "sleep 8\n").unwrap();
+    let c = t.cfg().to_string_lossy().to_string();
+    let tick = t
+        .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
+        .spawn()
+        .unwrap();
+    wait_for("the slow gate", || t.gate_calls().len() == 3);
     let x = std::env::consts::EXE_SUFFIX;
     let bin = t.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -56,37 +78,14 @@ fn killed_mid_gate_the_next_tick_gates_again() {
         common::wait(c.spawn().unwrap())
     };
     let o = update();
-    if o.code != 5 {
-        // What Windows saw, to tell a dead gate from a missed one.
-        let tasks = std::process::Command::new("tasklist")
-            .args(["/FO", "CSV", "/NH"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-            .unwrap_or_default();
-        let gates: Vec<&str> = tasks.lines().filter(|l| l.contains("testgate")).collect();
-        let s = t.aiq_cfg(&["status"]);
-        panic!(
-            "update was not BUSY: {}\ntestgate processes: {gates:?}\nstatus: {}",
-            o.stdout, s.stdout
-        );
-    }
+    assert_eq!(o.code, 5, "{}", o.stdout);
     assert_eq!(o.json["error"]["code"], "BUSY");
     assert!(!bin.join(format!("aiq.previous{x}")).exists());
-    wait_for("the update after the gate", || update().code == 0);
-    std::fs::write(t.ctl(), "").unwrap();
-
-    let o = t.aiq_cfg(&["tick"]);
+    let o = common::wait(tick);
     assert_eq!(o.code, 0, "{}", o.stdout);
-    let job = o.json["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| !r["job"].is_null())
-        .unwrap_or_else(|| panic!("no interrupted job: {}", o.stdout));
-    assert_eq!(job["state"], "interrupted");
-    assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);
-    assert_eq!(t.gate_calls().len(), 2, "gated again, once");
-    assert_eq!(t.git(&["rev-parse", "main^2"]), sha);
+    let o = update();
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert!(bin.join(format!("aiq.previous{x}")).exists());
 }
 
 #[test]
