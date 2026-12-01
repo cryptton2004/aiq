@@ -44,7 +44,7 @@ default file means every default. Unknown keys are refused (exit 2).
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
 | `tick_seconds` | `60` |
-| `protected_paths` | `tools/aiq/*.cfg` and the gate script's path (when relative); comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it) |
+| `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and the gate's (and holdout's) script are always added when they are in the repository, whether the command names the script by a relative path or an absolute one |
 | `stale_tick_minutes` | `5` |
 | `batch_max` | `3` (most issues in one gate) |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
@@ -146,6 +146,13 @@ uses an optional ability only when its name is listed.
   rule git applies), when a file on disk sits where the publish adds a tracked
   file or folder (git would overwrite an ignored file silently), or while a
   merge, rebase, cherry-pick, revert or bisect is paused in that checkout.
+- An untracked or ignored file where the publish adds that same file, with
+  exactly the same content, is not in the way (the owner copied it in by
+  hand, as on the day a project switches to aiq): it is replaced by the
+  same bytes.
+- After the fast-forward, any file the publish brought that is not on disk
+  is checked out again from main; one still missing is listed as `missing`
+  on the published row, and `aiq status` warns about it.
 - With no checkout on main, only the branch moves, by a compare-and-swap
   `git update-ref`.
 - The queue lives in git as refs under `refs/aiq/queue/`. An entry is removed
@@ -171,7 +178,11 @@ it never ran), then held publishes, with the paths in the way; then main,
 the owner's checkout (the worktree that has main checked out), the gate
 worktree and the queue.
 
-A standing canary alarm comes first, as `NEEDS YOU: ...`. Then up to three
+Warnings come first, as `WARNING: ...`: the gate runs a script outside the
+repository (aiq cannot protect it from workers), or files main has are
+missing from the owner's checkout (aiq reads its config and runs the gate
+from there; while `tools/aiq/default.cfg` is missing, main's committed copy
+applies). A standing canary alarm follows, as `NEEDS YOU: ...`. Then up to three
 stall lines, `STALLED: ...`: an issue in review whose reviews have all
 been done for over 2 h but integration has not taken it; a review child
 ready and unclaimed for over 30 min; nothing published for 24 h while
@@ -181,13 +192,13 @@ slot(s) idle: <why>` says why slots sit idle (paused, peak hours, the
 owner's queue at `needs_you_max`, or nothing ready).
 
 `--line` prints one line for a SessionStart hook: the most urgent line
-(main red, paused, needs you, aiq run stopped, stalled, held), else a
+(main red, paused, needs you, aiq run stopped, stalled, held, warning), else a
 summary (`aiq <project>: main <sha> green, <n> queued, last tick <m> min
 ago`). JSON: `{"line": ...}`.
 
 JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present"},
 "queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}],
-"stalled": [...], "idle": <text or null>}`. Queue states:
+"stalled": [...], "idle": <text or null>, "warnings": [<text>]}`. Queue states:
 
 - `ready`: publishing now would fast-forward main.
 - `held`: `paths` lists local changes in the owner's checkout on paths this
