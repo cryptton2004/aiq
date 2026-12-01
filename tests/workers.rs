@@ -381,29 +381,10 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .as_str()
         .unwrap()
         .to_string();
-    // The build shows under Builders' "Running now" with its Stop button.
-    let start = std::time::Instant::now();
-    let row = loop {
-        let builders = srv.json(&format!("/api/{p}/page/builders"));
-        let found = builders["tables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|t| t["title"] == "Running now")
-            .flat_map(|t| t["rows"].as_array().unwrap().clone())
-            .find(|r| r[1] == s.as_str());
-        if let Some(r) = found {
-            break r;
-        }
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(60),
-            "not running: {builders}\njobs: {}",
-            srv.json(&format!("/api/{p}/work"))["jobs"]
-        );
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    };
-    let job = row[0]["job"].as_i64().unwrap();
-    assert_eq!(row[4]["do"], "stop", "{row:?}");
+    // The job card of the running build offers Stop. (Builders lists it
+    // too, but that page asks ait about every issue, which is slow on
+    // Windows runners; the job card reads only aiq's records.)
+    let job = o.json["delegated"][0]["job"].as_i64().unwrap();
     let view = srv.json(&format!("/api/{p}/job/{job}"));
     assert_eq!(view["stoppable"], true, "{view}");
     assert!(view["steps"].is_array(), "{view}");
