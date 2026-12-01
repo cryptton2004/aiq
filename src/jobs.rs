@@ -103,8 +103,15 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ("AIQ_TIP", t.tip.to_string()),
         ("AIQ_JOB_TOKEN", tok.clone()),
     ];
-    if let Some(r) = gate::run(cfg, "evidence_check", &wt, &dir, &env, &mut |_| Ok(()))?
-        && r.code != Some(0)
+    if let Some(r) = gate::run(
+        repo,
+        cfg,
+        "evidence_check",
+        &wt,
+        &dir,
+        &env,
+        &mut |_| Ok(()),
+    )? && r.code != Some(0)
     {
         return Ok(Outcome::EvidenceFailed(format!(
             "{}'s evidence check failed ({}): {}",
@@ -143,7 +150,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         fault("in_gate");
         Ok(())
     };
-    let Some(mut ran) = gate::run(cfg, "gate", &wt, &dir, &env, &mut record)? else {
+    let Some(mut ran) = gate::run(repo, cfg, "gate", &wt, &dir, &env, &mut record)? else {
         return Err(
             crate::error::AiqError::config("no gate command is configured")
                 .next("set `gate = <command>` in tools/aiq/default.cfg"),
@@ -153,9 +160,15 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // workers never see, run after a green gate on the same tree.
     std::fs::create_dir_all(dir.join("holdout").join("results"))?;
     if ran.code == Some(0)
-        && let Some(h) = gate::run(cfg, "holdout", &wt, &dir.join("holdout"), &env, &mut |_| {
-            Ok(())
-        })?
+        && let Some(h) = gate::run(
+            repo,
+            cfg,
+            "holdout",
+            &wt,
+            &dir.join("holdout"),
+            &env,
+            &mut |_| Ok(()),
+        )?
         && h.code != Some(0)
     {
         ran.code = Some(h.code.unwrap_or(1).max(1));

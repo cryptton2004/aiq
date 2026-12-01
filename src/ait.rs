@@ -183,6 +183,25 @@ impl Ait {
     }
 }
 
+/// The ait program for the gate's `AIT_EXE`: the config's `ait` when it
+/// names one program file (a relative path is from the main checkout).
+/// The gate then asks the same ait as aiq, with the config beside it,
+/// whatever `AIT_EXE` the shell that started `aiq run` had. `None` when
+/// `ait` is unset or is a longer command line (the environment is kept).
+pub fn program(repo: &Repo, cfg: &Config) -> Option<PathBuf> {
+    let words = proc::split(cfg.values.get("ait")?).ok()?;
+    let [one] = words.as_slice() else {
+        return None;
+    };
+    let p = PathBuf::from(one);
+    let p = if p.is_relative() && (one.contains('/') || one.contains('\\')) {
+        repo.root.join(p)
+    } else {
+        p
+    };
+    p.is_file().then_some(p)
+}
+
 pub fn finished(issue: &Value) -> bool {
     issue["state"] == "done" || issue["state"] == "released"
 }

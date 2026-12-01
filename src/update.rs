@@ -10,6 +10,7 @@
 //! Workers already running keep the image they started with. `aiq run`
 //! restarts itself on the new exe once its current tick ends (it watches
 //! `<AIQ_HOME>/restart`); the dashboard restarts itself on the same port.
+//! Nothing is swapped while a gate runs in any project (BUSY, retryable).
 
 use crate::error::{AiqError, Result};
 use crate::output::Output;
@@ -273,6 +274,69 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Value> {
     install(&local(&f)?)
 }
 
+/// The gates running now, in any project: `<issue> in <project>`. A job
+/// row counts while its process is alive (or, before its pid is written,
+/// for its first five minutes).
+fn running_gates() -> Result<Vec<String>> {
+    use crate::db::Db;
+    let c = crate::db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT project, issue, pid, token, program, started FROM jobs
+             WHERE kind = 'gate' AND state = 'running' ORDER BY id",
+        )
+        .db()?;
+    type Row = (
+        String,
+        Option<String>,
+        Option<u32>,
+        String,
+        Option<String>,
+        i64,
+    );
+    let rows: Vec<Row> = st
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    let now = crate::events::now_i64();
+    Ok(rows
+        .into_iter()
+        .filter(|(_, _, pid, tok, prog, started)| match pid {
+            Some(p) => crate::jobs::is_ours(*p, tok, prog.as_deref().unwrap_or("")),
+            None => now - started < 300_000,
+        })
+        .map(|(project, issue, ..)| format!("{} in {project}", issue.unwrap_or_default()))
+        .collect())
+}
+
+/// No swap while a gate runs: the gate's tools stay as they were for the
+/// whole run, so a gate is never red because an update ran under it.
+fn no_gate_running() -> Result<()> {
+    let gates = running_gates()?;
+    if gates.is_empty() {
+        return Ok(());
+    }
+    Err(AiqError::new(
+        "BUSY",
+        format!(
+            "a gate is running ({}): aiq is not replaced until it ends; nothing was changed",
+            gates.join(", ")
+        ),
+    )
+    .retryable()
+    .next("update again once the gate ends (aiq status shows it)"))
+}
+
 /// Checks the candidate, swaps it in, and asks `aiq run` to restart.
 fn install(cand: &Path) -> Result<Value> {
     let v = probe(cand).map_err(AiqError::usage)?;
@@ -298,6 +362,7 @@ fn install(cand: &Path) -> Result<Value> {
             ),
         ));
     }
+    no_gate_running()?;
     let cur = current()?;
     let prev = previous(&cur);
     let stamp = crate::events::now_i64();
@@ -341,6 +406,7 @@ pub fn rollback() -> Result<Value> {
         ));
     }
     let v = probe(&prev).map_err(AiqError::usage)?;
+    no_gate_running()?;
     if v["schema"].as_u64().unwrap_or(0) < crate::db::SCHEMA as u64 {
         return Err(AiqError::new(
             "REFUSED",

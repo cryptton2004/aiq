@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -46,6 +46,7 @@ listed:
 | `replay` | `aiq replay --policy` |
 | `fair-share` | several projects sharing one machine's worker slots (`aiq project add --weight`) |
 | `update` | `aiq update` and the update routes in section 5 |
+| `regate` | `aiq regate <ID>` and the dashboard action `regate` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -132,6 +133,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `trial` | `{"impact": {"arms": [{"arm", "reviews", "rejected", "passed", "missed"}]}, "decisions", "policy"}` |
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
 | `update` | `{"from", "to", "exe", "previous"}`; with `--check`, or when nothing is newer: `{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`; `--rollback` answers like an update |
+| `regate <ID>` | `{"issue", "state": "in_review", "from", "tip"}`; `REFUSED` or `BUSY` saying why not |
 | `marker add` / `marker list` | `{"markers": [{"name", "at_ms"}]}` |
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
@@ -167,7 +169,8 @@ The body is `{"do": <action>, ...}`. A POST is accepted only from the
 dashboard page itself: the `X-Aiq: 1` header, and an `Origin` that is
 absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`.
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
-`refuse`, `drop`, `allow`, `promote` (`id`, `text`), `fix_link`, `set`
+`refuse`, `drop`, `allow`, `promote` (`id`, `text`), `regate` (`id`; answers
+like `aiq regate`), `fix_link`, `set`
 (`key`, `value`; a value it refuses answers `USAGE`), `stop` (`id`: a job;
 only a running build, else `REFUSED`), `unqueue` (`id`: a commit or its
 start; 404 when not queued), `push` (`id`: a commit on main, or empty), and
@@ -180,6 +183,12 @@ is a button that posts that action. Their answers are not part of the
 contract yet.
 
 ## 6. Changelog
+
+- **2026-12-01, api 1**: `aiq regate <ID>` and the action `regate` (a
+  `Blocked on you` item blocked by red gates offers it); feature `regate`.
+  The gate gets `AIT_EXE` (the config's `ait`, when it is one program
+  file). `aiq update`, `--rollback` and `POST /api/update` answer `BUSY`
+  (retryable) while a gate runs in any project.
 
 - **2026-12-01, api 1**: the `Transcript sample` items in
   `GET /api/<p>/waits` are picked once per week and kept: jobs that finish

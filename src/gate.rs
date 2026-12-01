@@ -136,8 +136,12 @@ pub struct Ran {
 }
 
 /// Runs the config command `key` (`gate` or `evidence_check`) in the gate
-/// worktree. `None` when the key is not set.
+/// worktree. `None` when the key is not set. `AIT_EXE` is the project's
+/// configured ait ([`crate::ait::program`]), so a gate step that calls ait
+/// never runs another copy without the project's ait config (such a copy
+/// knows no done baseline and calls every old issue unmerged).
 pub fn run(
+    repo: &Repo,
     cfg: &Config,
     key: &str,
     gate: &Path,
@@ -152,6 +156,9 @@ pub fn run(
     let results = dir.join("results");
     let mut c = proc::command(&words, gate)?;
     c.env("GATE_RESULTS_DIR", &results);
+    if let Some(ait) = crate::ait::program(repo, cfg) {
+        c.env("AIT_EXE", ait);
+    }
     for (k, v) in env {
         c.env(k, v);
     }

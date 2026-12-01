@@ -30,12 +30,37 @@ fn killed_mid_gate_the_next_tick_gates_again() {
     let t = T::tenant("midgate");
     let (id, sha) = t.reviewed("Gate me", &[("g.txt", "g\n")], &["test:G"]);
     let main = t.main_sha();
+    std::fs::write(t.ctl(), "sleep 2\n").unwrap();
     let o = t.aiq_env(&["tick"], &[("AIQ_FAULT", "in_gate")]);
     assert_eq!(o.code, 9, "{}", o.stdout);
     assert_eq!(t.main_sha(), main);
     // The gate it started finishes on its own; nothing was recorded for it.
     wait_for("the first gate", || t.gate_calls().len() == 1);
-    std::thread::sleep(Duration::from_millis(300));
+
+    // While that gate runs, an update changes nothing (BUSY); once it has
+    // ended, the same update goes through.
+    let x = std::env::consts::EXE_SUFFIX;
+    let bin = t.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join(format!("aiq{x}"));
+    std::fs::copy(common::BIN, &exe).unwrap();
+    let cand = t.dir.join(format!("candidate{x}"));
+    std::fs::copy(common::BIN, &cand).unwrap();
+    let update = || {
+        let mut c = t.exe_cmd(
+            &exe,
+            &t.repo,
+            &["update", "--from", cand.to_str().unwrap()],
+            &[],
+        );
+        common::wait(c.spawn().unwrap())
+    };
+    let o = update();
+    assert_eq!(o.code, 5, "{}", o.stdout);
+    assert_eq!(o.json["error"]["code"], "BUSY");
+    assert!(!bin.join(format!("aiq.previous{x}")).exists());
+    wait_for("the update after the gate", || update().code == 0);
+    std::fs::write(t.ctl(), "").unwrap();
 
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(o.code, 0, "{}", o.stdout);

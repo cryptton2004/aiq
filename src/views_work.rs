@@ -36,9 +36,26 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             continue;
         }
         let ask = reason.trim_end().trim_end_matches("wake: owner").trim();
+        let ask = if ask.is_empty() {
+            format!("{} needs a decision", id)
+        } else {
+            ask.to_string()
+        };
+        // A red gate's refusal can be the gate's own fault: gate it again on
+        // the same branch, with no rebuild.
+        if ask.starts_with("finish refused [gate-red]") {
+            items.push(json!({"kind": "Blocked on you", "tone": "warn", "id": id,
+                "title": i["title"], "since": age(&i["updated_at"]),
+                "ask": ask,
+                "change": "Gate it again: it goes back to review on the branch it has and the next tick gates it, with no rebuild. Answer: your note goes on the issue and it is built again.",
+                "why": "The gate was red twice. If the red was not this change's fault (the gate or its tools were broken at the time), gating it again is enough.",
+                "options": [opt("Gate it again", "regate", true), opt("Answer", "answer", false), opt("Drop it", "drop", false)],
+                "cmd": format!("aiq regate {id}")}));
+            continue;
+        }
         items.push(json!({"kind": "Blocked on you", "tone": "warn", "id": id,
             "title": i["title"], "since": age(&i["updated_at"]),
-            "ask": if ask.is_empty() { format!("{} needs a decision", id) } else { ask.to_string() },
+            "ask": ask,
             "change": "Your answer goes on the issue as a note and it is ready again: the builder resumes in its own session with it.",
             "why": "No criterion settles it, so aiq does not guess: product decisions and repeated failures are yours.",
             "options": [opt("Answer", "answer", true), opt("Drop it", "drop", false)],
@@ -460,6 +477,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
         }
         "pause" => Ok(crate::peak::cmd_pause(repo, true, body["reason"].as_str())?.json),
         "resume" => Ok(crate::peak::cmd_pause(repo, false, None)?.json),
+        "regate" => crate::regate::regate(repo, cfg, s(body, "id")?),
         "allow" => {
             let id = s(body, "id")?;
             let r = crate::project::cmd_allow(repo, cfg, id)?.json;
