@@ -36,6 +36,26 @@ jobs:
           rustc --version
           git --version
 
+      # The scenarios run the real ait (AIT_EXE). The ait they need is pinned
+      # in tools/aiq/ait-version (a tag or commit of cryptton2004/ait); it is
+      # built here from source, never cached.
+      - name: Read the pinned ait
+        run: echo "AIT_REF=$(tr -d '[:space:]' < tools/aiq/ait-version)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: cryptton2004/ait
+          ref: ${{ env.AIT_REF }}
+          path: _ait
+
+      - name: Build the pinned ait
+        run: |
+          cargo build --release --locked --manifest-path _ait/Cargo.toml
+          exe="$PWD/_ait/target/release/ait"
+          [ -f "$exe.exe" ] && exe="$exe.exe"
+          "$exe" version --json
+          echo "AIT_EXE=$exe" >> "$GITHUB_ENV"
+
       - name: Format
         run: cargo fmt --all -- --check
 
