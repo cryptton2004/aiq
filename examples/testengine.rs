@@ -126,6 +126,15 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(s));
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
+            // The account's usage limit: a rejected rate-limit event and
+            // the API's 429 on stderr, as the engine reports them.
+            ["limit"] => {
+                println!(
+                    "{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\"}}}}"
+                );
+                eprintln!("API Error: 429 {{\"error\":{{\"type\":\"usage_limit_reached\"}}}}");
+                code = 1;
+            }
             ["note", text @ ..] => {
                 ait(&["note", &issue, &text.join(" ")]);
             }

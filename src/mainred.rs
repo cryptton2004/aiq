@@ -43,19 +43,38 @@ pub fn current(repo: &Repo) -> Result<Option<Value>> {
     Ok((!v.is_null()).then_some(v))
 }
 
-/// Does test key `t` name one of the changed paths (by file stem)?
+/// Does test key `t` name one of the changed paths? A part of the key
+/// (split at `.`, `:`, `/`, `\\`, `#`) must equal the file's stem, or a run
+/// of two or more of the stem's dotted pieces written together:
+/// `AgentSelfTest.Case`
+/// names `Agent.SelfTest.Gate.ps1`. Case, `_` and `-` do not count.
 pub fn touches(t: &str, paths: &[String]) -> bool {
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_' && *c != '-')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
     let parts: Vec<String> = t
         .split(['.', ':', '/', '\\', '#'])
         .filter(|p| p.len() >= 3)
-        .map(str::to_lowercase)
+        .map(norm)
         .collect();
     paths.iter().any(|p| {
         let stem = std::path::Path::new(p)
             .file_stem()
-            .map(|s| s.to_string_lossy().to_lowercase())
+            .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_default();
-        parts.contains(&stem)
+        let pieces: Vec<String> = stem.split('.').map(norm).collect();
+        // One piece alone counts only when it is the whole stem, so a
+        // test `X.Gate` does not name every `*.Gate.ps1`.
+        let least = if pieces.len() == 1 { 1 } else { 2 };
+        (0..pieces.len()).any(|i| {
+            (i + least..=pieces.len()).any(|j| {
+                let run = pieces[i..j].concat();
+                run.len() >= 3 && parts.contains(&run)
+            })
+        })
     })
 }
 
@@ -229,5 +248,9 @@ mod tests {
         let p = vec!["src/Combat/Dice.cs".to_string()];
         assert!(touches("Game.Tests.Dice.Rolls", &p));
         assert!(!touches("Game.Tests.Map.Loads", &p));
+        let gate = ["scripts/agent/Agent.SelfTest.Gate.ps1".to_string()];
+        assert!(touches("AgentSelfTest.RunsTheGate", &gate));
+        assert!(touches("agent_self_test.case", &gate));
+        assert!(!touches("Other.Gate", &gate));
     }
 }

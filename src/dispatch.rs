@@ -152,12 +152,18 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     };
     if j.state == "paused" {
         let due = j.data["resume_after"].as_i64().unwrap_or(0);
+        let limit = j.data["paused_for"] == "limit";
         if now_i64() < due {
             return Ok(json!({"issue": id, "job": j.id, "state": "paused",
-                "reason": "over its token budget; it resumes later"}));
+                "reason": if limit { "a usage or rate limit; it resumes when it resets" }
+                    else { "over its token budget; it resumes later" }}));
         }
         set_state(j.id, "interrupted")?;
-        let why = "it was paused at its token budget; continue within the budget";
+        let why = if limit {
+            "it stopped at a usage or rate limit, which has reset; continue where you left off"
+        } else {
+            "it was paused at its token budget; continue within the budget"
+        };
         let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(why, stops)))?;
         r["state"] = json!("resumed");
         r["reason"] = json!(why);
@@ -177,7 +183,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         Some("the worker process is gone (a crash or a reboot)".to_string())
     };
     if j.state == "exited" {
-        boot_cost(repo, cfg, j)?;
+        crate::boot::cost(repo, cfg, j.id, &j.issue, &j.data)?;
     }
     let me = ait.as_session(&j.session);
     if let Some(w) = j.data["why"]
@@ -219,6 +225,18 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     if !held {
         set_state(j.id, "interrupted")?;
         return Ok(json!({"issue": id, "job": j.id, "state": "released", "reason": why}));
+    }
+    if why.starts_with(crate::limits::WHY) {
+        // Not a failed build: paused until the limit resets, not counted.
+        let reset = j.data["limit_reset"].as_i64();
+        let until = crate::limits::pause_until(repo, cfg, id, j.id, reset)?;
+        let c = db::open()?;
+        c.execute(
+            "UPDATE jobs SET state = 'paused', data = json_set(data, '$.resume_after', ?1, '$.paused_for', 'limit') WHERE id = ?2",
+            params![until, j.id],
+        )
+        .db()?;
+        return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": why}));
     }
     if let Some(b) = why.strip_prefix("budget: ") {
         // Over its token budget: paused, not charged; resumed later (§11).
@@ -279,55 +297,6 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
-}
-
-/// Start-up tokens over `boot_budget` raise a Needs-you item (§16, item 3);
-/// a later job under it clears the item. Only builds that started a fresh
-/// session are measured (a resume replays its history), and reviews never
-/// are (their brief carries the diff).
-fn boot_cost(repo: &Repo, cfg: &Config, j: &Open) -> Result<()> {
-    let Some(boot) = j.data["boot_tokens"].as_u64() else {
-        return Ok(());
-    };
-    if j.data["resumed_session"] == true {
-        return Ok(());
-    }
-    let budget = cfg.number("boot_budget", 0)?;
-    if budget == 0 {
-        return Ok(());
-    }
-    let c = db::open()?;
-    if boot > budget {
-        // About four characters a token: enough to tell a long brief apart.
-        let brief = j.data["brief"]
-            .as_str()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .map_or(0, |m| m.len() / 4);
-        let msg = format!(
-            "job {} ({}) started a fresh session with {boot} tokens, over boot_budget {budget} \
-             (its brief is about {brief} of them): something the engine loads before the brief grew, \
-             such as its built-in tools, skills, MCP servers, the rules file or the pack. \
-             NEXT: run aiq boot-cost in your own terminal to see which command grew, \
-             then trim its tools or raise boot_budget",
-            j.id, j.issue
-        );
-        let parts = json!({
-            "headline": format!("Job {} ({}) started over its start-up budget", j.id, j.issue),
-            "happened": format!("It started a fresh session with {boot} tokens; boot_budget is {budget}. Its brief is about {brief} of them."),
-            "cause": "Something the engine loads before the brief grew: its built-in tools, skills, MCP servers, the rules file or the pack.",
-            "next": "Run aiq boot-cost in your own terminal to see which command grew, then trim its tools or raise boot_budget."});
-        crate::canary::raise(&c, &repo.project, "boot_alarm", &msg, &parts)?;
-        events::append(
-            repo,
-            Some(&j.issue),
-            "boot",
-            "over",
-            json!({"job": j.id, "tokens": boot}),
-        )?;
-    } else {
-        crate::canary::raise(&c, &repo.project, "boot_alarm", "", &Value::Null)?;
-    }
-    Ok(())
 }
 
 /// The submitted commit, or why the work cannot be submitted.

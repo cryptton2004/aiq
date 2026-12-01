@@ -114,6 +114,9 @@ Config changes need no restart: `aiq run` reads the config again before
 each tick. After a crash, a reboot or a stopped `aiq run`, the first tick
 gives up the claims left by workers that are gone, so you can answer the
 issues they blocked.
+When the engine hits a usage or rate limit, the build waits for the limit
+to reset and carries on in the same session; it is not counted as a failed
+build and never lands on you.
 
 Release notes are on the [Releases page](../../releases); the API changelog
 is at the end of [API.md](docs/API.md).

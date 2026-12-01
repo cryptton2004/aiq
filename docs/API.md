@@ -184,6 +184,13 @@ contract yet.
 
 ## 6. Changelog
 
+- **2026-12-01, api 1**: a build that stops at a usage or rate limit is a
+  worker row `paused` with a `reason` that starts `limit: `, then
+  `resumed`; never `blocked`. Events `build limited` (`until`) and `boot
+  cleared`. New config key `limit_wait_minutes`. A test key now also names
+  a file through two or more of its name's dotted pieces written together;
+  the no-progress rule is skipped after an owner's answer.
+
 - **2026-12-01, api 1**: the link card's `mismatches` gains the kind
   `orphan` (an issue waiting for the owner still claimed by an aiq worker
   session no job runs as); `fix_link` and each tick release it, and the

@@ -634,6 +634,12 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         "{}",
         check.stdout
     );
+
+    // The owner brings it back with an answer: the rework follows the
+    // answer, so changing nothing the refusal named is not "no progress".
+    t.ait_ok(&["note", &a, "answer: built.txt is right as it is"]);
+    t.ait_ok(&["state", &a, "ready", "--reason", "answered", "--force"]);
+    t.tick_until(&[], |o| state(o, &a) == "submitted");
 }
 
 #[test]
@@ -646,6 +652,7 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
         "clean.claude = \"{}\" \"{}\" --tools Read,Edit,Write --pack {{pack}} --session-id {{session}}\n\
          pack.build = packs/build\nprompt.build = prompts/build.md\n\
          budget.build = 1000\nbudget_pause_minutes = 1\nboot_budget = 100\nretro_every = 2\nprohibition_trial = on\n\
+         limit_wait_minutes = 1\n\
          tools.build = --tools Read,Edit,Bash\n",
         e.display(),
         ctl.display()
@@ -814,6 +821,18 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
             "{item}"
         );
     }
+    // The owner raises boot_budget: the next tick judges the alarm again
+    // against the new budget and clears it, with no new build.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        cfg.replace("boot_budget = 100", "boot_budget = 1000"),
+    )
+    .unwrap();
+    t.aiq_env(&["tick"], &fast);
+    let o = t.aiq_cfg(&["status"]);
+    let needs = o.json["needs_you"].as_array().unwrap();
+    assert!(!needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
     let o = t.aiq_cfg(&["boot-cost"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     let runs = o.json["runs"].as_array().unwrap();
@@ -890,4 +909,33 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     assert!(notes.contains("origin: agent retro job"), "{notes}");
     let brief = std::fs::read_to_string(t.dir.join("engine.ctl.brief.retro.1")).unwrap();
     assert!(brief.contains("- published: 2"), "{brief}");
+
+    // The account hits its usage limit mid-build: not a failed build. The
+    // job waits for the limit (limit_wait_minutes when the engine names no
+    // reset), no other worker starts meanwhile, and it resumes in its own
+    // session without counting as a stop.
+    std::fs::write(
+        &ctl,
+        "on 1 build limit\non 2 build write lim.txt yes\non 2 build commit\n\
+         on 2 build check test:Built.Works\n",
+    )
+    .unwrap();
+    let l = t.ready("Build L", "L is built");
+    t.ait_ok(&["edit", &l, "--labels", "risk-low"]);
+    let o = t.tick_until(&fast, |o| state(o, &l) == "paused");
+    let why = worker(&o, &l).unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("usage or rate limit"), "{why}");
+    assert_ne!(t.issue(&l)["issue"]["state"], "blocked");
+    let o = t.tick_until(&fast, |o| state(o, &l) == "resumed");
+    let why = worker(&o, &l).unwrap()["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(why.contains("usage or rate limit"), "{why}");
+    t.tick_until(&fast, |_| t.issue(&l)["issue"]["state"] == "done");
+    let notes = t.issue(&l)["notes"].to_string();
+    assert!(!notes.contains("stopped twice"), "{notes}");
 }

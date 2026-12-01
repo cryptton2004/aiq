@@ -28,6 +28,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
     } else {
         Vec::new()
     };
+    crate::boot::rejudge(repo, cfg)?;
     let workers = if has_tracker(repo, cfg) {
         crate::trials::markers(repo, cfg)?;
         let _one = crate::share::dispatch_lock()?;

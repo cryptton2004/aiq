@@ -65,6 +65,14 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         ),
     };
     let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
+    // A usage or rate limit is not a failed build (crate::limits).
+    let limit = code
+        .filter(|c| *c != 0)
+        .and_then(|_| crate::limits::hit(&log));
+    let why = match limit {
+        Some(reset) => crate::limits::why(reset),
+        None => why,
+    };
     let usage = usage(&log);
     let digest = crate::digest::of_log(&log);
     if !digest["plan_usage"].is_null() {
@@ -75,7 +83,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         c.execute(
             "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
-                    '$.boot_tokens', ?8, '$.digest', json(?9))
+                    '$.boot_tokens', ?8, '$.digest', json(?9), '$.limit_reset', ?10)
              WHERE id = ?7",
             params![
                 code,
@@ -86,7 +94,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 usage.2.to_string(),
                 job,
                 boot,
-                digest.to_string()
+                digest.to_string(),
+                limit.flatten()
             ],
         )
         .db()?;

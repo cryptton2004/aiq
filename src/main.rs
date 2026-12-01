@@ -10,6 +10,7 @@
 mod ait;
 mod args;
 mod batch;
+mod boot;
 mod breaker;
 mod brief;
 mod canary;
@@ -34,6 +35,7 @@ mod integrate;
 mod interactive;
 mod jobs;
 mod launch;
+mod limits;
 mod mainred;
 mod measures;
 mod output;

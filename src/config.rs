@@ -40,6 +40,7 @@ const KNOWN: &[&str] = &[
     "needs_you_max",
     "resume_hours",
     "boot_budget",
+    "limit_wait_minutes",
     "budget_pause_minutes",
     "prompt_prohibitions_max",
     "review_diff_lines",
