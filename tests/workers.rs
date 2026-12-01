@@ -191,6 +191,48 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert!(why.contains("owner promotes it"), "{why}");
     assert!(!t.engine_calls().iter().any(|c| c.contains(&self_made)));
 
+    // The week's transcript sample: three finished jobs, kept all week.
+    // Once the owner has read them, jobs that finish later do not bring a
+    // new sample (incident: a fresh one every few minutes on a busy day).
+    t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
+    let samples = |s: &common::Server, p: &str| -> Vec<String> {
+        s.json(&format!("/api/{p}/waits"))["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "Transcript sample")
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let p = {
+        let s = t.serve();
+        let p = s.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let picked = samples(&s, &p);
+        assert_eq!(picked.len(), 3, "{picked:?}");
+        assert_eq!(samples(&s, &p), picked);
+        for id in &picked {
+            let (code, r) = s.act(&p, &format!(r#"{{"do":"read","id":"{id}"}}"#));
+            assert_eq!(code, 200, "{r}");
+        }
+        assert!(samples(&s, &p).is_empty());
+        p
+    };
+    // Four more issues: eight more finished jobs, any of which the old
+    // rolling pick would have shown in place of a read one.
+    for n in 1..=4 {
+        std::fs::write(
+            t.dir.join("engine.ctl"),
+            format!("build write more{n}.txt yes\nbuild commit\nbuild check test:More.Works\nverify verdict pass\n"),
+        )
+        .unwrap();
+        let c = t.ready(&format!("Build more {n}"), "more is built");
+        t.tick_until(&[], |_| t.issue(&c)["issue"]["state"] == "done");
+    }
+    assert!(samples(&t.serve(), &p).is_empty());
+
     // What a job did, without reading its log: the digest kept at its end.
     let d = t.aiq_cfg(&["log", "1", "--digest"]);
     assert_eq!(d.code, 0, "{}", d.stdout);

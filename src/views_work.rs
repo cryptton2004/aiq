@@ -8,7 +8,7 @@ use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
 use crate::views::log;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 /// The session the owner's dashboard answers write as.
@@ -189,50 +189,77 @@ fn missed(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
 }
 
 /// The week's transcript sample (design §16 item 10): three worker jobs a
-/// week for the owner to read, picked by number, not by a model.
+/// week for the owner to read, picked by number, not by a model. The picks
+/// are kept for the whole week (key `sample_week`), so jobs that finish
+/// later never replace them: once the three are read, nothing more shows
+/// until the next week. A week with fewer than three finished jobs so far is
+/// topped up as more finish, up to three.
 fn transcript_sample(repo: &Repo) -> Result<Vec<Value>> {
     let now = now_i64();
     const WEEK: i64 = 7 * 24 * 3_600_000;
     let week = now / WEEK;
     let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT id, kind, issue FROM jobs WHERE project = ?1 AND kind != 'gate'
-             AND state IN ('exited', 'ok', 'failed') AND started >= ?2 ORDER BY id",
-        )
-        .db()?;
-    let jobs: Vec<(i64, String, Option<String>)> = st
-        .query_map(params![repo.project, now - WEEK], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    let mut picks: Vec<i64> = db::kv_get(&c, &repo.project, "sample_week")?
+        .and_then(|v| {
+            let (w, ids) = v.split_once(':')?;
+            (w.parse::<i64>().ok()? == week)
+                .then(|| ids.split(',').filter_map(|i| i.parse().ok()).collect())
         })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    let mut picked: Vec<&(i64, String, Option<String>)> = jobs.iter().collect();
-    picked.sort_by_key(|(id, _, _)| (id.wrapping_mul(2_654_435_761) ^ week).rem_euclid(1_000_003));
-    let unread: Vec<&(i64, String, Option<String>)> = picked
-        .into_iter()
-        .take(3)
-        .filter(|(id, _, _)| {
-            db::kv_get(&c, &repo.project, &format!("sample_read:{id}"))
-                .ok()
-                .flatten()
-                .is_none()
-        })
-        .collect();
-    Ok(unread
-        .into_iter()
-        .map(|(id, k, i)| {
+        .unwrap_or_default();
+    if picks.len() < 3 {
+        let mut st = c
+            .prepare(
+                "SELECT id FROM jobs WHERE project = ?1 AND kind != 'gate'
+                 AND state IN ('exited', 'ok', 'failed') AND started >= ?2 ORDER BY id",
+            )
+            .db()?;
+        let mut more: Vec<i64> = st
+            .query_map(params![repo.project, now - WEEK], |r| r.get(0))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        more.retain(|id| !picks.contains(id));
+        more.sort_by_key(|id| (id.wrapping_mul(2_654_435_761) ^ week).rem_euclid(1_000_003));
+        let before = picks.len();
+        picks.extend(more.into_iter().take(3 - before));
+        if picks.len() > before {
+            let ids: Vec<String> = picks.iter().map(i64::to_string).collect();
+            db::kv_set(
+                &c,
+                &repo.project,
+                "sample_week",
+                &format!("{week}:{}", ids.join(",")),
+            )?;
+        }
+    }
+    let mut out = Vec::new();
+    for id in picks {
+        if db::kv_get(&c, &repo.project, &format!("sample_read:{id}"))?.is_some() {
+            continue;
+        }
+        let Some((k, i)) = c
+            .query_row(
+                "SELECT kind, issue FROM jobs WHERE project = ?1 AND id = ?2",
+                params![repo.project, id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+            )
+            .optional()
+            .db()?
+        else {
+            continue;
+        };
+        out.push(
             json!({"kind": "Transcript sample", "tone": "blue", "id": format!("job {id}"),
-            "title": format!("{k} {}", i.clone().unwrap_or_default()), "since": "",
+            "title": format!("{k} {}", i.unwrap_or_default()), "since": "",
             "ask": format!("Read job {id}'s transcript: every step the worker took."),
             "change": "Nothing changes; you see what workers really do, unfiltered by a model.",
-            "why": "Three jobs a week, picked by number, keep the digests honest.",
+            "why": "Three jobs a week, picked by number and kept all week, keep the digests honest.",
             "options": [{"label": "Open transcript", "job": id, "recommended": true},
                 {"label": "Mark read", "do": "read", "recommended": false}],
-            "cmd": format!("aiq log {id} --tail 200")})
-        })
-        .collect())
+            "cmd": format!("aiq log {id} --tail 200")}),
+        );
+    }
+    Ok(out)
 }
 
 /// Open jobs by issue: (job, kind).

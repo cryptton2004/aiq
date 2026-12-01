@@ -744,7 +744,9 @@ them. A page you open again shows its last answer at once, with a
   promoted (unless `auto_promote = on`), missed scheduled jobs (a
   retrospective more than 8 days overdue, a job paused at its budget whose
   resume time passed 2 h ago), the canary and start-up alarms, and three
-  job transcripts a week to read (marked read from the page), each with
+  job transcripts a week to read (marked read from the page; the three are
+  picked once per week and kept, so once they are read nothing more comes
+  until the next week), each with
   what is asked, what changes, why it is the owner's, its buttons and the
   command that does the same. Every item has a button: a held publish can
   be taken out of the queue, a sampled transcript opens in the page, an
