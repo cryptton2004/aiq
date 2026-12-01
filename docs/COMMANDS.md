@@ -21,6 +21,8 @@ The same as ait's:
 
 Errors print `{"error":{"code","message","retryable","next"}}` on stdout with
 `--json`, or one line on stderr ending in `NEXT: <command>` when there is one.
+The JSON answers, error codes and HTTP API that programs may rely on are in
+[API.md](API.md).
 
 ## Config
 
