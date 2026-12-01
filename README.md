@@ -1,131 +1,162 @@
-# aiq — a merge queue that never waits for your checkout
+# aiq — the merge queue and worker crew for a repository run on ait
 
-`aiq` is a single executable that publishes finished work to `main` in a
-repository whose backlog lives in [ait](https://github.com/cryptton2004/issue-tracker).
-It is being built in slices. When it is done it will also start headless
-`claude` / `codex` workers in their own worktrees, so work moves without a
-scheduled prompt or an open session.
+`aiq` is a single executable that takes a repository whose backlog lives in
+[ait](https://github.com/cryptton2004/ait) and moves its work to `main`. It
+builds ready issues with headless `claude` (or any engine you configure) in
+their own worktrees, has another model review each one blind, gates the
+reviewed work, and publishes it to `main`. It never stashes, resets or
+overwrites anything in your own checkout. You watch and steer from a local
+dashboard; agents and scripts use a CLI that always answers in JSON.
+Everything runs on your PC: no server, no account.
 
-**Today (S1–S6a):** publishing to main, integrating reviewed issues in
-batches, surviving restarts, checking that the gate still fails, and
-building ready issues with headless workers, and reviewing them blind with
-another model.
+![The Bridge: tiles, the link to ait, goal measures and the lanes](docs/screenshots/bridge.png)
 
-- You keep working on `main` in your own checkout. aiq fast-forwards it and
-  lets git's own overlap rule decide: your edits, staged files and untracked
-  files on paths a publish does not change never block it, and stay exactly
-  as they were.
-- When one of your changes *is* on a path the publish changes, the publish is
-  held, `aiq status` names the path, and it goes through on the next tick once
-  that path is clean. Nothing of yours is stashed, reset or overwritten.
-- The queue is stored in git itself (`refs/aiq/queue/`), so a crash loses
-  nothing.
-- An issue in review whose reviews are done is merged with main, gated, and
-  published by `aiq tick` / `aiq run`, with no session open: the merge
-  carries its proof (criteria with evidence, reviews) and `Issue-ID`, the
-  issue is closed in ait, and its worktree and branch are removed. A red gate
-  or a conflict sends it back for rework (blocked on a repeat); evidence that
-  does not hold keeps it in review with a note.
-- A crash or a reboot loses at most one gate: gate results are kept by tree,
-  so a green tree is never gated twice, and whatever was left half-done is
-  finished on the next tick. One `aiq run` serves every registered project;
-  `aiq status` says when it has stopped.
-- Changes to protected paths (your gate scripts, aiq's own config) wait for
-  your `aiq allow <ID>`.
-- Up to three reviewed issues land in one gate. If that gate is red, the
-  oldest is gated alone: green, it lands at once and the rest are batched
-  again; red, it alone goes back for rework. An issue is never charged for a
-  batch's red.
-- Ready issues are built by headless `claude` (or any engine you configure)
-  in their own worktrees, up to `workers` at once: aiq claims the issue,
-  writes the brief, watches the worker (time limit, no-progress stop) and
-  submits the finished work for review itself. A worker that stops is
-  resumed once in the same session; a second stop blocks the issue and
-  wakes you. No new build starts while too many items wait on you.
-- Rework goes back to the worker that built it, in the same model session,
-  with the reason. Optional per project: a token budget per job (paused at
-  85%, resumed later), a folder of skills copied into each job, and a clean
-  room (`aiq clean-room on`) where workers load nothing but their brief and
-  pack. `aiq status` tells you when workers start up too expensive, and
-  `aiq lint-prompts` / `aiq boot-cost` check your prompts and that cost.
-  `tools.<kind>` gives each kind of job only the tools it needs, which is
-  where most of the start-up cost is.
-- Submitted work is reviewed by another model that sees only the outcome,
-  the criteria and the diff, never the builder's notes. If it asks for
-  changes, the issue goes back to its builder with the findings. Issues
-  labelled `risk-low` skip the review; for `risk-high` ones a second pass
-  tries to disprove each finding before it can send the work back.
-- Optional holdout checks run after the gate, never shown to workers. A
-  reviewed issue whose proof points at the wrong test gets a small job that
-  re-points it, without a new review or a new gate.
-- Work an agent files is built only once you promote it, and agents may
-  file only `ideas_per_day` ideas a day. Rework briefs show how earlier
-  issues refused for the same reason were fixed, from what actually landed.
-- With `frame_jobs = on`, a planning model answers a worker's question
-  before the issue is built again, and splits issues you approved for
-  framing into ready child issues (never adding outcomes). Off, a question
-  blocks the issue for you.
-- A conflict with main is first handed to a small job that resolves only
-  the conflicted lines; aiq commits the merge and lands it, with a new review
-  if anything else changed. Only a failed resolution is sent back.
-- Every 20 publishes (or weekly), a retrospective reads aiq's own records
-  and proposes up to five changes as ideas for you to accept or drop.
-- A build stopped at its token budget leaves a handoff naming the commits
-  it was written at; the next brief flags it stale if main moved since.
-- A worker repeating the same tool call, or a rework that changes nothing
-  the refusal named, is stopped as making no progress. `aiq workers <n>`
-  caps workers across every project on the PC.
-- `aiq start|submit|release` let you (or an agent you run) work an issue
-  by hand through the same checks; `aiq delegate <ID>` hands any issue to
-  aiq at once; `aiq push` puts main on origin.
-- If the gate fails on main itself (two different issues red on the same
-  test neither touched), nobody is charged: integration waits, aiq files a
-  P0 bug that the workers build first, and `aiq status` says main is red.
-- `aiq pause` / `aiq resume`, and an optional `peak_hours` window, stop new
-  workers while integration keeps going.
-- The gate canary: on a schedule aiq runs your gate on a commit you know it
-  must fail. If the gate passes it, `aiq status` says so until it fails again.
-- `aiq serve` opens a dashboard on http://127.0.0.1:7420/: the Bridge
-  (tiles, link to ait, measures, lanes, charts over 24 h, 7 or 30 days with
-  markers, DORA, log; all projects together when there are several), Waits
-  on me (each decision with its buttons), Work (Delegate on any issue, the
-  burst ceiling, job digests), pages for Time, Builders, Ship, Gate,
-  Machines, Agents, Cost, Code health and DORA, and Project settings.
-  `aiq status` names stalls (reviews done but not integrated, a review
-  nobody started, a day with no publish) and why worker slots are idle;
-  `aiq status --line` is one line for a SessionStart hook.
-- The breaker stops new builds on main red, repeated failed jobs, a plan
-  usage limit or too many jobs per publish, and closes when the cause
-  clears or on `aiq resume`.
-- `aiq log <job>` says what a job did without reading its log, `aiq stats`
-  gives the numbers as JSON, `aiq price` puts money on tokens and
-  `aiq marker add` marks a change on the charts.
-- Trials behind chart markers: an impact list in review briefs, a
-  decisions file for planners, and other dispatch orders replayed over the
-  recorded picks (`aiq trial`, `aiq replay`).
-- aiq can be its own tenant: `tools/aiq/default.cfg` gates it with its own
-  quality gate (`tools/aiq/gate.ps1`) and protects its gate, tests, config
-  and dependencies.
+## Why not a plain merge queue?
+
+A merge queue lands pull requests that people opened. aiq also does the
+work in between, and keeps your own checkout usable while it does.
+
+| | A plain merge queue | aiq |
+|---|---|---|
+| Who opens the work | People | aiq starts headless workers on ready issues, up to the number of slots you set |
+| Your own checkout on `main` | You pull, stash, rebase | aiq fast-forwards it. Your edits never block a publish unless they are on the same paths, and are never touched |
+| Review | Someone has to | Another model reviews only the outcome, the criteria and the diff, never the builder's notes |
+| A red gate in a batch | Often everyone waits | The oldest issue is gated alone. A red is charged only to the issue that caused it |
+| Main itself is red | Blame lands on the next PR | aiq files a P0 bug, builds it first, and charges nobody |
+| A crash or reboot | The run is lost | Gate results are kept by tree. The queue lives in git. The next tick finishes what was left |
+| Is it worth it? | No numbers | Lead time, redo rate, cost per publish, idle slots, DORA, over 24 h, 7 or 30 days |
+
+## Features
+
+| Area | What you get |
+|---|---|
+| Publishing | `aiq land` queues a commit and fast-forwards `main` when it can. The queue is stored in git (`refs/aiq/queue/`), and a held publish names the paths in its way |
+| Integration | Reviewed issues are merged with main, gated, and published with their proof (criteria, evidence, reviews, `Issue-ID`), up to `batch_max` per gate |
+| Workers | Headless builds in their own worktrees: briefs, time limits, a no-progress stop, token budgets, one resume, rework in the builder's own session |
+| Reviews | Blind review by another model, a second pass for `risk-high`, optional holdout checks, evidence jobs |
+| Planning | Optional frame jobs answer workers' questions and split approved issues. Agents' ideas wait for you |
+| Safety rails | Protected paths wait for `aiq allow`. The breaker stops new builds on main red, repeated failures, a plan limit or too much ceremony. Pause and peak hours too. A gate canary checks the gate still fails what it must |
+| Dashboard | `aiq serve`: the Bridge, Waits on me (each decision with its buttons), Work (delegate any issue), and pages for time, builders, shipping, gate, machines, agents, cost, code health and DORA |
+| Several projects | One `aiq run` serves every registered project. Free slots go to the project with the least recent worker time for its weight |
+| Machine contract | `--json` everywhere, stable error and exit codes, a versioned HTTP API ([API.md](docs/API.md)) |
+
+| Waits on me | Work |
+|---|---|
+| ![Waits on me](docs/screenshots/waits.png) | ![Work](docs/screenshots/work.png) |
+
+## Quick start
+
+Download the latest `aiq-…-windows-x64.zip` from the
+[Releases page](../../releases/latest) and unzip it, or build it (see
+below). Then, in a repository that already uses ait:
 
 ```
 aiq install                 # adds the gate worktree beside the repository
 aiq land task/FW-12         # queue a commit and publish it if it can go now
 aiq status                  # what is held, and why
 aiq tick                    # publish what can go, integrate reviewed issues
-aiq run                     # a tick every minute until stopped
 aiq project add .           # register this repository for aiq run
+aiq run                     # a tick every minute until stopped
 aiq serve                   # the dashboard on http://127.0.0.1:7420/
 ```
 
-Every command also answers in JSON (`--json`) with ait's exit codes. See
-[docs/COMMANDS.md](docs/COMMANDS.md) for every command and
-[INSTALL.md](INSTALL.md) to build it.
+[INSTALL.md](INSTALL.md) walks through it step by step: the config, the
+gate, workers, and a smoke test.
 
-## Coming next
+## How it works
 
-S4b a second project through aiq (when it exists); S9 a dry run on a copy of the game
-repository, then the switch.
+1. **Ready issues are built.** For each free slot, aiq claims the next
+   ready issue in ait, writes its brief, and starts the engine in the
+   issue's own worktree. It watches the worker, and submits the finished
+   work for review itself once every criterion has its evidence.
+2. **Another model reviews it blind.** The review sees the outcome, the
+   criteria and the diff. Findings send the issue back to its builder,
+   with the reasons, in the same model session.
+3. **Reviewed work is gated and published.** aiq merges it with main,
+   runs your gate (once per tree), and publishes it to `main` with its
+   proof. A red gate or a conflict sends it back. Evidence that does not
+   hold keeps it in review with a note.
+4. **You decide what only you can.** Questions, protected paths, agents'
+   ideas and repeated failures wait for you on Waits on me. Nothing else
+   does.
+
+## Your data and safety
+
+- Your checkout is never stashed, reset or overwritten. A publish that
+  would touch a path you changed waits until that path is clean.
+- aiq keeps its own records (jobs, events, the gate cache) in `aiq.db`
+  under `AIQ_HOME`, never in the repository. The backlog stays in ait.
+- The publish queue is git refs, so a crash loses nothing. A crash loses at
+  most one gate run.
+- The dashboard listens on `127.0.0.1` only, and accepts actions only from
+  its own page.
+- Telemetry stays on your PC.
+- Issue text, commit messages and worker output are treated as data, never
+  as instructions.
+
+## Updating
+
+1. Stop `aiq run` and `aiq serve`.
+2. Replace `aiq.exe` with the one from the newest release.
+3. Start them again. aiq.db upgrades itself on first use. An older aiq
+   refuses a newer aiq.db, so keep a copy of `AIQ_HOME\aiq.db` if you
+   might go back.
+
+Release notes are on the [Releases page](../../releases); the API changelog
+is at the end of [API.md](docs/API.md).
+
+## Limitations
+
+- One PC runs the workers and the gate. Other PCs can share the ait
+  backlog, not aiq's queue.
+- Workers run as you, with your own `claude` login. There are no separate
+  accounts.
+- Built for Windows. CI also builds and tests it on Linux.
+- It needs ait: aiq never keeps its own backlog.
+
+## Documentation
+
+| You want to | Read |
+|---|---|
+| Install it in a repository | [INSTALL.md](INSTALL.md) |
+| Every command, config key and the dashboard | [docs/COMMANDS.md](docs/COMMANDS.md) |
+| Drive it from a program (JSON and HTTP contract) | [docs/API.md](docs/API.md) |
+| Work on the code | [AGENTS.md](AGENTS.md), and "For developers" in [COMMANDS.md](docs/COMMANDS.md#for-developers-agents) |
+
+## Building from source and contributing
+
+```
+.\build.ps1            # release build, copies aiq.exe to the repository root
+.\build.ps1 -Gate      # run the quality gate first
+```
+
+or `cargo build --release`. The result is `target/release/aiq.exe`.
+Dependencies (`rusqlite` with bundled SQLite, `serde_json`) are pinned by
+`Cargo.lock`. Every change must pass the quality gate, which CI also runs:
+
+```
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets
+```
+
+The scenarios drive a real ait through `AIT_EXE`. `build.ps1 -Gate` finds
+the sibling `..\issue-tracker` build by itself. CI builds the ait commit
+pinned in `tools/aiq/ait-version`. The code is written and maintained by
+AI agents under the rules in [AGENTS.md](AGENTS.md): no `unsafe`, no panics
+in normal code, tests for every behaviour, and no new dependencies without
+approval. Each change goes through its own pull request with green CI.
+
+To publish a release, open the Actions tab, pick **Release**, click
+**Run workflow** on `main` and choose the bump: `patch` (the default,
+0.1.0 → 0.1.1), `minor` (→ 0.2.0), `major` (→ 1.0.0) or `none` (release the
+version already in `Cargo.toml`). The workflow writes the new version into
+`Cargo.toml` and `Cargo.lock`, runs the gate, builds, pushes a
+`Release vX.Y.Z` commit to `main` and publishes the release with the zip on
+that commit. Nothing is pushed if the gate or the build fails. Pushing a
+matching tag yourself (`git tag v0.1.0 && git push origin v0.1.0`) releases
+the version in `Cargo.toml` without bumping it.
 
 ## License
 
-MIT
+[MIT](LICENSE)
