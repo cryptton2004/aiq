@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 /// One minute, in milliseconds. Tests shorten it with `AIQ_TEST_MINUTE_MS`
 /// so a timeout or a stall takes seconds; nothing else reads it.
+/// How a job the owner stopped says why it ended.
+pub const OWNER_STOP: &str = "owner: ";
+
 pub fn minute_ms() -> u64 {
     std::env::var("AIQ_TEST_MINUTE_MS")
         .ok()
@@ -226,6 +229,8 @@ fn watch(
         dir: dir.to_path_buf(),
         ..Meter::default()
     };
+    // The dashboard's Stop writes this file (controls::stop_file).
+    let stop = PathBuf::from(crate::controls::stop_file(&log.to_string_lossy()));
     loop {
         meter.feed(log);
         if let Some(st) = child.try_wait()? {
@@ -242,7 +247,9 @@ fn watch(
             size = now;
             moved = Instant::now();
         }
-        let why = if budget > 0 && meter.used * 100 >= budget * 85 {
+        let why = if stop.exists() {
+            Some(format!("{OWNER_STOP}stopped from the dashboard"))
+        } else if budget > 0 && meter.used * 100 >= budget * 85 {
             Some(format!(
                 "budget: stopped at 85% of its token budget ({} of {budget} tokens)",
                 meter.used

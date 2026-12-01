@@ -167,6 +167,17 @@ pub fn cmd_release(
 /// a worker; then `ait backup`, `ait check --git`, and a fast-forward-only
 /// push of main (git refuses anything else; aiq never forces).
 pub fn cmd_push(repo: &Repo, cfg: &Config, remote: Option<&str>) -> Result<Output> {
+    push_upto(repo, cfg, remote, None)
+}
+
+/// `aiq push`, or the dashboard's "Push up to here": `upto` must be a
+/// commit main already contains; the remote's main moves to it.
+pub fn push_upto(
+    repo: &Repo,
+    cfg: &Config,
+    remote: Option<&str>,
+    upto: Option<&str>,
+) -> Result<Output> {
     if std::env::var("AIQ_JOB_TOKEN").is_ok_and(|v| !v.is_empty()) {
         return Err(AiqError::new(
             "REFUSED",
@@ -184,9 +195,23 @@ pub fn cmd_push(repo: &Repo, cfg: &Config, remote: Option<&str>) -> Result<Outpu
         )
         .next("fix what ait check --git names, then aiq push again"));
     }
-    let main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
+    let mut main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
         .trim()
         .to_string();
+    if let Some(u) = upto {
+        let sha = git::commit(&repo.root, u)?
+            .ok_or_else(|| AiqError::new("NOT_FOUND", format!("'{u}' is not a commit")))?;
+        if !git::run(&repo.root, &["merge-base", "--is-ancestor", &sha, &main])?.ok {
+            return Err(AiqError::new(
+                "REFUSED",
+                format!(
+                    "{u} is not on {}: only main's commits are pushed",
+                    cfg.main_branch
+                ),
+            ));
+        }
+        main = sha;
+    }
     let spec = format!("{main}:refs/heads/{}", cfg.main_branch);
     let r = git::run(&repo.root, &["push", "--porcelain", remote, &spec])?;
     if !r.ok {

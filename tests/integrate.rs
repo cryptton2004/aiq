@@ -459,6 +459,113 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
                 .iter()
                 .any(|t| t["label"] == "Needs you" && t["value"].is_string())
         );
+        // Settings are edited on the page: checked, stored, shown as
+        // overridden, logged, and reset to the file again.
+        let (code, r) = s.act(&p, r#"{"do":"set","key":"workers","value":"3"}"#);
+        assert_eq!(code, 200, "{r}");
+        let set = s.json(&format!("/api/{p}/settings"));
+        assert_eq!(set["workers"], 3, "{set}");
+        assert!(set["overridden"].to_string().contains("workers"), "{set}");
+        assert!(set["changes"].to_string().contains("workers = 3"), "{set}");
+        for bad in [
+            r#"{"do":"set","key":"peak_hours","value":"25:00-26:00"}"#,
+            r#"{"do":"set","key":"workers","value":"99"}"#,
+            r#"{"do":"set","key":"main_branch","value":"x"}"#,
+            r#"{"do":"set","key":"baseline","value":"speed 2026-11-23 1"}"#,
+        ] {
+            let (code, r) = s.act(&p, bad);
+            assert_ne!(code, 200, "{bad}: {r}");
+        }
+        let (code, _) = s.act(&p, r#"{"do":"set","key":"workers","value":""}"#);
+        assert_eq!(code, 200);
+        let set = s.json(&format!("/api/{p}/settings"));
+        assert!(!set["overridden"].to_string().contains("workers"), "{set}");
+        // Weekly measures: one chart per question, the owner's baseline
+        // weeks, and "not measured" instead of a zero.
+        let (code, r) = s.act(
+            &p,
+            r#"{"do":"set","key":"baseline","value":"lead_h 2026-11-23 0.9; first_pass 2026-11-23 71"}"#,
+        );
+        assert_eq!(code, 200, "{r}");
+        let m = s.json(&format!("/api/{p}/measures"));
+        let names: Vec<&str> = m["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| q["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["Faster", "Cheaper", "Quality", "Your time", "Comparable"]
+        );
+        let series = |k: &str| {
+            m["questions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|q| q["series"].as_array().unwrap())
+                .find(|s| s["key"] == k)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(series("lead_h")["baseline"][0]["value"], 0.9, "{m}");
+        assert!(
+            series("risk")["note"]
+                .as_str()
+                .unwrap()
+                .contains("not measured")
+        );
+        assert!(
+            series("risk")["points"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v.is_null())
+        );
+        // Ship: the held publish has its chip and its X; main's commits not
+        // on the remote can be pushed all, or up to one of them.
+        t.write("own.txt", "mine\n");
+        let own = t.branch_commit("own", &[("own.txt", "theirs\n")]);
+        assert_eq!(t.aiq_cfg(&["land", "own"]).json["state"], "held");
+        let ship = s.json(&format!("/api/{p}/page/ship"));
+        let text = ship.to_string();
+        assert!(text.contains(r#""chip":"held""#), "{ship}");
+        assert!(text.contains(r#""do":"unqueue""#), "{ship}");
+        assert!(text.contains("no remote main"), "{ship}");
+        let waits = s.json(&format!("/api/{p}/waits"));
+        assert!(
+            waits.to_string().contains("Take it out of the queue"),
+            "{waits}"
+        );
+        let (code, _) = s.act(&p, r#"{"do":"unqueue","id":"0000000"}"#);
+        assert_eq!(code, 404);
+        let (code, r) = s.act(&p, &format!(r#"{{"do":"unqueue","id":"{}"}}"#, &own[..10]));
+        assert_eq!(code, 200, "{r}");
+        assert_eq!(t.aiq_cfg(&["status"]).json["queue"], serde_json::json!([]));
+        std::fs::remove_file(t.path("own.txt")).unwrap();
+        let origin = t.dir.join("origin.git");
+        t.git(&["init", "-q", "--bare", origin.to_str().unwrap()]);
+        t.git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+        let (code, r) = s.act(&p, r#"{"do":"push","id":""}"#);
+        assert_eq!(code, 200, "{r}");
+        t.git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let one = t.main_sha();
+        t.git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+        let ship = s.json(&format!("/api/{p}/page/ship"));
+        let unpushed = ship["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["title"] == "Not on GitHub yet")
+            .unwrap()
+            .clone();
+        assert_eq!(unpushed["rows"].as_array().unwrap().len(), 2, "{unpushed}");
+        assert_eq!(unpushed["action"]["button"], "Push all");
+        let (code, r) = s.act(&p, &format!(r#"{{"do":"push","id":"{one}"}}"#));
+        assert_eq!(code, 200, "{r}");
+        assert_eq!(t.git_in(&origin, &["rev-parse", "refs/heads/main"]), one);
+        let (code, _) = s.act(&p, r#"{"do":"push","id":"0123456789abcdef"}"#);
+        assert_ne!(code, 200);
         let (code, _) = s.act(&p, r#"{"do":"marker","text":"new gate"}"#);
         assert_eq!(code, 200);
         let b = s.json(&format!("/api/{p}/bridge?range=24h"));

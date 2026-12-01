@@ -14,6 +14,7 @@ mod breaker;
 mod brief;
 mod canary;
 mod config;
+mod controls;
 mod db;
 mod delegate;
 mod digest;
@@ -60,6 +61,7 @@ mod views;
 mod views_charts;
 mod views_pages;
 mod views_work;
+mod weekly;
 mod worker;
 
 use args::Args;
@@ -147,8 +149,9 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 6] = [
+const FEATURES: [&str; 7] = [
     "serve",
+    "dashboard-controls",
     "workers",
     "delegate",
     "trials",

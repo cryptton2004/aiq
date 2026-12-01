@@ -180,6 +180,26 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         boot_cost(repo, cfg, j)?;
     }
     let me = ait.as_session(&j.session);
+    if let Some(w) = j.data["why"]
+        .as_str()
+        .and_then(|w| w.strip_prefix(worker::OWNER_STOP))
+    {
+        // The owner pressed Stop: not resumed, it waits for them.
+        set_state(j.id, "interrupted")?;
+        let reason = format!("stopped by the owner ({w}) wake: owner");
+        let show = ait.show(id)?;
+        if show["claim"]["session"] == j.session.as_str() && show["claim"]["status"] == "live" {
+            me.state(id, "blocked", &reason)?;
+        }
+        events::append(
+            repo,
+            Some(id),
+            "build",
+            "stopped",
+            json!({"job": j.id, "reason": w}),
+        )?;
+        return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": reason}));
+    }
     let show = ait.show(id)?;
     let held = show["claim"]["session"] == j.session.as_str() && show["claim"]["status"] == "live";
     if why.is_none() && !held {

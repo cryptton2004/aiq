@@ -347,11 +347,19 @@ pub fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Res
 /// protected.
 pub fn protected_globs(cfg: &Config) -> Vec<String> {
     if let Some(g) = cfg.values.get("protected_paths") {
-        return g
+        let mut out: Vec<String> = g
             .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        // aiq's own config stays protected whatever the list says.
+        if !out
+            .iter()
+            .any(|p| crate::glob::matches(p, "tools/aiq/default.cfg"))
+        {
+            out.push("tools/aiq/*.cfg".to_string());
+        }
+        return out;
     }
     let mut out = vec!["tools/aiq/*.cfg".to_string()];
     for key in ["gate", "holdout"] {

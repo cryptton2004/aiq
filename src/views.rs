@@ -550,6 +550,8 @@ pub fn job(repo: &Repo, id: i64) -> Result<Value> {
         "code": code, "tokens_in": tin, "tokens_out": tout, "session": session,
         "engine": d["engine"], "model": d["model"], "elapsed": mins(end - started),
         "engine_session": d["engine_session"], "reason": d["why"], "log": d["log"],
-        "boot_tokens": d["boot_tokens"], "digest": digest}),
+        "boot_tokens": d["boot_tokens"], "digest": digest, "dir": d["dir"],
+        "steps": crate::digest::steps(std::path::Path::new(d["log"].as_str().unwrap_or("")), 400),
+        "stoppable": kind == "build" && (state == "running" || state == "starting")}),
     )
 }

@@ -233,6 +233,7 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
                 "waits" => crate::views_work::waits(&repo, &cfg),
                 "work" => crate::views_work::work(&repo, &cfg),
                 "settings" => crate::views_work::settings(&repo, &cfg),
+                "measures" => crate::weekly::weeks(&repo, &cfg, 8),
                 _ => Err(AiqError::new("NOT_FOUND", "no such view")),
             }
         }

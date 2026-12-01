@@ -48,6 +48,10 @@ h1{margin:0;font-size:22px;font-weight:700}
 .bar{height:10px;background:var(--rule);border-radius:5px;overflow:hidden;display:flex}
 textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text);border:1px solid #3A4350;border-radius:8px;padding:8px 10px;width:100%}
 .err{color:var(--bad)}
+.chip{font-size:11px;font-weight:600;border:1px solid #3A4350;border-radius:999px;padding:1px 8px;color:var(--soft);white-space:nowrap}
+.steps{margin:6px 0 0;padding:0;list-style:none;font-size:12px;line-height:1.5;max-height:260px;overflow:auto;background:#0B0F14;border-radius:6px}
+.steps li{padding:3px 8px;border-bottom:1px solid #161B22;word-break:break-word}
+.field{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.field input{flex:1 1 200px;width:auto}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--edge);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;flex:none}
 .loading{display:flex;align-items:center;gap:10px;color:var(--sub);font-size:13px}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -66,6 +70,7 @@ textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text)
 <a class="navlink" href="#bridge" data-v="bridge">Bridge</a>
 <a class="navlink" href="#waits" data-v="waits">Waits on me <span class="badge" id="nwait" hidden></span></a>
 <a class="navlink" href="#work" data-v="work">Work</a>
+<a class="navlink" href="#measures" data-v="measures">Measures</a>
 <a class="navlink" href="#page/time" data-v="page/time">Time</a>
 <a class="navlink" href="#page/builders" data-v="page/builders">Builders</a>
 <a class="navlink" href="#page/ship" data-v="page/ship">Ship</a>
@@ -133,7 +138,8 @@ function key(v) { return project + "|" + v + "|" + (v === "page" ? sub() : "") +
 function badge(n) { const b = $("#nwait"); if (n == null) return; b.textContent = n; b.hidden = !n; }
 function paint(v, d) {
   const main = $("#main"), y = scrollY;
-  main.innerHTML = v === "bridge" && d.all ? bridgeAll(d) : ({bridge, waits, work, settings, page})[v](d);
+  main.innerHTML = v === "bridge" && d.all ? bridgeAll(d) : ({bridge, waits, work, settings, page, measures})[v](d);
+  const sb = $("#job .steps"); if (sb && !fullJob) sb.scrollTop = sb.scrollHeight;
   scrollTo(0, y);
 }
 function busyMark(on) { const h = $("#main header"); if (!h) return; let m = $("#refreshing"); if (on && !m) h.insertAdjacentHTML("beforeend", '<span id="refreshing" class="sub" style="display:flex;align-items:center;gap:6px"><span class="spin" aria-hidden="true"></span>refreshing</span>'); if (!on && m) m.remove(); }
@@ -321,11 +327,21 @@ function page(d) {
   const cards = d.cards.length ? `<section class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">${d.cards.map(c => `<div class="panel tile"><div class="l">${esc(c.label)}</div><div class="v" style="font-size:19px">${esc(c.value)}</div><div class="sub" style="margin-top:4px">${esc(c.note)}</div></div>`).join("")}</section>` : "";
   const ser = d.series && d.series.series && d.series.from_ms ? `<section class="panel"><div class="ph"><h2>Over time</h2>${ranges()}</div><div style="display:flex;flex-direction:column;gap:6px">${charts(d.series)}</div></section>`
     : d.series && d.series.series ? `<section class="panel"><div class="ph"><h2>Over time</h2>${ranges()}</div><div style="display:flex;flex-direction:column;gap:6px">${d.series.series.map(s => spark(s.name, "", s.values.length ? s.values : [0], C.blue, 0, {from_ms: 0, to_ms: 1, markers: []})).join("")}</div></section>` : "";
-  const cell = v => v == null ? "-" : typeof v === "number" && v > 1e12 ? when(v) : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : v;
-  const tables = d.tables.map(t => `<section class="panel"><div class="ph"><h2>${esc(t.title)}</h2><span class="sub">${t.rows.length} row(s)</span></div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
+  const tables = d.tables.map(t => `<section class="panel"><div class="ph"><h2>${esc(t.title)}</h2><span class="sub" style="display:flex;gap:10px;align-items:center">${esc(t.note ? t.note + "; " : "")}${t.rows.length} row(s)${t.action ? actBtn(t.action, "btn") : ""}</span></div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
 <thead><tr>${t.columns.map(c => `<th style="text-align:left;color:#9AA6B2;font-weight:600;padding:6px 8px;border-bottom:1px solid #2A313C">${esc(c)}</th>`).join("")}</tr></thead>
-<tbody>${t.rows.map(r => `<tr>${r.map(v => `<td style="padding:6px 8px;border-bottom:1px solid #222934;color:#C9D1D9">${esc(cell(v))}</td>`).join("")}</tr>`).join("") || `<tr><td class="sub" style="padding:8px" colspan="${t.columns.length}">Nothing yet.</td></tr>`}</tbody></table></div></section>`).join("");
+<tbody>${t.rows.map(r => `<tr>${r.map(v => `<td style="padding:6px 8px;border-bottom:1px solid #222934;color:#C9D1D9">${cell(v)}</td>`).join("")}</tr>`).join("") || `<tr><td class="sub" style="padding:8px" colspan="${t.columns.length}">Nothing yet.</td></tr>`}</tbody></table></div></section>`).join("");
   return `<header><h1>${esc(d.title)}</h1>${pills()}${d.series ? "" : ranges()}</header>${cards}${ser}${tables}`;
+}
+
+// A table cell: a button, a status chip, a job link, or plain text.
+const chipTone = s => /held|refused|red|failed|blocked/.test(s) ? C.bad : /ready|queued|waiting/.test(s) ? C.warn : /pass|green|landed|published/.test(s) ? C.ok : C.blue;
+const chip = s => `<span class="chip" style="color:${chipTone(s)};border-color:${chipTone(s)}">${esc(s)}</span>`;
+const actBtn = (a, cls) => `<button class="${cls || "opt"}" style="min-height:30px;padding:4px 10px" data-do="${esc(a.do)}" data-id="${esc(a.id)}" data-label="${esc(a.button)}">${esc(a.button)}</button>`;
+function cell(v) {
+  if (v == null) return "-";
+  if (typeof v === "object" && !Array.isArray(v)) return v.button ? actBtn(v) : v.chip ? chip(v.chip) : v.job ? `<a href="#work" data-job="${+v.job}">job ${+v.job}</a>` : esc(JSON.stringify(v));
+  if (typeof v === "string" && /^[0-9a-f]{40}$/.test(v)) return `<span class="mono" title="${v}">${v.slice(0, 10)}</span>`;
+  return esc(typeof v === "number" && v > 1e12 ? when(v) : Array.isArray(v) ? v.join(", ") : v);
 }
 
 // ---- Waits on me ----
@@ -338,7 +354,9 @@ function waits(d) {
 <div class="card"><div class="sub" style="font-weight:600;margin-bottom:4px">What changes</div><div style="line-height:1.5;color:#C9D1D9">${esc(it.change)}</div></div>
 <div class="card"><div class="sub" style="font-weight:600;margin-bottom:4px">Why it is yours</div><div style="line-height:1.5;color:#C9D1D9">${esc(it.why)}</div></div></div>
 ${it.options.some(o => o.do === "answer" || o.do === "refuse") ? `<textarea rows="2" id="t${n}" aria-label="Your answer" placeholder="Your answer, or why it goes back"></textarea>` : ""}
-<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${it.options.map(o => `<button class="opt${o.recommended ? " rec" : ""}" data-do="${esc(o.do)}" data-id="${esc(it.id)}" data-text="t${n}">${esc(o.label)}</button>`).join("")}
+<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${it.options.map(o => o.link ? `<a class="opt" style="text-decoration:none" href="${esc(o.link)}">${esc(o.label)}</a>`
+  : o.job ? `<button class="opt${o.recommended ? " rec" : ""}" data-job="${+o.job}" data-full="1">${esc(o.label)}</button>`
+  : `<button class="opt${o.recommended ? " rec" : ""}" data-do="${esc(o.do)}" data-id="${esc(it.id)}" data-text="t${n}" data-label="${esc(o.label)}">${esc(o.label)}</button>`).join("")}
 <span class="sub mono" style="margin-left:auto">${esc(it.cmd)}</span></div></article>`).join("");
   return `<header style="align-items:flex-end"><div><h1>Waits on me</h1><p class="sub" style="margin:6px 0 0;font-size:13px;max-width:720px;line-height:1.5">Only the decisions that are truly yours. Each one says what is asked, what changes, and the button that answers it. Builds pause at ${d.pause_at} open items; reviews, gates and publishes keep going.</p></div>
 ${pills()}<div style="margin-left:auto;display:flex;gap:18px"><div><div class="sub">Open</div><div style="font-size:22px;font-weight:700;color:${C.warn}">${d.items.length}</div></div>
@@ -349,13 +367,13 @@ ${d.answered.map(e => `<div class="line" style="grid-template-columns:110px minm
 }
 
 // ---- Work ----
-let workFilter = "all", picked = null, delegateNow = false;
+let workFilter = "all", picked = null, delegateNow = false, fullJob = false;
 const stateColor = s => ({idea: C.idea, planned: "#9AA6B2", ready: C.blue, running: C.warn, blocked: C.bad, decision: C.bad, in_review: C.ok})[s] || C.plain;
 function work(d) {
   const rows = d.issues.filter(i => workFilter === "all" || (workFilter === "running" ? i.state === "running" : i.state === workFilter));
   const filters = [["all", "All states"], ["ready", "Ready"], ["idea", "Ideas"], ["running", "Running"], ["blocked", "Blocked"], ["in_review", "In review"]];
   const issues = rows.map(i => `<div class="line" style="grid-template-columns:80px minmax(0,2.4fr) 90px minmax(0,2fr) 120px;padding:10px 20px">
-<span class="mono" style="color:${C.blue}">${esc(i.id)}</span><span class="ell" title="${esc(i.title)}">${esc(i.title)}</span>
+<span class="mono" style="color:${C.blue}">${esc(i.id)}</span><span style="display:flex;gap:6px;align-items:center;min-width:0"><span class="ell" title="${esc(i.title)}">${esc(i.title)}</span>${(i.chips || []).map(c => `<span class="chip">${esc(c)}</span>`).join("")}</span>
 <span style="font-size:12px;font-weight:600;color:${stateColor(i.state)}">${esc(i.state.replace("_", " "))}</span>
 <span style="font-size:13px;color:#C9D1D9">${esc(i.will)}</span>
 ${i.can_delegate ? `<button class="dbtn" data-do="delegate" data-id="${esc(i.id)}" aria-label="Delegate ${esc(i.id)}">Delegate</button>` : i.job ? `<button class="pill" data-job="${i.job}">job ${i.job}</button>` : "<span></span>"}</div>`).join("");
@@ -363,7 +381,7 @@ ${i.can_delegate ? `<button class="dbtn" data-do="delegate" data-id="${esc(i.id)
 <span class="mono sub">${j.job}</span><span class="mono" style="color:${C.blue}">${esc(j.issue || "")}</span><span class="sub">${esc(j.kind)}</span><span class="sub">${esc(j.state)}</span></div>`).join("");
   return `<header><h1>Work</h1>${pills()}<div role="group" aria-label="Filter" style="display:flex;gap:6px;flex-wrap:wrap">
 ${filters.map(([k, l]) => `<button class="pill${workFilter === k ? " on" : ""}" data-filter="${k}">${l}</button>`).join("")}</div>
-<span class="sub" style="margin-left:auto">Delegate works in any state. aiq picks the job from the state.</span></header>
+<span class="sub" style="margin-left:auto">In ait's board order: backlog, ready, waiting, running, in review. Delegate works in any state.</span></header>
 <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">
 <section class="panel" aria-label="Issues" style="flex:999 1 640px;padding:8px 0 4px"><div style="overflow-x:auto"><div style="min-width:720px">
 <div class="sub line" style="grid-template-columns:80px minmax(0,2.4fr) 90px minmax(0,2fr) 120px;padding:10px 20px;font-weight:600"><span>Issue</span><span>Title</span><span>State</span><span>If you delegate it, aiq will</span><span></span></div>
@@ -382,7 +400,9 @@ ${issues || '<div class="sub" style="padding:14px 20px">No open issue in this vi
 }
 function jobCard(j) {
   const tools = Object.entries(j.digest.tools).sort((a, b) => b[1] - a[1]).map(([k, v]) => k + " " + v).join(", ") || "none";
-  const resume = j.engine_session ? `${j.engine || "claude"} --resume ${j.engine_session}` : "";
+  const resume = j.engine_session ? (j.dir ? `cd "${j.dir}"; ` : "") + `${j.engine || "claude"} --resume ${j.engine_session}` : "";
+  const steps = (j.steps || []).slice(fullJob ? 0 : -30), live = j.stoppable;
+  const sc = {says: "#E6EDF3", tool: "#79B8FF", error: C.bad, end: C.ok};
   return `<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><h2>Job ${j.job}: ${esc(j.issue || "")} ${esc(j.kind)}</h2>
 <span style="font-size:12px;font-weight:600;color:${C.warn}">${esc(j.state)} ${esc(j.elapsed)}</span></div>
 <div class="sub" style="margin-top:6px">${esc([j.engine, j.model, j.session, "attempt " + j.attempt].filter(Boolean).join(" · "))}</div>
@@ -391,14 +411,54 @@ function jobCard(j) {
 <div class="sub" style="margin-top:14px;font-weight:600">Digest</div>
 <ul style="margin:6px 0 0;padding-left:18px;color:#C9D1D9;line-height:1.6;font-size:13px"><li>Tools: ${esc(tools)}</li><li>Log lines: ${j.digest.lines}</li>
 ${j.reason ? `<li>Why it ended: ${esc(j.reason)}</li>` : ""}<li>Last: ${esc(j.digest.last || "-")}</li></ul>
-${resume ? `<div class="sub mono" style="margin-top:12px;word-break:break-all">${esc(resume)}</div>` : ""}
+<div style="display:flex;justify-content:space-between;align-items:baseline;margin-top:14px;gap:8px"><span class="sub" style="font-weight:600">${fullJob ? "Transcript, every step" : "Latest steps"}${live ? " (live)" : ""}</span>
+<button class="pill" data-full="${fullJob ? 0 : 1}" data-job="${j.job}">${fullJob ? "Latest only" : "Open transcript"}</button></div>
+<ol class="steps mono" style="${fullJob ? "max-height:70vh" : ""}">${steps.map(s => `<li style="color:${sc[s.kind] || "#C9D1D9"}">${esc(s.text)}</li>`).join("") || '<li class="sub">No steps logged yet.</li>'}</ol>
+${live ? `<div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="dbtn" style="border-color:${C.bad};color:${C.bad}" data-do="stop" data-id="${j.job}" data-label="Stop">Stop</button><span class="sub">A headless run takes no input. Stop it, then take over in your terminal with the line below.</span></div>` : ""}
+${resume ? `<div class="sub" style="margin-top:12px">Take over in your own terminal${live ? " after Stop" : ""}:</div><div class="mono" style="font-size:12px;margin-top:4px;word-break:break-all;background:#0B0F14;padding:8px;border-radius:6px">${esc(resume)}</div>` : ""}
 ${j.log ? `<div class="sub mono" style="margin-top:6px;word-break:break-all">log: ${esc(j.log)}</div>` : ""}
 <button class="pill" style="margin-top:10px" data-job="0">Back to jobs</button>`;
+}
+
+// ---- Measures, week by week ----
+const day = ms => new Date(ms).toLocaleDateString(undefined, {day: "numeric", month: "short", timeZone: "UTC"});
+function weekChart(s, d) {
+  const W = 600, H = 150, L = 40, Rr = 12, T = 12, B = 26, n = d.weeks.length;
+  // Each week is a slot; its point sits mid-week, a marker where it fell.
+  const x = i => L + (i + 0.5) * (W - L - Rr) / n;
+  const xt = ms => L + (ms - d.weeks[0]) / (n * 6048e5) * (W - L - Rr);
+  const base = s.baseline.map(b => ({i: d.weeks.indexOf(b.week_ms), v: b.value})).filter(b => b.i >= 0);
+  const vals = s.points.filter(v => v != null).concat(base.map(b => b.v)), max = Math.max(1, ...vals) * 1.15;
+  const y = v => T + (H - T - B) * (1 - v / max);
+  let path = "", pen = false;
+  s.points.forEach((v, i) => { if (v == null) { pen = false; return; } path += (pen ? " L" : " M") + x(i).toFixed(1) + " " + y(v).toFixed(1); pen = true; });
+  const marks = d.markers.map(m => { const mx = xt(m.at_ms); return mx >= L && mx <= W - Rr ? `<line x1="${mx}" x2="${mx}" y1="${T}" y2="${H - B}" stroke="#BC8CFF" stroke-width="1.5" stroke-dasharray="3 3"><title>${esc(day(m.at_ms) + " " + m.name)}</title></line><text x="${mx + 3}" y="${T + 9}" font-size="10" fill="#BC8CFF">${esc(m.name)}</text>` : ""; }).join("");
+  const unit = v => (s.unit === "$" ? "$" : "") + v + (s.unit && s.unit !== "$" ? (s.unit === "%" ? "%" : " " + s.unit) : "");
+  const nm = s.points.map((v, i) => v == null && !base.some(b => b.i === i) ? `<text x="${x(i)}" y="${H - B - 4}" font-size="9" fill="#6E7681" text-anchor="middle">n/m</text>` : "").join("");
+  const last = [...s.points].reverse().find(v => v != null), before = base.length ? base[base.length - 1].v : null;
+  return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span style="font-weight:600;font-size:13px">${esc(s.label)}</span>
+<span class="sub">${last != null ? "latest <strong style=\"color:#E6EDF3\">" + esc(unit(last)) + "</strong>" : ""}${before != null ? " · before aiq " + esc(unit(before)) : ""} · ${esc(s.better)} is better</span></div>
+${s.note && !base.length ? `<div class="sub" style="padding:22px 0;text-align:center">${esc(s.note)}</div>` : `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;margin-top:6px" role="img" aria-label="${esc(s.label + ", weekly")}">
+<line x1="${L}" x2="${W - Rr}" y1="${H - B}" y2="${H - B}" stroke="#2A313C"/><text x="${L - 6}" y="${T + 8}" font-size="10" fill="#9AA6B2" text-anchor="end">${esc(+(max / 1.15).toFixed(1))}</text><text x="${L - 6}" y="${H - B}" font-size="10" fill="#9AA6B2" text-anchor="end">0</text>
+${d.weeks.map((w, i) => i % Math.ceil(n / 8) ? "" : `<text x="${x(i)}" y="${H - 8}" font-size="10" fill="#9AA6B2" text-anchor="middle">${esc(day(w))}</text>`).join("")}${marks}${nm}
+${base.map(b => `<rect x="${x(b.i) - 5}" y="${y(b.v) - 5}" width="10" height="10" fill="none" stroke="#9AA6B2" stroke-width="2"><title>before aiq, week of ${esc(day(d.weeks[b.i]))}: ${esc(unit(b.v))}</title></rect>`).join("")}
+<path d="${path}" fill="none" stroke="#58A6FF" stroke-width="2"/>${s.points.map((v, i) => v == null ? "" : `<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="#58A6FF"><title>week of ${esc(day(d.weeks[i]))}: ${esc(unit(v))}</title></circle>`).join("")}</svg>`}</div>`;
+}
+function measures(d) {
+  return `<header><h1>Measures, week by week</h1>${pills()}<span class="sub" style="margin-left:auto">weeks start Monday (UTC); n/m = not measured</span></header>
+<div class="sub" style="display:flex;gap:18px;flex-wrap:wrap"><span><span style="color:#58A6FF">●</span> aiq</span><span><span style="color:#9AA6B2">□</span> before aiq (your baseline)</span><span><span style="color:#BC8CFF">┆</span> markers</span></div>
+${d.questions.map(q => `<section class="panel" aria-label="${esc(q.name)}"><div class="ph"><h2>${esc(q.name)}</h2></div><div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr))">${q.series.map(s => weekChart(s, d)).join("")}</div></section>`).join("")}
+<section class="panel" aria-label="Baseline"><h2 style="margin-bottom:6px">Weeks before aiq</h2>
+<p class="sub" style="margin:0;line-height:1.5">One entry per week and measure: <span class="mono">series YYYY-MM-DD value</span>, separated by <span class="mono">;</span>. Series: ${d.questions.flatMap(q => q.series.map(s => s.key)).join(", ")}.</p>
+<div class="field" style="margin-top:8px"><input type="text" id="set-baseline" aria-label="Baseline weeks" value="${esc(d.baseline)}" placeholder="lead_h 2026-11-23 0.9; first_pass 2026-11-23 71"><button class="opt" style="min-height:34px;padding:6px 12px" data-set="baseline">Save</button></div></section>`;
 }
 
 // ---- Project settings ----
 function settings(d) {
   const sw = (on, key, label) => `<button class="sw" role="switch" aria-checked="${on}" aria-label="${esc(label)}" data-switch="${key}"><span></span></button>`;
+  const over = k => (d.overridden || []).includes(k);
+  const field = (k, v, ph) => `<div class="field" style="margin-top:6px"><input type="text" id="set-${k}" aria-label="${esc(k)}" value="${esc(v == null ? "" : v)}" placeholder="${esc(ph || "")}">
+<button class="opt" style="min-height:34px;padding:6px 12px" data-set="${k}">Save</button>${over(k) ? `<button class="pill" data-reset="${k}" title="Use the value in the config file again">Reset to file</button>` : ""}</div>`;
   const lanes = d.lane_list.length ? d.lane_list.map(l => `<span class="mono" style="border:1px solid #2A313C;border-radius:6px;padding:6px 10px">${esc(l.name)}: ${esc(l.value)}</span>`).join("") : `<span class="mono">${esc(d.lanes || "one lane")}</span>`;
   return `<header><h1>Project settings</h1>${pills()}<span class="sub mono" style="margin-left:auto">${esc(d.path)}${d.weight ? " · weight " + d.weight : ""}</span></header>
 <div style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start">
@@ -406,25 +466,26 @@ function settings(d) {
 <p class="sub" style="margin:0 0 4px">Every switch here writes an event and a marker on the Bridge charts, so you can compare before and after.</p>
 <div class="row">${sw(d.clean_room, "clean_room", "Clean room launch")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Clean room launch <span style="font-size:12px;color:${d.clean_room ? C.ok : "#9AA6B2"};margin-left:6px">${d.clean_room ? "ON" : "OFF"}</span></div>
 <div class="sub" style="font-size:13px;margin-top:3px;line-height:1.5">Workers load only the brief, this project's rules file and the job's pack. Nothing else from your user settings.</div></div></div>
-<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Scheduled work uses at most ${d.workers} worker(s) for this project.</div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
+<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Scheduled work uses at most this many workers for this project (0 to 32).</div>${field("workers", d.workers)}</div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
 <div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Burst ceiling</div><div class="sub" style="font-size:13px;margin-top:3px">Your delegations may run past the lanes up to this many jobs at once.</div></div>
 <button class="step" data-burst="-1" aria-label="Lower">−</button><div style="font-size:20px;font-weight:700" class="mono">${d.burst_max}</div><button class="step" data-burst="1" aria-label="Raise">+</button></div>
-<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Peak hours</div><div class="sub" style="font-size:13px;margin-top:3px">No scheduled work starts inside the window. Unset means nothing is held back. Set peak_hours in the config file.</div></div>
-<span style="font-weight:600;color:#9AA6B2">${esc(d.peak_hours || "Not set")}</span></div>
+<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Peak hours</div><div class="sub" style="font-size:13px;margin-top:3px">No scheduled work starts inside the window. Empty means nothing is held back.</div>${field("peak_hours", d.peak_hours, "local time, for example 14:00-20:00 Mon-Fri")}</div></div>
 <div class="row">${sw(!d.paused, "paused", "New workers start")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">New workers start <span style="font-size:12px;color:${d.paused ? C.warn : C.ok};margin-left:6px">${d.paused ? "PAUSED: " + esc(d.paused) : "ON"}</span></div>
 <div class="sub" style="font-size:13px;margin-top:3px">Off pauses this project: running jobs finish and integration goes on.</div></div></div>
 <div class="row">${sw(d.auto_promote, "auto_promote", "Promote agent ideas automatically")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Promote agent ideas automatically</div>
 <div class="sub" style="font-size:13px;margin-top:3px">Off: ideas filed by agents wait in Waits on me until you promote them.</div></div></div>
-<div class="row" style="border-bottom:none"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Pause new builds at</div><div class="sub" style="font-size:13px;margin-top:3px">Open items in Waits on me. Reviews, gates and publishes keep running.</div></div>
-<div style="font-size:20px;font-weight:700" class="mono">${d.needs_you_max}</div></div></section>
+<div class="row" style="border-bottom:none"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Pause new builds at</div><div class="sub" style="font-size:13px;margin-top:3px">Open items in Waits on me (1 to 100). Reviews, gates and publishes keep running.</div>${field("needs_you_max", d.needs_you_max)}</div></div>
+<p class="sub" style="margin:10px 0 0">Saved here, these win over ${esc(d.config_file || "the config file")}; "Reset to file" goes back to it. Workers cannot change them: only this page or the file can.</p></section>
 <aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
 <section class="panel" aria-label="Referee"><h2 style="margin-bottom:6px">Referee (only you change it)</h2>
-<div class="sub" style="font-weight:600;margin-top:10px">Gate</div><div class="mono" style="font-size:13px;margin-top:4px">${esc(d.gate || "not set")} · ${d.gate_timeout_minutes} min</div>
-<div class="sub" style="font-weight:600;margin-top:14px">Protected paths</div><ul class="mono" style="margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.7">${d.protected.map(p => `<li>${esc(p)}</li>`).join("")}</ul>
+<div class="sub" style="font-weight:600;margin-top:10px">Gate command</div>${field("gate", d.gate, "the command that must pass")}
+<div class="sub" style="font-weight:600;margin-top:14px">Gate timeout, minutes</div>${field("gate_timeout_minutes", d.gate_timeout_minutes)}
+<div class="sub" style="font-weight:600;margin-top:14px">Protected paths</div>${field("protected_paths", d.protected_paths, "comma-separated, for example tools/aiq/, AGENTS.md")}
+<div class="sub" style="margin-top:6px">In force now (aiq always adds its own config):</div><ul class="mono" style="margin:6px 0 0;padding-left:18px;font-size:13px;line-height:1.7">${d.protected.map(p => `<li>${esc(p)}</li>`).join("")}</ul>
 <div class="sub" style="font-weight:600;margin-top:14px">Gate canary</div><div style="font-size:13px;margin-top:4px">${d.canary.last ? "Last run " + esc(when(+d.canary.last)) : "Not run yet"}
 ${d.canary.alarm ? `<div class="err" style="margin-top:4px">${esc(d.canary.alarm)}</div>` : d.canary.last ? ` <span style="color:${C.ok};font-weight:600">OK</span>` : ""}</div></section>
-<section class="panel" aria-label="Goal"><h2 style="margin-bottom:6px">Goal line</h2><p style="margin:0;font-size:13px;line-height:1.55;color:#C9D1D9">${d.goal ? "&ldquo;" + esc(d.goal) + "&rdquo;" : "No goal line set (goal in the config file)."} Planners see it; builders and reviewers get only their ticket.</p>
-<a href="#bridge" style="display:inline-block;margin-top:10px;font-size:13px">Measures on the Bridge</a></section></aside></div>
+<section class="panel" aria-label="Goal"><h2 style="margin-bottom:6px">Goal line</h2><p style="margin:0;font-size:13px;line-height:1.55;color:#C9D1D9">Planners see it; builders and reviewers get only their ticket.</p>${field("goal", d.goal, "one line")}
+<a href="#measures" style="display:inline-block;margin-top:10px;font-size:13px">Measures, week by week</a></section></aside></div>
 <section class="panel" aria-label="Changes"><h2 style="margin-bottom:10px">Changes to this project</h2>
 ${d.changes.map(c => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(c.at_ms))}</span><span style="color:#C9D1D9">${esc(c.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
 }
@@ -439,12 +500,18 @@ document.addEventListener("click", async e => {
   if (ds.range) { range = ds.range; return render(); }
   if (ds.job !== undefined) {
     e.preventDefault();
+    fullJob = ds.full === "1";
     picked = +ds.job ? await get("/api/" + encodeURIComponent(project) + "/job/" + ds.job).catch(x => (toast(x.message, true), null)) : null;
     if (view() !== "work") { location.hash = "work"; return; }
     return render();
   }
   try {
-    if (ds.burst) {
+    if (ds.set || ds.reset) {
+      const k = ds.set || ds.reset, v = ds.set ? $("#set-" + k).value.trim() : "";
+      await act({do: "set", key: k, value: v});
+      toast(ds.set ? k + " saved" : k + ": back to the config file");
+      delete cache[key("measures")];
+    } else if (ds.burst) {
       const cur = (cache[key("work")] || cache[key("settings")] || {}).burst_max || 10;
       await act({do: "burst", value: Math.max(1, Math.min(50, cur + +ds.burst))});
     } else if (ds.switch) {
@@ -467,16 +534,17 @@ document.addEventListener("click", async e => {
     } else if (ds.do) {
       const t = ds.text && $("#" + ds.text) ? $("#" + ds.text).value.trim() : "";
       if ((ds.do === "answer" || ds.do === "refuse") && !t) { toast("Write the answer first.", true); $("#" + ds.text).focus(); return; }
-      if (ds.do === "drop" && !confirmDrop(b)) return;
-      await act({do: ds.do, id: ds.id, text: t || undefined});
-      toast(ds.id + ": done");
+      if (["drop", "stop", "push", "unqueue"].includes(ds.do) && !confirmDrop(b)) return;
+      const r = await act({do: ds.do, id: ds.id, text: t || undefined});
+      toast((ds.label || ds.do) + (ds.id ? " " + ds.id : "") + ": done" + (r && r.reason ? " (" + r.reason + ")" : ""));
+      if (picked && ds.do === "stop") picked = await get("/api/" + encodeURIComponent(project) + "/job/" + picked.job).catch(() => picked);
     } else return;
     render();
   } catch (_) {}
 });
 function confirmDrop(b) {
   if (b.dataset.armed) return true;
-  b.dataset.armed = "1"; b.textContent = "Click again to drop"; return false;
+  b.dataset.armed = "1"; b.textContent = "Click again: " + (b.dataset.label || "drop"); return false;
 }
 document.addEventListener("change", e => { if (e.target.id === "now") { delegateNow = e.target.checked; render(); } });
 window.addEventListener("hashchange", render);
@@ -488,6 +556,14 @@ window.addEventListener("hashchange", render);
     project = (projects.find(p => p.name === saved) || projects[0] || {}).name;
     await render();
     setInterval(() => { if (!document.hidden && !inflight && !editing()) render(); }, 15000);
+    // A running job's steps refresh every 4 s; only its card is redrawn.
+    setInterval(async () => {
+      if (document.hidden || view() !== "work" || !picked || !picked.stoppable || $("#job [data-armed]")) return;
+      const j = await get("/api/" + encodeURIComponent(project) + "/job/" + picked.job).catch(() => null);
+      const el = $("#job"); if (!j || !el || !picked || j.job !== picked.job) return;
+      picked = j; const box = $("#job .steps"), atEnd = !box || box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+      el.innerHTML = jobCard(j); const nb = $("#job .steps"); if (nb && atEnd) nb.scrollTop = nb.scrollHeight;
+    }, 4000);
   } catch (e) { $("#main").innerHTML = `<div class="panel err">aiq serve is not answering: ${esc(e.message)}</div>`; }
 })();
 </script>

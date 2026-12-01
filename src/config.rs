@@ -61,6 +61,7 @@ const KNOWN: &[&str] = &[
     "impact",
     "decisions",
     "policy",
+    "baseline",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
@@ -79,7 +80,18 @@ const KNOWN_PREFIXES: &[&str] = &[
 ];
 
 /// Keys `aiq serve` may set for a project (kv `setting:<key>`).
-pub const DASHBOARD: &[&str] = &["auto_promote", "burst_max"];
+pub const DASHBOARD: &[&str] = &[
+    "auto_promote",
+    "burst_max",
+    "workers",
+    "peak_hours",
+    "needs_you_max",
+    "goal",
+    "gate",
+    "gate_timeout_minutes",
+    "protected_paths",
+    "baseline",
+];
 
 pub const DEFAULT_CONFIG: &str = "tools/aiq/default.cfg";
 

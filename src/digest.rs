@@ -105,6 +105,58 @@ fn job_log(repo: &Repo, job: i64) -> Result<(String, Value)> {
     Ok((d["log"].as_str().unwrap_or("").to_string(), d))
 }
 
+/// The run as readable steps, oldest first, the last `max` of them: what
+/// the worker said, each tool call with its file, command or pattern, and
+/// each failed call. Made here, in code, for the owner's dashboard.
+pub fn steps(log: &Path, max: usize) -> Vec<Value> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let mut out: Vec<Value> = Vec::new();
+    for l in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l.trim()) else {
+            continue;
+        };
+        if v["type"] == "result" {
+            let t = format!("finished: {}", v["subtype"].as_str().unwrap_or("?"));
+            out.push(json!({"kind": "end", "text": t}));
+        }
+        for t in v["message"]["content"].as_array().into_iter().flatten() {
+            let step = match t["type"].as_str() {
+                Some("text") => {
+                    let s = t["text"].as_str().unwrap_or("").trim();
+                    (!s.is_empty()).then(|| json!({"kind": "says", "text": line(s, 600)}))
+                }
+                Some("tool_use") => {
+                    let i = &t["input"];
+                    let what = [
+                        "file_path",
+                        "command",
+                        "pattern",
+                        "path",
+                        "url",
+                        "description",
+                    ]
+                    .iter()
+                    .find_map(|k| i[*k].as_str())
+                    .unwrap_or("");
+                    let name = t["name"].as_str().unwrap_or("?");
+                    Some(json!({"kind": "tool", "text": line(&format!("{name} {what}"), 300)}))
+                }
+                Some("tool_result") if t["is_error"] == true => {
+                    let body = match &t["content"] {
+                        Value::String(s) => s.clone(),
+                        c => c.to_string(),
+                    };
+                    Some(json!({"kind": "error", "text": line(&body, 300)}))
+                }
+                _ => None,
+            };
+            out.extend(step);
+        }
+    }
+    let from = out.len().saturating_sub(max);
+    out.split_off(from)
+}
+
 /// `aiq log <job> [--digest | --tail N | --grep pattern]`.
 pub fn cmd_log(repo: &Repo, job: &str, tail: Option<&str>, grep: Option<&str>) -> Result<Output> {
     let job: i64 = job
