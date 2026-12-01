@@ -97,6 +97,56 @@ fn overlapping_edit_holds_names_the_path_and_lands_once_gone() {
     assert_eq!(k.json["results"][0]["state"], "published");
     assert_eq!(t.main_sha(), sha);
     assert_eq!(t.read("a.txt"), "a2\n");
+
+    // Switch day: the owner copied in by hand exactly the files a publish
+    // adds (aiq's config). Byte-identical copies are not in the way; one
+    // that differs still holds.
+    t.write("tools/aiq/default.cfg", "worktrees = ../{repo}.wt\n");
+    t.write("tools/aiq/gate.ps1", "mine\n");
+    let cfg = t.branch_commit(
+        "cfg",
+        &[
+            ("tools/aiq/default.cfg", "worktrees = ../{repo}.wt\n"),
+            ("tools/aiq/gate.ps1", "theirs\n"),
+        ],
+    );
+    let o = t.aiq(&["land", "cfg"]);
+    assert_eq!(o.json["state"], "held", "{}", o.stdout);
+    assert_eq!(o.json["paths"], serde_json::json!(["tools/aiq/gate.ps1"]));
+    t.write("tools/aiq/gate.ps1", "theirs\n");
+    let k = t.aiq(&["tick"]);
+    assert_eq!(k.json["results"][0]["state"], "published", "{}", k.stdout);
+    assert_eq!(t.main_sha(), cfg);
+    assert_eq!(
+        t.read("tools/aiq/default.cfg"),
+        "worktrees = ../{repo}.wt\n"
+    );
+    assert_eq!(t.git(&["status", "--porcelain"]), "");
+
+    // A file main has that goes missing from the checkout is named by
+    // `aiq status` (aiq reads its config and runs the gate from there).
+    std::fs::remove_file(t.path("tools/aiq/gate.ps1")).unwrap();
+    let s = t.aiq(&["status"]);
+    let w = s.json["warnings"].to_string();
+    assert!(
+        w.contains("missing from your checkout (tools/aiq/gate.ps1)"),
+        "{w}"
+    );
+    // aiq's config missing from disk: main's committed copy still applies.
+    std::fs::remove_file(t.path("tools/aiq/default.cfg")).unwrap();
+    let s = t.aiq(&["status"]);
+    let gate = s.json["gate_worktree"]["path"]
+        .as_str()
+        .unwrap()
+        .replace('\\', "/");
+    assert!(gate.ends_with("game.wt/gate"), "{}", s.stdout);
+    t.git(&[
+        "checkout",
+        "--",
+        "tools/aiq/gate.ps1",
+        "tools/aiq/default.cfg",
+    ]);
+    assert_eq!(t.aiq(&["status"]).json["warnings"], serde_json::json!([]));
 }
 
 #[test]

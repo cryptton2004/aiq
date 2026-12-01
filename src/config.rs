@@ -186,7 +186,14 @@ impl Config {
         };
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => Some(t),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => None,
+            // Missing from the owner's checkout but committed: main's copy
+            // (`aiq status` warns that the file is missing).
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !required => {
+                git::run(&repo.root, &["show", &format!("HEAD:{DEFAULT_CONFIG}")])
+                    .ok()
+                    .filter(|r| r.ok)
+                    .map(|r| String::from_utf8_lossy(&r.stdout).into_owned())
+            }
             Err(e) => {
                 return Err(AiqError::config(format!(
                     "cannot read config {}: {e}",

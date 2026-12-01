@@ -171,6 +171,9 @@ contract yet.
 
 ## 6. Changelog
 
+- **2026-12-01, api 1**: `aiq status --json` gains `warnings`; a published
+  queue row may carry `missing`. An untracked file identical to the one a
+  publish adds no longer holds it.
 - **2026-12-01, api 1**: `aiq serve` gains `/api/<p>/measures`, the actions
   `set`, `stop`, `unqueue` and `push`, the job fields `steps`, `dir` and
   `stoppable`, and option kinds `job` and `link` on Waits items. New config

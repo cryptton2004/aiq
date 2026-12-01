@@ -138,6 +138,9 @@ pub fn tick(repo: &Repo, cfg: &Config) -> Result<Value> {
                 row["from"] = json!(p.from);
                 row["to"] = json!(p.to);
                 row["how"] = json!(p.how);
+                if !p.missing.is_empty() {
+                    row["missing"] = json!(p.missing);
+                }
             }
             Err(Verdict::Done) => {
                 remove(repo, &e)?;

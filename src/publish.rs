@@ -32,6 +32,9 @@ pub struct Check {
     pub verdict: Verdict,
     /// The worktree that has main checked out, if any.
     pub checkout: Option<PathBuf>,
+    /// Untracked or ignored files in the way whose content is exactly what
+    /// the publish brings: not held; replaced by the same bytes.
+    pub same: Vec<String>,
 }
 
 /// The current main sha.
@@ -54,56 +57,108 @@ pub fn main_checkout(repo: &Repo, cfg: &Config) -> Result<Option<PathBuf>> {
 pub fn check(repo: &Repo, cfg: &Config, cand: &str) -> Result<Check> {
     let main = main_sha(repo, cfg)?;
     let checkout = main_checkout(repo, cfg)?;
-    let verdict = verdict(repo, &main, cand, checkout.as_deref())?;
+    let (verdict, same) = verdict(repo, &main, cand, checkout.as_deref())?;
     Ok(Check {
         main,
         verdict,
         checkout,
+        same,
     })
 }
 
-fn verdict(repo: &Repo, main: &str, cand: &str, checkout: Option<&Path>) -> Result<Verdict> {
+fn verdict(
+    repo: &Repo,
+    main: &str,
+    cand: &str,
+    checkout: Option<&Path>,
+) -> Result<(Verdict, Vec<String>)> {
     if git::is_ancestor(&repo.root, cand, main)? {
-        return Ok(Verdict::Done);
+        return Ok((Verdict::Done, Vec::new()));
     }
     if !git::is_ancestor(&repo.root, main, cand)? {
-        return Ok(Verdict::Stale {
-            reason: "not a fast-forward of main (main has commits it does not have)".to_string(),
-        });
+        return Ok((
+            Verdict::Stale {
+                reason: "not a fast-forward of main (main has commits it does not have)"
+                    .to_string(),
+            },
+            Vec::new(),
+        ));
     }
     let Some(dir) = checkout else {
-        return Ok(Verdict::Ready);
+        return Ok((Verdict::Ready, Vec::new()));
     };
     if let Some(op) = operation_in_progress(dir)? {
-        return Ok(Verdict::Held {
-            paths: Vec::new(),
-            reason: format!("{op} in progress in {}", dir.display()),
-        });
+        return Ok((
+            Verdict::Held {
+                paths: Vec::new(),
+                reason: format!("{op} in progress in {}", dir.display()),
+            },
+            Vec::new(),
+        ));
     }
     let changes = changed(&repo.root, main, cand)?;
     let dirty = dirty_paths(dir)?;
     let mut paths: Vec<String> = Vec::new();
-    for d in &dirty {
+    let mut alike: Vec<String> = Vec::new();
+    // A file not in main that is already exactly what the publish adds
+    // (the owner copied it in by hand) is not in the way.
+    let added_as_is = |p: &str, untracked: bool| {
+        untracked
+            && changes.iter().any(|(st, c)| *st == 'A' && same(c, p))
+            && identical(dir, cand, p)
+    };
+    for (code, d) in &dirty {
         if changes.iter().any(|(_, c)| overlaps(d, c)) {
-            paths.push(d.clone());
+            if added_as_is(d, code == "??") {
+                alike.push(d.clone());
+            } else {
+                paths.push(d.clone());
+            }
         }
     }
     for p in in_the_way(dir, &changes) {
-        if !paths.iter().any(|x| same(x, &p)) {
+        if paths.iter().any(|x| same(x, &p)) || alike.iter().any(|x| same(x, &p)) {
+            continue;
+        }
+        if added_as_is(&p, true) {
+            alike.push(p);
+        } else {
             paths.push(p);
         }
     }
     if paths.is_empty() {
-        return Ok(Verdict::Ready);
+        return Ok((Verdict::Ready, alike));
     }
     paths.sort();
-    Ok(Verdict::Held {
-        reason: format!(
-            "local changes in {} on paths this publish changes",
-            dir.display()
-        ),
-        paths,
-    })
+    Ok((
+        Verdict::Held {
+            reason: format!(
+                "local changes in {} on paths this publish changes",
+                dir.display()
+            ),
+            paths,
+        },
+        Vec::new(),
+    ))
+}
+
+/// The file at `path` in the checkout has exactly the bytes `cand` has
+/// there (after the repository's own clean filters, as git would add it).
+fn identical(dir: &Path, cand: &str, path: &str) -> bool {
+    let want = git::run(
+        dir,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{cand}:{path}"),
+        ],
+    );
+    let have = git::run(dir, &["hash-object", "--path", path, "--", path]);
+    match (want, have) {
+        (Ok(w), Ok(h)) => w.ok && h.ok && !w.out().is_empty() && w.out() == h.out(),
+        _ => false,
+    }
 }
 
 /// The outcome of one publish attempt.
@@ -114,6 +169,9 @@ pub struct Published {
     /// `ff` (the owner's checkout was fast-forwarded) or `ref` (only the
     /// branch moved, because no checkout has it).
     pub how: &'static str,
+    /// Paths the publish changed that are still missing from the owner's
+    /// checkout afterwards (aiq restores them once; these did not come back).
+    pub missing: Vec<String>,
 }
 
 /// Publishes `cand` if [`check`] says Ready; otherwise returns the verdict.
@@ -128,6 +186,7 @@ pub fn publish(
         return Ok(Err(c.verdict));
     }
     let main_ref = repo.main_ref(cfg);
+    let mut missing = Vec::new();
     let how = match &c.checkout {
         Some(dir) => {
             // Compare-and-swap: the checkout must still be on main at the
@@ -137,8 +196,19 @@ pub fn publish(
             if head_ref != main_ref || head.as_deref() != Some(c.main.as_str()) {
                 return Err(AiqError::new("BUSY", "main moved while publishing").retryable());
             }
+            // Copies identical to what is published make way for it.
+            let mut moved: Vec<&String> = Vec::new();
+            for p in &c.same {
+                if identical(dir, cand, p) && std::fs::remove_file(dir.join(p)).is_ok() {
+                    moved.push(p);
+                }
+            }
             let r = git::run(dir, &["merge", "--ff-only", "--no-stat", "--quiet", cand])?;
             if !r.ok {
+                for p in moved {
+                    let blob = git::run(dir, &["cat-file", "blob", &format!("{cand}:{p}")])?;
+                    std::fs::write(dir.join(p), &blob.stdout)?;
+                }
                 // git refused (its overlap rule found something aiq's check
                 // did not). Nothing was written: report it as held.
                 return Ok(Err(Verdict::Held {
@@ -146,6 +216,7 @@ pub fn publish(
                     reason: format!("git refused the fast-forward: {}", first_lines(&r.stderr)),
                 }));
             }
+            missing = restore_missing(dir, &repo.root, &c.main, cand)?;
             "ff"
         }
         None => {
@@ -166,7 +237,33 @@ pub fn publish(
         from: c.main,
         to: cand.to_string(),
         how,
+        missing,
     }))
+}
+
+/// Files the publish brought that are not on disk after the fast-forward
+/// (something removed them as git wrote them): checked out again from main,
+/// once. Returns those still missing.
+fn restore_missing(dir: &Path, root: &Path, main: &str, cand: &str) -> Result<Vec<String>> {
+    let gone = |all: &[String]| -> Vec<String> {
+        all.iter()
+            .filter(|p| std::fs::symlink_metadata(dir.join(p)).is_err())
+            .cloned()
+            .collect()
+    };
+    let brought: Vec<String> = changed(root, main, cand)?
+        .into_iter()
+        .filter(|(st, _)| *st != 'D')
+        .map(|(_, p)| p)
+        .collect();
+    let first = gone(&brought);
+    if first.is_empty() {
+        return Ok(first);
+    }
+    let mut args = vec!["checkout", "--"];
+    args.extend(first.iter().map(String::as_str));
+    git::run(dir, &args)?;
+    Ok(gone(&first))
 }
 
 fn first_lines(s: &str) -> String {
@@ -201,7 +298,7 @@ fn changed(root: &Path, main: &str, cand: &str) -> Result<Vec<(char, String)>> {
 }
 
 /// Every path with a staged, unstaged or untracked (not ignored) change.
-fn dirty_paths(dir: &Path) -> Result<Vec<String>> {
+fn dirty_paths(dir: &Path) -> Result<Vec<(String, String)>> {
     let r = git::run(
         dir,
         &[
@@ -222,7 +319,7 @@ fn dirty_paths(dir: &Path) -> Result<Vec<String>> {
     }
     Ok(git::split_z(&r.stdout)
         .into_iter()
-        .filter_map(|e| e.get(3..).map(str::to_string))
+        .filter_map(|e| Some((e.get(..2)?.to_string(), e.get(3..)?.to_string())))
         .collect())
 }
 

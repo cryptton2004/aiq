@@ -59,7 +59,11 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             r["bug"].as_str().unwrap_or("a fix")
         );
     }
+    let warnings = warnings(repo, cfg, checkout.as_deref());
     let mut t = t_red;
+    for w in &warnings {
+        t.push_str(&format!("WARNING: {w}\n"));
+    }
     if let Some(p) = &paused {
         t.push_str(&format!(
             "PAUSED: no new worker starts ({p}); aiq resume restarts them\n"
@@ -152,9 +156,37 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             "main_red": main_red,
             "stalled": stalled,
             "idle": idle,
+            "warnings": warnings,
         }),
         t,
     ))
+}
+
+/// What makes aiq run with less than the owner set up: a gate script it
+/// cannot protect, and files main has that are missing from the owner's
+/// checkout (aiq reads its config and runs the gate from there).
+fn warnings(repo: &Repo, cfg: &Config, checkout: Option<&std::path::Path>) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(Err(p)) = crate::integrate::referee_script(cfg, "gate", &repo.root) {
+        out.push(format!(
+            "the gate runs {p}, outside this repository, so aiq cannot protect it from workers; \
+             keep it in the repository and name it by a relative path"
+        ));
+    }
+    let Some(dir) = checkout else { return out };
+    let missing: Vec<String> = git::run(dir, &["ls-files", "--deleted", "-z"])
+        .map(|r| git::split_z(&r.stdout))
+        .unwrap_or_default();
+    if !missing.is_empty() {
+        let shown: Vec<&str> = missing.iter().take(10).map(String::as_str).collect();
+        out.push(format!(
+            "{} file(s) main has are missing from your checkout ({}{}); git restore brings them back",
+            missing.len(),
+            shown.join(", "),
+            if missing.len() > 10 { ", ..." } else { "" }
+        ));
+    }
+    out
 }
 
 fn short(v: &Value) -> String {
@@ -178,6 +210,7 @@ pub fn cmd_line(repo: &Repo, cfg: &Config) -> Result<Output> {
                 "AIQ RUN",
                 "STALLED",
                 "HELD",
+                "WARNING",
             ]
             .iter()
             .any(|p| l.starts_with(p))

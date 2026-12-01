@@ -31,14 +31,25 @@ Copy `default.cfg` to the target repository's `tools/aiq/default.cfg`. Every
 key is commented there, and with no file every default applies. Set at least:
 
 ```
-# The command aiq gates a candidate with (exit 0 = green).
-gate = pwsh -NoProfile -File scripts/gate.ps1
+# The command aiq gates a candidate with (exit 0 = green). It runs in the
+# gate worktree, so name the script by its path in the repository.
+gate = pwsh -NoProfile -File tools/aiq/gate.ps1
+# Everything the gate runs, so no worker can change the referee alone.
+protected_paths = tools/aiq/, scripts/gate/
 # ait, unless AIT_EXE or PATH has it.
 ait = tools/ait/ait.exe
 ```
 
-The config is a protected path: a worker's change to it waits for the
-owner's `aiq allow`.
+The config and the gate's script are protected paths: a worker's change to
+them waits for the owner's `aiq allow`. List in `protected_paths` the files
+the gate script calls too (its helpers and libraries). `aiq status` warns
+when the gate runs a script outside the repository, which aiq cannot
+protect.
+
+Commit the config and the gate script through aiq itself: put them on a
+branch, then `aiq land <branch>` from the target repository. Copies of the
+same files already in your checkout (byte for byte) do not hold that
+publish.
 
 ## 3. Install
 
@@ -82,7 +93,21 @@ tells you if it grows. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
 model.
 
-## 6. Tell the agents: add this block to the target repo's AGENTS.md
+## 6. Tell the agents: write the workflow into the target repo's docs
+
+The target repository's AGENTS.md (and any playbook) must describe aiq as
+the way work is done, not as an override on top of an older workflow.
+Rewrite the sections about claiming, finishing, merging and pushing so
+they state only the current way, and remove the old ones. In the same
+change:
+
+- Retire the old runner's scripts, but first check what still depends on
+  them: a gate or push script may load the old libraries, and their only
+  tests may live in the old runner's self-test. Keep or move the tests of
+  every script that stays.
+- Put the gate script and everything it calls under `protected_paths`.
+
+The rules the agents need, to fold into those docs:
 
 ```markdown
 ## Merge queue (aiq)
