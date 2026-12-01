@@ -797,6 +797,10 @@ them. A page you open again shows its last answer at once, with a
   owner's, its buttons and the command that does the same. Every item has a button: a held publish can
   be taken out of the queue, a sampled transcript opens in the page, an
   alarm opens the setting it names.
+- **Stat cards** (the Bridge's tiles and each page's cards): a value too
+  long for its card (a path, the gate command) shows on one line in
+  smaller type, cut with `…`; hovering the card shows its label, full
+  value and note.
 - **Work**: every open issue in ait's board order (backlog, ready, waiting,
   running, in review; within each, ait's own priority, rank and id), with
   chips (priority, the running job, who holds the claim), what delegating

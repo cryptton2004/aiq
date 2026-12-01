@@ -105,10 +105,10 @@ pub fn raise(
 
 /// A standing alarm's parts (see `raise`), if it was raised with them.
 pub fn parts(repo: &Repo, kind: &str) -> Result<Option<Value>> {
-    let key = if kind == "canary" {
-        ALARM
-    } else {
-        "boot_alarm"
+    let key = match kind {
+        "canary" => ALARM,
+        "boot" => "boot_alarm",
+        _ => return Ok(None),
     };
     let c = db::open()?;
     Ok(db::kv_get(&c, &repo.project, &format!("{key}_parts"))?

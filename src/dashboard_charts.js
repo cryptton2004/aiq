@@ -35,7 +35,7 @@ function inWindow(ch) {
   return (ch.markers || []).filter(m => (m.until_ms || m.at_ms) >= ch.from_ms && m.at_ms <= ch.to_ms)
     .sort((a, b) => a.at_ms - b.at_ms).map((m, i) => Object.assign({}, m, {n: i + 1}));
 }
-const badge = (m, extra) => `<span data-mk="${m.n}" title="${esc("#" + m.n + " " + when(m.at_ms) + " " + mkOf(m)[1] + ": " + m.name)}" style="display:inline-block;min-width:18px;padding:0 4px;border-radius:4px;background:${mkOf(m)[0]};color:#0D1117;font:700 10px/16px ui-monospace,monospace;text-align:center;cursor:default;${extra || ""}">${m.n}</span>`;
+const mkBadge = (m, extra) => `<span data-mk="${m.n}" title="${esc("#" + m.n + " " + when(m.at_ms) + " " + mkOf(m)[1] + ": " + m.name)}" style="display:inline-block;min-width:18px;padding:0 4px;border-radius:4px;background:${mkOf(m)[0]};color:#0D1117;font:700 10px/16px ui-monospace,monospace;text-align:center;cursor:default;${extra || ""}">${m.n}</span>`;
 // Numbered tags above the charts, staggered over up to three rows so close
 // markers stay readable.
 function markerTags(ms, ch) {
@@ -47,7 +47,7 @@ function markerTags(ms, ch) {
     if (lane < 0) lane = last.indexOf(Math.min(...last));
     last[lane] = x;
     const shift = x < 15 ? "0" : x > 985 ? "-100%" : "-50%";
-    return badge(m, `position:absolute;left:${x / 10}%;top:${lane * 19}px;transform:translateX(${shift})`);
+    return mkBadge(m, `position:absolute;left:${x / 10}%;top:${lane * 19}px;transform:translateX(${shift})`);
   });
   const rows = last.filter(l => l > -99).length;
   return `<div style="display:grid;grid-template-columns:168px minmax(0,1fr);gap:12px;align-items:end"><div class="sub">markers</div>
@@ -58,7 +58,7 @@ function markerList(ms) {
   const legend = `<div class="sub" style="display:flex;gap:6px 18px;flex-wrap:wrap">${Object.values(MK).map(k => `<span><span style="display:inline-block;width:3px;height:12px;background:${k[0]};margin-right:6px;vertical-align:-2px"></span>${k[2]}</span>`).join("")}</div>`;
   if (!ms.length) return `<div style="margin-top:8px">${legend}<div class="sub" style="margin-top:6px">No markers in this window.</div></div>`;
   const rows = ms.slice().reverse().map(m => `<div data-mk="${m.n}" style="display:grid;grid-template-columns:34px 170px 130px minmax(0,1fr);gap:8px;align-items:center;padding:3px 0;border-bottom:1px solid #222934;font-size:12px">
-${badge(m)}<span class="mono sub">${esc(when(m.at_ms))}${m.until_ms ? " to " + esc(hhmm(m.until_ms)) : ""}</span><span style="color:${mkOf(m)[0]}">${esc(mkOf(m)[1])}</span><span style="color:#C9D1D9;overflow-wrap:anywhere">${esc(m.name)}</span></div>`).join("");
+${mkBadge(m)}<span class="mono sub">${esc(when(m.at_ms))}${m.until_ms ? " to " + esc(hhmm(m.until_ms)) : ""}</span><span style="color:${mkOf(m)[0]}">${esc(mkOf(m)[1])}</span><span style="color:#C9D1D9;overflow-wrap:anywhere">${esc(m.name)}</span></div>`).join("");
   return `<div style="margin-top:10px">${legend}<div class="sub" style="margin:10px 0 4px">${ms.length} marker(s) in this window, newest first</div>
 <div style="max-height:200px;overflow-y:auto">${rows}</div></div>`;
 }

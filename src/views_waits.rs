@@ -157,7 +157,12 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     items.extend(transcript_sample(repo)?);
     for (kind, m) in crate::canary::standing(repo)? {
         let shape = crate::waits_text::alarm(repo, kind, &m)?;
-        items.push(with(json!({"kind": if kind == "canary" { "Gate canary" } else { "Start-up cost" },
+        let name = match kind {
+            "canary" => "Gate canary",
+            "config" => "Config unreadable",
+            _ => "Start-up cost",
+        };
+        items.push(with(json!({"kind": name,
             "tone": "bad", "id": "", "title": "", "since": "", "ask": m,
             "change": "Nothing changes until you fix what it names; the alarm clears on the next good run.",
             "why": "The referee itself looks wrong, and only you change the referee.",

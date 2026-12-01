@@ -49,6 +49,7 @@ h1{margin:0;font-size:22px;font-weight:700}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:12px 18px;padding:14px 0;border-bottom:1px solid var(--rule)}
 .line{display:grid;gap:12px;padding:8px 0;border-bottom:1px solid var(--rule);align-items:center}
 .ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile{min-width:0}.tile .v{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}.tile .v.long{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace;font-size:14px!important;margin-top:10px}.tile .note{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tag{font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;border:1px solid;border-radius:999px;padding:2px 9px}
 .bar{height:10px;background:var(--rule);border-radius:5px;overflow:hidden;display:flex}
 textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text);border:1px solid #3A4350;border-radius:8px;padding:8px 10px;width:100%}
@@ -209,10 +210,14 @@ function fill(d) {
 // ---- Bridge ----
 const NAMES = {builders: "Builders running", waiting: "Waiting for you", shipped: "Shipped, rolling 24 h", breaker: "Breaker open", paused: "Paused"};
 const COLORS = {builders: "#58A6FF", waiting: "#F0B44C", shipped: "#56D364", breaker: "#F47067", paused: "#9AA6B2"};
+// A stat card's value too long to fit (a path, a command): one line in
+// smaller type, cut with an ellipsis; the card's tooltip has all of it.
+const isLong = v => String(v == null ? "" : v).length > 18;
+const tileTip = t => [t.label, t.value, t.note].filter(x => x != null && x !== "").join("\n");
 function tiles(d) {
   return `<section id="tiles" aria-label="Status" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
-${d.tiles.map(t => `<div class="panel tile" style="border-top-color:${t.tone === "plain" ? "#2A313C" : t.tone === "blue" ? "#58A6FF" : tone(t.tone)}"><div class="l">${esc(t.label)}</div>
-${t.loading ? `<div class="v"><span class="spin" role="img" aria-label="loading"></span></div><div class="sub" style="margin-top:4px">asking ait</div>` : `<div class="v" style="color:${t.tone === "blue" || t.tone === "idea" ? "#E6EDF3" : tone(t.tone)}">${esc(t.value)}</div><div class="sub" style="margin-top:4px;line-height:1.4">${esc(t.note)}</div>`}</div>`).join("")}</section>`;
+${d.tiles.map(t => `<div class="panel tile" title="${esc(tileTip(t))}" style="border-top-color:${t.tone === "plain" ? "#2A313C" : t.tone === "blue" ? "#58A6FF" : tone(t.tone)}"><div class="l">${esc(t.label)}</div>
+${t.loading ? `<div class="v"><span class="spin" role="img" aria-label="loading"></span></div><div class="sub" style="margin-top:4px">asking ait</div>` : `<div class="v${isLong(t.value) ? " long" : ""}" style="color:${t.tone === "blue" || t.tone === "idea" ? "#E6EDF3" : tone(t.tone)}">${esc(t.value)}</div><div class="sub note" style="margin-top:4px;line-height:1.4">${esc(t.note)}</div>`}</div>`).join("")}</section>`;
 }
 function lanesPanel(d) {
   const rows = d.lanes.map(l => {
@@ -303,7 +308,7 @@ ${log.map(e => `<div class="line" style="grid-template-columns:110px 90px minmax
 
 // ---- Other pages ----
 function page(d) {
-  const cards = d.cards.length ? `<section class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">${d.cards.map(c => `<div class="panel tile"><div class="l">${esc(c.label)}</div><div class="v" style="font-size:19px">${esc(c.value)}</div><div class="sub" style="margin-top:4px">${esc(c.note)}</div></div>`).join("")}</section>` : "";
+  const cards = d.cards.length ? `<section class="grid" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr))">${d.cards.map(c => `<div class="panel tile" title="${esc(tileTip(c))}"><div class="l">${esc(c.label)}</div><div class="v${isLong(c.value) ? " long" : ""}" style="font-size:19px">${esc(c.value)}</div><div class="sub note" style="margin-top:4px">${esc(c.note)}</div></div>`).join("")}</section>` : "";
   const ser = d.series && d.series.series && d.series.from_ms ? `<section class="panel"><div class="ph"><h2>Over time</h2>${ranges()}</div><div style="display:flex;flex-direction:column;gap:6px">${charts(d.series)}</div></section>`
     : d.series && d.series.series ? `<section class="panel"><div class="ph"><h2>Over time</h2>${ranges()}</div><div style="display:flex;flex-direction:column;gap:6px">${d.series.series.map(s => spark(s.name, "", s.values.length ? s.values : [0], C.blue, 0, {from_ms: 0, to_ms: 1, markers: []})).join("")}</div></section>` : "";
   const tables = d.tables.map(t => `<section class="panel"><div class="ph"><h2>${esc(t.title)}</h2><span class="sub" style="display:flex;gap:10px;align-items:center">${esc(t.note ? t.note + "; " : "")}${t.rows.length} row(s)${t.action ? actBtn(t.action, "btn") : ""}</span></div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
