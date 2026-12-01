@@ -93,9 +93,16 @@ fn bad_config_and_usage_exit_2() {
     assert_eq!(o.code, 2, "{}", o.stdout);
     assert_eq!(t.aiq(&["frobnicate"]).code, 2);
     assert_eq!(t.aiq(&["status", "--bogus"]).code, 2);
-    assert_eq!(
-        t.aiq(&["version"]).json["version"],
-        env!("CARGO_PKG_VERSION")
+    let v = t.aiq(&["version"]).json;
+    assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+    // The contract a client checks before it relies on anything optional.
+    assert_eq!(v["api"], 1, "{v}");
+    assert!(v["schema"].as_u64().is_some_and(|s| s > 0), "{v}");
+    assert!(
+        v["features"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|x| x == "serve")),
+        "{v}"
     );
 }
 

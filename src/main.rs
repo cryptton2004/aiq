@@ -142,6 +142,20 @@ fn main() {
     std::process::exit(code);
 }
 
+/// The version of the JSON contract in docs/API.md; within it changes are
+/// additive only.
+const API: u32 = 1;
+/// Optional abilities, so a client uses one only when it is listed. A new
+/// one adds its name here and a line to the docs/API.md changelog.
+const FEATURES: [&str; 6] = [
+    "serve",
+    "workers",
+    "delegate",
+    "trials",
+    "replay",
+    "fair-share",
+];
+
 fn run(raw: &[String]) -> Result<Output> {
     let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
     let a = Args::parse(raw)?;
@@ -151,7 +165,10 @@ fn run(raw: &[String]) -> Result<Output> {
     if a.command == "version" {
         a.allow(&[])?;
         let v = env!("CARGO_PKG_VERSION");
-        return Ok(Output::new(json!({"version": v}), format!("aiq {v}")));
+        return Ok(Output::new(
+            json!({"version": v, "schema": db::SCHEMA, "api": API, "features": FEATURES}),
+            format!("aiq {v}"),
+        ));
     }
     if a.command == "workers" {
         a.allow(&[])?;
