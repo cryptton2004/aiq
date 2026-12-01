@@ -181,6 +181,10 @@ contract yet.
 
 ## 6. Changelog
 
+- **2026-12-01, api 1**: the `Transcript sample` items in
+  `GET /api/<p>/waits` are picked once per week and kept: jobs that finish
+  later no longer replace them, so at most three appear a week.
+
 - **2026-12-01, api 1**: a job's `boot_tokens` is empty when the job
   resumed an engine session; only fresh build sessions are compared with
   `boot_budget`. The `boot` item's `reason` in `needs_you` is reworded: it
