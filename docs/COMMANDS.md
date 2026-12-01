@@ -61,12 +61,12 @@ default file means every default. Unknown keys are refused (exit 2).
 | `goal` | none; one line put at the top of every brief |
 | `prompt.build` | none; a file (in the repository) appended to every build brief |
 | `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) |
-| `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file) |
+| `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file). When they name `--tools`, they replace the command's own `--tools` (a second `--tools` would add to the first) |
 | `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` |
 | `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on |
 | `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% |
 | `budget_pause_minutes` | `60` (how long a job paused at its budget waits) |
-| `boot_budget` | `0` (none); start-up tokens over it raise a Needs-you item |
+| `boot_budget` | `0` (none); a build's start-up tokens over it (fresh sessions only) raise a Needs-you item |
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
 | `review_diff_lines` | `800` (diff lines put in a review brief) |
@@ -466,8 +466,17 @@ workers; nobody needs to be at the PC.
   its time), the brief marks it stale and lists up to five of the new main
   commits. Nothing is refreshed automatically.
 - **Start-up cost.** The first request's input tokens are kept for every
-  job (`boot_tokens`). Over `boot_budget`, `aiq status` lists a `boot`
-  item under `needs_you` until a later job starts under it.
+  job that starts a fresh engine session (`boot_tokens`). A resumed session
+  (`resume.<name>`, after a stop, a budget pause or a review's rework)
+  replays its earlier conversation in that request, so it is not measured
+  and its `boot_tokens` is empty. Only builds are compared with
+  `boot_budget`; reviews never are, since their brief carries the diff
+  (up to `review_diff_lines`). A build over it puts a `boot` item under
+  `needs_you` in `aiq status` until a later fresh build starts under it.
+  The item gives the job, its tokens and roughly how many of them were its
+  brief, and says what may have grown: the engine's own tools, skills or
+  MCP servers, the rules file or the pack. Run `aiq boot-cost` to see
+  which.
 - **Packs.** `pack.build.<PREFIX>` (else `pack.build`) names a folder in the
   repository; it is copied into the job's folder and its path is filled in
   where the command says `{pack}`. aiq does not pick skills itself.

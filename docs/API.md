@@ -181,6 +181,13 @@ contract yet.
 
 ## 6. Changelog
 
+- **2026-12-01, api 1**: a job's `boot_tokens` is empty when the job
+  resumed an engine session; only fresh build sessions are compared with
+  `boot_budget`. The `boot` item's `reason` in `needs_you` is reworded: it
+  names the fresh session, roughly how much of it was the brief, and
+  `NEXT: run aiq boot-cost`. A `tools.<kind>` that names `--tools` replaces
+  the command's own `--tools`.
+
 - **2026-12-01, api 1**: `aiq tick` gives up the claims aiq's sessions
   still hold on dropped, done or released issues, one `released` row each
   in `issues`.

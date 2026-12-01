@@ -282,19 +282,33 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
 }
 
 /// Start-up tokens over `boot_budget` raise a Needs-you item (§16, item 3);
-/// a later job under it clears the item.
+/// a later job under it clears the item. Only builds that started a fresh
+/// session are measured (a resume replays its history), and reviews never
+/// are (their brief carries the diff).
 fn boot_cost(repo: &Repo, cfg: &Config, j: &Open) -> Result<()> {
     let Some(boot) = j.data["boot_tokens"].as_u64() else {
         return Ok(());
     };
+    if j.data["resumed_session"] == true {
+        return Ok(());
+    }
     let budget = cfg.number("boot_budget", 0)?;
     if budget == 0 {
         return Ok(());
     }
     let c = db::open()?;
     if boot > budget {
+        // About four characters a token: enough to tell a long brief apart.
+        let brief = j.data["brief"]
+            .as_str()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map_or(0, |m| m.len() / 4);
         let msg = format!(
-            "job {} ({}) started with {boot} tokens, over boot_budget {budget}: the rules file or pack has grown",
+            "job {} ({}) started a fresh session with {boot} tokens, over boot_budget {budget} \
+             (its brief is about {brief} of them): something the engine loads before the brief grew, \
+             such as its built-in tools, skills, MCP servers, the rules file or the pack. \
+             NEXT: run aiq boot-cost in your own terminal to see which command grew, \
+             then trim its tools or raise boot_budget",
             j.id, j.issue
         );
         db::kv_set(&c, &repo.project, "boot_alarm", &msg)?;

@@ -80,16 +80,24 @@ To have aiq build ready issues, set the engine in the config, as in
 `default.cfg`:
 
 ```
-engine.claude = claude -p --output-format stream-json --verbose --model {model} --session-id {session}
-resume.claude = claude -p --output-format stream-json --verbose --resume {session}
+engine.claude = claude -p --output-format stream-json --verbose --strict-mcp-config --tools Read,Edit,Write,Bash,Grep,Glob --model {model} --session-id {session}
+resume.claude = claude -p --output-format stream-json --verbose --strict-mcp-config --tools Read,Edit,Write,Bash,Grep,Glob --resume {session}
 workers = 2
 ```
+
+`--tools` loads only the built-in tools a worker needs and
+`--strict-mcp-config` loads no MCP servers, so the other tool definitions
+are not paid for in every request. `--allowedTools` is different: it only
+pre-approves tools, and every tool still loads. Add a tool to `--tools`
+(for example `Skill`) if a worker's pack needs it.
 
 The engine runs as you, so it uses your own `claude` login. Leave it unset
 to keep building by hand. Then run `aiq boot-cost` once in your own
 signed-in terminal. It tells you how many tokens a worker pays before
 reading its task. Set `boot_budget` a little above that, so the dashboard
-tells you if it grows. Reviews run on the same engine with another model
+tells you if it grows. Only a build that starts a fresh session is
+compared: a resumed session replays its earlier conversation, and a
+review's brief carries the diff, so neither counts as start-up. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
 model.
 

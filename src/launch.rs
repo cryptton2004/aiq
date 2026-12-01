@@ -98,10 +98,8 @@ pub fn launch(
     let clean = clean_room(repo)?;
     let (template, resumed) = template(cfg, engine, tier, clean, resume.is_some())?;
     // Without a resume command the engine starts a new session.
-    let engine_session = match resume {
-        Some(r) if resumed && !r.engine_session.is_empty() => r.engine_session.clone(),
-        _ => uuid(),
-    };
+    let reused = resume.filter(|r| resumed && !r.engine_session.is_empty());
+    let engine_session = reused.map_or_else(uuid, |r| r.engine_session.clone());
     let attempt = resume.map_or(1, |r| r.attempt);
     let token = format!("{:x}-{:x}-{}", now_i64(), std::process::id(), attempt);
     let exe = std::env::current_exe()?;
@@ -176,6 +174,9 @@ pub fn launch(
         "clean_room": clean,
         "pack": pack.to_string_lossy(),
         "engine_session": engine_session,
+        // A resumed session replays its history in its first request, so
+        // its start-up cost is not measured (only fresh sessions are).
+        "resumed_session": reused.is_some(),
         "lane": lane,
         "arm": crate::prompts::arm(cfg, id),
         "stops": resume.map_or(0, |r| r.stops),
@@ -215,9 +216,18 @@ pub fn spawn(job: i64, token: &str) -> Result<()> {
 
 /// `template` with `tools.<kind>` appended: the engine words that limit the
 /// tools a job of this kind gets (fewer tools, fewer start-up tokens).
+/// When they name `--tools`, the command's own `--tools` is dropped: a
+/// second `--tools` would add to the first, not replace it.
 pub fn with_tools(cfg: &Config, kind: &str, template: &str) -> String {
     match cfg.values.get(&format!("tools.{kind}")) {
-        Some(t) if !t.trim().is_empty() => format!("{template} {t}"),
+        Some(t) if !t.trim().is_empty() => {
+            let base = if crate::proc::names_tools(t) {
+                crate::proc::without_tools(template)
+            } else {
+                template.to_string()
+            };
+            format!("{base} {t}")
+        }
         _ => template.to_string(),
     }
 }

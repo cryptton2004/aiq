@@ -49,6 +49,57 @@ pub fn split(line: &str) -> Result<Vec<String>> {
     Ok(words)
 }
 
+/// Whether engine words name the `--tools` option.
+pub fn names_tools(line: &str) -> bool {
+    raw_words(line).iter().any(|w| is_tools(w))
+}
+
+fn is_tools(w: &str) -> bool {
+    w == "--tools" || w.starts_with("--tools=")
+}
+
+/// `line` without its `--tools` option and the tool names after it.
+pub fn without_tools(line: &str) -> String {
+    let mut out = Vec::new();
+    let mut skipping = false;
+    for w in raw_words(line) {
+        if is_tools(&w) {
+            skipping = w == "--tools";
+            continue;
+        }
+        if skipping && !w.starts_with('-') {
+            continue;
+        }
+        skipping = false;
+        out.push(w);
+    }
+    out.join(" ")
+}
+
+/// The words of a command line as written (quotes kept), so a line can be
+/// put back together after a word is taken out.
+fn raw_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in line.chars() {
+        if c == '"' {
+            quoted = !quoted;
+        }
+        if c.is_whitespace() && !quoted {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
 /// A command ready to run in `dir`.
 pub fn command(words: &[String], dir: &Path) -> Result<Command> {
     let (prog, args) = words
