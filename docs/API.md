@@ -152,11 +152,11 @@ runs on its own thread. Answers are JSON. An error answers
 | Path | Answer |
 |---|---|
 | `/api/projects` | `{"projects": [{"name", "path"}]}` |
-| `/api/<p>/bridge?range=24h\|7d\|30d` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers", ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
+| `/api/<p>/bridge?range=24h\|7d\|30d` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers": [{"name", "at_ms", "until_ms", "auto", "kind": "owner"\|"setting"\|"delegate"\|"breaker"}], ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
 | `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits"}` |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
-| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
+| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
 | `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
 | `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `time`, `builders`, `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
 | `/api/version` | `{"version", "api", "schema", "exe", "pid", "previous"}` (`previous`: the version a rollback brings back, or null) |
@@ -183,6 +183,27 @@ is a button that posts that action. Their answers are not part of the
 contract yet.
 
 ## 6. Changelog
+
+- **2026-12-01, api 1**: the link card's `mismatches` gains the kind
+  `orphan` (an issue waiting for the owner still claimed by an aiq worker
+  session no job runs as); `fix_link` and each tick release it, and the
+  action `answer` releases it first. `aiq run` reads its config before
+  every tick; a config it cannot read is a `needs_you` item of kind
+  `config` (until it reads again) and a `config refused` event; changed
+  keys are a `config reloaded` event with `keys`.
+
+- **2026-12-01, api 1**: each item in `GET /api/<p>/waits` gains
+  `headline` (one line in plain words) and `facts`
+  (`[{"label", "text"}]`: what happened, likely cause, next step, and the
+  like); an item for a review that sent work back also gains `findings`
+  (`[{"kind", "file", "line", "text", "open"}]`, `open` a `vscode://`
+  link to the file at that line, or null), taken from aiq's own record of
+  the review so none is cut short. `ask` keeps the full original text. The
+  `verify` `failed` event gains `summary`. Feature `readable-waits`.
+
+- **2026-12-01, api 1**: each chart marker in `GET /api/<p>/bridge` (and
+  the pages with an Over time chart) gains `kind`: `owner`, `setting`,
+  `delegate` or `breaker`; markers come oldest first.
 
 - **2026-12-01, api 1**: `aiq regate <ID>` and the action `regate` (a
   `Blocked on you` item blocked by red gates offers it); feature `regate`.

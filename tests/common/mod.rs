@@ -392,6 +392,22 @@ impl T {
         wait(c.spawn().unwrap())
     }
 
+    /// ait as `session` (as one of aiq's workers would call it).
+    pub fn ait_as(&self, session: &str, args: &[&str]) -> Value {
+        let mut c = Command::new(ait_exe());
+        c.args(args)
+            .arg("--json")
+            .current_dir(&self.repo)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("AIT_SESSION", session);
+        git_env(&mut c, &self.dir);
+        let o = wait(c.spawn().unwrap());
+        assert_eq!(o.code, 0, "ait {args:?}: {} {}", o.stdout, o.stderr);
+        o.json
+    }
+
     pub fn ait_ok(&self, args: &[&str]) -> Value {
         let o = self.ait(args);
         assert_eq!(o.code, 0, "ait {args:?}: {} {}", o.stdout, o.stderr);

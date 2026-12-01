@@ -174,4 +174,28 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
         "a tick, then three after the restart: {}",
         o.stdout
     );
+
+    // aiq run reads its config again each tick: a file that stops reading
+    // raises a standing alarm (the run keeps its last good values), and the
+    // fixed file clears it, with no restart.
+    let live = t.dir.join("live.cfg");
+    std::fs::write(&live, "tick_seconds = 1\n").unwrap();
+    let l = live.to_string_lossy().to_string();
+    let _ = std::fs::remove_file(&beat);
+    let mut run = t
+        .aiq_cmd(&t.repo, &["run", "--config", &l, "--ticks", "60"], &[])
+        .spawn()
+        .unwrap();
+    wait_for("the run to start", || beat.exists());
+    let alarm = || {
+        t.aiq(&["status"]).json["needs_you"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|n| n["kind"] == "config"))
+    };
+    std::fs::write(&live, "tick_seconds = 1\nboot_budjet = 5000\n").unwrap();
+    wait_for("the config alarm", alarm);
+    std::fs::write(&live, "tick_seconds = 1\nboot_budget = 5000\n").unwrap();
+    wait_for("the alarm to clear", || !alarm());
+    let _ = run.kill();
+    let _ = run.wait();
 }

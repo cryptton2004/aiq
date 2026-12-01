@@ -64,7 +64,9 @@ mod update;
 mod views;
 mod views_charts;
 mod views_pages;
+mod views_waits;
 mod views_work;
+mod waits_text;
 mod weekly;
 mod worker;
 
@@ -158,7 +160,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 9] = [
+const FEATURES: [&str; 10] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -168,6 +170,7 @@ const FEATURES: [&str; 9] = [
     "replay",
     "fair-share",
     "regate",
+    "readable-waits",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {
@@ -256,7 +259,7 @@ fn run(raw: &[String]) -> Result<Output> {
             let cfg = Config::load(&repo, None)?;
             list.push((repo, cfg));
         }
-        return tick::cmd_run(&list, a.opt("interval"), a.opt("ticks"), json_mode);
+        return tick::cmd_run(&list, None, a.opt("interval"), a.opt("ticks"), json_mode);
     }
     let start = match (a.opt("project"), a.opt("repo")) {
         (Some(name), _) => project::root_of(name)?,
@@ -295,7 +298,13 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&["interval", "ticks"])?;
             a.exactly(0, "no arguments")?;
             let list = [(repo, cfg)];
-            tick::cmd_run(&list, a.opt("interval"), a.opt("ticks"), json_mode)
+            tick::cmd_run(
+                &list,
+                a.opt("config"),
+                a.opt("interval"),
+                a.opt("ticks"),
+                json_mode,
+            )
         }
         "lint-prompts" => {
             a.allow(&[])?;

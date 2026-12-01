@@ -454,6 +454,13 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
             .find(|i| i["id"] == id.as_str())
             .unwrap_or_else(|| panic!("not waiting on the owner: {waits}"));
         assert_eq!(item["kind"], "Protected path");
+        // A one-line headline, the paths underneath it.
+        assert_eq!(
+            item["headline"],
+            format!("Land {id}? It changes a protected path"),
+            "{item}"
+        );
+        assert_eq!(item["facts"][0]["label"], "What it changes", "{item}");
         let bridge = s.json(&format!("/api/{p}/bridge"));
         assert_eq!(bridge["links"][0]["state"], "in sync", "{bridge}");
         assert!(s.json(&format!("/api/{p}/work"))["issues"].is_array());
@@ -630,6 +637,15 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         let b = s.json(&format!("/api/{p}/bridge?range=24h"));
         let marks = b["charts"]["markers"].to_string();
         assert!(marks.contains("new gate"), "{marks}");
+        // Each marker names its kind, so the chart can colour and list it.
+        let mine = b["charts"]["markers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["name"] == "new gate")
+            .unwrap()
+            .clone();
+        assert_eq!(mine["kind"], "owner", "{marks}");
     }
     assert_eq!(t.aiq_cfg(&["allow", &id]).code, 0);
     let o = t.aiq_cfg(&["tick"]);

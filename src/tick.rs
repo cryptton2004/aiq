@@ -23,6 +23,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
         let mut rows = integrate::pass(repo, cfg)?;
         let ait = crate::ait::Ait::new(repo, cfg)?;
         rows.extend(crate::claims::sweep(&ait, repo, cfg)?);
+        rows.extend(crate::claims::sweep_orphans(&ait, repo, cfg)?);
         rows
     } else {
         Vec::new()
@@ -201,19 +202,32 @@ fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool) {
 /// run shows as stopped, never as silence (design §14.6).
 pub fn cmd_run(
     projects: &[(Repo, Config)],
+    explicit: Option<&str>,
     interval: Option<&str>,
     ticks: Option<&str>,
     json_mode: bool,
 ) -> Result<Output> {
-    let secs = match interval {
-        Some(v) => v.parse::<u64>().map_err(|_| {
+    let fixed = match interval {
+        Some(v) => Some(v.parse::<u64>().map_err(|_| {
             AiqError::usage(format!("--interval {v} is not a whole number of seconds"))
-        })?,
-        None => match projects.first() {
-            Some((_, cfg)) => cfg.number("tick_seconds", 60)?,
-            None => 60,
-        },
+        })?),
+        None => None,
     };
+    // Each project's tick_seconds, unless --interval fixes it; read again
+    // with the config on every tick.
+    let every = |cfg: &Config| -> Result<u64> {
+        match fixed {
+            Some(s) => Ok(s),
+            None => cfg.number("tick_seconds", 60),
+        }
+    };
+    let secs = match projects.first() {
+        Some((_, cfg)) => every(cfg)?,
+        None => fixed.unwrap_or(60),
+    };
+    for (_, cfg) in projects {
+        every(cfg)?;
+    }
     let max = match ticks {
         Some(v) => Some(
             v.parse::<u64>()
@@ -235,16 +249,31 @@ pub fn cmd_run(
     // that share a `gate_resources` name still wait for each other.
     let longest = std::sync::atomic::AtomicI64::new(0);
     let ticks = std::sync::atomic::AtomicU64::new(0);
+    // Each project's config as its last tick read it (the samples use it).
+    let live: Vec<std::sync::Mutex<Config>> = projects
+        .iter()
+        .map(|(_, c)| std::sync::Mutex::new(c.clone()))
+        .collect();
+    // --config names one project's file; a run over the registry reads
+    // each project's own.
+    let explicit = if projects.len() == 1 { explicit } else { None };
     std::thread::scope(|s| {
         let mut threads = Vec::new();
-        for (repo, cfg) in projects {
-            let (longest, ticks, stop) = (&longest, &ticks, &stop);
+        for ((repo, first), mine) in projects.iter().zip(&live) {
+            let (longest, ticks, stop, every) = (&longest, &ticks, &stop, &every);
             threads.push(s.spawn(move || {
                 let mut n = 0u64;
+                let mut cfg = first.clone();
                 loop {
                     n += 1;
+                    if n > 1 {
+                        refresh(repo, &mut cfg, explicit);
+                        if let Ok(mut m) = mine.lock() {
+                            *m = cfg.clone();
+                        }
+                    }
                     let began = crate::events::now_i64();
-                    one(repo, cfg, n, json_mode);
+                    one(repo, &cfg, n, json_mode);
                     longest.fetch_max(
                         crate::events::now_i64() - began,
                         std::sync::atomic::Ordering::Relaxed,
@@ -255,6 +284,7 @@ pub fn cmd_run(
                     }
                     // Sleep in slices, so an update's restart waits only
                     // for the tick that is running, not for the next one.
+                    let secs = every(&cfg).unwrap_or(secs);
                     let wake = std::time::Instant::now() + Duration::from_secs(secs.max(1));
                     while std::time::Instant::now() < wake
                         && !stop.load(std::sync::atomic::Ordering::Relaxed)
@@ -274,7 +304,12 @@ pub fn cmd_run(
                 let now = crate::events::now_i64().to_string();
                 let _ = std::fs::write(home.join("heartbeat"), &now);
                 let ms = longest.swap(0, std::sync::atomic::Ordering::Relaxed);
-                let _ = crate::telemetry::sample(projects, ms);
+                let now_cfg: Vec<(&Repo, Config)> = projects
+                    .iter()
+                    .zip(&live)
+                    .map(|((r, c), m)| (r, m.lock().map_or_else(|_| c.clone(), |m| m.clone())))
+                    .collect();
+                let _ = crate::telemetry::sample(&now_cfg, ms);
                 next_beat = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
             }
             if restart.exists() {
@@ -295,6 +330,57 @@ pub fn cmd_run(
     // Every tick was printed as it ran; the last line only counts them.
     Ok(Output::new(json!({"ticks": n}), ""))
 }
+
+/// Reads the project's config again before a tick, so a change to the
+/// file (or a dashboard setting) applies without restarting `aiq run`.
+/// Changed keys are an event; a file that no longer reads keeps the last
+/// good values and raises a standing alarm until it reads again.
+fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
+    let alarm = |msg: &str| {
+        if let Ok(c) = crate::db::open() {
+            let was = crate::db::kv_get(&c, &repo.project, CONFIG_ALARM)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            if was != msg {
+                let _ = crate::db::kv_set(&c, &repo.project, CONFIG_ALARM, msg);
+                if !msg.is_empty() {
+                    let _ = crate::events::append(
+                        repo,
+                        None,
+                        "config",
+                        "refused",
+                        json!({"reason": msg}),
+                    );
+                }
+            }
+        }
+    };
+    match Config::load(repo, explicit) {
+        Ok(newer) => {
+            let keys = cfg.changed(&newer);
+            if !keys.is_empty() {
+                let _ = crate::events::append(
+                    repo,
+                    None,
+                    "config",
+                    "reloaded",
+                    json!({"keys": keys, "reason": format!("changed: {}", keys.join(", "))}),
+                );
+            }
+            *cfg = newer;
+            alarm("");
+        }
+        Err(e) => alarm(&format!(
+            "aiq run cannot read the config ({}), so it keeps the values it read last; \
+             NEXT: fix the file, and the next tick reads it again",
+            e.message
+        )),
+    }
+}
+
+/// The standing alarm a config that no longer reads raises (kv key).
+pub const CONFIG_ALARM: &str = "config_alarm";
 
 /// Takes the machine's run lock. A run that an update restarted waits for
 /// the one it replaces to let go (it may still be finishing its tick).

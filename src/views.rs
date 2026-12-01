@@ -85,6 +85,10 @@ pub fn mismatches(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Vec<Value>> {
                 "text": format!("claimed by {by}, but no aiq job runs for it")}));
         }
     }
+    for (id, by, state) in crate::claims::orphans(ait, repo, cfg)? {
+        out.push(json!({"id": id, "kind": "orphan",
+            "text": format!("{state} for you, but still claimed by {by}, whose worker is gone")}));
+    }
     for i in crate::overview::issues(&ov, "in_review") {
         let id = i["id"].as_str().unwrap_or("");
         let branch = crate::reconcile::task_branch(cfg, id);
@@ -285,7 +289,7 @@ pub fn merge(b: &mut Value, a: &Value) {
 /// Needs you and Gate tiles, queued lanes, the link card, stall lines.
 pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
     let ait = Ait::new(repo, cfg)?;
-    let waits = crate::views_work::waits(repo, cfg)?;
+    let waits = crate::views_waits::waits(repo, cfg)?;
     let witems = waits["items"].as_array().cloned().unwrap_or_default();
     let kinds = |k: &str| witems.iter().filter(|i| i["kind"] == k).count();
     let ov = crate::overview::get(&ait)?;

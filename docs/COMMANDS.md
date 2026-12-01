@@ -32,6 +32,15 @@ The JSON answers, error codes and HTTP API that programs may rely on are in
 else `tools/aiq/default.cfg` in the repository's main worktree. A missing
 default file means every default. Unknown keys are refused (exit 2).
 
+`aiq run` reads the config again before every tick, so a change to the
+file (or a setting changed on the dashboard) applies from the next tick,
+with no restart; `tick_seconds` too. The keys that changed are logged as a
+`config reloaded` event. If the file no longer reads (a typo, an unknown
+key), the run keeps the values it read last and `aiq status` shows a
+`config` item under `needs_you` (also on the dashboard's Needs you list)
+until the file reads again. No setting needs a restart. `aiq serve`
+reads it again for each request.
+
 | Key | Default |
 |---|---|
 | `main_branch` | `main` |
@@ -274,6 +283,13 @@ One pass, then exit:
    it: an `issues` row `released` per claim. aiq also gives up its claim at
    once when it drops a review that asks for changes, and when the owner
    drops an issue from the dashboard.
+   A claim one of aiq's worker sessions still holds on an issue that waits
+   for the owner (`blocked` or `decision`), while no job of aiq's runs as
+   that session, is given up too: its worker is gone (a crash, a reboot or
+   a stopped `aiq run`), and the claim would refuse the owner's answer
+   (`NOT_CLAIMANT`). The issue stays where it is; only the claim goes. The
+   first tick after a restart does this, and so does answering the issue
+   on the dashboard.
 3. Workers (when an `engine.<name>` is set; see Workers): finished build
    jobs are collected, then ready issues are started (`workers`).
 4. The gate canary, when `canary_commit` is set and `canary_hours` have
@@ -759,6 +775,10 @@ them. A page you open again shows its last answer at once, with a
   shipped, breaker open, paused) with the owner's markers and automatic
   ones (setting changes, delegations, breaker), the last 24 h, DORA and the
   event log. A marker is added from the chart (name, optional minutes).
+  Every Over time chart colours markers by kind (yours purple, setting
+  changes yellow, delegations teal, breaker red) with a legend, numbers
+  each one on a tag above the charts, lights it up on hover and lists the
+  window's markers under the chart (number, time, kind, name).
 - **Waits on me**: blocked issues that wake the owner (one blocked by red
   gates also offers **Gate it again**, `aiq regate`), holds on a protected
   path, held publishes, open questions on ready issues, agent ideas not yet
@@ -767,11 +787,20 @@ them. A page you open again shows its last answer at once, with a
   resume time passed 2 h ago), the canary and start-up alarms, and three
   job transcripts a week to read (marked read from the page; the three are
   picked once per week and kept, so once they are read nothing more comes
-  until the next week), each with
-  what is asked, what changes, why it is the owner's, its buttons and the
-  command that does the same. Every item has a button: a held publish can
+  until the next week). Each one opens with a one-line headline in plain
+  words (for example "Review sent CORE-6-10 back: 4 findings"), then its
+  details in labelled parts: what happened, the likely cause and the next
+  step for an alarm; a review's findings one per line, each with its kind,
+  its file:line (a link that opens the file at that line in VS Code) and
+  its text, never cut mid-word. The full original message stays one click
+  away under **Full message**. Below that come what changes, why it is the
+  owner's, its buttons and the command that does the same. Every item has a button: a held publish can
   be taken out of the queue, a sampled transcript opens in the page, an
   alarm opens the setting it names.
+- **Stat cards** (the Bridge's tiles and each page's cards): a value too
+  long for its card (a path, the gate command) shows on one line in
+  smaller type, cut with `…`; hovering the card shows its label, full
+  value and note.
 - **Work**: every open issue in ait's board order (backlog, ready, waiting,
   running, in review; within each, ait's own priority, rank and id), with
   chips (priority, the running job, who holds the claim), what delegating
@@ -836,7 +865,8 @@ them. A page you open again shows its last answer at once, with a
 note as the session `owner`, and ready again if blocked), `refuse` (`id`,
 `text`: back to ready with the reason), `allow` (`id`), `promote` (`id`:
 planned, or ready if planned with criteria), `drop` (`id`), `fix_link`
-(releases aiq claims no job holds, sends in-review issues whose branch is
+(releases aiq claims no job holds, including claims left on blocked
+issues by a worker that is gone, sends in-review issues whose branch is
 gone back to ready, and lists what is left), `marker` (`text`, `minutes`),
 `read` (`id`: a sampled transcript read), `set` (`key`, `value`: one of
 `auto_promote`, `burst_max`, `workers`, `peak_hours`, `needs_you_max`,
@@ -1003,7 +1033,10 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/views.rs` | the Bridge and job views |
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |
-| `src/views_work.rs` | Waits on me, Work, Project settings, and the page's actions |
+| `src/views_waits.rs` | Waits on me: the owner's decisions |
+| `src/waits_text.rs` | how a Waits on me item reads: headline, details, findings |
+| `src/views_work.rs` | Work, Project settings, and the page's actions |
 | `src/controls.rs` | the page's settings, Stop, the queue's X and push |
 | `src/weekly.rs` | the Measures page: goal measures week by week |
 | `src/dashboard.html` | the dashboard page itself |
+| `src/dashboard_charts.js` | the dashboard's Over time charts and their markers |

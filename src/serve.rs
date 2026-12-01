@@ -22,7 +22,13 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-const PAGE: &str = include_str!("dashboard.html");
+// The page is split to keep each file short: the main page, then the charts.
+const PAGE: &str = concat!(
+    include_str!("dashboard.html"),
+    "<script>\n",
+    include_str!("dashboard_charts.js"),
+    "</script>\n</body>\n</html>\n"
+);
 
 /// The projects the dashboard shows: the registry, else the repository it
 /// was started in.
@@ -295,7 +301,7 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
                 // The page asks for the Bridge in two parts at once.
                 "bridge_core" => crate::views::bridge_core(&repo, &cfg, range),
                 "bridge_ait" => crate::views::bridge_ait(&repo, &cfg),
-                "waits" => crate::views_work::waits(&repo, &cfg),
+                "waits" => crate::views_waits::waits(&repo, &cfg),
                 "work" => crate::views_work::work(&repo, &cfg),
                 "settings" => crate::views_work::settings(&repo, &cfg),
                 "measures" => crate::weekly::weeks(&repo, &cfg, 8),

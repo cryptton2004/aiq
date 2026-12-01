@@ -102,7 +102,7 @@ fn size_mb(dir: &Path, cap: usize) -> Option<u64> {
 /// One sample a minute, at most: the machine, then each project's own
 /// numbers (builders, waits on the owner, paused, breaker). `tick_ms` is
 /// how long the last tick took.
-pub fn sample(projects: &[(Repo, Config)], tick_ms: i64) -> Result<()> {
+pub fn sample(projects: &[(&Repo, Config)], tick_ms: i64) -> Result<()> {
     let c = db::open()?;
     let now = now_i64();
     let last = db::kv_get(&c, "*", "sample_last")?

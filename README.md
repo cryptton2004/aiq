@@ -110,6 +110,11 @@ the old exe, `aiq run` restarts on the new one after its current tick, and
 the dashboard restarts itself. aiq.db upgrades itself on first use; a
 rollback to an aiq that does not know the upgraded aiq.db is refused.
 
+Config changes need no restart: `aiq run` reads the config again before
+each tick. After a crash, a reboot or a stopped `aiq run`, the first tick
+gives up the claims left by workers that are gone, so you can answer the
+issues they blocked.
+
 Release notes are on the [Releases page](../../releases); the API changelog
 is at the end of [API.md](docs/API.md).
 

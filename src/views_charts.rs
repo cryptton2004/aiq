@@ -118,7 +118,12 @@ pub fn charts(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         series[3].1.push(covered(&breaker, a, b));
         series[4].1.push(covered(&paused, a, b));
     }
+    // Each marker says its kind (`owner`, `setting`, `delegate`, `breaker`)
+    // so the chart can colour, legend and list it; oldest first.
     let mut markers = crate::telemetry::markers(p, from)?;
+    for m in &mut markers {
+        m["kind"] = json!("owner");
+    }
     for e in log(
         p,
         from,
@@ -126,8 +131,9 @@ pub fn charts(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         100,
     )? {
         markers
-            .push(json!({"name": e["text"], "at_ms": e["at_ms"], "until_ms": null, "auto": true}));
+            .push(json!({"name": e["text"], "at_ms": e["at_ms"], "until_ms": null, "auto": true, "kind": e["kind"]}));
     }
+    markers.sort_by_key(|m| m["at_ms"].as_i64().unwrap_or(0));
     Ok(
         json!({"range": r, "from_ms": from, "to_ms": now, "step_ms": step,
         "cap": cfg.number("workers", 2)?,
