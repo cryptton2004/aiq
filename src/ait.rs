@@ -69,12 +69,7 @@ impl Ait {
             return self.run(args);
         }
         let read = cache::is_read(args);
-        let key = format!(
-            "{:?}|{}|{}|{args:?}",
-            self.words,
-            self.dir.display(),
-            self.session
-        );
+        let key = cache::key(self, args);
         if read && let Some(v) = cache::get(self, &key) {
             return Ok(v);
         }
@@ -227,24 +222,50 @@ mod cache {
 
     /// Calls that only read (`version` is the link card's live probe).
     pub fn is_read(args: &[&str]) -> bool {
-        matches!(args.first(), Some(&("show" | "list" | "activity")))
-            || (args.first() == Some(&"next") && !args.contains(&"--claim"))
+        matches!(
+            args.first(),
+            Some(&("show" | "list" | "activity" | "overview"))
+        ) || (args.first() == Some(&"next") && !args.contains(&"--claim"))
     }
 
     fn tracker(a: &Ait) -> String {
         format!("{:?}|{}", a.words, a.dir.display())
     }
 
-    /// The tracker's newest event, asked at most once a second.
+    pub fn key(a: &Ait, args: &[&str]) -> String {
+        format!("{:?}|{}|{}|{args:?}", a.words, a.dir.display(), a.session)
+    }
+
+    /// The tracker's newest event, asked at most once a second. An ait
+    /// with `overview` answers `overview --if-head <last>`: a few bytes
+    /// while nothing changed, else the new overview, kept at once.
     pub fn head(a: &Ait) -> Option<i64> {
         let t = tracker(a);
+        let mut last = None;
         if let Ok(m) = mem().lock()
             && let Some((at, h)) = m.1.get(&t)
-            && at.elapsed() < HEAD_AGE
         {
-            return Some(*h);
+            if at.elapsed() < HEAD_AGE {
+                return Some(*h);
+            }
+            last = Some(*h);
         }
-        let h = a.run(&["activity", "--limit", "1"]).ok()?["head"].as_i64()?;
+        let h = if crate::overview::has(a, "overview") {
+            let base = crate::overview::args();
+            let mut args = base.clone();
+            let since = last.map(|h| h.to_string());
+            if let Some(s) = &since {
+                args.extend(["--if-head", s.as_str()]);
+            }
+            let v = a.run(&args).ok()?;
+            let h = v["head"].as_i64()?;
+            if v["unchanged"] != true {
+                put(key(a, &base), h, &v);
+            }
+            h
+        } else {
+            a.run(&["activity", "--limit", "1"]).ok()?["head"].as_i64()?
+        };
         if let Ok(mut m) = mem().lock() {
             m.1.insert(t, (Instant::now(), h));
         }

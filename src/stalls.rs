@@ -61,12 +61,17 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
     let ait = Ait::new(repo, cfg)?;
     let now = now_i64();
     let mut out = Vec::new();
-    let in_review = ait.in_review()?;
+    let ov = crate::overview::get(&ait)?;
     // 1. Reviewed but not integrated: integration should have taken it.
     let mut hits = Vec::new();
-    for i in in_review.iter().filter(|i| i["type"] != "review") {
+    for i in crate::overview::issues(&ov, "in_review").filter(|i| i["type"] != "review") {
         let id = i["id"].as_str().unwrap_or("");
-        let revs = ait.reviews(id)?;
+        let revs: Vec<&Value> = i["reviews"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["state"] != "dropped")
+            .collect();
         if revs.is_empty() || revs.iter().any(|r| r["state"] != "done") {
             continue;
         }
@@ -83,9 +88,7 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
         ));
     }
     // 2. A review nobody started.
-    let open: Vec<String> = ait
-        .list("ready")?
-        .iter()
+    let open: Vec<String> = crate::overview::issues(&ov, "ready")
         .filter(|r| r["type"] == "review" && r["claim"]["status"] != "live")
         .filter_map(|r| {
             let t = at(&r["created_at"])?;
@@ -107,9 +110,10 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
     }
     // 4. Nothing published for a day while work is ready (only once
     // something was ever published here).
-    let ready = ait
-        .next(None)?
-        .iter()
+    let ready = ov["next"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter(|i| i["type"] != "review")
         .count();
     let c = db::open()?;

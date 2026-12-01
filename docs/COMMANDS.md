@@ -208,9 +208,13 @@ Loading: each request runs on its own thread. The Bridge comes in two
 parts at once: `/api/<p>/bridge_core` (aiq.db and git: charts, measures,
 log, most tiles) paints first, and `/api/<p>/bridge_ait` (Needs you and
 Gate tiles, queued lanes, the link card, stall alerts) fills in with
-spinners until it arrives (`/api/<p>/bridge` is both). ait's answers are
+spinners until it arrives (`/api/<p>/bridge` is both). With an ait whose
+`version` lists `overview`, the ait part is one `ait overview --json` call
+(and the Waits page, stall alerts and link card read the same answer);
+with an older ait it is built from the older calls. ait's answers are
 kept in memory while the tracker's newest event is unchanged (checked at
-most once a second, kept at most 30 s); any write through aiq forgets
+most once a second, with `overview --if-head` where ait has it, else
+`activity --limit 1`; kept at most 30 s); any write through aiq forgets
 them. A page you open again shows its last answer at once, with a
 "refreshing" spinner, while it reloads.
 
@@ -471,10 +475,11 @@ workers; nobody needs to be at the PC.
   criterion checked with evidence, and a passing `evidence_check` (run in
   the task worktree) is submitted by aiq: the note `submitted <sha>`, state
   `in_review` (as the builder's session), and a review child. Row
-  `submitted`. A worker that released the issue: `released`. When ait
-  refuses the review's id because the parent's id group is full
-  (`GROUP_FULL`), the review goes to the prefix's newest group with room,
-  or a new group. A collect that fails is an `error` event in the log.
+  `submitted`. A worker that released the issue: `released`. The review
+  is added with `--group auto` when ait lists the `group-auto` feature;
+  with an older ait that refuses the review's id because the parent's id
+  group is full (`GROUP_FULL`), the review goes to the prefix's newest
+  group with room, or a new group. A collect that fails is an `error` event in the log.
 - **No progress after a refusal.** A rework whose changes (since the commit
   that was refused) touch none of the files the refusal named (or, after a
   red gate, none of the tests it named) is not submitted: it counts as a

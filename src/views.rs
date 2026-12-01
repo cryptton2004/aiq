@@ -60,18 +60,23 @@ pub fn mismatches(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Vec<Value>> {
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
     let mut out = Vec::new();
+    let ov = crate::overview::get(ait)?;
+    let all = ov["issues"].as_array().cloned().unwrap_or_default();
     for (job, id, session) in &open {
-        let show = ait.show(id)?;
-        if !(show["claim"]["session"] == session.as_str() && show["claim"]["status"] == "live") {
+        // Every claimed issue is in the overview; one that is not has no claim.
+        let claim = all
+            .iter()
+            .find(|i| i["id"] == id.as_str())
+            .map_or(Value::Null, |i| i["claim"].clone());
+        if !(claim["session"] == session.as_str() && claim["status"] == "live") {
             out.push(json!({"id": id, "kind": "job", "job": job,
                 "text": format!("job {job} runs as {session}, but ait's claim is {} {}",
-                    show["claim"]["session"].as_str().unwrap_or("none"),
-                    show["claim"]["status"].as_str().unwrap_or(""))}));
+                    claim["session"].as_str().unwrap_or("none"),
+                    claim["status"].as_str().unwrap_or(""))}));
         }
     }
     let prefix = format!("{}build-", cfg.get("session_prefix", "aiq-"));
-    let claimed = ait.call(&["list", "--claimed", "--limit", "500"])?;
-    for i in claimed["issues"].as_array().into_iter().flatten() {
+    for i in all.iter().filter(|i| !i["claim"].is_null()) {
         let id = i["id"].as_str().unwrap_or("");
         let by = i["claim"]["session"].as_str().unwrap_or("");
         if by.starts_with(&prefix) && i["state"] == "ready" && !open.iter().any(|(_, o, _)| o == id)
@@ -80,7 +85,7 @@ pub fn mismatches(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Vec<Value>> {
                 "text": format!("claimed by {by}, but no aiq job runs for it")}));
         }
     }
-    for i in ait.in_review()? {
+    for i in crate::overview::issues(&ov, "in_review") {
         let id = i["id"].as_str().unwrap_or("");
         let branch = crate::reconcile::task_branch(cfg, id);
         if i["type"] != "review"
@@ -283,9 +288,11 @@ pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
     let waits = crate::views_work::waits(repo, cfg)?;
     let witems = waits["items"].as_array().cloned().unwrap_or_default();
     let kinds = |k: &str| witems.iter().filter(|i| i["kind"] == k).count();
-    let queued: Vec<Value> = ait
-        .next(None)?
-        .iter()
+    let ov = crate::overview::get(&ait)?;
+    let queued: Vec<Value> = ov["next"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .take(4)
         .map(|q| {
             json!({"job": null, "kind": "queued", "issue": q["id"], "title": q["title"],
@@ -325,7 +332,7 @@ pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
                 } else {
                     format!("{resources}; ")
                 },
-                ait.in_review()?.len()
+                ov["counts"]["in_review"].as_u64().unwrap_or(0)
             ),
             "plain",
         ),

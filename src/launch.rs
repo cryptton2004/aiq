@@ -426,10 +426,17 @@ pub fn add_review(ait: &Ait, id: &str, show: &Value) -> Result<(Value, bool)> {
     let title = show["issue"]["title"].as_str().unwrap_or("");
     let title = format!("Review {id}: {title}");
     let tier = crate::review::review_tier(&show["issue"]);
+    // An ait with `group-auto` places the review itself when the parent's
+    // group is full; an older one refuses and aiq picks the group below.
+    let auto = crate::overview::has(ait, "group-auto");
     let add = |spec: &str| {
-        ait.call(&[
+        let mut a = vec![
             "add", spec, &title, "--type", "review", "--parent", id, "--agent", &tier,
-        ])
+        ];
+        if auto {
+            a.extend(["--group", "auto"]);
+        }
+        ait.call(&a)
     };
     let rev = match add(prefix) {
         // ait numbers a child in its parent's group; when that group has no

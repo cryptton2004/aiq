@@ -26,11 +26,9 @@ fn age(iso: &Value) -> Value {
 /// changes, why it is theirs, the buttons that answer it and the command.
 pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     let ait = Ait::new(repo, cfg)?;
+    let ov = crate::overview::get(&ait)?;
     let mut items = Vec::new();
-    for i in ait.call(&["list", "--state", "blocked,decision", "--limit", "500"])?["issues"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    for i in crate::overview::issues(&ov, "blocked").chain(crate::overview::issues(&ov, "decision"))
     {
         let id = i["id"].as_str().unwrap_or("");
         let reason = i["reason"].as_str().unwrap_or("");
@@ -46,31 +44,24 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "options": [opt("Answer", "answer", true), opt("Drop it", "drop", false)],
             "cmd": format!("ait note {id} \"answer: ...\"")}));
     }
-    for i in ait.in_review()? {
+    for i in crate::overview::issues(&ov, "in_review") {
         let id = i["id"].as_str().unwrap_or("");
-        let show = ait.show(id)?;
-        let held = show["notes"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|n| n["body"].as_str())
-            .rfind(|b| b.starts_with("finish "))
-            .filter(|b| b.starts_with("finish held: ") && b.contains("protected path"));
-        if let Some(h) = held {
+        if let Some(h) = crate::overview::protected_hold(i) {
             items.push(json!({"kind": "Protected path", "tone": "bad", "id": id,
                 "title": i["title"], "since": age(&i["updated_at"]),
                 "ask": format!("Land {id} although it changes a protected path?"),
-                "change": h.trim_start_matches("finish held: "),
+                "change": h,
                 "why": "The gate and aiq's own config are the referee: workers may propose changes to them but never ship them alone.",
                 "options": [opt("Land it", "allow", false), opt("Send it back", "refuse", true)],
                 "cmd": format!("git diff {}...{}", cfg.main_branch, crate::reconcile::task_branch(cfg, id))}));
         }
     }
     if cfg.get("auto_promote", "off") != "on" {
-        let ideas = ait.call(&["list", "--state", "idea,planned", "--limit", "30"])?;
-        for i in ideas["issues"].as_array().into_iter().flatten() {
+        let ideas =
+            crate::overview::issues(&ov, "idea").chain(crate::overview::issues(&ov, "planned"));
+        for i in ideas.take(30) {
             let id = i["id"].as_str().unwrap_or("");
-            if let Some(why) = crate::guard::unpromoted_idea(&ait, cfg, id)? {
+            if let Some(why) = crate::overview::unpromoted(cfg, i) {
                 items.push(json!({"kind": "Idea to promote", "tone": "idea", "id": id,
                     "title": i["title"], "since": age(&i["created_at"]),
                     "ask": format!("Promote \"{}\"?", i["title"].as_str().unwrap_or(id)),
@@ -102,15 +93,12 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "options": [], "cmd": "git status"}));
     }
     // Open questions a worker left on a ready issue.
-    for i in ait
-        .list("ready")?
-        .iter()
+    for i in crate::overview::issues(&ov, "ready")
         .filter(|i| i["type"] != "review")
         .take(30)
     {
         let id = i["id"].as_str().unwrap_or("");
-        let show = ait.show(id)?;
-        if let Some(q) = crate::frame::open_question(&show) {
+        if let Some(q) = crate::overview::open_question(i) {
             items.push(
                 json!({"kind": "Open question", "tone": "blue", "id": id, "title": i["title"],
                 "since": age(&i["updated_at"]),

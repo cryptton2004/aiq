@@ -25,7 +25,7 @@ const AGENT_KINDS: [&str; 6] = [
     "retro",
 ];
 
-fn is_agent(cfg: &Config, session: &str) -> bool {
+pub fn is_agent(cfg: &Config, session: &str) -> bool {
     let prefix = cfg.get("session_prefix", "aiq-");
     session
         .strip_prefix(prefix.as_str())
