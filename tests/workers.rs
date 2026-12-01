@@ -374,17 +374,33 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     )
     .unwrap();
     let s = t.ready("Stop me", "it is stopped");
-    let o = t.aiq_cfg(&["delegate", &s]);
-    assert_eq!(o.json["delegated"][0]["state"], "building", "{}", o.stdout);
+    // Delegated from the page. (On Windows a worker inherits the stdout of
+    // the process that starts it, so reading `aiq delegate`'s output here
+    // would wait for the whole build.)
     let srv = t.serve();
     let p = srv.json("/api/projects")["projects"][0]["name"]
         .as_str()
         .unwrap()
         .to_string();
-    // The job card of the running build offers Stop. (Builders lists it
-    // too, but that page asks ait about every issue, which is slow on
-    // Windows runners; the job card reads only aiq's records.)
-    let job = o.json["delegated"][0]["job"].as_i64().unwrap();
+    let (code, o) = srv.act(&p, &format!(r#"{{"do":"delegate","ids":["{s}"]}}"#));
+    assert_eq!(code, 200, "{o}");
+    assert_eq!(o["delegated"][0]["state"], "building", "{o}");
+    // Builders lists it with a Stop button, and so does its job card.
+    let job = o["delegated"][0]["job"].as_i64().unwrap();
+    let builders = srv.json(&format!("/api/{p}/page/builders"));
+    let running = builders["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "Running now")
+        .unwrap_or_else(|| panic!("{builders}"));
+    let row = running["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r[0]["job"] == job)
+        .unwrap_or_else(|| panic!("{running}"));
+    assert_eq!(row[4]["do"], "stop", "{running}");
     let view = srv.json(&format!("/api/{p}/job/{job}"));
     assert_eq!(view["stoppable"], true, "{view}");
     assert!(view["steps"].is_array(), "{view}");
