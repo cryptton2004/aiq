@@ -23,6 +23,10 @@ nav{flex:1 1 200px;max-width:232px;padding:22px 14px;display:flex;flex-direction
 main{flex:999 1 640px;min-width:0;padding:22px 28px 48px 16px;display:flex;flex-direction:column;gap:18px}
 header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px}
 h1{margin:0;font-size:22px;font-weight:700}
+.wfacts{display:grid;gap:10px;color:var(--soft);line-height:1.5}.wf .sub{font-weight:600;margin-bottom:2px}
+.wfind{margin:0;padding-left:22px;display:grid;gap:12px;color:var(--soft);line-height:1.5}.wfind .tag{margin-right:6px}
+.wfind a,.wfind .mono{word-break:break-all}
+.wfull summary{cursor:pointer}.wfull div{margin-top:6px;white-space:pre-wrap;color:var(--soft);line-height:1.5;font-size:13px}
 .panel{background:var(--panel);border:1px solid var(--edge);border-radius:10px;padding:18px 20px;min-width:0}
 .ph{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px;flex-wrap:wrap}
 .ph h2,h2{margin:0;font-size:15px;font-weight:600}
@@ -320,11 +324,24 @@ function cell(v) {
 }
 
 // ---- Waits on me ----
+// The details under an item's headline: labelled parts, a review's findings
+// one by one (file:line opens the file), and the full message on request.
+function waitDetails(it) {
+  const facts = (it.facts || []).filter(f => f.text).map(f => `<div class="wf"><div class="sub">${esc(f.label)}</div><div>${esc(f.text)}</div></div>`).join("");
+  const finds = (it.findings || []).map(f => {
+    const at = f.file ? esc(f.file) + (f.line ? ":" + f.line : "") : "";
+    return `<li><span class="tag" style="color:${C.warn}">${esc(f.kind || "finding")}</span>${at ? ` ${f.open ? `<a class="mono" href="${esc(f.open)}" title="Open in VS Code">${at}</a>` : `<span class="mono">${at}</span>`}` : ""}<div style="margin-top:4px">${esc(f.text)}</div></li>`;
+  }).join("");
+  const full = it.headline && it.ask && it.ask !== it.headline
+    ? `<details class="wfull"><summary class="sub">Full message</summary><div>${esc(it.ask)}</div></details>` : "";
+  return (facts ? `<div class="wfacts">${facts}</div>` : "") + (finds ? `<ol class="wfind">${finds}</ol>` : "") + full;
+}
 function waits(d) {
   const items = d.items.map((it, n) => `<article class="panel" style="display:grid;gap:12px">
 <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px"><span class="tag" style="color:${tone(it.tone)}">${esc(it.kind)}</span>
 <span class="mono" style="color:${C.blue}">${esc(it.id)}</span><span class="sub ell">${esc(it.title)}</span><span class="sub" style="margin-left:auto">${it.since ? "waiting " + esc(ago(it.since)) : ""}</span></div>
-<h2 style="font-size:17px;line-height:1.4">${esc(it.ask)}</h2>
+<h2 style="font-size:17px;line-height:1.4">${esc(it.headline || it.ask)}</h2>
+${waitDetails(it)}
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px">
 <div class="card"><div class="sub" style="font-weight:600;margin-bottom:4px">What changes</div><div style="line-height:1.5;color:#C9D1D9">${esc(it.change)}</div></div>
 <div class="card"><div class="sub" style="font-weight:600;margin-bottom:4px">Why it is yours</div><div style="line-height:1.5;color:#C9D1D9">${esc(it.why)}</div></div></div>

@@ -68,15 +68,52 @@ pub fn maybe(repo: &Repo, cfg: &Config) -> Result<Option<Value>> {
             "the gate passed the canary commit {}, which it must fail: it may be catching nothing (log {log})",
             short(&commit)
         );
-        db::kv_set(&c, &repo.project, ALARM, &msg)?;
+        let parts = json!({"headline": "The gate passed a commit it must fail",
+            "happened": format!("The gate passed the canary commit {}, a commit known to fail it.", short(&commit)),
+            "cause": "The gate may be catching nothing: its tests may be skipped, missing or always passing.",
+            "next": "Read the gate log, fix the gate, and the alarm clears on the next canary run that fails.",
+            "log": log});
+        raise(&c, &repo.project, ALARM, &msg, &parts)?;
         return Ok(Some(
             json!({"state": "alarm", "commit": commit, "reason": msg}),
         ));
     }
-    db::kv_set(&c, &repo.project, ALARM, "")?;
+    raise(&c, &repo.project, ALARM, "", &Value::Null)?;
     Ok(Some(
         json!({"state": "ok", "commit": commit, "code": ran.code}),
     ))
+}
+
+/// Sets a standing alarm: its message (empty clears it) and, for the
+/// dashboard, the same alarm split into a headline, what happened, the
+/// likely cause and the next step (key `<key>_parts`).
+pub fn raise(
+    c: &rusqlite::Connection,
+    project: &str,
+    key: &str,
+    msg: &str,
+    parts: &Value,
+) -> Result<()> {
+    db::kv_set(c, project, key, msg)?;
+    let parts = if msg.is_empty() || parts.is_null() {
+        String::new()
+    } else {
+        parts.to_string()
+    };
+    db::kv_set(c, project, &format!("{key}_parts"), &parts)
+}
+
+/// A standing alarm's parts (see `raise`), if it was raised with them.
+pub fn parts(repo: &Repo, kind: &str) -> Result<Option<Value>> {
+    let key = if kind == "canary" {
+        ALARM
+    } else {
+        "boot_alarm"
+    };
+    let c = db::open()?;
+    Ok(db::kv_get(&c, &repo.project, &format!("{key}_parts"))?
+        .and_then(|p| serde_json::from_str::<Value>(&p).ok())
+        .filter(Value::is_object))
 }
 
 /// Standing alarms the owner must see (kind, message): the canary's and

@@ -311,7 +311,12 @@ fn boot_cost(repo: &Repo, cfg: &Config, j: &Open) -> Result<()> {
              then trim its tools or raise boot_budget",
             j.id, j.issue
         );
-        db::kv_set(&c, &repo.project, "boot_alarm", &msg)?;
+        let parts = json!({
+            "headline": format!("Job {} ({}) started over its start-up budget", j.id, j.issue),
+            "happened": format!("It started a fresh session with {boot} tokens; boot_budget is {budget}. Its brief is about {brief} of them."),
+            "cause": "Something the engine loads before the brief grew: its built-in tools, skills, MCP servers, the rules file or the pack.",
+            "next": "Run aiq boot-cost in your own terminal to see which command grew, then trim its tools or raise boot_budget."});
+        crate::canary::raise(&c, &repo.project, "boot_alarm", &msg, &parts)?;
         events::append(
             repo,
             Some(&j.issue),
@@ -320,7 +325,7 @@ fn boot_cost(repo: &Repo, cfg: &Config, j: &Open) -> Result<()> {
             json!({"job": j.id, "tokens": boot}),
         )?;
     } else {
-        db::kv_set(&c, &repo.project, "boot_alarm", "")?;
+        crate::canary::raise(&c, &repo.project, "boot_alarm", "", &Value::Null)?;
     }
     Ok(())
 }

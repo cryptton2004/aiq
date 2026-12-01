@@ -289,7 +289,7 @@ pub fn merge(b: &mut Value, a: &Value) {
 /// Needs you and Gate tiles, queued lanes, the link card, stall lines.
 pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
     let ait = Ait::new(repo, cfg)?;
-    let waits = crate::views_work::waits(repo, cfg)?;
+    let waits = crate::views_waits::waits(repo, cfg)?;
     let witems = waits["items"].as_array().cloned().unwrap_or_default();
     let kinds = |k: &str| witems.iter().filter(|i| i["kind"] == k).count();
     let ov = crate::overview::get(&ait)?;

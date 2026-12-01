@@ -156,7 +156,7 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
 | `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits"}` |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
-| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
+| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
 | `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
 | `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `time`, `builders`, `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
 | `/api/version` | `{"version", "api", "schema", "exe", "pid", "previous"}` (`previous`: the version a rollback brings back, or null) |
@@ -191,6 +191,15 @@ contract yet.
   every tick; a config it cannot read is a `needs_you` item of kind
   `config` (until it reads again) and a `config refused` event; changed
   keys are a `config reloaded` event with `keys`.
+
+- **2026-12-01, api 1**: each item in `GET /api/<p>/waits` gains
+  `headline` (one line in plain words) and `facts`
+  (`[{"label", "text"}]`: what happened, likely cause, next step, and the
+  like); an item for a review that sent work back also gains `findings`
+  (`[{"kind", "file", "line", "text", "open"}]`, `open` a `vscode://`
+  link to the file at that line, or null), taken from aiq's own record of
+  the review so none is cut short. `ask` keeps the full original text. The
+  `verify` `failed` event gains `summary`. Feature `readable-waits`.
 
 - **2026-12-01, api 1**: each chart marker in `GET /api/<p>/bridge` (and
   the pages with an Over time chart) gains `kind`: `owner`, `setting`,

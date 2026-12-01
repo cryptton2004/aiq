@@ -787,9 +787,14 @@ them. A page you open again shows its last answer at once, with a
   resume time passed 2 h ago), the canary and start-up alarms, and three
   job transcripts a week to read (marked read from the page; the three are
   picked once per week and kept, so once they are read nothing more comes
-  until the next week), each with
-  what is asked, what changes, why it is the owner's, its buttons and the
-  command that does the same. Every item has a button: a held publish can
+  until the next week). Each one opens with a one-line headline in plain
+  words (for example "Review sent CORE-6-10 back: 4 findings"), then its
+  details in labelled parts: what happened, the likely cause and the next
+  step for an alarm; a review's findings one per line, each with its kind,
+  its file:line (a link that opens the file at that line in VS Code) and
+  its text, never cut mid-word. The full original message stays one click
+  away under **Full message**. Below that come what changes, why it is the
+  owner's, its buttons and the command that does the same. Every item has a button: a held publish can
   be taken out of the queue, a sampled transcript opens in the page, an
   alarm opens the setting it names.
 - **Work**: every open issue in ait's board order (backlog, ready, waiting,
@@ -1024,7 +1029,9 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/views.rs` | the Bridge and job views |
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |
-| `src/views_work.rs` | Waits on me, Work, Project settings, and the page's actions |
+| `src/views_waits.rs` | Waits on me: the owner's decisions |
+| `src/waits_text.rs` | how a Waits on me item reads: headline, details, findings |
+| `src/views_work.rs` | Work, Project settings, and the page's actions |
 | `src/controls.rs` | the page's settings, Stop, the queue's X and push |
 | `src/weekly.rs` | the Measures page: goal measures week by week |
 | `src/dashboard.html` | the dashboard page itself |

@@ -762,6 +762,55 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
         "{why}"
     );
     assert!(why.contains("NEXT: run aiq boot-cost"), "{why}");
+    // Waits on me shows it as a short headline, then what happened, the
+    // likely cause and the next step, each on its own.
+    {
+        let s = t.serve();
+        let p = s.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let waits = s.json(&format!("/api/{p}/waits"));
+        let item = waits["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["kind"] == "Start-up cost")
+            .unwrap_or_else(|| panic!("{waits}"))
+            .clone();
+        assert!(
+            item["headline"]
+                .as_str()
+                .unwrap()
+                .ends_with("started over its start-up budget"),
+            "{item}"
+        );
+        let labels: Vec<&str> = item["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["label"].as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            ["What happened", "Likely cause", "Next step"],
+            "{item}"
+        );
+        assert!(
+            item["facts"][2]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Run aiq boot-cost"),
+            "{item}"
+        );
+        assert!(
+            item["ask"]
+                .as_str()
+                .unwrap()
+                .contains("NEXT: run aiq boot-cost"),
+            "{item}"
+        );
+    }
     let o = t.aiq_cfg(&["boot-cost"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     let runs = o.json["runs"].as_array().unwrap();
