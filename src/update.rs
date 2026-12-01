@@ -339,6 +339,7 @@ fn no_gate_running() -> Result<()> {
 
 /// Checks the candidate, swaps it in, and asks `aiq run` to restart.
 fn install(cand: &Path) -> Result<Value> {
+    no_gate_running()?;
     let v = probe(cand).map_err(AiqError::usage)?;
     if v["api"].as_u64() != Some(u64::from(crate::API)) {
         return Err(AiqError::new(
@@ -362,6 +363,7 @@ fn install(cand: &Path) -> Result<Value> {
             ),
         ));
     }
+    // Again, right before the swap: a gate may have started meanwhile.
     no_gate_running()?;
     let cur = current()?;
     let prev = previous(&cur);

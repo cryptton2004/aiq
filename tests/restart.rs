@@ -30,7 +30,7 @@ fn killed_mid_gate_the_next_tick_gates_again() {
     let t = T::tenant("midgate");
     let (id, sha) = t.reviewed("Gate me", &[("g.txt", "g\n")], &["test:G"]);
     let main = t.main_sha();
-    std::fs::write(t.ctl(), "sleep 2\n").unwrap();
+    std::fs::write(t.ctl(), "sleep 8\n").unwrap();
     let o = t.aiq_env(&["tick"], &[("AIQ_FAULT", "in_gate")]);
     assert_eq!(o.code, 9, "{}", o.stdout);
     assert_eq!(t.main_sha(), main);
