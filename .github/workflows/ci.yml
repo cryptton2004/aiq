@@ -27,7 +27,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Rust toolchain (stable, with rustfmt and clippy)
         run: |
@@ -71,7 +71,7 @@ jobs:
 
       - name: Keep aiq.exe as a run artifact
         if: matrix.os == 'windows-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: aiq-windows-x64
           path: |
