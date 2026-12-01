@@ -64,7 +64,22 @@ pub fn cmd_serve(here: &Repo, config: Option<&str>, port: Option<&str>) -> Resul
             .map_err(|_| AiqError::usage(format!("--port {p} is not a port")))?,
         None => 7420,
     };
-    let l = TcpListener::bind(("127.0.0.1", port)).map_err(|e| {
+    // After an update the new aiq takes over the same port: the old one
+    // exits right after answering, so it waits for the port briefly.
+    let tries = if std::env::var_os("AIQ_SERVE_RETRY").is_some() {
+        50
+    } else {
+        1
+    };
+    let mut bound = TcpListener::bind(("127.0.0.1", port));
+    for _ in 1..tries {
+        if bound.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        bound = TcpListener::bind(("127.0.0.1", port));
+    }
+    let l = bound.map_err(|e| {
         AiqError::new("BUSY", format!("cannot listen on 127.0.0.1:{port}: {e}"))
             .next("aiq serve --port <another>")
     })?;
@@ -134,7 +149,13 @@ fn read(s: &TcpStream) -> Option<Req> {
             headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
-    if len > 1 << 20 {
+    // An uploaded aiq (the Update panel) may be larger than any JSON body.
+    let max = if path.starts_with("/api/update/upload") {
+        128 << 20
+    } else {
+        1 << 20
+    };
+    if len > max {
         return None;
     }
     let mut body = vec![0; len];
@@ -194,6 +215,7 @@ fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
         .unwrap_or("24h")
         .to_string();
     let r = route(h, &req, &parts, &range);
+    let restart = r.as_ref().is_ok_and(|v| v["restart"] == true);
     let (code, body) = match r {
         Ok(v) => (200, v),
         Err(e) => (
@@ -202,7 +224,36 @@ fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
         ),
     };
     send(&s, code, "application/json", body.to_string().as_bytes());
+    if restart {
+        drop(s);
+        respawn(port);
+    }
     Some(())
+}
+
+/// Starts the (new) aiq's dashboard on the same port, then exits this one.
+fn respawn(port: u16) {
+    let mut args: Vec<String> = Vec::new();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--port" {
+            it.next();
+        } else if !a.starts_with("--port=") {
+            args.push(a);
+        }
+    }
+    args.extend(["--port".to_string(), port.to_string()]);
+    let started = crate::update::current().and_then(|exe| {
+        Ok(std::process::Command::new(exe)
+            .args(&args)
+            .env("AIQ_SERVE_RETRY", "1")
+            .stdin(std::process::Stdio::null())
+            .spawn()?)
+    });
+    if started.is_ok() {
+        std::thread::sleep(Duration::from_millis(200));
+        std::process::exit(0);
+    }
 }
 
 fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
@@ -211,6 +262,20 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
             .iter()
             .map(|(n, p)| json!({"name": n, "path": p.to_string_lossy()}))
             .collect::<Vec<_>>()})),
+        ("GET", ["api", "version"]) => crate::update::status(),
+        ("GET", ["api", "update", "latest"]) => crate::update::latest(),
+        ("POST", ["api", "update"]) => {
+            let body: Value = serde_json::from_slice(&req.body)
+                .map_err(|_| AiqError::usage("the body is not JSON"))?;
+            let mut v = crate::update::act(&body)?;
+            v["restart"] = json!(v["up_to_date"] != true);
+            Ok(v)
+        }
+        ("POST", ["api", "update", "upload"]) => {
+            let mut v = crate::update::from_bytes(&req.body)?;
+            v["restart"] = json!(true);
+            Ok(v)
+        }
         ("GET", ["api", "*", "bridge"]) => {
             let mut all = Vec::new();
             for (name, _) in projects(h.repo)? {

@@ -219,10 +219,14 @@ pub fn cmd_run(
         None => None,
     };
     let home = crate::home::dir()?;
-    let _run = queue::lock_at(
-        &home.join("run.lock"),
-        "aiq run is already running on this machine",
-    )?;
+    // Where this exe lives now: an update renames it, then puts the new
+    // one at this path.
+    let exe = crate::update::current()?;
+    let run = run_lock(&home)?;
+    // An update made while no run was going needs no restart.
+    let restart = crate::update::restart_file()?;
+    let _ = std::fs::remove_file(&restart);
+    let stop = std::sync::atomic::AtomicBool::new(false);
     // Each project ticks on its own thread (design §12), so one project's
     // 45-minute gate never holds up another's publishes or dispatch. Gates
     // that share a `gate_resources` name still wait for each other.
@@ -231,7 +235,7 @@ pub fn cmd_run(
     std::thread::scope(|s| {
         let mut threads = Vec::new();
         for (repo, cfg) in projects {
-            let (longest, ticks) = (&longest, &ticks);
+            let (longest, ticks, stop) = (&longest, &ticks, &stop);
             threads.push(s.spawn(move || {
                 let mut n = 0u64;
                 loop {
@@ -246,7 +250,17 @@ pub fn cmd_run(
                     if max.is_some_and(|m| n >= m) {
                         break;
                     }
-                    std::thread::sleep(Duration::from_secs(secs.max(1)));
+                    // Sleep in slices, so an update's restart waits only
+                    // for the tick that is running, not for the next one.
+                    let wake = std::time::Instant::now() + Duration::from_secs(secs.max(1));
+                    while std::time::Instant::now() < wake
+                        && !stop.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
                 }
             }));
         }
@@ -260,13 +274,54 @@ pub fn cmd_run(
                 let _ = crate::telemetry::sample(projects, ms);
                 next_beat = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
             }
+            if restart.exists() {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             if threads.iter().all(|t| t.is_finished()) {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
     });
+    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+        let _ = std::fs::remove_file(&restart);
+        drop(run);
+        return restart_run(&exe);
+    }
     let n = ticks.load(std::sync::atomic::Ordering::Relaxed);
     // Every tick was printed as it ran; the last line only counts them.
     Ok(Output::new(json!({"ticks": n}), ""))
+}
+
+/// Takes the machine's run lock. A run that an update restarted waits for
+/// the one it replaces to let go (it may still be finishing its tick).
+fn run_lock(home: &std::path::Path) -> Result<queue::Lock> {
+    let busy = "aiq run is already running on this machine";
+    let path = home.join("run.lock");
+    let tries = if std::env::var_os("AIQ_RUN_WAIT").is_some() {
+        300
+    } else {
+        1
+    };
+    let mut last = None;
+    for _ in 0..tries {
+        match queue::lock_at(&path, busy) {
+            Ok(l) => return Ok(l),
+            Err(e) => last = Some(e),
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(last.unwrap_or_else(|| AiqError::new("BUSY", busy)))
+}
+
+/// After an update: runs `aiq run` again, with the same arguments, on the
+/// exe that is now installed, and stays as its parent until it ends, so a
+/// scheduled task or terminal that started this run keeps seeing it.
+fn restart_run(exe: &std::path::Path) -> Result<Output> {
+    let status = std::process::Command::new(exe)
+        .args(std::env::args_os().skip(1))
+        .env("AIQ_RUN_WAIT", "1")
+        .stdin(std::process::Stdio::null())
+        .status()?;
+    std::process::exit(status.code().unwrap_or(1));
 }

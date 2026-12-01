@@ -403,6 +403,19 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         let (code, page) = s.http("GET", "/", "", "");
         assert_eq!(code, 200);
         assert!(page.contains("Waits on me"));
+        // The version it runs, for the nav; an upload that is not aiq is
+        // refused, and only the page itself may upload.
+        let v = s.json("/api/version");
+        assert_eq!(v["version"], env!("CARGO_PKG_VERSION"));
+        assert!(v["pid"].is_number() && v["previous"].is_null(), "{v}");
+        let (code, _) = s.http("POST", "/api/update/upload", "", "not aiq");
+        assert_eq!(code, 403);
+        let (code, body) = s.http("POST", "/api/update/upload", "X-Aiq: 1\r\n", "not aiq");
+        assert_eq!(code, 500, "{body}");
+        assert!(
+            body.contains("USAGE") && body.contains("is not aiq"),
+            "{body}"
+        );
         let projects = s.json("/api/projects");
         let p = projects["projects"][0]["name"]
             .as_str()

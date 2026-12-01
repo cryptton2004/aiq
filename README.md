@@ -97,11 +97,16 @@ gate, workers, and a smoke test.
 
 ## Updating
 
-1. Stop `aiq run` and `aiq serve`.
-2. Replace `aiq.exe` with the one from the newest release.
-3. Start them again. aiq.db upgrades itself on first use. An older aiq
-   refuses a newer aiq.db, so keep a copy of `AIQ_HOME\aiq.db` if you
-   might go back.
+In the dashboard, open Project settings: the **aiq version** panel checks
+for a newer release and installs it, installs an `aiq.exe` or release zip
+from your PC, or rolls back to the one before. From a terminal,
+`aiq update` does the same (`--check`, `--from <file>`, `--rollback`).
+
+The new aiq is tested before it replaces the old one, and the release zip
+is checked against its published sha256. Workers already running finish on
+the old exe, `aiq run` restarts on the new one after its current tick, and
+the dashboard restarts itself. aiq.db upgrades itself on first use; a
+rollback to an aiq that does not know the upgraded aiq.db is refused.
 
 Release notes are on the [Releases page](../../releases); the API changelog
 is at the end of [API.md](docs/API.md).

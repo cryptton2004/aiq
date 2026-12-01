@@ -132,8 +132,37 @@ folder name). The same folder under two names is refused (4). `--project
 `aiq version --json` answers `{"version", "schema", "api", "features"}`:
 the release, the aiq.db schema (migrations applied), the JSON contract
 version (`api`, see docs/API.md) and the optional abilities this build has
-(`serve`, `workers`, `delegate`, `trials`, `replay`, `fair-share`). A client
-uses an optional ability only when its name is listed.
+(`serve`, `dashboard-controls`, `workers`, `delegate`, `trials`, `replay`,
+`fair-share`, `update`). A client uses an optional ability only when its
+name is listed.
+
+### `aiq update [--check] [--from <file>] [--rollback]`
+
+Replaces the aiq that runs this command with another one, keeping the one
+it replaces beside it as `aiq.previous.exe`.
+
+- With no option: asks GitHub for the latest release, and when it is newer
+  downloads its zip and the `.sha256` file published beside it, checks one
+  against the other (a mismatch is refused and changes nothing), and
+  unpacks it. With an older or equal release it says aiq is up to date.
+- `--check`: only says which release is the latest and whether it is newer
+  (`{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`).
+- `--from <file>`: installs an `aiq.exe` or a release zip you have.
+- `--rollback`: puts `aiq.previous.exe` back (the current one becomes the
+  previous one). Refused when that aiq does not know aiq.db's schema.
+
+Before anything is replaced, the new aiq is run (`version --json`): it must
+answer, speak the same API version, and know aiq.db's schema; otherwise the
+update is refused (`USAGE` for a file that is not aiq, `REFUSED` for the
+others) and nothing changes. The swap renames the running exe, which
+Windows allows. Workers already running finish on the exe they started
+with. `aiq run` notices the update (`<AIQ_HOME>/restart`), ends its current
+tick and starts again with the same options on the new exe, inside the same
+process tree, so a scheduled task keeps seeing it. A running `aiq serve`
+is restarted from the dashboard's own Update panel; one started before an
+update from the command line keeps the old code until you start it again.
+A download that cannot be made answers `UNAVAILABLE` (exit 1, retryable).
+
 ## Publishing to main
 
 ### The publish rule
@@ -270,7 +299,8 @@ While it is stale, any other command in a registered project prints
 `WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
 their own way).
 Prints each tick as it runs (`--json`: one `{"tick", "project", "pass"}` line
-per project per tick). Each project ticks on its own thread, so a long gate
+per project per tick). After `aiq update` it ends the tick it is in and
+runs again on the new exe with the same options. Each project ticks on its own thread, so a long gate
 in one project does not hold up another; gates whose `gate_resources` share
 a name wait for each other (a lock per name in `AIQ_HOME`), and projects
 take turns to dispatch so the machine cap holds.
@@ -749,13 +779,21 @@ them. A page you open again shows its last answer at once, with a
   with why), stored in aiq.db where it wins over the config file, and
   logged; "Reset to file" goes back to the file's value. aiq's own config
   stays protected whatever `protected_paths` says. Every change so far is
-  listed.
+  listed. The **aiq version** panel shows the version running (also next
+  to the name at the top of every page), its API and schema, and where the
+  exe is. "Check for a release" asks GitHub; when one is newer, "Update to
+  <tag>" installs it; "Install this file" installs an `aiq.exe` or release
+  zip chosen from this PC; "Roll back to <version>" puts the previous exe
+  back. Each asks for a second click, works as `aiq update` does, then the
+  dashboard restarts itself on the same port and the page reloads.
 
 `GET /api/projects`, `GET /api/<project>/{bridge,waits,work,settings,measures}`,
 `GET /api/*/bridge` (every project), `GET /api/<project>/page/<name>`
 (`time`, `builders`, `ship`, `gate`, `health`, `machines`, `agents`,
 `cost`, `dora`), each taking `?range=24h|7d|30d`,
-`GET /api/<project>/job/<n>`, `POST /api/<project>/action` with `{"do": ...}`:
+`GET /api/<project>/job/<n>`, `GET /api/version`, `GET /api/update/latest`,
+`POST /api/update` (`{}` for the latest release, `{"rollback": true}`),
+`POST /api/update/upload` (the file as the body, up to 128 MB), `POST /api/<project>/action` with `{"do": ...}`:
 `delegate` (`ids`, `now`), `burst` (`value`), `clean_room`, `auto_promote`
 (`on`), `pause` (`reason`), `resume`, `answer` (`id`, `text`: an `answer:`
 note as the session `owner`, and ready again if blocked), `refuse` (`id`,

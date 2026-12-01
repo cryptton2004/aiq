@@ -109,4 +109,32 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
     assert_eq!(o.json["error"]["code"], "BUSY");
     let s = t.aiq(&["status"]);
     assert_eq!(s.json["run"]["stale"], false, "{}", s.stdout);
+
+    // An update (`aiq update`, the dashboard's Update button) asks aiq run
+    // to restart: it ends its tick and runs again, with the same options,
+    // on the exe now installed; the process that started it waits for it.
+    let home = t.dir.join("aiqhome");
+    let restart = home.join("restart");
+    std::fs::write(&restart, "left from an update with no run going\n").unwrap();
+    let _ = std::fs::remove_file(&beat);
+    let run = t
+        .aiq_cmd(&t.repo, &["run", "--interval", "1", "--ticks", "3"], &[])
+        .spawn()
+        .unwrap();
+    wait_for("the run to start", || beat.exists() && !restart.exists());
+    std::fs::write(&restart, "updated\n").unwrap();
+    let o = common::wait(run);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    assert!(!restart.exists());
+    let passes = o
+        .stdout
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["pass"].is_object())
+        .count();
+    assert!(
+        passes >= 4,
+        "a tick, then three after the restart: {}",
+        o.stdout
+    );
 }

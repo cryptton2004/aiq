@@ -51,12 +51,14 @@ mod repairs;
 mod retro;
 mod review;
 mod serve;
+mod sha256;
 mod share;
 mod stalls;
 mod status;
 mod telemetry;
 mod tick;
 mod trials;
+mod update;
 mod views;
 mod views_charts;
 mod views_pages;
@@ -124,11 +126,14 @@ Commands:
   marker add <name> [--minutes n] | marker list
                  a named moment (or range) on every chart
   version        print the version
+  update [--from <aiq.exe or zip>] [--check] [--rollback]
+                 install the latest release (or a file), or put the last one back
 
 Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
 5 busy, 6 nothing to do, 7 check failed. See docs/COMMANDS.md.";
 
 fn main() {
+    update::remember_exe();
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
     let code = match run(&raw) {
@@ -149,8 +154,9 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 7] = [
+const FEATURES: [&str; 8] = [
     "serve",
+    "update",
     "dashboard-controls",
     "workers",
     "delegate",
@@ -172,6 +178,11 @@ fn run(raw: &[String]) -> Result<Output> {
             json!({"version": v, "schema": db::SCHEMA, "api": API, "features": FEATURES}),
             format!("aiq {v}"),
         ));
+    }
+    if a.command == "update" {
+        a.allow(&["from", "check", "rollback"])?;
+        a.exactly(0, "update [--from <aiq.exe or zip>] [--check] [--rollback]")?;
+        return update::cmd_update(a.opt("from"), a.flag("check"), a.flag("rollback"));
     }
     if a.command == "workers" {
         a.allow(&[])?;
