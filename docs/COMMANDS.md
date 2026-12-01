@@ -204,6 +204,16 @@ picks a free one). The first line it prints is `{"url": ...}`; it runs until
 stopped. One built-in page over a small JSON API. With more than one
 project, an **All projects** pill shows every project's Bridge together.
 
+Loading: each request runs on its own thread. The Bridge comes in two
+parts at once: `/api/<p>/bridge_core` (aiq.db and git: charts, measures,
+log, most tiles) paints first, and `/api/<p>/bridge_ait` (Needs you and
+Gate tiles, queued lanes, the link card, stall alerts) fills in with
+spinners until it arrives (`/api/<p>/bridge` is both). ait's answers are
+kept in memory while the tracker's newest event is unchanged (checked at
+most once a second, kept at most 30 s); any write through aiq forgets
+them. A page you open again shows its last answer at once, with a
+"refreshing" spinner, while it reloads.
+
 - **Bridge**: tiles (Needs you, Builders, Breaker, Ship train with its ETA
   from the median gate time, Main, Gate, Machines, Ceremony), the link to
   ait (its version, call time, last good call, and mismatches), the plan

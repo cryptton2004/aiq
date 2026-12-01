@@ -440,6 +440,25 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
             }
         }
         assert!(s.json("/api/*/bridge?range=30d")["all"][0]["tiles"].is_array());
+        // The page loads the Bridge in two parts: aiq's records at once (the
+        // tiles that ask ait still loading), then the part that asks ait.
+        let core = s.json(&format!("/api/{p}/bridge_core"));
+        let needs = core["tiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["label"] == "Needs you")
+            .unwrap();
+        assert_eq!(needs["loading"], true, "{core}");
+        let slow = s.json(&format!("/api/{p}/bridge_ait"));
+        assert_eq!(slow["links"][0]["state"], "in sync", "{slow}");
+        assert!(
+            slow["tiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["label"] == "Needs you" && t["value"].is_string())
+        );
         let (code, _) = s.act(&p, r#"{"do":"marker","text":"new gate"}"#);
         assert_eq!(code, 200);
         let b = s.json(&format!("/api/{p}/bridge?range=24h"));

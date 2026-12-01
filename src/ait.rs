@@ -62,7 +62,33 @@ impl Ait {
     }
 
     /// Runs `ait <args> --json --as <session>` and returns its JSON.
+    /// Under `aiq serve`, a read is answered from memory while the tracker
+    /// has not changed since (see `cache`).
     pub fn call(&self, args: &[&str]) -> Result<Value> {
+        if !cache::on() {
+            return self.run(args);
+        }
+        let read = cache::is_read(args);
+        let key = format!(
+            "{:?}|{}|{}|{args:?}",
+            self.words,
+            self.dir.display(),
+            self.session
+        );
+        if read && let Some(v) = cache::get(self, &key) {
+            return Ok(v);
+        }
+        let head = if read { cache::head(self) } else { None };
+        let v = self.run(args);
+        match (&v, head) {
+            (Ok(v), Some(h)) => cache::put(key, h, v),
+            _ if !read && args.first() != Some(&"version") => cache::clear(),
+            _ => {}
+        }
+        v
+    }
+
+    fn run(&self, args: &[&str]) -> Result<Value> {
         let mut c = proc::command(&self.words, &self.dir)?;
         c.args(args)
             .arg("--json")
@@ -164,4 +190,90 @@ impl Ait {
 
 pub fn finished(issue: &Value) -> bool {
     issue["state"] == "done" || issue["state"] == "released"
+}
+
+/// The dashboard's memory of ait's answers. Each answer is kept with the
+/// tracker's newest event (`ait activity --limit 1` gives its `head`, asked
+/// at most once a second): while the head is the same, nothing in the
+/// tracker changed and the answer is reused, for up to 30 s (claim leases
+/// age with the clock). A write through aiq forgets everything. Only
+/// `aiq serve` turns it on; ticks and commands always ask ait.
+mod cache {
+    use super::Ait;
+    use serde_json::Value;
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    static ON: AtomicBool = AtomicBool::new(false);
+    type Entries = HashMap<String, (i64, Instant, Value)>;
+    type Heads = HashMap<String, (Instant, i64)>;
+    static MEM: OnceLock<Mutex<(Entries, Heads)>> = OnceLock::new();
+    const KEEP: Duration = Duration::from_secs(30);
+    const HEAD_AGE: Duration = Duration::from_secs(1);
+
+    pub fn enable() {
+        ON.store(true, Ordering::Relaxed);
+    }
+
+    pub fn on() -> bool {
+        ON.load(Ordering::Relaxed)
+    }
+
+    fn mem() -> &'static Mutex<(Entries, Heads)> {
+        MEM.get_or_init(|| Mutex::new((HashMap::new(), HashMap::new())))
+    }
+
+    /// Calls that only read (`version` is the link card's live probe).
+    pub fn is_read(args: &[&str]) -> bool {
+        matches!(args.first(), Some(&("show" | "list" | "activity")))
+            || (args.first() == Some(&"next") && !args.contains(&"--claim"))
+    }
+
+    fn tracker(a: &Ait) -> String {
+        format!("{:?}|{}", a.words, a.dir.display())
+    }
+
+    /// The tracker's newest event, asked at most once a second.
+    pub fn head(a: &Ait) -> Option<i64> {
+        let t = tracker(a);
+        if let Ok(m) = mem().lock()
+            && let Some((at, h)) = m.1.get(&t)
+            && at.elapsed() < HEAD_AGE
+        {
+            return Some(*h);
+        }
+        let h = a.run(&["activity", "--limit", "1"]).ok()?["head"].as_i64()?;
+        if let Ok(mut m) = mem().lock() {
+            m.1.insert(t, (Instant::now(), h));
+        }
+        Some(h)
+    }
+
+    pub fn get(a: &Ait, key: &str) -> Option<Value> {
+        let h = head(a)?;
+        let m = mem().lock().ok()?;
+        let (eh, at, v) = m.0.get(key)?;
+        (*eh == h && at.elapsed() < KEEP).then(|| v.clone())
+    }
+
+    pub fn put(key: String, head: i64, v: &Value) {
+        if let Ok(mut m) = mem().lock() {
+            m.0.retain(|_, (_, at, _)| at.elapsed() < KEEP);
+            m.0.insert(key, (head, Instant::now(), v.clone()));
+        }
+    }
+
+    pub fn clear() {
+        if let Ok(mut m) = mem().lock() {
+            m.0.clear();
+            m.1.clear();
+        }
+    }
+}
+
+/// Lets `aiq serve` reuse ait's answers while the tracker is unchanged.
+pub fn enable_cache() {
+    cache::enable();
 }

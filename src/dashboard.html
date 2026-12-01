@@ -48,6 +48,10 @@ h1{margin:0;font-size:22px;font-weight:700}
 .bar{height:10px;background:var(--rule);border-radius:5px;overflow:hidden;display:flex}
 textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text);border:1px solid #3A4350;border-radius:8px;padding:8px 10px;width:100%}
 .err{color:var(--bad)}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid var(--edge);border-top-color:var(--accent);border-radius:50%;animation:spin .8s linear infinite;vertical-align:-2px;flex:none}
+.loading{display:flex;align-items:center;gap:10px;color:var(--sub);font-size:13px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation-duration:2.4s}}
 #toast{position:fixed;right:16px;bottom:16px;max-width:420px;background:var(--panel);border:1px solid var(--edge);border-radius:8px;padding:12px 14px;display:none}
 @media (max-width:700px){nav{max-width:none;flex-direction:row;flex-wrap:wrap;padding:12px 16px}.brand{padding:4px 8px}main{padding:12px 16px 40px}}
 </style>
@@ -121,22 +125,73 @@ let range = "24h";
 function view() { return (location.hash.slice(1) || "bridge").split("/")[0]; }
 function sub() { return location.hash.split("/")[1] || ""; }
 
+const spin = t => `<div class="loading"><span class="spin" aria-hidden="true"></span>${esc(t || "Loading")}</div>`;
+// Each view's last answer, per project: shown at once when you come back,
+// then refreshed. `seq` drops answers for a view you have since left.
+let seq = 0, inflight = false;
+function key(v) { return project + "|" + v + "|" + (v === "page" ? sub() : "") + "|" + range; }
+function badge(n) { const b = $("#nwait"); if (n == null) return; b.textContent = n; b.hidden = !n; }
+function paint(v, d) {
+  const main = $("#main"), y = scrollY;
+  main.innerHTML = v === "bridge" && d.all ? bridgeAll(d) : ({bridge, waits, work, settings, page})[v](d);
+  scrollTo(0, y);
+}
+function busyMark(on) { const h = $("#main header"); if (!h) return; let m = $("#refreshing"); if (on && !m) h.insertAdjacentHTML("beforeend", '<span id="refreshing" class="sub" style="display:flex;align-items:center;gap:6px"><span class="spin" aria-hidden="true"></span>refreshing</span>'); if (!on && m) m.remove(); }
 async function render() {
-  const v = view();
+  const v = view(), my = ++seq;
   document.querySelectorAll(".navlink").forEach(a => a.classList.toggle("on", a.dataset.v === (v === "page" ? "page/" + sub() : v)));
   if (project === "*" && v !== "bridge") project = (projects[0] || {}).name;
-  const main = $("#main");
+  const k = key(v), had = cache[k];
+  if (had) { if (!$("#main").dataset.k || $("#main").dataset.k !== k) paint(v, had); busyMark(true); }
+  else $("#main").innerHTML = `<header><h1>${esc(v === "page" ? sub() : v)}</h1>${pills()}</header><div class="panel">${spin("Loading " + (v === "page" ? sub() : v))}</div>`;
+  $("#main").dataset.k = k;
+  inflight = true;
+  const base = "/api/" + encodeURIComponent(project) + "/";
   try {
-    const path = v === "page" ? "page/" + sub() : v;
-    const d = await get("/api/" + encodeURIComponent(project) + "/" + path + "?range=" + range);
-    cache[v] = d;
-    main.innerHTML = v === "bridge" && d.all ? bridgeAll(d) : ({bridge, waits, work, settings, page})[v](d);
+    if (v === "bridge" && project !== "*") {
+      // The quick part (aiq's own records) paints first; the part that asks
+      // ait fills in its tiles, queue, link card and alerts when it comes.
+      const slow = get(base + "bridge_ait");
+      const d = await get(base + "bridge_core?range=" + range);
+      if (my !== seq) return;
+      const last = cache[k + "|ait"];
+      if (last) merge(d, last); // the last ait answers until new ones come
+      cache[k] = d;
+      if (!editing()) { paint(v, d); busyMark(true); }
+      const a = await slow;
+      if (my !== seq) return;
+      cache[k + "|ait"] = a;
+      merge(d, a); badge(a.waits);
+      fill(d);
+    } else {
+      const d = await get(base + (v === "page" ? "page/" + sub() : v) + "?range=" + range);
+      if (my !== seq) return;
+      cache[k] = d;
+      if (!editing()) paint(v, d);
+      if (v === "waits") badge(d.items.length);
+    }
   } catch (e) {
-    main.innerHTML = `<header><h1>${esc(v)}</h1>${pills()}</header><div class="panel err">Could not load: ${esc(e.message)}</div>`;
+    if (my !== seq) return;
+    if (cache[k]) toast("Could not refresh: " + e.message, true);
+    else $("#main").innerHTML = `<header><h1>${esc(v)}</h1>${pills()}</header><div class="panel err">Could not load: ${esc(e.message)}</div>`;
+  } finally {
+    if (my === seq) { inflight = false; busyMark(false); }
   }
-  if (project !== "*") get("/api/" + encodeURIComponent(project) + "/waits").then(w => {
-    const b = $("#nwait"); b.textContent = w.items.length; b.hidden = !w.items.length;
-  }).catch(() => {});
+  if (my === seq && v !== "bridge" && v !== "waits" && project !== "*") get("/api/" + encodeURIComponent(project) + "/waits").then(w => badge(w.items.length)).catch(() => {});
+}
+const editing = () => document.activeElement && document.activeElement.matches("#main textarea, #main input");
+// The ait part into the quick part (as views::merge does on the server).
+function merge(d, a) {
+  d.tiles = d.tiles.map(t => (a.tiles || []).find(n => n.label === t.label) || (t.label === "Builders" && a.idle ? Object.assign({}, t, {note: a.idle}) : t));
+  d.lanes = d.lanes.filter(l => l.state !== "queued");
+  (a.queued || []).forEach(q => { if (!d.lanes.some(l => l.issue === q.issue)) d.lanes.push(q); });
+  for (const f of ["links", "stalled", "idle", "waits", "queued"]) d[f] = a[f];
+}
+// Fills the Bridge's ait sections in place (the rest of the page, and what
+// you are typing, stay as they are).
+function fill(d) {
+  const swap = (id, html) => { const el = document.getElementById(id); if (el) el.outerHTML = html; };
+  swap("stalled", stalledBox(d)); swap("tiles", tiles(d)); swap("linkp", linkPanel(d)); swap("lanes", lanesPanel(d));
 }
 
 // ---- Bridge ----
@@ -169,9 +224,9 @@ function charts(ch) {
   return ch.series.map(s => spark(NAMES[s.name] || s.name, s.name === "builders" ? "dashed line: cap " + ch.cap : s.name === "breaker" || s.name === "paused" ? "share of each bucket" : "", s.values, COLORS[s.name] || C.blue, s.name === "builders" ? ch.cap : 0, ch)).join("") + axis(ch);
 }
 function tiles(d) {
-  return `<section aria-label="Status" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+  return `<section id="tiles" aria-label="Status" class="grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
 ${d.tiles.map(t => `<div class="panel tile" style="border-top-color:${t.tone === "plain" ? "#2A313C" : t.tone === "blue" ? "#58A6FF" : tone(t.tone)}"><div class="l">${esc(t.label)}</div>
-<div class="v" style="color:${t.tone === "blue" || t.tone === "idea" ? "#E6EDF3" : tone(t.tone)}">${esc(t.value)}</div><div class="sub" style="margin-top:4px;line-height:1.4">${esc(t.note)}</div></div>`).join("")}</section>`;
+${t.loading ? `<div class="v"><span class="spin" role="img" aria-label="loading"></span></div><div class="sub" style="margin-top:4px">asking ait</div>` : `<div class="v" style="color:${t.tone === "blue" || t.tone === "idea" ? "#E6EDF3" : tone(t.tone)}">${esc(t.value)}</div><div class="sub" style="margin-top:4px;line-height:1.4">${esc(t.note)}</div>`}</div>`).join("")}</section>`;
 }
 function lanesPanel(d) {
   const rows = d.lanes.map(l => {
@@ -184,7 +239,7 @@ ${l.job ? `<a class="mono" href="#work" data-job="${l.job}">${esc(l.issue || "jo
 <span class="sub mono" style="text-align:right">${esc(l.elapsed)}</span></div>`;
   }).join("") || '<div class="sub">No job runs now.</div>';
   return `<section id="lanes" class="panel" aria-label="Lanes, running now"><div class="ph"><h2>Lanes, running now</h2><span class="sub">${d.lanes.filter(l => l.state !== "queued").length} running, ${d.workers} slot(s), burst ${d.burst_max}${d.idle ? "; " + esc(d.idle) : ""}; dimmed rows are queued</span></div>
-<div style="overflow-x:auto"><div style="min-width:680px">${rows}</div></div></section>`;
+<div style="overflow-x:auto"><div style="min-width:680px">${rows}</div></div>${d.waits == null && project !== "*" ? '<div style="margin-top:10px">' + spin("Asking ait what is queued") + "</div>" : ""}</section>`;
 }
 function linkCard(k) {
   const edge = k.state === "in sync" ? C.ok : C.bad, n = k.mismatches.length;
@@ -206,6 +261,13 @@ function planUsage(d) {
   const reset = i.resets_at || i.reset_at || i.resetsAt;
   return `<span class="sub">Plan usage${left != null ? ` left <strong style="color:#E6EDF3">${esc(left)}%</strong>` : `: <strong style="color:#E6EDF3">${esc(i.status || "reported")}</strong>`}${reset ? ", resets " + esc(typeof reset === "number" ? hhmm(reset * (reset < 1e12 ? 1000 : 1)) : reset) : ""}</span>`;
 }
+function stalledBox(d) {
+  return `<div id="stalled" style="display:flex;flex-direction:column;gap:10px">${(d.stalled || []).map(l => `<div class="panel" role="alert" style="border-color:${C.bad};color:${C.bad};padding:12px 16px">${esc(l)}</div>`).join("")}</div>`;
+}
+function linkPanel(d) {
+  return `<section id="linkp" class="panel" aria-label="Link to ait"><div class="ph"><h2>Link to ait</h2><span class="sub">aiq reads this project's own ait and checks the two agree</span></div>
+${d.waits == null ? spin("Asking ait") : `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">${d.links.map(linkCard).join("")}</div>`}</section>`;
+}
 function bridge(d) {
   const l24 = d.last24, split = l24.split.parts, pc = ["#58A6FF", "#2F4A6B", "#BC8CFF", "#5C4A1E", "#F0B44C", "#F47067"];
   const grade = g => ({Elite: C.ok, High: C.blue, Medium: C.warn, Low: C.bad})[g] || "#9AA6B2";
@@ -213,10 +275,9 @@ function bridge(d) {
 ${planUsage(d)}<span class="sub">Peak hours: <strong style="color:#E6EDF3">${esc(d.peak || "off")}</strong></span>
 ${d.paused ? `<span class="sub">Paused: <strong style="color:${C.warn}">${esc(d.paused)}</strong></span>` : ""}
 <a class="btn" href="#work">Delegate work</a></div></header>
-${d.stalled.map(l => `<div class="panel" role="alert" style="border-color:${C.bad};color:${C.bad};padding:12px 16px">${esc(l)}</div>`).join("")}
+${stalledBox(d)}
 ${tiles(d)}
-<section class="panel" aria-label="Link to ait"><div class="ph"><h2>Link to ait</h2><span class="sub">aiq reads this project's own ait and checks the two agree</span></div>
-<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">${d.links.map(linkCard).join("")}</div></section>
+${linkPanel(d)}
 <section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures</h2><span class="sub">now against the window before ("was"); targets from the goal page</span></div>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
 <div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>
@@ -384,7 +445,7 @@ document.addEventListener("click", async e => {
   }
   try {
     if (ds.burst) {
-      const cur = (cache.work || cache.settings || {}).burst_max || 10;
+      const cur = (cache[key("work")] || cache[key("settings")] || {}).burst_max || 10;
       await act({do: "burst", value: Math.max(1, Math.min(50, cur + +ds.burst))});
     } else if (ds.switch) {
       const on = b.getAttribute("aria-checked") !== "true";
@@ -426,7 +487,7 @@ window.addEventListener("hashchange", render);
     let saved = null; try { saved = localStorage.getItem("aiq.project"); } catch (_) {}
     project = (projects.find(p => p.name === saved) || projects[0] || {}).name;
     await render();
-    setInterval(() => { if (!document.hidden && !document.activeElement.matches("textarea,input")) render(); }, 15000);
+    setInterval(() => { if (!document.hidden && !inflight && !editing()) render(); }, 15000);
   } catch (e) { $("#main").innerHTML = `<div class="panel err">aiq serve is not answering: ${esc(e.message)}</div>`; }
 })();
 </script>

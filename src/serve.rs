@@ -73,10 +73,25 @@ pub fn cmd_serve(here: &Repo, config: Option<&str>, port: Option<&str>) -> Resul
     // The first line says where it listens (tests and scripts read it).
     println!("{}", json!({"url": url}));
     let _ = std::io::stdout().flush();
-    for s in l.incoming() {
-        let Ok(s) = s else { continue };
-        let _ = handle(&h, s, addr.port());
-    }
+    crate::ait::enable_cache();
+    // Each request on its own thread: the page asks for its parts at once,
+    // and a slow part does not hold up the others. At most 16 at a time.
+    let busy = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|sc| {
+        for s in l.incoming() {
+            let Ok(s) = s else { continue };
+            if busy.load(std::sync::atomic::Ordering::Relaxed) >= 16 {
+                let _ = handle(&h, s, addr.port());
+                continue;
+            }
+            busy.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (h, busy) = (&h, &busy);
+            sc.spawn(move || {
+                let _ = handle(h, s, addr.port());
+                busy.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+    });
     Ok(Output::new(json!({"url": url}), format!("served {url}")))
 }
 
@@ -212,6 +227,9 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
             let (repo, cfg) = open(h, p)?;
             match *view {
                 "bridge" => crate::views::bridge(&repo, &cfg, range),
+                // The page asks for the Bridge in two parts at once.
+                "bridge_core" => crate::views::bridge_core(&repo, &cfg, range),
+                "bridge_ait" => crate::views::bridge_ait(&repo, &cfg),
                 "waits" => crate::views_work::waits(&repo, &cfg),
                 "work" => crate::views_work::work(&repo, &cfg),
                 "settings" => crate::views_work::settings(&repo, &cfg),

@@ -245,58 +245,54 @@ fn ship_train(p: &str) -> Result<(String, String)> {
 }
 
 pub fn bridge(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
-    let p = repo.project.as_str();
-    let now = now_i64();
-    let (window, _) = crate::views_charts::range(r);
-    let status = crate::status::status(repo, cfg, false)?.json;
+    let mut b = bridge_core(repo, cfg, r)?;
+    merge(&mut b, &bridge_ait(repo, cfg)?);
+    Ok(b)
+}
+
+/// The parts of `bridge_ait` put into the quick part, as the page does.
+pub fn merge(b: &mut Value, a: &Value) {
+    if let Some(tiles) = b["tiles"].as_array_mut() {
+        for t in tiles.iter_mut() {
+            if let Some(n) = a["tiles"]
+                .as_array()
+                .and_then(|x| x.iter().find(|n| n["label"] == t["label"]))
+            {
+                *t = n.clone();
+            } else if t["label"] == "Builders" && a["idle"].is_string() {
+                t["note"] = a["idle"].clone();
+            }
+        }
+    }
+    if let (Some(l), Some(q)) = (b["lanes"].as_array_mut(), a["queued"].as_array()) {
+        for x in q {
+            if !l.iter().any(|y| y["issue"] == x["issue"]) {
+                l.push(x.clone());
+            }
+        }
+    }
+    for k in ["links", "stalled", "idle", "waits"] {
+        b[k] = a[k].clone();
+    }
+}
+
+/// The Bridge's slow part, everything that asks ait (or git status):
+/// Needs you and Gate tiles, queued lanes, the link card, stall lines.
+pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
     let ait = Ait::new(repo, cfg)?;
     let waits = crate::views_work::waits(repo, cfg)?;
     let witems = waits["items"].as_array().cloned().unwrap_or_default();
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT id, kind, issue, started, data, state FROM jobs WHERE project = ?1
-             AND state IN ('starting', 'running', 'paused') ORDER BY started",
-        )
-        .db()?;
-    let mut lanes: Vec<Value> = st
-        .query_map(params![p], |r| {
-            let data: String = r.get(4)?;
-            let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-            let started: i64 = r.get(3)?;
-            Ok(
-                json!({"job": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?,
-                "issue": r.get::<_, Option<String>>(2)?, "state": r.get::<_, String>(5)?,
-                "engine": d["engine"], "model": d["model"], "lane": d["lane"],
-                "elapsed": mins(now - started), "elapsed_ms": now - started,
-                "limit_ms": d["timeout_min"].as_i64().unwrap_or(150) * 60_000}),
-            )
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    for q in ait.next(None)?.iter().take(4) {
-        if !lanes.iter().any(|l| l["issue"] == q["id"]) {
-            lanes.push(
-                json!({"job": null, "kind": "queued", "issue": q["id"], "title": q["title"],
-                "state": "queued", "elapsed": "ready", "elapsed_ms": 0, "limit_ms": 1}),
-            );
-        }
-    }
-    let workers = cfg.number("workers", 2)?;
-    let builds = lanes
-        .iter()
-        .filter(|l| l["kind"] == "build" && l["state"] != "paused")
-        .count();
-    let red = &status["main_red"];
-    let breaker = crate::breaker::open(repo, cfg)?;
-    let last_open = log(p, 0, "AND kind = 'breaker' AND to_state = 'open'", 1)?;
-    let (jobs24, pubs24) = crate::breaker::ceremony(&c, p, now - DAY)?;
-    let ceremony_max = cfg.number("ceremony_max", 6)?;
-    let ratio = jobs24 as f64 / pubs24.max(1) as f64;
-    let (train, train_note) = ship_train(p)?;
-    let gate_busy = train == "Gating";
     let kinds = |k: &str| witems.iter().filter(|i| i["kind"] == k).count();
+    let queued: Vec<Value> = ait
+        .next(None)?
+        .iter()
+        .take(4)
+        .map(|q| {
+            json!({"job": null, "kind": "queued", "issue": q["id"], "title": q["title"],
+            "state": "queued", "elapsed": "ready", "elapsed_ms": 0, "limit_ms": 1})
+        })
+        .collect();
+    let (train, _) = ship_train(&repo.project)?;
     let resources = cfg.get("gate_resources", "");
     let tile = |label: &str, value: String, note: String, tone: &str| json!({"label": label, "value": value, "note": note, "tone": tone});
     let tiles = vec![
@@ -316,15 +312,83 @@ pub fn bridge(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
             if witems.is_empty() { "ok" } else { "warn" },
         ),
         tile(
+            "Gate",
+            if train == "Gating" {
+                "busy".into()
+            } else {
+                "free".into()
+            },
+            format!(
+                "{}{} in review",
+                if resources.is_empty() {
+                    String::new()
+                } else {
+                    format!("{resources}; ")
+                },
+                ait.in_review()?.len()
+            ),
+            "plain",
+        ),
+    ];
+    Ok(
+        json!({"project": repo.project, "tiles": tiles, "queued": queued,
+        "links": [link(repo, cfg)?], "stalled": crate::stalls::lines(repo, cfg),
+        "idle": crate::stalls::idle(repo, cfg).ok().flatten(), "waits": witems.len()}),
+    )
+}
+
+/// The Bridge's quick part: aiq.db and git only. The tiles and lists that
+/// need ait come from `bridge_ait` (`loading` until then).
+pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
+    let p = repo.project.as_str();
+    let now = now_i64();
+    let (window, _) = crate::views_charts::range(r);
+    let main = crate::publish::main_sha(repo, cfg)?;
+    let main_subject = git::subject(&repo.root, &main).unwrap_or_default();
+    let run = crate::status::heartbeat(cfg)?;
+    let paused = crate::peak::paused(repo)?;
+    let red = crate::mainred::current(repo)?;
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT id, kind, issue, started, data, state FROM jobs WHERE project = ?1
+             AND state IN ('starting', 'running', 'paused') ORDER BY started",
+        )
+        .db()?;
+    let lanes: Vec<Value> = st
+        .query_map(params![p], |r| {
+            let data: String = r.get(4)?;
+            let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            let started: i64 = r.get(3)?;
+            Ok(
+                json!({"job": r.get::<_, i64>(0)?, "kind": r.get::<_, String>(1)?,
+                "issue": r.get::<_, Option<String>>(2)?, "state": r.get::<_, String>(5)?,
+                "engine": d["engine"], "model": d["model"], "lane": d["lane"],
+                "elapsed": mins(now - started), "elapsed_ms": now - started,
+                "limit_ms": d["timeout_min"].as_i64().unwrap_or(150) * 60_000}),
+            )
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    let workers = cfg.number("workers", 2)?;
+    let builds = lanes
+        .iter()
+        .filter(|l| l["kind"] == "build" && l["state"] != "paused")
+        .count();
+    let breaker = crate::breaker::open(repo, cfg)?;
+    let last_open = log(p, 0, "AND kind = 'breaker' AND to_state = 'open'", 1)?;
+    let (jobs24, pubs24) = crate::breaker::ceremony(&c, p, now - DAY)?;
+    let ceremony_max = cfg.number("ceremony_max", 6)?;
+    let ratio = jobs24 as f64 / pubs24.max(1) as f64;
+    let (train, train_note) = ship_train(p)?;
+    let tile = |label: &str, value: String, note: String, tone: &str| json!({"label": label, "value": value, "note": note, "tone": tone});
+    let tiles = vec![
+        json!({"label": "Needs you", "value": "", "note": "", "tone": "plain", "loading": true}),
+        tile(
             "Builders",
             format!("{builds} / {workers}"),
-            status["idle"].as_str().map_or(
-                format!(
-                    "{} jobs of every kind",
-                    lanes.iter().filter(|l| l["state"] != "queued").count()
-                ),
-                str::to_string,
-            ),
+            format!("{} jobs of every kind", lanes.len()),
             "blue",
         ),
         tile(
@@ -347,44 +411,22 @@ pub fn bridge(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         tile("Ship train", train, train_note, "idea"),
         tile(
             "Main",
-            if red.is_null() {
+            if red.is_none() {
                 "Green".into()
             } else {
                 "Red".into()
             },
             format!(
                 "{} {}",
-                status["main"]["sha"]
-                    .as_str()
-                    .unwrap_or("")
-                    .chars()
-                    .take(8)
-                    .collect::<String>(),
-                crate::output::line(status["main"]["subject"].as_str().unwrap_or(""), 40)
+                main.chars().take(8).collect::<String>(),
+                crate::output::line(&main_subject, 40)
             ),
-            if red.is_null() { "ok" } else { "bad" },
+            if red.is_none() { "ok" } else { "bad" },
         ),
-        tile(
-            "Gate",
-            if gate_busy {
-                "busy".into()
-            } else {
-                "free".into()
-            },
-            format!(
-                "{}{} in review",
-                if resources.is_empty() {
-                    String::new()
-                } else {
-                    format!("{resources}; ")
-                },
-                ait.in_review()?.len()
-            ),
-            "plain",
-        ),
+        json!({"label": "Gate", "value": "", "note": "", "tone": "plain", "loading": true}),
         tile(
             "Machines",
-            if status["run"]["stale"] == true {
+            if run["stale"] == true {
                 "Stopped".into()
             } else {
                 "Ticking".into()
@@ -392,17 +434,13 @@ pub fn bridge(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
             format!(
                 "{}, {}",
                 crate::telemetry::host(),
-                status["run"]["minutes_ago"]
+                run["minutes_ago"]
                     .as_u64()
                     .map_or("aiq run never ticked".to_string(), |m| format!(
                         "last tick {m} min ago"
                     ))
             ),
-            if status["run"]["stale"] == true {
-                "bad"
-            } else {
-                "ok"
-            },
+            if run["stale"] == true { "bad" } else { "ok" },
         ),
         tile(
             "Ceremony",
@@ -430,11 +468,11 @@ pub fn bridge(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let plan =
         db::kv_get(&c, "*", "plan_usage")?.and_then(|v| serde_json::from_str::<Value>(&v).ok());
     Ok(
-        json!({"project": p, "range": r, "tiles": tiles, "links": [link(repo, cfg)?],
+        json!({"project": p, "range": r, "tiles": tiles, "links": [], "waits": null,
         "measures": goal_measures(repo, cfg, window.max(7 * DAY))?,
         "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r)?, "last24": last24, "dora": n7["dora"],
-        "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "paused": status["paused"],
-        "stalled": crate::stalls::lines(repo, cfg), "idle": status["idle"], "plan_usage": plan,
+        "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "paused": paused,
+        "stalled": [], "idle": null, "plan_usage": plan,
         "breaker": breaker, "workers": workers, "burst_max": cfg.number("burst_max", 10)?}),
     )
 }
