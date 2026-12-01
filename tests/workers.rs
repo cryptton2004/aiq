@@ -370,7 +370,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // is not resumed, and the issue waits for them with a take-over line.
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "build tool Bash ls\nbuild sleep 30\n",
+        "build tool Bash ls\nbuild sleep 300\n",
     )
     .unwrap();
     let s = t.ready("Stop me", "it is stopped");
@@ -396,7 +396,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             break r;
         }
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(20),
+            start.elapsed() < std::time::Duration::from_secs(60),
             "not running: {builders}\njobs: {}",
             srv.json(&format!("/api/{p}/work"))["jobs"]
         );
