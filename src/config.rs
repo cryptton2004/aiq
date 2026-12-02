@@ -66,6 +66,8 @@ const KNOWN: &[&str] = &[
     "lan_allow",
     "tls_cert",
     "tls_key",
+    "gate_machines",
+    "agent_needs",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).

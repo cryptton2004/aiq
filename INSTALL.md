@@ -202,7 +202,59 @@ To compare with how things went before aiq, type the old weeks into the
 Measures page ("Weeks before aiq"), and add a marker on switch day
 (`aiq marker add "switch to aiq"`).
 
-## 9. Smoke test (run once after installing)
+## 9. A second PC (optional)
+
+A second PC (a laptop, say) can take builds, reviews and gates while this
+PC stays the host: it keeps the only aiq.db, the queue and main. The
+laptop never shares a database file; it talks to this PC over the same
+HTTPS link as the LAN dashboard.
+
+On this PC (the host):
+
+1. Make the certificate once, if you have not (section 8):
+   `powershell -File tools\make-cert.ps1`.
+2. `aiq remote add laptop` prints the laptop's token (shown once). The
+   device name becomes the machine's name on the dashboard.
+3. Run `aiq serve --lan` next to `aiq run`. Allow aiq on private networks
+   if Windows asks. Its first line gives the certificate's `fingerprint`.
+
+On the laptop:
+
+1. Copy `aiq.exe` there (section 1), with git 2.38 or newer, `claude`
+   signed in (`claude auth status`), and the tools your gate and engine
+   call.
+2. Point the laptop's ait at the host's ait in remote mode (see ait's own
+   install notes), so both PCs share one backlog.
+3. Clone each project and register it under the same name as on the host:
+   `aiq project add C:\src\game --name game`.
+4. Check, then start:
+
+   ```
+   aiq agent --host 192.168.1.49:7421 --token <token> --fingerprint sha256:<hex> --check
+   aiq agent --host 192.168.1.49:7421 --token <token> --fingerprint sha256:<hex> --slots 2
+   ```
+
+   `--check` lists every check (host reachable, git, claude signed in, ait,
+   each project's clone, the programs the config names) with what to do
+   for each one that fails, and starts nothing. Without it the agent runs
+   until stopped (Ctrl+C), taking up to `--slots` jobs (default 2).
+
+The host gives a job to the laptop when its own slots are full, and gates
+run on whichever PC is free (`gate_machines`, see COMMANDS.md). Locks that
+keep gates apart stay on the host.
+
+**Making the laptop the host.** On the dashboard's Machines panel,
+"Migrate host to this agent" (or `aiq migrate --to laptop`) stops new work,
+waits for running jobs to end, then hands aiq.db, the branches and the
+device tokens to the laptop. The laptop starts serving and running the
+queue itself, and this PC carries on as its agent. The laptop needs its
+own certificate first (run `tools\make-cert.ps1` there) and serves on its
+`--lan-port` (default 7421). Old job logs stay on this PC. After a
+handover, start `aiq serve --lan` and `aiq run` on the laptop the usual
+way next time it restarts. `aiq migrate --cancel` stops a handover that
+has not finished.
+
+## 10. Smoke test (run once after installing)
 
 ```
 aiq version --json          # {"version", "schema", "api", "features"}
@@ -213,7 +265,7 @@ aiq serve                   # open http://127.0.0.1:7420/, see the Bridge, then 
 
 If `tick` answers `CONFIG`, the message says which key or tool is missing.
 
-## 10. Upgrading `aiq`
+## 11. Upgrading `aiq`
 
 1. Run `aiq update` (the latest release, checked against its sha256) or
    `aiq update --from <aiq.exe or zip>`; the owner can use the Update
@@ -277,6 +329,8 @@ not the one `build.ps1` leaves in this repository.
 | `aiq pause` / `aiq resume` | stops / restarts new workers (integration keeps going) |
 | `aiq serve` | the dashboard (`--lan`: also for your other devices) |
 | `aiq remote add\|list\|remove` | the devices that may open the dashboard over the network |
+| `aiq agent --host <a> --token <t> --fingerprint <f>` | on a second PC: checks it, then runs the host's jobs and gates (`--check`: checks only) |
+| `aiq machines` / `aiq migrate --to <agent>` | the host and its agents / hands the host role to an agent |
 | `aiq update [--check\|--from f\|--rollback]` | installs a newer aiq, or goes back to the one before |
 | `aiq log <job>`, `aiq stats`, `aiq price`, `aiq marker add` | what a job did, the numbers, prices, chart markers |
 | `aiq trial`, `aiq replay --policy <p>` | trials and other dispatch orders |

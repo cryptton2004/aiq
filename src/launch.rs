@@ -198,7 +198,7 @@ pub fn launch(
         params![data.to_string(), job],
     )
     .db()?;
-    spawn(job, &token)?;
+    spawn(repo, cfg, job, &token)?;
     events::append(
         repo,
         Some(id),
@@ -212,8 +212,18 @@ pub fn launch(
     )
 }
 
-/// Starts `aiq worker <job>` detached.
-pub fn spawn(job: i64, token: &str) -> Result<()> {
+/// Starts `aiq worker <job>` detached. When this PC has no room for it and
+/// an agent does, the job is placed on that agent (`data.machine`): the
+/// worker then hands it over and waits for it (`src/relay.rs`).
+pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
+    if let Some(m) = crate::machines::place_job(repo, cfg, job)? {
+        let c = db::open()?;
+        c.execute(
+            "UPDATE jobs SET data = json_set(data, '$.machine', ?1) WHERE id = ?2",
+            params![m, job],
+        )
+        .db()?;
+    }
     Command::new(std::env::current_exe()?)
         .args(["worker", &job.to_string()])
         .env("AIQ_JOB_TOKEN", token)

@@ -170,7 +170,7 @@ pub fn cmd_workers(to: Option<&str>) -> Result<Output> {
     ))
 }
 
-fn machine_cap() -> Result<Option<usize>> {
+pub fn machine_cap() -> Result<Option<usize>> {
     let c = db::open()?;
     Ok(db::kv_get(&c, MACHINE, "workers")?.and_then(|v| v.parse::<usize>().ok()))
 }
@@ -179,13 +179,22 @@ fn machine_cap() -> Result<Option<usize>> {
 /// machine-wide cap less the jobs running in other projects and the slots
 /// kept for hungrier projects. The reason is set when the cap binds.
 pub fn worker_slots(repo: &Repo, own: usize) -> Result<(usize, Option<String>)> {
+    // Agents add their slots (`aiq agent`): the free ones, and those this
+    // project's jobs hold there.
+    let remote = crate::machines::remote_slots(&repo.project)?;
+    let (n, why) = local_slots(repo, own)?;
+    Ok((n + remote, why.filter(|_| remote == 0)))
+}
+
+fn local_slots(repo: &Repo, own: usize) -> Result<(usize, Option<String>)> {
     let Some(cap) = machine_cap()? else {
         return Ok((own, None));
     };
     let c = db::open()?;
     let elsewhere: i64 = c
         .query_row(
-            "SELECT COUNT(*) FROM jobs WHERE project != ?1 AND state IN ('starting', 'running')",
+            "SELECT COUNT(*) FROM jobs WHERE project != ?1 AND state IN ('starting', 'running')
+             AND json_extract(data, '$.machine') IS NULL",
             rusqlite::params![repo.project],
             |r| r.get(0),
         )

@@ -7,6 +7,9 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod agent;
+mod agent_host;
+mod agent_run;
 mod ait;
 mod args;
 mod batch;
@@ -14,6 +17,7 @@ mod breaker;
 mod brief;
 mod canary;
 mod claims;
+mod client;
 mod config;
 mod controls;
 mod db;
@@ -36,8 +40,10 @@ mod interactive;
 mod jobs;
 mod lan;
 mod launch;
+mod machines;
 mod mainred;
 mod measures;
+mod migrate;
 mod output;
 mod overview;
 mod peak;
@@ -52,6 +58,7 @@ mod reconcile;
 mod redgate;
 mod refine;
 mod regate;
+mod relay;
 mod remote;
 mod repairs;
 mod retro;
@@ -61,6 +68,7 @@ mod sha256;
 mod share;
 mod stalls;
 mod status;
+mod sync;
 mod telemetry;
 mod tick;
 mod tls;
@@ -134,6 +142,15 @@ Commands:
                  signed in with its own token
   remote add <name> | remote list | remote remove <name>
                  the devices that may open the LAN dashboard (a token each)
+  agent --host <addr:port> --token <t> --fingerprint <sha256:...>
+        [--slots n] [--lan-port n] [--check]
+                 join a host's aiq serve --lan from this PC and run the jobs
+                 and gates it hands over (checks this PC first; --check
+                 only prints the checks)
+  machines [forget <name>]
+                 the host and its agents: online, busy slots, what is missing
+  migrate --to <agent> | --cancel
+                 hand the host role (aiq.db, branches, devices) to an agent
   log <job> [--digest | --tail N | --grep p]
                  a job's digest (made in code), or a bounded tail or grep
   stats [--since 7d]
@@ -171,7 +188,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 14] = [
+const FEATURES: [&str; 15] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -186,6 +203,7 @@ const FEATURES: [&str; 14] = [
     "usage-limit-hold",
     "lan",
     "project-ait",
+    "machines",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {
@@ -217,6 +235,38 @@ fn run(raw: &[String]) -> Result<Output> {
         return remote::cmd_remote(
             a.exactly_at_least(1, "remote add <name> | list | remove <name>")?,
         );
+    }
+    if a.command == "agent" {
+        a.allow(&["host", "token", "fingerprint", "slots", "lan-port", "check"])?;
+        a.exactly(
+            0,
+            "agent --host <addr:port> --token <t> --fingerprint <sha256:...>",
+        )?;
+        let need = |k: &str| {
+            a.opt(k).ok_or_else(|| {
+                AiqError::usage(format!(
+                    "aiq agent needs --{k}: agent --host <addr:port> --token <t> --fingerprint <sha256:...>"
+                ))
+                .next("on the host: aiq remote add <this PC's name>, and aiq serve --lan prints the fingerprint")
+            })
+        };
+        return agent::cmd_agent(&agent::Opts {
+            host: need("host")?,
+            token: need("token")?,
+            fingerprint: need("fingerprint")?,
+            slots: a.opt("slots"),
+            lan_port: a.opt("lan-port"),
+            check: a.flag("check"),
+        });
+    }
+    if a.command == "machines" {
+        a.allow(&[])?;
+        return machines::cmd_machines(a.exactly_at_most(2, "machines [forget <name>]")?);
+    }
+    if a.command == "migrate" {
+        a.allow(&["to", "cancel"])?;
+        a.exactly(0, "migrate --to <agent> | --cancel")?;
+        return migrate::cmd_migrate(a.opt("to"), a.flag("cancel"));
     }
     if a.command == "price" {
         a.allow(&[])?;

@@ -52,7 +52,11 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         params![std::process::id(), job],
     )
     .db()?;
-    let ended = run(&d);
+    // A job placed on an agent: this process hands it over and waits.
+    let ended = match d["machine"].as_str() {
+        Some(m) => crate::relay::job(job, &d, m),
+        None => run(&d),
+    };
     // Start-up is measured on fresh sessions only: a resumed one replays
     // its earlier conversation in its first request.
     let fresh = d["resumed_session"] != true;
@@ -101,7 +105,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
 
 /// Runs the engine; returns its exit code (`None` when it was stopped), why
 /// it ended, and its start-up tokens (the first request's input).
-fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
+pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     let words: Vec<String> = d["words"]
         .as_array()
         .into_iter()

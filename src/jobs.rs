@@ -95,11 +95,29 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             );
         }
     }
-    // Another project's gate may hold a resource this one needs.
+    // Another project's gate may hold a resource this one needs. The locks
+    // stay here, on the host, wherever the gate runs.
     let _held = crate::share::gate_resources(cfg)?;
-    let wt = gate::worktree(repo, cfg)?;
     let dir = gate::run_dir(repo, t.id)?;
-    gate::checkout(&wt, t.merge)?;
+    let place = crate::machines::place_gate(repo, cfg)?;
+    let wt = match &place {
+        None => {
+            let wt = gate::worktree(repo, cfg)?;
+            gate::checkout(&wt, t.merge)?;
+            wt
+        }
+        Some(_) => repo.gate_worktree(cfg),
+    };
+    let step = |key: &str,
+                dir: &std::path::Path,
+                env: &[(&str, String)],
+                record: &mut dyn FnMut(u32) -> Result<()>|
+     -> Result<Option<gate::Ran>> {
+        match &place {
+            None => gate::run(repo, cfg, key, &wt, dir, env, record),
+            Some(m) => crate::relay::check(repo, cfg, m, key, t.merge, dir, env),
+        }
+    };
     let tok = token();
     let env = [
         ("GATE_CITED_TESTS", t.cited.join(" ")),
@@ -108,15 +126,8 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ("AIQ_TIP", t.tip.to_string()),
         ("AIQ_JOB_TOKEN", tok.clone()),
     ];
-    if let Some(r) = gate::run(
-        repo,
-        cfg,
-        "evidence_check",
-        &wt,
-        &dir,
-        &env,
-        &mut |_| Ok(()),
-    )? && r.code != Some(0)
+    if let Some(r) = step("evidence_check", &dir, &env, &mut |_| Ok(()))?
+        && r.code != Some(0)
     {
         return Ok(Outcome::EvidenceFailed(format!(
             "{}'s evidence check failed ({}): {}",
@@ -143,7 +154,9 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                 tok,
                 program,
                 now_i64(),
-                json!({"tree": t.tree, "merge": t.merge, "members": t.members}).to_string()
+                json!({"tree": t.tree, "merge": t.merge, "members": t.members,
+                   "machine": place})
+                .to_string()
             ],
         )
         .db()?;
@@ -155,7 +168,17 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         fault("in_gate");
         Ok(())
     };
-    let Some(mut ran) = gate::run(repo, cfg, "gate", &wt, &dir, &env, &mut record)? else {
+    let ran = step("gate", &dir, &env, &mut record).inspect_err(|_| {
+        // An agent that stopped answering mid-gate: this gate is over, and
+        // the next tick gates the tree again.
+        if place.is_some() {
+            let _ = c.execute(
+                "UPDATE jobs SET state = 'interrupted', ended = ?1 WHERE id = ?2",
+                params![now_i64(), job],
+            );
+        }
+    })?;
+    let Some(mut ran) = ran else {
         return Err(
             crate::error::AiqError::config("no gate command is configured")
                 .next("set `gate = <command>` in tools/aiq/default.cfg"),
@@ -165,15 +188,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // workers never see, run after a green gate on the same tree.
     std::fs::create_dir_all(dir.join("holdout").join("results"))?;
     if ran.code == Some(0)
-        && let Some(h) = gate::run(
-            repo,
-            cfg,
-            "holdout",
-            &wt,
-            &dir.join("holdout"),
-            &env,
-            &mut |_| Ok(()),
-        )?
+        && let Some(h) = step("holdout", &dir.join("holdout"), &env, &mut |_| Ok(()))?
         && h.code != Some(0)
     {
         ran.code = Some(h.code.unwrap_or(1).max(1));

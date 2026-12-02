@@ -99,6 +99,9 @@ pub fn usage_text(info: &Value, now: i64) -> Option<String> {
 /// Why no engine job of `minutes` time limit may start now: paused, peak
 /// hours, or the plan usage limit.
 pub fn launch_hold(repo: &Repo, cfg: &Config, minutes: u64) -> Result<Option<String>> {
+    if let Some(m) = crate::migrate::holding()? {
+        return Ok(Some(m));
+    }
     if let Some(p) = crate::peak::hold(repo, cfg, minutes)? {
         return Ok(Some(p));
     }

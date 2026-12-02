@@ -270,6 +270,133 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
         "{}",
         m.stdout
     );
+
+    // On another PC too (2026-12-02: the owner's laptop could take none of
+    // the work). It joins the host's `aiq serve --lan` with its own token
+    // and clone; this PC keeps no worker slot, so the build, its review and
+    // the gate all run on the laptop, and the work lands here.
+    common::agent::lan_certs(&t);
+    let token = t.aiq(&["remote", "add", "laptop"]).json["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let srv = t.serve_with(&["--lan"]);
+    let laptop = common::agent::Laptop::new(&t, &srv, &token);
+    // Before its clone is registered there, the check says what to run.
+    let o = laptop.aiq(&["agent", "--check"]);
+    assert_eq!(o.code, 7, "{}", o.stdout);
+    assert!(
+        o.stdout.contains("not registered on this PC"),
+        "{}",
+        o.stdout
+    );
+    assert!(o.stdout.contains("aiq project add"), "{}", o.stdout);
+    laptop.register(&p);
+    let o = laptop.aiq(&["agent", "--check"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.json["projects_ok"][0], p.as_str(), "{}", o.stdout);
+    let _agent = laptop.start();
+    let online = || {
+        t.aiq(&["machines"]).json["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "laptop" && m["online"] == true && m["slots"] == 2)
+    };
+    common::agent::wait_for(online);
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        format!(
+            "{}gate_machines = agents\n",
+            cfg.replace("workers = 1", "workers = 0")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write laptop.txt yes\nbuild commit\nbuild check test:Laptop.Works\nverify verdict pass\n",
+    )
+    .unwrap();
+    let c = t.ready("Build C on the laptop", "C is built");
+    t.tick_until(&[], |_| t.issue(&c)["issue"]["state"] == "done");
+    assert_eq!(t.read("laptop.txt"), "yes\n");
+    let wts = laptop.clone_dir().parent().unwrap().join("game.worktrees");
+    assert!(
+        wts.join(format!("task-{c}")).is_dir(),
+        "built on the laptop"
+    );
+    assert!(wts.join("gate").is_dir(), "gated on the laptop");
+    let calls = t.engine_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|l| l.starts_with(&format!("issue={c} attempt=1 session=aiq-build-{c} "))),
+        "{calls:?}"
+    );
+    let m = srv.json("/api/machines");
+    let lap = m["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "laptop")
+        .unwrap();
+    assert_eq!(lap["role"], "agent", "{m}");
+    // Taking over the host role needs the laptop's own certificate.
+    let o = t.aiq(&["migrate", "--to", "laptop"]);
+    assert_eq!(o.code, 4, "{}", o.stdout);
+    assert!(o.stdout.contains("make-cert"), "{}", o.stdout);
+
+    // With its own certificate it takes the host role over: no new work
+    // starts here, then aiq.db, main and the devices move to the laptop,
+    // and this PC's `aiq run` joins it as an agent.
+    drop(_agent);
+    let ltls = laptop.home.join("tls");
+    std::fs::create_dir_all(&ltls).unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    std::fs::copy(fixtures.join("lan-cert.pem"), ltls.join("cert.pem")).unwrap();
+    std::fs::copy(fixtures.join("lan-key.pem"), ltls.join("key.pem")).unwrap();
+    let port = common::agent::free_pair().to_string();
+    let _agent = laptop.start_with(&["--lan-port", &port]);
+    let hostable = || {
+        t.aiq(&["machines"]).json["machines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "laptop" && m["online"] == true && m["fingerprint"].is_string())
+    };
+    common::agent::wait_for(hostable);
+    let root = t.repo.to_string_lossy().to_string();
+    assert_eq!(t.aiq(&["project", "add", &root, "--name", &p]).code, 0);
+    let c = t.cfg().to_string_lossy().to_string();
+    let run = common::agent::Running::spawn(
+        t.aiq_cmd(&t.repo, &["run", "--interval", "1", "--config", &c], &[])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+    let o = t.aiq(&["migrate", "--to", "laptop"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(o.json["state"], "draining", "{}", o.stdout);
+    common::agent::wait_for(|| t.aiq(&["migrate"]).json["migrate"]["state"] == "done");
+    // The laptop is the host: it has the jobs, main, and this PC as agent.
+    let main = t.main_sha();
+    common::agent::wait_for(|| {
+        laptop.aiq(&["machines"]).json["machines"]
+            .as_array()
+            .is_some_and(|m| {
+                m.iter()
+                    .any(|m| m["role"] == "agent" && m["online"] == true)
+            })
+    });
+    let lmain = t.git_in(laptop.clone_dir(), &["rev-parse", "refs/heads/main"]);
+    assert_eq!(lmain, main);
+    let s = laptop.aiq(&["stats", "--since", "1d"]);
+    assert!(
+        s.json["projects"][0]["published"].as_i64().unwrap_or(0) >= 1,
+        "{}",
+        s.stdout
+    );
+    drop(run);
 }
 
 #[test]

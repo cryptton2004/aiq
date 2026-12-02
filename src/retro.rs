@@ -232,7 +232,7 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         params![data.to_string(), job],
     )
     .db()?;
-    launch::spawn(job, &token)?;
+    launch::spawn(repo, cfg, job, &token)?;
     events::append(repo, None, "retro", "started", json!({"job": job}))?;
     Ok(json!({"kind": "retro", "job": job, "state": "started", "engine": engine, "model": model}))
 }

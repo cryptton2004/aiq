@@ -23,17 +23,19 @@ use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::time::Duration;
 
-// The page is split to keep each file short: the main page, then the charts.
+// The page is split to keep each file short: the main page, then the
+// machines panel and the charts.
 const PAGE: &str = concat!(
     include_str!("dashboard.html"),
     "<script>\n",
+    include_str!("dashboard_machines.js"),
     include_str!("dashboard_charts.js"),
     "</script>\n</body>\n</html>\n"
 );
 
 /// The projects the dashboard shows: the registry, else the repository it
 /// was started in.
-fn projects(here: &Repo) -> Result<Vec<(String, PathBuf)>> {
+pub fn projects(here: &Repo) -> Result<Vec<(String, PathBuf)>> {
     let mut list: Vec<(String, PathBuf)> = crate::home::projects()?
         .into_iter()
         .map(|p| (p.name, p.path))
@@ -51,6 +53,21 @@ pub struct Here<'a> {
     config: Option<&'a str>,
     port: u16,
     lan_port: Option<u16>,
+}
+
+impl Here<'_> {
+    pub fn repo(&self) -> &Repo {
+        self.repo
+    }
+
+    /// The `--config` aiq serve was started with, for its own project.
+    pub fn config_for(&self, name: &str) -> Option<&str> {
+        if name == self.repo.project {
+            self.config
+        } else {
+            None
+        }
+    }
 }
 
 fn open(h: &Here, name: &str) -> Result<(Repo, Config)> {
@@ -200,6 +217,9 @@ pub fn read<S: Read>(s: &mut S, lan: bool) -> Option<Req> {
     // An uploaded aiq (the Update panel) may be larger than any JSON body.
     let max = if !lan && path.starts_with("/api/update/upload") {
         128 << 20
+    } else if lan && path.starts_with("/agent/file/") {
+        // An agent's job log, or the commits it made.
+        512 << 20
     } else {
         1 << 20
     };
@@ -323,6 +343,15 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
             .map(|(n, p)| json!({"name": n, "path": p.to_string_lossy()}))
             .collect::<Vec<_>>()})),
         ("GET", ["api", "version"]) => crate::update::status(),
+        ("GET", ["api", "machines"]) => crate::machines::view(),
+        ("POST", ["api", "machines", "migrate"]) => {
+            let body: Value = serde_json::from_slice(&req.body)
+                .map_err(|_| AiqError::usage("the body is not JSON"))?;
+            match body["to"].as_str() {
+                Some(to) => crate::migrate::start(to),
+                None => crate::migrate::cmd_migrate(None, true).map(|o| o.json),
+            }
+        }
         ("GET", ["api", "update", "latest"]) => crate::update::latest(),
         ("POST", ["api", "update"]) => {
             let body: Value = serde_json::from_slice(&req.body)

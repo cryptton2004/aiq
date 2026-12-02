@@ -222,7 +222,7 @@ fn launch_one(
         params![data.to_string(), job],
     )
     .db()?;
-    launch::spawn(job, &token)?;
+    launch::spawn(repo, cfg, job, &token)?;
     events::append(
         repo,
         Some(rid),

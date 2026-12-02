@@ -38,6 +38,7 @@ work in between, and keeps your own checkout usable while it does.
 | Safety rails | Protected paths wait for `aiq allow`. A red gate that was not the change's fault is gated again by itself, or with `aiq regate` (no rebuild). While the engine's plan usage limit holds, no job starts, and a job it stopped resumes after the reset instead of waiting for you. The breaker stops new builds on main red, repeated failures, a plan limit or too much ceremony (jobs that died on a limit do not count). Pause and peak hours too. A gate canary checks the gate still fails what it must |
 | Dashboard | `aiq serve`: the Bridge, Waits on me (each decision with its buttons), Work (delegate any issue), and pages for time, builders, shipping, gate, machines, agents, cost, code health and DORA |
 | Several projects | One `aiq run` serves every registered project. Free slots go to the project with the least recent worker time for its weight |
+| Several PCs | `aiq agent` on a second PC checks it (git, claude, ait, clones, tools), then takes builds, reviews and gates from the host over HTTPS. The host keeps the only aiq.db. "Migrate host to this agent" hands the host role over |
 | Machine contract | `--json` everywhere, stable error and exit codes, a versioned HTTP API ([API.md](docs/API.md)) |
 
 | Waits on me | Work |
@@ -57,6 +58,7 @@ aiq install --project game  # adds the gate worktree beside the repository
 aiq run                     # every registered project, a tick a minute until stopped
 aiq serve                   # the dashboard on http://127.0.0.1:7420/
 aiq serve --lan             # ...and on https://<this PC>:7421/ for your other devices
+aiq agent --host <host>:7421 --token <t> --fingerprint <f>   # on a second PC: take some of the work
 aiq status --project game   # what is held, and why
 aiq land task/FW-12         # (from inside a repository) queue a commit and publish it
 ```
@@ -127,8 +129,9 @@ is at the end of [API.md](docs/API.md).
 
 ## Limitations
 
-- One PC runs the workers and the gate. Other PCs can share the ait
-  backlog, not aiq's queue.
+- One PC is the host: it keeps aiq.db, the queue and main. Other PCs can
+  run its jobs and gates as agents (`aiq agent`), and take the host role
+  over (`aiq migrate`), but there is one host at a time.
 - Workers run as you, with your own `claude` login. There are no separate
   accounts.
 - Built for Windows. CI also builds and tests it on Linux.

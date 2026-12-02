@@ -208,13 +208,19 @@ pub fn run(h: &Here, lan: &Lan) {
 }
 
 fn handle(h: &Here, s: TcpStream, tls: Arc<rustls::ServerConfig>) -> Option<()> {
-    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
-    s.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
+    let peer = s.peer_addr().ok()?.ip();
+    // Agents send and fetch job logs and commits: longer than a page.
+    s.set_read_timeout(Some(Duration::from_secs(120))).ok()?;
+    s.set_write_timeout(Some(Duration::from_secs(120))).ok()?;
     let conn = rustls::ServerConnection::new(tls).ok()?;
     let mut s = rustls::StreamOwned::new(conn, s);
     // A failed handshake or a dropped connection: nothing to answer.
     let req = crate::serve::read(&mut s, true)?;
-    answer(h, &mut s, &req);
+    if req.path.starts_with("/agent/") {
+        crate::agent_host::answer(h, &mut s, &req, peer);
+    } else {
+        answer(h, &mut s, &req);
+    }
     s.conn.send_close_notify();
     s.flush().ok()
 }

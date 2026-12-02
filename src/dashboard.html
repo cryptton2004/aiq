@@ -161,6 +161,7 @@ async function render() {
   inflight = true;
   const base = "/api/" + encodeURIComponent(project) + "/";
   try {
+    if (v === "bridge") await loadMachines();
     if (v === "bridge" && project !== "*") {
       // The quick part (aiq's own records) paints first; the part that asks
       // ait fills in its tiles, queue, link card and alerts when it comes.
@@ -268,6 +269,7 @@ ${d.paused ? `<span class="sub">Paused: <strong style="color:${C.warn}">${esc(d.
 <a class="btn" href="#work">Delegate work</a></div></header>
 ${stalledBox(d)}
 ${tiles(d)}
+${machinesPanel()}
 ${linkPanel(d)}
 <section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures</h2><span class="sub">now against the window before ("was"); targets from the goal page</span></div>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
@@ -299,6 +301,7 @@ function bridgeAll(a) {
   const log = a.all.flatMap(d => d.log.map(e => Object.assign({p: d.project}, e))).sort((x, y) => y.at_ms - x.at_ms).slice(0, 60);
   return `<header><h1>Bridge</h1>${pills()}<div style="margin-left:auto"><a class="btn" href="#work">Delegate work</a></div></header>
 ${a.all.flatMap(d => d.stalled.map(l => `<div class="panel" role="alert" style="border-color:${C.bad};color:${C.bad};padding:12px 16px">${esc(d.project)}: ${esc(l)}</div>`)).join("")}
+${machinesPanel()}
 <section class="panel" aria-label="Link to ait"><div class="ph"><h2>Link to ait, per project</h2><span class="sub">aiq reads each project's own ait and checks the two agree</span></div>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr))">${a.all.flatMap(d => d.links).map(linkCard).join("")}</div></section>
 ${a.all.map(d => `<h2 style="margin:6px 0 -6px">${esc(d.project)}</h2>${tiles(d)}${lanesPanel(d)}`).join("")}
@@ -522,6 +525,7 @@ document.addEventListener("click", async e => {
   if (ds.filter) { workFilter = ds.filter; return render(); }
   if (ds.range) { range = ds.range; return render(); }
   if (ds.upd) return update(b);
+  if (ds.migrate !== undefined) return migrate(b);
   if (ds.job !== undefined) {
     e.preventDefault();
     fullJob = ds.full === "1";
