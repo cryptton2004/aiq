@@ -111,6 +111,8 @@ reads it again for each request.
 | `impact` | none; a command run in the review worktree (`AIQ_ISSUE`, `AIQ_BASE`, `AIQ_TIP` set) whose output (60 lines at most) goes into the verify brief as `## Impact`; a trial (`aiq trial`) |
 | `impact_trial` | `off`; `on` splits reviews into two arms by issue, with and without the impact list |
 | `decisions` | none; a file in the repository (200 lines at most) put into every frame brief, so planners answer from the owner's decisions before raising a question |
+| `gate_machines` | `any`: a gate runs on an idle agent while this PC's slots are busy with builds, else here; `agents`: on an idle agent whenever there is one; `host`: always here |
+| `agent_needs` | none; comma-separated programs an agent must have on PATH, beyond the first word of the engine, gate, holdout and evidence commands (which are always checked) |
 | `policy` | `default` (ait's order); `oldest` (created first) or `smallest` (by size, XS first): the order ready issues are built in; see `aiq replay` |
 
 A command is one line: a program and its arguments, double quotes around an
@@ -971,7 +973,7 @@ them. A page you open again shows its last answer at once, with a
   back. Each asks for a second click, works as `aiq update` does, then the
   dashboard restarts itself on the same port and the page reloads.
 
-`GET /api/projects`, `GET /api/<project>/{bridge,waits,work,settings,measures}`,
+`GET /api/projects`, `GET /api/machines`, `POST /api/machines/migrate`, `GET /api/<project>/{bridge,waits,work,settings,measures}`,
 `GET /api/*/bridge` (every project), `GET /api/<project>/page/<name>`
 (`time`, `builders`, `ship`, `gate`, `health`, `machines`, `agents`,
 `cost`, `dora`), each taking `?range=24h|7d|30d`,
@@ -1061,6 +1063,81 @@ A marker on the dashboard's charts (a new prompt, a model change), with an
 optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
 paused, breaker) once a minute for the charts and the Machines page.
+
+## Several PCs
+
+One PC is the **host**: it keeps the only aiq.db, runs `aiq run` and
+`aiq serve --lan`, and owns main and the queue. Other PCs are **agents**:
+they run builds, reviews and gates the host hands them, and send the
+results back. Nothing is shared but the HTTPS link (TLS 1.3, the host's
+certificate pinned by its fingerprint, a device token from
+`aiq remote add`); commits travel as git bundles over it, each holding only
+what the other side lacks. ait is reached by each PC on its own (the agent's
+ait in remote mode, pointed at the host's).
+
+### `aiq agent --host <addr:port> --token <t> --fingerprint <sha256:...> [--slots n] [--lan-port n] [--check]`
+
+Run on the agent PC. It first checks the PC and the link: the host answers
+and the token is accepted, git is 2.38 or newer, aiq's version (a note
+when it differs from the host's), `claude` is signed in, and, for every
+project the host serves, a clone registered under the same name
+(`aiq project add <path> --name <n>`), its ait answering, and the programs
+its config names (the first word of the `engine.*`, `gate`, `holdout` and
+`evidence_check` commands, plus `agent_needs`) found on PATH. Each failed
+check says what to do. `--check` prints the list and stops: exit 0 when at
+least one project can run here, else `CHECK_FAILED` (exit 7). The checks
+are also sent to the host, which shows them on the Machines panel.
+
+Without `--check` it then runs until stopped: it asks the host for work
+every 2 s, runs up to `--slots` (default 2, 1-64) tasks at once, each in
+its own worktree of the local clone, and keeps checking in. A project
+whose checks failed gets no work. `--lan-port` (default 7421) is the port
+it serves on if it ever becomes the host.
+
+**How a job moves.** When a project's local slots (`workers`, and the
+machine cap) are full, the host puts the next job on the online agent with
+the most free slots. The host still starts its usual `aiq worker` for it,
+which hands the job to the agent as a task and waits: the agent fetches the
+commit, runs the same worker with the same brief, time limit and budget
+(paths are mapped to its own folders), and uploads the result files and a
+bundle of the commits it made. The host puts those commits on the job's
+branch, so review, integration and the dashboard see a job like any other.
+A Stop on the dashboard reaches the agent on its next check-in. An agent
+that stops checking in for 90 s is lost: its running jobs end as failed,
+saying the agent stopped answering, and are handled like any failed job.
+
+**Gates.** With `gate_machines` (see Config), a gate's steps (evidence
+check, gate, holdout) may run on an agent. The gate's lock, its
+`gate_resources` and its cache stay on the host, so two gates never share a
+resource whichever PC runs them. A gate that loses its agent is
+interrupted and gated again.
+
+### `aiq machines [forget <name>]`
+
+The host and its agents: role, online (seen in the last 30 s), busy and
+free slots, version, and the checks that failed. `forget` removes an agent
+that is gone. The dashboard's Bridge shows the same panel.
+
+### `aiq migrate --to <agent> | --cancel`
+
+Hands the host role to an agent. Refused when the agent is offline, has no
+certificate of its own (run `tools\make-cert.ps1` on it) or lacks a
+project. Then:
+
+1. **Draining**: no new job, build or integration starts; running ones
+   finish.
+2. **Ready**: aiq.db is copied (`VACUUM INTO`) and the agent is told.
+3. The agent takes every branch, main's tip, the copy of aiq.db and the
+   device tokens (keeping its own files as `*.before-host-<time>`), tells
+   the host it is done, and starts serving (`--lan-port`) and running the
+   queue.
+4. The old host's `aiq run` stops and joins the new host as an agent with
+   a fresh token, so it keeps building.
+
+`--cancel` stops a handover that is not done. Alone, `aiq migrate` gives
+the state. The dashboard's Machines panel has the same buttons ("Migrate
+host to this agent", "Cancel handover"). Job logs stay on the PC that ran
+them.
 
 ## Data safety and restarts
 
@@ -1160,7 +1237,15 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/serve.rs` | `aiq serve`: the HTTP server and its routes |
 | `src/lan.rs` | `aiq serve --lan`: the HTTPS listener, sign-in and address ranges |
 | `src/remote.rs` | `aiq remote`: device tokens |
-| `src/tls.rs` | TLS setup (rustls) and random tokens |
+| `src/tls.rs` | TLS setup (rustls), the pinned certificate check and random tokens |
+| `src/client.rs` | an agent's HTTPS calls to the host |
+| `src/machines.rs` | the host's list of agents and tasks, and where a job or gate runs |
+| `src/agent.rs` | `aiq agent`: the checks and the loop that takes tasks |
+| `src/agent_run.rs` | running one task (a job or gate steps) on an agent |
+| `src/agent_host.rs` | the host's `/agent/` routes |
+| `src/relay.rs` | the host's side of a job or gate an agent runs |
+| `src/sync.rs` | commits between PCs as git bundles |
+| `src/migrate.rs` | `aiq migrate`: handing the host role to an agent |
 | `src/views.rs` | the Bridge and job views |
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |
@@ -1173,3 +1258,4 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/weekly.rs` | the Measures page: goal measures week by week |
 | `src/dashboard.html` | the dashboard page itself |
 | `src/dashboard_charts.js` | the dashboard's Over time charts and their markers |
+| `src/dashboard_machines.js` | the dashboard's Machines panel and handover buttons |

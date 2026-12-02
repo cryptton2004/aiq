@@ -155,7 +155,7 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         params![data.to_string(), job],
     )
     .db()?;
-    launch::spawn(job, &token)?;
+    launch::spawn(repo, cfg, job, &token)?;
     events::append(repo, Some(id), "evidence", "started", json!({"job": job}))?;
     Ok(
         json!({"issue": id, "kind": "evidence", "job": job, "state": "started",

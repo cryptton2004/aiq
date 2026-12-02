@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -50,6 +50,7 @@ listed:
 | `regate` | `aiq regate <ID>` and the dashboard action `regate` |
 | `gate-diagnosis` | a red gate's rows, events and `aiq log` name the failing step and its first errors; a red that is the machine's or a known flake is not charged (cause `gate-environment`) |
 | `project-ait` | `aiq project add --ait <program>\|off` links a project to its ait; `project add` and `project list` answer `ait` and `ait_from` |
+| `machines` | `aiq agent`, `aiq machines`, `aiq migrate`, `/api/machines` and the `/agent/` routes (section 5, "Other PCs") |
 | `usage-limit-hold` | no job starts while the engine's plan usage limit holds; a job that died on it is `paused` until the reset |
 
 Every new optional ability adds a name here and a changelog line.
@@ -114,7 +115,11 @@ message goes to stderr, ending in `NEXT: <command>` when there is one.
 | `NOT_FAST_FORWARD` | 4 | 500 | the commit does not contain main; rebase it |
 | `BUSY` | 5 | 500 | another aiq holds the lock, or aiq.db is busy; `retryable` is true |
 | `NOTHING_TO_DO` | 6 | 500 | there is nothing to publish or run |
-| `CHECK_FAILED` | 7 | 500 | a check found problems (`lint-prompts`, `submit`) |
+| `CHECK_FAILED` | 7 | 500 | a check found problems (`lint-prompts`, `submit`, `agent --check`) |
+| `UNREACHABLE` | 5 | 500 | the host (or an agent) did not answer; `retryable` is true |
+| `PROTOCOL` | 1 | 500 | the other PC answered something aiq cannot read (often different aiq versions) |
+| `AGENT_LOST` | 5 | 500 | the agent running a job or gate stopped answering; `retryable` is true |
+| `AGENT_FAILED` | 1 | 500 | a gate step could not be run on the agent; `retryable` is true |
 | `UNAUTHORIZED` | - | 401 | the LAN dashboard was asked without a valid device token (HTTP only) |
 
 `retryable: true` means the same call may succeed later unchanged.
@@ -147,6 +152,9 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
 | `lint-prompts` | `{"prompts": [{"prohibitions": [...]}]}`, `CHECK_FAILED` when one breaks a rule |
 | `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`) and `cache_read_pct`; its other fields are not part of the contract yet |
+| `agent --check` | `{"host", "checks": [{"name", "ok", "detail", "fix"}], "projects_ok": [names], "ready": bool}`; `CHECK_FAILED` (exit 7) when no project can run here. Without `--check` it prints the checks, then runs until stopped |
+| `machines` | `{"machines": [{"name", "role": "host"\|"agent", "online": bool, "busy", "slots", "version", "seen", "missing": [checks]}], "migrate": null or {"to", "state"}}`; `machines forget <name>`: `{"forgotten"}` |
+| `migrate` | `--to <agent>`: `{"to", "state": "draining", "started", "from"}`; `--cancel`: `{"migrate": null}`; alone: `{"migrate": null or {"to", "state": "draining"\|"ready"\|"done"\|"failed", ...}}` |
 | `price`, `push`, `allow`, `prohibitions`, `boot-cost` | an object; their fields are not part of the contract yet |
 
 ## 5. HTTP API (`aiq serve`)
@@ -203,7 +211,33 @@ answers 401 `UNAUTHORIZED`. A POST's `Origin`, if sent, must be
 `REFUSED`. `aiq remote add <name> --json` answers `{"device", "token"}`;
 `list`: `{"devices": [{"name"}]}`; `remove`: `{"removed"}`.
 
+### Other PCs (`aiq agent`)
+
+Every PC answers like the host for its own dashboard. On the host:
+
+| Route | Answer |
+|---|---|
+| `GET /api/machines` | as `aiq machines` |
+| `POST /api/machines/migrate` | `{"to": <agent>}` starts a handover (as `aiq migrate --to`); `{}` cancels it |
+
+On the HTTPS port only, for agents (the `X-Aiq-Token` header carries the
+device token from `aiq remote add`; no cookie, no `X-Aiq`):
+`POST /agent/hello` (the agent's checks, slots and version),
+`POST /agent/poll` (`{"running": [ids]}` in; `{"tasks": [...], "stop":
+[ids], "migrate": null or {...}}` out), `GET /agent/bundle/<task>?have=`
+(a git bundle of the task's commit), `POST /agent/file/<task>?name=` (a
+result file, up to 512 MB), `POST /agent/done/<task>`, and
+`/agent/migrate/{db,git/<p>,heads/<p>,remotes,done,failed}` for the agent a
+handover goes to. These routes are for aiq itself; their bodies are not
+part of the contract yet.
+
 ## 6. Changelog
+
+- **2026-12-02, api 1**: several PCs. `aiq agent`, `aiq machines`,
+  `aiq migrate`; `GET /api/machines`, `POST /api/machines/migrate` and the
+  `/agent/` routes; error codes `UNREACHABLE`, `PROTOCOL`, `AGENT_LOST`
+  and `AGENT_FAILED`; config keys `gate_machines` and `agent_needs`;
+  feature `machines`. A job row's data may carry `machine`.
 
 - **2026-12-02, api 1**: `aiq project add <path> --ait <program>|off`
   links a project to its ait (stored in `projects.cfg` as `<name>.ait`);

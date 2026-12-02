@@ -11,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+pub mod agent;
 pub mod serve;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_aiq");

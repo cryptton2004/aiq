@@ -18,8 +18,18 @@ fn has_tracker(repo: &Repo, cfg: &Config) -> bool {
 }
 
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
+    // After the copy of aiq.db was made for the new host, nothing here may
+    // change it any more.
+    if crate::migrate::handed_over()? {
+        return Err(AiqError::new(
+            "NOTHING_TO_DO",
+            "this PC handed the host role over; the new host does the work",
+        ));
+    }
     let q = queue::tick(repo, cfg)?;
-    let issues = if has_tracker(repo, cfg) {
+    // While the host role is being handed over, no gate starts.
+    let draining = crate::migrate::holding()?.is_some();
+    let issues = if has_tracker(repo, cfg) && !draining {
         let mut rows = integrate::pass(repo, cfg)?;
         let ait = crate::ait::Ait::new(repo, cfg)?;
         rows.extend(crate::claims::sweep(&ait, repo, cfg)?);
@@ -157,6 +167,9 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
 /// One pass of one project in `aiq run`: printed as it ends, an event when
 /// it fails, and the project's `last_tick`.
 fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool) {
+    if crate::migrate::handed_over().unwrap_or(false) {
+        return;
+    }
     let now = crate::events::now_i64().to_string();
     let row = match pass(repo, cfg) {
         Ok(p) => p,
@@ -312,7 +325,7 @@ pub fn cmd_run(
                 let _ = crate::telemetry::sample(&now_cfg, ms);
                 next_beat = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
             }
-            if restart.exists() {
+            if restart.exists() || crate::migrate::moved().ok().flatten().is_some() {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             if threads.iter().all(|t| t.is_finished()) {
@@ -321,6 +334,13 @@ pub fn cmd_run(
             std::thread::sleep(Duration::from_millis(100));
         }
     });
+    if let Some((addr, token, fp)) = crate::migrate::moved()? {
+        // The host role went to another PC: this one becomes its agent.
+        drop(run);
+        eprintln!("aiq run: the host role moved to {addr}; this PC joins it as an agent");
+        let host = crate::client::Host::new(&addr, &token, &fp)?;
+        return crate::agent::join(&host, 2, 7421);
+    }
     if stop.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = std::fs::remove_file(&restart);
         drop(run);
@@ -386,6 +406,12 @@ fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
 
 /// The standing alarm a config that no longer reads raises (kv key).
 pub const CONFIG_ALARM: &str = "config_alarm";
+
+/// The machine's run lock for `aiq agent` (which never runs beside
+/// `aiq run` on one PC).
+pub fn run_lock_for(busy: &str) -> Result<queue::Lock> {
+    queue::lock_at(&crate::home::dir()?.join("run.lock"), busy)
+}
 
 /// Takes the machine's run lock. A run that an update restarted waits for
 /// the one it replaces to let go (it may still be finishing its tick).

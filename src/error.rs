@@ -55,7 +55,7 @@ impl AiqError {
             "USAGE" | "CONFIG" => 2,
             "NOT_FOUND" => 3,
             "REFUSED" | "NOT_FAST_FORWARD" => 4,
-            "BUSY" => 5,
+            "BUSY" | "UNREACHABLE" | "AGENT_LOST" => 5,
             "NOTHING_TO_DO" => 6,
             "CHECK_FAILED" => 7,
             _ => 1,

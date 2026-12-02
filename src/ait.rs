@@ -46,7 +46,7 @@ impl Ait {
         &self.words
     }
 
-    /// Runs `ait <args> --json --as <session>` and returns its JSON.
+    /// Runs `ait <args> --json` as `session` and returns its JSON.
     /// Under `aiq serve`, a read is answered from memory while the tracker
     /// has not changed since (see `cache`).
     pub fn call(&self, args: &[&str]) -> Result<Value> {
@@ -76,11 +76,9 @@ impl Ait {
 
     fn run(&self, args: &[&str]) -> Result<Value> {
         let mut c = proc::command(&self.words, &self.dir)?;
-        c.args(args)
-            .arg("--json")
-            .arg("--as")
-            .arg(&self.session)
-            .env_remove("AIT_SESSION");
+        // The session goes in AIT_SESSION, not --as: an ait in remote mode
+        // (on a PC that is not ait's host) refuses --as.
+        c.args(args).arg("--json").env("AIT_SESSION", &self.session);
         let out = c.output().map_err(|e| {
             AiqError::config(format!("could not run ait ({}): {e}", self.words.join(" ")))
                 .next("aiq project add <repo> --ait <path to ait>, or set `ait = <command>` in tools/aiq/default.cfg")
