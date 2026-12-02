@@ -22,6 +22,9 @@ pub struct Brief<'a> {
     pub branch: &'a str,
     /// Why this run resumes an earlier one, if it does.
     pub resumed: Option<&'a str>,
+    /// It carries on earlier work in a new session (the old one's context
+    /// was too large to replay).
+    pub fresh: bool,
 }
 
 pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
@@ -66,11 +69,25 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
          - When you stop with commits and every criterion checked, aiq submits the work for review.\n",
         branch = b.branch
     ));
+    if let Some(check) = cfg.values.get("pregate").filter(|c| !c.trim().is_empty()) {
+        t.push_str(&format!(
+            "- Before you stop, merge main into your branch and run the quick pre-gate check \
+             `{check}` in this folder; fix what it reports. The gate runs the same checks after \
+             review, and a red there sends the work back.\n"
+        ));
+    }
     t.push_str(&handoff(repo, &main, &b.show["latest_handoff"])?);
     if let Some(why) = b.resumed {
         t.push_str(&format!(
             "\n## You are resuming\n\nYour previous run stopped: {why}\nContinue from where the branch is.\n"
         ));
+        if b.fresh {
+            t.push_str(
+                "This is a new session: the earlier conversation is not here. Read the handoff \
+                 above and `git log` on the branch instead of exploring again, and fix exactly \
+                 what the reason names.\n",
+            );
+        }
         let refusal = why
             .split_once("finish refused")
             .map(|(_, r)| format!("finish refused{r}"));
@@ -200,6 +217,10 @@ pub fn review(
          3. Wired: new code is reachable from where the outcome needs it, not only from its tests.\n\
          4. Reuse and legibility: the change uses what the codebase already has and reads clearly.\n\
          5. Scope: does the diff do anything beyond the outcome? Name it.\n\
+         \nA review reads; it does not run. After you, the gate builds the change and runs every \
+         cited test, so do not run builds or tests here: their output fills your context and \
+         proves nothing the gate does not. Judge from the diff above, and open a file only where \
+         the diff is not enough.\n\
          \n## How to finish\n\n\
          Write your verdict to `{}`, one item per line:\n\n\
          ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse> | <file:line> | <what is wrong>\nscope: none\n```\n\n\

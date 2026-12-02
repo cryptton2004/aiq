@@ -96,7 +96,17 @@ pub fn launch(
     let pick = cfg.get(&format!("tier.{tier}"), default);
     let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
     let clean = clean_room(repo)?;
-    let (template, resumed) = template(cfg, engine, tier, clean, resume.is_some())?;
+    // A session whose context grew past RESUME_MAX_CONTEXT is not resumed:
+    // every request of a resume re-reads all of it (CORE-7-05's rework read
+    // 430k tokens per request, 12.6M in one job). A fresh session gets the
+    // same brief, with the handoff and the reason, and the branch.
+    let heavy = resume
+        .and_then(|r| r.from)
+        .map(crate::worker::context_of)
+        .transpose()?
+        .flatten()
+        .is_some_and(|n| n > crate::worker::RESUME_MAX_CONTEXT);
+    let (template, resumed) = template(cfg, engine, tier, clean, resume.is_some() && !heavy)?;
     // Without a resume command the engine starts a new session.
     let reused = resume.filter(|r| resumed && !r.engine_session.is_empty());
     let engine_session = reused.map_or_else(uuid, |r| r.engine_session.clone());
@@ -134,6 +144,7 @@ pub fn launch(
         generation: &generation,
         branch: &branch,
         resumed: resume.map(|r| r.why.as_str()),
+        fresh: resume.is_some() && reused.is_none(),
     };
     let text = brief::build(repo, cfg, &b)?;
     let brief_path = logs.join("brief.md");

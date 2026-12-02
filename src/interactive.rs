@@ -63,6 +63,7 @@ pub fn cmd_start(repo: &Repo, cfg: &Config, id: &str, as_: Option<&str>) -> Resu
         generation: &g,
         branch: &branch,
         resumed: None,
+        fresh: false,
     };
     let text = brief::build(repo, cfg, &b)?;
     let briefs = repo.state_dir()?.join("briefs");

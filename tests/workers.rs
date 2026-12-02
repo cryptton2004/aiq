@@ -369,6 +369,47 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let needs = o.json["needs_you"].as_array().unwrap();
     assert!(!needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
 
+    // The plan usage limit (the 2026-12-02 overnight stall): a build that
+    // dies on it is paused until the reset, not counted as a stop and not
+    // sent to the owner; while the limit holds nothing is launched and
+    // status says why; after the reset it carries on.
+    let resets = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 5;
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!("on 1 build usage 200000\non 1 build limit {resets}\n"),
+    )
+    .unwrap();
+    let u = t.ready("Limited", "it is done");
+    let o = t.tick_until(&fast, |o| state(o, &u) == "paused");
+    let why = worker(&o, &u).unwrap()["reason"].as_str().unwrap();
+    assert!(why.contains("usage limit"), "{why}");
+    let calls = t.engine_calls().len();
+    let o = t.aiq_cfg(&["status"]);
+    let idle = o.json["idle"].as_str().unwrap_or("");
+    assert!(idle.contains("usage limit is reached"), "{}", o.stdout);
+    let o = t.aiq_env(&["tick"], &fast);
+    assert_eq!(t.engine_calls().len(), calls, "{}", o.stdout);
+    t.tick_until(&fast, |o| state(o, &u) == "resumed");
+    let calls = t.engine_calls();
+    let last = calls.last().unwrap();
+    assert!(
+        last.starts_with(&format!("issue={u} attempt=2 session=aiq-build-{u} ")),
+        "{calls:?}"
+    );
+    // Its session had grown to 200,000 tokens of context, more than a
+    // resume should replay on every request (CORE-7-05 read 430,000 per
+    // request): it carries on in a new session, told so by its brief.
+    assert!(!last.contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{u}.2"))).unwrap();
+    assert!(brief.contains("This is a new session"), "{brief}");
+    assert!(brief.contains("usage limit stopped it"), "{brief}");
+    assert_ne!(t.issue(&u)["issue"]["state"], "blocked");
+    t.ait_ok(&["state", &u, "dropped", "--reason", "test", "--force"]);
+
     // Frame jobs (frame_jobs = on): a worker's question is answered by a
     // planner before the issue is built again, and a planned issue is split
     // into ready child issues that aiq files.

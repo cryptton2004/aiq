@@ -39,7 +39,9 @@ pub fn cmd_delegate(repo: &Repo, cfg: &Config, ids: &[String], now: bool) -> Res
         return Err(AiqError::config("delegating needs an engine")
             .next("set engine.claude = <command> in tools/aiq/default.cfg"));
     }
-    if !now && let Some(why) = crate::peak::hold(repo, cfg, cfg.number("timeout.build", 150)?)? {
+    if !now
+        && let Some(why) = crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)?
+    {
         return Err(AiqError::new("BUSY", format!("not now: {why}"))
             .next("aiq delegate <ID> --now to start anyway"));
     }

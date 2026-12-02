@@ -189,10 +189,6 @@ pub fn run(
 }
 
 /// `gate red: 2 failed: A, B (exit 1)`, naming at most five tests.
-pub fn red_text(r: &Ran, minutes: u64) -> String {
-    red_text_of(r.code, &r.failed, minutes)
-}
-
 pub fn red_text_of(code: Option<i32>, failed: &[String], minutes: u64) -> String {
     let how = match code {
         Some(c) => format!("exit {c}"),

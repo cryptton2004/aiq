@@ -308,6 +308,61 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
         std::fs::read_to_string(t.dir.join("gate.ctl.ait")).unwrap(),
         common::ait_exe()
     );
+
+    // Incident 2026-12-01 (FW-100-68): a size gate the branch failed went
+    // to the owner as "gate red (exit 1)". The reason now names the step
+    // and its first error, the builder gets it as rework, and the gate job's
+    // digest says red with that step.
+    ctl(
+        &t,
+        "exit 1\nsay   ok     Restore (0:07)\nsay   FAIL   Size gate (0:26, exit 1)\n\
+         say === Size gate: FAIL; the last 80 lines of logs/Size-gate.log ===\n\
+         say SIZE GATE: grew: big.spec.ts 2469 lines (allowed 2459)\n",
+    );
+    let (z, _) = t.reviewed("Size", &[("z.txt", "z\n")], &["test:Size.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &z);
+    assert_eq!(r["to"], "ready", "{}", o.stdout);
+    let why = r["reason"].as_str().unwrap();
+    assert!(
+        why.starts_with(
+            "gate red at Size gate: SIZE GATE: grew: big.spec.ts 2469 lines (allowed 2459) (exit 1)"
+        ),
+        "{why}"
+    );
+    // The gate job's digest: red, at that step (the last gate job).
+    let d = (1..200)
+        .map(|n| t.aiq_cfg(&["log", &n.to_string(), "--digest"]))
+        .take_while(|d| d.code == 0)
+        .filter(|d| d.json["kind"] == "gate")
+        .last()
+        .unwrap();
+    assert_eq!(d.json["state"], "failed", "{}", d.stdout);
+    assert_eq!(d.json["step"], "Size gate", "{}", d.stdout);
+
+    // A red that is the machine's (LocalDB not starting) is not charged:
+    // the issue stays in review and is gated again later, by itself.
+    ctl(
+        &t,
+        "exit 1\nsay   FAIL   Test (Application) (1:02, exit 1)\n\
+         say === Test (Application): FAIL; the last lines ===\n\
+         say SqlException: error 50 - Local Database Runtime error occurred. Cannot create an automatic instance. LocalDB\n",
+    );
+    let (e, _) = t.reviewed("Env", &[("e.txt", "e\n")], &["test:Env.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &e);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    assert_eq!(r["cause"], "gate-environment", "{}", o.stdout);
+    assert_eq!(t.issue(&e)["issue"]["state"], "in_review");
+    assert!(
+        !notes(&t, &e)
+            .iter()
+            .any(|n| n.starts_with("finish refused"))
+    );
+    let gates = t.gate_calls().len();
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &e)["state"], "waiting", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), gates, "not gated again at once");
 }
 
 #[test]

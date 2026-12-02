@@ -88,8 +88,18 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
         ));
     }
     // 2. A review nobody started.
+    // A review whose parent is not in review (blocked, or back in rework)
+    // is not stalled: it waits for the parent to be submitted again.
+    let away: Vec<&str> = ov["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["type"] != "review" && i["state"] != "in_review")
+        .filter_map(|i| i["id"].as_str())
+        .collect();
     let open: Vec<String> = crate::overview::issues(&ov, "ready")
         .filter(|r| r["type"] == "review" && r["claim"]["status"] != "live")
+        .filter(|r| !r["parent"].as_str().is_some_and(|p| away.contains(&p)))
         .filter_map(|r| {
             let t = at(&r["created_at"])?;
             (now - t > OPEN_REVIEW).then(|| {
@@ -138,8 +148,10 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Why build slots sit idle: paused or peak hours, the owner's queue, or
-/// nothing to build. `None` when every slot is busy, or no engine is set.
+/// Why build slots sit idle, by the same checks in the same order as
+/// dispatch (`holds`): paused, peak hours or the usage limit, the breaker,
+/// the owner's queue; then whether ait has anything buildable. `None` when
+/// every slot is busy, or no engine is set.
 pub fn idle(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     if !crate::dispatch::enabled(cfg) {
         return Ok(None);
@@ -158,17 +170,26 @@ pub fn idle(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     if busy >= slots {
         return Ok(None);
     }
-    let max = cfg.number("needs_you_max", 5)? as usize;
-    let why = if let Some(p) = crate::peak::hold(repo, cfg, 0)? {
-        p
-    } else {
-        let ait = Ait::new(repo, cfg)?;
-        let n = crate::dispatch::needs_you(&ait, repo)?;
-        if n >= max {
-            format!("{n} item(s) wait on you (needs_you_max = {max})")
-        } else {
-            "nothing ready to build".to_string()
-        }
+    let ait = Ait::new(repo, cfg)?;
+    let why = match crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)? {
+        Some(h) => h,
+        None => match crate::holds::build_hold(&ait, repo, cfg, false)? {
+            Some(h) => h,
+            None => {
+                let ready = ait
+                    .next(None)?
+                    .into_iter()
+                    .filter(|i| {
+                        !matches!(i["type"].as_str(), Some("review" | "milestone" | "release"))
+                    })
+                    .count();
+                if ready == 0 {
+                    "nothing ready to build".to_string()
+                } else {
+                    format!("{ready} issue(s) ready to build; the next tick starts them")
+                }
+            }
+        },
     };
     Ok(Some(format!(
         "{} of {slots} build slot(s) idle: {why}",

@@ -125,10 +125,111 @@ pub fn standing(repo: &Repo) -> Result<Vec<(&'static str, String)>> {
         ("canary", ALARM),
         ("boot", "boot_alarm"),
         ("config", crate::tick::CONFIG_ALARM),
+        ("gate", crate::redgate::ALARM),
     ] {
         if let Some(m) = db::kv_get(&c, &repo.project, key)?.filter(|m| !m.is_empty()) {
             out.push((kind, m));
         }
     }
     Ok(out)
+}
+/// Start-up tokens over `boot_budget` raise a Needs-you item (§16, item 3);
+/// a later job under it clears the item. Only builds that started a fresh
+/// session are measured (a resume replays its history), and reviews never
+/// are (their brief carries the diff).
+pub fn boot_cost(repo: &Repo, cfg: &Config, job: i64, issue: &str, data: &Value) -> Result<()> {
+    let Some(boot) = data["boot_tokens"].as_u64() else {
+        return Ok(());
+    };
+    if data["resumed_session"] == true {
+        return Ok(());
+    }
+    let budget = cfg.number("boot_budget", 0)?;
+    if budget == 0 {
+        return Ok(());
+    }
+    let c = db::open()?;
+    if boot > budget {
+        // About four characters a token: enough to tell a long brief apart.
+        let brief = data["brief"]
+            .as_str()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map_or(0, |m| m.len() / 4);
+        let msg = format!(
+            "job {} ({}) started a fresh session with {boot} tokens, over boot_budget {budget} \
+             (its brief is about {brief} of them): something the engine loads before the brief grew, \
+             such as its built-in tools, skills, MCP servers, the rules file or the pack. \
+             NEXT: run aiq boot-cost in your own terminal to see which command grew, \
+             then trim its tools or raise boot_budget",
+            job, issue
+        );
+        let parts = json!({
+            "headline": format!("Job {} ({}) started over its start-up budget", job, issue),
+            "happened": format!("It started a fresh session with {boot} tokens; boot_budget is {budget}. Its brief is about {brief} of them."),
+            "cause": "Something the engine loads before the brief grew: its built-in tools, skills, MCP servers, the rules file or the pack.",
+            "next": "Run aiq boot-cost in your own terminal to see which command grew, then trim its tools or raise boot_budget.",
+            "tokens": boot});
+        crate::canary::raise(&c, &repo.project, "boot_alarm", &msg, &parts)?;
+        events::append(
+            repo,
+            Some(issue),
+            "boot",
+            "over",
+            json!({"job": job, "tokens": boot}),
+        )?;
+    } else {
+        crate::canary::raise(&c, &repo.project, "boot_alarm", "", &Value::Null)?;
+    }
+    Ok(())
+}
+
+/// The start-up tokens a standing boot alarm was raised for: from its
+/// parts, or from an older alarm's text (`... with N tokens ...`).
+pub fn alarm_tokens(msg: &str, parts: Option<&Value>) -> Option<u64> {
+    if let Some(t) = parts.and_then(|p| p["tokens"].as_u64()) {
+        return Some(t);
+    }
+    let rest = msg.split_once(" session with ")?.1;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+/// A standing boot alarm is checked again against the config as it is now:
+/// once `boot_budget` covers the tokens it was raised for (the owner raised
+/// the budget), it is cleared, so status shows no stale Needs-you item.
+pub fn recheck_boot(repo: &Repo, cfg: &Config) -> Result<()> {
+    let c = db::open()?;
+    let Some(msg) = db::kv_get(&c, &repo.project, "boot_alarm")?.filter(|m| !m.is_empty()) else {
+        return Ok(());
+    };
+    let budget = cfg.number("boot_budget", 0)?;
+    let tokens = alarm_tokens(&msg, parts(repo, "boot")?.as_ref());
+    if budget == 0 || tokens.is_some_and(|t| t <= budget) {
+        raise(&c, &repo.project, "boot_alarm", "", &Value::Null)?;
+        events::append(
+            repo,
+            None,
+            "boot",
+            "cleared",
+            json!({"reason": format!("boot_budget is now {budget}: the alarm no longer holds")}),
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_boot_alarm_knows_the_tokens_it_was_raised_for() {
+        // The stale alarm of 2026-12-02: raised at budget 35000, the
+        // config now says 40000.
+        let msg = "job 45 (FW-100-64) started a fresh session with 38062 tokens, over boot_budget 35000 (its brief is about 2486 of them)";
+        assert_eq!(alarm_tokens(msg, None), Some(38062));
+        assert_eq!(
+            alarm_tokens(msg, Some(&json!({"tokens": 41000}))),
+            Some(41000)
+        );
+        assert_eq!(alarm_tokens("something else", None), None);
+    }
 }

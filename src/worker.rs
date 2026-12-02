@@ -12,7 +12,7 @@ use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::now_i64;
 use crate::output::Output;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::path::PathBuf;
@@ -75,7 +75,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         c.execute(
             "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
-                    '$.boot_tokens', ?8, '$.digest', json(?9))
+                    '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10)
              WHERE id = ?7",
             params![
                 code,
@@ -86,7 +86,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 usage.2.to_string(),
                 job,
                 boot,
-                digest.to_string()
+                digest.to_string(),
+                last_context(&log)
             ],
         )
         .db()?;
@@ -297,6 +298,39 @@ fn kill_tree(child: &mut Child) {
 
 /// Tokens in (fresh, cache writes and cache reads) and out, and the engine's
 /// own result line, from the last `result` message of a stream-json log.
+/// Above this many tokens of context, a rework starts a fresh session
+/// instead of resuming the old one.
+pub const RESUME_MAX_CONTEXT: i64 = 150_000;
+
+/// The context a job's session had at its last request, if recorded.
+pub fn context_of(job: i64) -> Result<Option<i64>> {
+    let c = db::open()?;
+    let v: Option<Option<i64>> = c
+        .query_row(
+            "SELECT json_extract(data, '$.context_tokens') FROM jobs WHERE id = ?1",
+            params![job],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    Ok(v.flatten())
+}
+
+/// The size of the session's context at its last request (fresh input,
+/// cache writes and cache reads): what a resume of it replays first.
+pub fn last_context(log: &std::path::Path) -> Option<i64> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter(|v| v["type"] == "assistant" && v["message"]["usage"].is_object())
+        .map(|v| {
+            let u = &v["message"]["usage"];
+            let n = |k: &str| u[k].as_i64().unwrap_or(0);
+            n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens")
+        })
+        .next_back()
+}
+
 fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     let Some(r) = text
