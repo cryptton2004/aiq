@@ -1,10 +1,12 @@
-//! `aiq install`, `aiq status`, the config file and the project registry.
+//! `aiq install`, `aiq status`, the config file, the project registry and
+//! the dashboard reached from another device (`serve --lan`).
 //!
 //! S3 merged the eight S1 tests of this file into three (every assertion
 //! kept) so the restart scenarios fit the cap of 30 (AGENTS.md §5).
 
 mod common;
 use common::T;
+use common::serve::https;
 
 #[test]
 fn install_adds_the_gate_worktree_once_and_status_shows_it() {
@@ -278,4 +280,88 @@ fn projects_are_registered_and_reached_by_name() {
     // The same folder under another name is refused.
     let o = t.aiq(&["project", "add", &root, "--name", "other"]);
     assert_eq!(o.code, 4, "{}", o.stdout);
+
+    // Reached from another device too (2026-12-02: the dashboard would not
+    // open from another PC at 192.168.1.49:7420). `--lan` needs the TLS
+    // certificate first, and says how to make it.
+    let o = t.aiq(&["serve", "--lan", "--port", "0"]);
+    assert_eq!(o.code, 2, "{}", o.stdout);
+    assert!(o.stdout.contains("make-cert"), "{}", o.stdout);
+    let tls = t.dir.join("aiqhome").join("tls");
+    std::fs::create_dir_all(&tls).unwrap();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    std::fs::copy(fixtures.join("lan-cert.pem"), tls.join("cert.pem")).unwrap();
+    std::fs::copy(fixtures.join("lan-key.pem"), tls.join("key.pem")).unwrap();
+    let o = t.aiq(&["remote", "add", "laptop"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let token = o.json["token"].as_str().unwrap().to_string();
+    assert_eq!(t.aiq(&["remote", "add", "laptop"]).code, 4);
+    std::fs::write(t.cfg(), "").unwrap();
+    let srv = t.serve_with(&["--lan"]);
+    let lan = &srv.first["lan"];
+    let (port, fp) = (
+        lan["port"].as_u64().unwrap() as u16,
+        lan["fingerprint"].as_str().unwrap().to_string(),
+    );
+    // The page on this PC is unchanged.
+    assert!(srv.json("/api/projects")["projects"].as_array().is_some());
+    let get = |path: &str, cookie: &str| https(port, &fp, "GET", path, cookie, "");
+    // Without a token: only the sign-in page.
+    let r = get("/", "");
+    assert_eq!(r.code, 303, "{}", r.head);
+    assert!(r.head.contains("Location: /login"), "{}", r.head);
+    assert_eq!(get("/api/projects", "").code, 401);
+    assert!(get("/login", "").body.contains("aiq remote add"));
+    let login = |tok: &str| {
+        https(
+            port,
+            &fp,
+            "POST",
+            "/login",
+            "Content-Type: application/x-www-form-urlencoded\r\n",
+            &format!("token={tok}"),
+        )
+    };
+    assert_eq!(login("0123456789abcdef").code, 401);
+    let r = login(&token);
+    assert_eq!(r.code, 303, "{}", r.head);
+    assert!(
+        r.head.contains("Secure; HttpOnly; SameSite=Strict"),
+        "{}",
+        r.head
+    );
+    let cookie = format!("Cookie: aiq_device={token}\r\n");
+    let r = get("/api/projects", &cookie);
+    assert_eq!(r.code, 200, "{}", r.body);
+    assert!(r.body.contains("\"game\""), "{}", r.body);
+    assert!(get("/", &cookie).body.contains("<html"));
+    // Buttons work from the page itself, never from another site.
+    let act = |origin: &str| {
+        https(
+            port,
+            &fp,
+            "POST",
+            "/api/game/action",
+            &format!("{cookie}X-Aiq: 1\r\nOrigin: {origin}\r\nContent-Type: application/json\r\n"),
+            r#"{"do":"pause","reason":"from the laptop"}"#,
+        )
+    };
+    assert_eq!(act("https://evil.example").code, 403);
+    let r = act(&format!("https://127.0.0.1:{port}"));
+    assert_eq!(r.code, 200, "{}", r.body);
+    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    assert!(o.stdout.contains("from the laptop"), "{}", o.stdout);
+    // Updating aiq stays on the host.
+    let r = https(
+        port,
+        &fp,
+        "POST",
+        "/api/update/upload",
+        &format!("{cookie}X-Aiq: 1\r\n"),
+        "x",
+    );
+    assert_eq!(r.code, 403, "{}", r.body);
+    // A removed device is locked out at once.
+    assert_eq!(t.aiq(&["remote", "remove", "laptop"]).code, 0);
+    assert_eq!(get("/api/projects", &cookie).code, 401);
 }

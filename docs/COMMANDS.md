@@ -59,6 +59,8 @@ reads it again for each request.
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
+| `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
+| `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
 | `engine.<name>` | none: build dispatch is off until one is set |
 | `resume.<name>` | none (a resume starts the engine afresh, same ait session) |
 | `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`) |
@@ -807,11 +809,39 @@ again. No model is called; main is never touched.
 
 ## The dashboard and the numbers
 
-### `aiq serve [--port n]`
+### `aiq serve [--port n] [--lan [--lan-port n] [--bind addr]]`
 
-The dashboard, on `http://127.0.0.1:<port>/` only (default 7420; `--port 0`
+The dashboard, on `http://127.0.0.1:<port>/` (default 7420; `--port 0`
 picks a free one). The first line it prints is `{"url": ...}`; it runs until
-stopped. One built-in page over a small JSON API. With more than one
+stopped.
+
+**From other devices (`--lan`).** The plain dashboard stays on 127.0.0.1;
+`--lan` also serves the same page and buttons over HTTPS (TLS 1.3) on
+`--bind` (default `0.0.0.0`, every network card) at `--lan-port` (default
+the dashboard port + 1, so 7421). It needs a certificate and key, made once
+with `powershell -File tools\make-cert.ps1` (in `AIQ_HOME\tls`, or set
+`tls_cert` / `tls_key`); without them it stops with `CONFIG` and says so.
+Each device needs its own token, made on this PC with
+`aiq remote add <name>`. Open `https://<this PC's address>:7421/` on the
+device, accept the certificate once (it is self-signed; the first line
+`aiq serve` prints, under `lan`, gives its `fingerprint` to compare), and
+type the token on the sign-in page. The device keeps it in a cookie only
+that site may read or send (Secure, HttpOnly, SameSite=Strict), for a year.
+Without a valid token nothing but the sign-in page answers (the API answers
+401). Buttons work only from the page itself (`X-Aiq` header, same
+origin). Updating aiq (Update, Upload, Roll back) is refused from another
+device (403): do that on this PC. Connections from addresses outside
+`lan_allow` (default: private ranges and loopback) are closed without a
+reply. `lan` in the first line also gives the `url`, `port` and `allow`
+list.
+
+### `aiq remote add <name> | remote list | remote remove <name>`
+
+The devices that may open the LAN dashboard. `add` makes a token (32 hex
+characters) and shows it once; only its SHA-256 is kept, in
+`AIQ_HOME/remotes.cfg`. A name is 1-32 letters, digits, `.`, `_` or `-`;
+adding a name that exists is refused (exit 4). `remove` locks that device
+out at once, with no restart. `list` gives `{"devices": [{"name"}]}`. One built-in page over a small JSON API. With more than one
 project, an **All projects** pill shows every project's Bridge together.
 
 Loading: each request runs on its own thread. The Bridge comes in two
@@ -1102,6 +1132,9 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/trials.rs` | `aiq trial` and the trial settings |
 | `src/policy.rs` | dispatch orders and `aiq replay` |
 | `src/serve.rs` | `aiq serve`: the HTTP server and its routes |
+| `src/lan.rs` | `aiq serve --lan`: the HTTPS listener, sign-in and address ranges |
+| `src/remote.rs` | `aiq remote`: device tokens |
+| `src/tls.rs` | TLS setup (rustls) and random tokens |
 | `src/views.rs` | the Bridge and job views |
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |

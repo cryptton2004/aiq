@@ -156,7 +156,21 @@ ever passes it.
 ## 8. The dashboard (for the owner)
 
 `aiq serve` opens the dashboard at http://127.0.0.1:7420/ (only this PC can
-reach it). Stop it with Ctrl+C. `--port <n>` picks another port. To show
+reach it). Stop it with Ctrl+C. `--port <n>` picks another port.
+
+To open it from another PC or a phone on your home network:
+
+1. Once: `powershell -File tools\make-cert.ps1` makes the certificate (it
+   uses the openssl that comes with Git for Windows) and prints its
+   fingerprint.
+2. For each device: `aiq remote add laptop` prints that device's token
+   (shown once; `aiq remote remove laptop` locks it out again).
+3. Start `aiq serve --lan`. Windows may ask whether to allow aiq on private
+   networks: allow it.
+4. On the device, open `https://<this PC's address>:7421/` (for example
+   https://192.168.1.49:7421/), accept the certificate warning once (it is
+   your own certificate; compare the fingerprint if you like), and type the
+   token. The device stays signed in for a year. To show
 money next to tokens, set your prices once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
 To compare with how things went before aiq, type the old weeks into the
@@ -219,7 +233,8 @@ gate, the tests, the config and the dependency list. To use it, run
 | `aiq start\|submit\|release <ID> --as <s>` | work an issue by hand through the same checks |
 | `aiq delegate <ID>...` | hands issues to aiq at once |
 | `aiq pause` / `aiq resume` | stops / restarts new workers (integration keeps going) |
-| `aiq serve` | the dashboard |
+| `aiq serve` | the dashboard (`--lan`: also for your other devices) |
+| `aiq remote add\|list\|remove` | the devices that may open the dashboard over the network |
 | `aiq update [--check\|--from f\|--rollback]` | installs a newer aiq, or goes back to the one before |
 | `aiq log <job>`, `aiq stats`, `aiq price`, `aiq marker add` | what a job did, the numbers, prices, chart markers |
 | `aiq trial`, `aiq replay --policy <p>` | trials and other dispatch orders |

@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -39,6 +39,7 @@ listed:
 | Feature | What it means |
 |---|---|
 | `serve` | `aiq serve` and the HTTP API in section 5 |
+| `lan` | `aiq serve --lan` and `aiq remote` (section 5, "From another device") |
 | `dashboard-controls` | the dashboard's settings, Stop, queue and push controls, and `/api/<p>/measures` |
 | `workers` | headless workers (`aiq workers`, build jobs in `tick` rows) |
 | `delegate` | `aiq delegate` and `aiq start/submit/release` for interactive sessions |
@@ -113,6 +114,7 @@ message goes to stderr, ending in `NEXT: <command>` when there is one.
 | `BUSY` | 5 | 500 | another aiq holds the lock, or aiq.db is busy; `retryable` is true |
 | `NOTHING_TO_DO` | 6 | 500 | there is nothing to publish or run |
 | `CHECK_FAILED` | 7 | 500 | a check found problems (`lint-prompts`, `submit`) |
+| `UNAUTHORIZED` | - | 401 | the LAN dashboard was asked without a valid device token (HTTP only) |
 
 `retryable: true` means the same call may succeed later unchanged.
 
@@ -188,7 +190,25 @@ exe (same port; `pid` in `/api/version` changes when it is back). A table cell `
 is a button that posts that action. Their answers are not part of the
 contract yet.
 
+### From another device (`aiq serve --lan`)
+
+The first line then also has `"lan": {"url", "port", "fingerprint":
+"sha256:<hex>", "allow": [ranges]}`. The HTTPS port serves the same page and
+API, plus `GET /login` (the sign-in form) and `POST /login` (form body
+`token=<token>`: 303 to `/` with the cookie `aiq_device`, or 401). Without a
+valid `aiq_device` cookie, a page answers 303 to `/login` and `/api/...`
+answers 401 `UNAUTHORIZED`. A POST's `Origin`, if sent, must be
+`https://<Host>`. `POST /api/update` and `/api/update/upload` answer 403
+`REFUSED`. `aiq remote add <name> --json` answers `{"device", "token"}`;
+`list`: `{"devices": [{"name"}]}`; `remove`: `{"removed"}`.
+
 ## 6. Changelog
+
+- **2026-12-02, api 1**: `aiq serve --lan [--lan-port n] [--bind addr]`
+  serves the dashboard to other devices over HTTPS, each signed in with a
+  token from the new `aiq remote add|list|remove`; error code
+  `UNAUTHORIZED` (HTTP 401); config keys `lan_allow`, `tls_cert`,
+  `tls_key`; feature `lan`.
 
 - **2026-12-02, api 1**: a job whose result says `usage_limit_reached`,
   `rate_limit_error` or `429` also counts as ending on the usage limit. A

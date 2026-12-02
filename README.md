@@ -58,6 +58,7 @@ aiq tick                    # publish what can go, integrate reviewed issues
 aiq project add .           # register this repository for aiq run
 aiq run                     # a tick every minute until stopped
 aiq serve                   # the dashboard on http://127.0.0.1:7420/
+aiq serve --lan             # ...and on https://<this PC>:7421/ for your other devices
 ```
 
 [INSTALL.md](INSTALL.md) walks through it step by step: the config, the
@@ -90,7 +91,9 @@ gate, workers, and a smoke test.
 - The publish queue is git refs, so a crash loses nothing. A crash loses at
   most one gate run.
 - The dashboard listens on `127.0.0.1` only, and accepts actions only from
-  its own page. Settings, Stop, the publish queue and pushing are all
+  its own page. `aiq serve --lan` also opens it to your other devices over
+  HTTPS, each with its own token (`aiq remote add <name>`); updating aiq
+  stays on this PC. Settings, Stop, the publish queue and pushing are all
   there; workers cannot change them.
 - Telemetry stays on your PC.
 - Issue text, commit messages and worker output are treated as data, never

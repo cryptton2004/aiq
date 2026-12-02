@@ -63,6 +63,9 @@ const KNOWN: &[&str] = &[
     "decisions",
     "policy",
     "baseline",
+    "lan_allow",
+    "tls_cert",
+    "tls_key",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
@@ -92,6 +95,9 @@ pub const DASHBOARD: &[&str] = &[
     "gate_timeout_minutes",
     "protected_paths",
     "baseline",
+    "lan_allow",
+    "tls_cert",
+    "tls_key",
 ];
 
 pub const DEFAULT_CONFIG: &str = "tools/aiq/default.cfg";
