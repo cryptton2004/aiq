@@ -324,6 +324,11 @@ pub fn cmd_run(
     if stop.load(std::sync::atomic::Ordering::Relaxed) {
         let _ = std::fs::remove_file(&restart);
         drop(run);
+        if std::env::var_os(RUN_CHILD).is_some() {
+            // A run an earlier update started: its parent starts the new
+            // exe, so updates never pile up a chain of waiting runs.
+            std::process::exit(RESTART_CODE);
+        }
         return restart_run(&exe);
     }
     let n = ticks.load(std::sync::atomic::Ordering::Relaxed);
@@ -403,14 +408,26 @@ fn run_lock(home: &std::path::Path) -> Result<queue::Lock> {
     Err(last.unwrap_or_else(|| AiqError::new("BUSY", busy)))
 }
 
+/// Set on a run that [`restart_run`] started.
+const RUN_CHILD: &str = "AIQ_RUN_CHILD";
+/// How such a run asks its parent to start the new exe in its place.
+const RESTART_CODE: i32 = 75;
+
 /// After an update: runs `aiq run` again, with the same arguments, on the
 /// exe that is now installed, and stays as its parent until it ends, so a
-/// scheduled task or terminal that started this run keeps seeing it.
+/// scheduled task or terminal that started this run keeps seeing it. A
+/// later update of that run comes back here and is started again from
+/// this one parent (one waiting parent, never a chain of them).
 fn restart_run(exe: &std::path::Path) -> Result<Output> {
-    let status = std::process::Command::new(exe)
-        .args(std::env::args_os().skip(1))
-        .env("AIQ_RUN_WAIT", "1")
-        .stdin(std::process::Stdio::null())
-        .status()?;
-    std::process::exit(status.code().unwrap_or(1));
+    loop {
+        let status = std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .env("AIQ_RUN_WAIT", "1")
+            .env(RUN_CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .status()?;
+        if status.code() != Some(RESTART_CODE) {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+    }
 }

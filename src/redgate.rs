@@ -1,0 +1,422 @@
+//! What a red gate says, and whose fault it was (the 2026-12-02 incidents:
+//! FW-100-68's size gate and CORE-6-10's compile error after a clean merge
+//! went to the owner as "gate red (exit 1)").
+//!
+//! The diagnosis is read from the gate's own output, which already names
+//! it: a step line `FAIL <step> (...)`, a block `=== <step>: FAIL ...` with
+//! the step's output, or the gate's `failed-steps.txt` in
+//! `GATE_RESULTS_DIR`. From the failing step's output aiq keeps its first
+//! error lines (shortened, with the gate worktree's path taken out).
+//!
+//! The class decides what happens next:
+//! - **branch**: a build or compile error, a size or lint gate, a failing
+//!   test: rework for the builder, with the step and the error in the
+//!   reason. Only the same failure again goes to the owner;
+//! - **environment**: the machine, not the change (LocalDB or SQL Server not
+//!   starting, a refused connection, a full disk, a usage limit): the issue
+//!   stays in review and is gated again later, never charged;
+//! - **flake**: every failing test is one that failed before on a tree that
+//!   later passed: gated again, never charged.
+
+use crate::config::Repo;
+use crate::db::{self, Db};
+use crate::error::Result;
+use crate::events::{self, now_i64};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// Words in a failing step's output that mean the machine failed, not the
+/// change (lower case).
+const ENVIRONMENT: [&str; 14] = [
+    "localdb",
+    "sql server",
+    "a network-related or instance-specific error",
+    "error: 26 - error locating server",
+    "connection refused",
+    "could not connect to",
+    "no space left on device",
+    "there is not enough space on the disk",
+    "usage limit",
+    "rate limit",
+    "hit your",
+    "being used by another process",
+    "the process cannot access the file",
+    "econnreset",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Class {
+    Branch,
+    Environment(String),
+    Flake,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnosis {
+    /// The first step that failed, when the gate named one.
+    pub step: Option<String>,
+    /// Its first error lines (at most three).
+    pub errors: Vec<String>,
+}
+
+impl Diagnosis {
+    /// `Size gate: SIZE GATE: grew: x.ts 2469 lines (allowed 2459)`, or
+    /// empty when the gate named nothing.
+    pub fn headline(&self) -> String {
+        match (&self.step, self.errors.first()) {
+            (Some(s), Some(e)) => format!("{s}: {e}"),
+            (Some(s), None) => s.clone(),
+            (None, Some(e)) => e.clone(),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+fn norm(s: &str) -> String {
+    s.replace('\\', "/")
+}
+
+fn shorten(line: &str, strip: &str) -> String {
+    let mut l = norm(line.trim());
+    let strip = norm(strip).trim_end_matches('/').to_string();
+    if !strip.is_empty() {
+        // Paths are case-blind on Windows.
+        while let Some(i) = l.to_lowercase().find(&strip.to_lowercase()) {
+            let end = (i + strip.len() + 1).min(l.len());
+            l.replace_range(i..end, "");
+        }
+    }
+    // A trailing `[...project file]` adds nothing a builder needs.
+    if l.ends_with(']')
+        && let Some(i) = l.rfind(" [")
+    {
+        l.truncate(i);
+    }
+    crate::output::line(&l, 240)
+}
+
+/// The step a `FAIL <step> (...)` line names.
+fn fail_step(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("FAIL")?;
+    if !rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let rest = rest.trim();
+    // `Build (Release) (0:26, exit 1)`: the last group, when it holds the
+    // time or the exit code, is not part of the name.
+    let name = match rest.rfind(" (") {
+        Some(i) if rest[i..].chars().any(|c| c.is_ascii_digit()) => &rest[..i],
+        _ => rest,
+    }
+    .trim();
+    (!name.is_empty() && !name.contains(':')).then(|| name.to_string())
+}
+
+/// Reads the gate's log (and `failed-steps.txt` beside its results) for the
+/// failing step and its first errors. `strip` is the gate worktree's path.
+pub fn diagnose(log: &Path, results: Option<&Path>, strip: &str) -> Diagnosis {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let listed = results
+        .and_then(|r| std::fs::read_to_string(r.join("failed-steps.txt")).ok())
+        .and_then(|t| {
+            t.lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .map(str::to_string)
+        });
+    diagnose_text(&text, listed, strip)
+}
+
+pub fn diagnose_text(text: &str, listed: Option<String>, strip: &str) -> Diagnosis {
+    let lines: Vec<&str> = text.lines().collect();
+    let step = listed.or_else(|| lines.iter().find_map(|l| fail_step(l)));
+    // The step's own block, else the whole log.
+    let block: Vec<&str> = step
+        .as_ref()
+        .and_then(|s| {
+            let head = format!("=== {s}: FAIL");
+            let at = lines
+                .iter()
+                .position(|l| l.trim_start().starts_with(&head))?;
+            Some(
+                lines[at + 1..]
+                    .iter()
+                    .take_while(|l| !l.trim_start().starts_with("=== "))
+                    .copied()
+                    .collect(),
+            )
+        })
+        .unwrap_or_else(|| lines.clone());
+    let is_error = |l: &str| {
+        let low = l.to_lowercase();
+        (low.contains("error") && !low.contains("0 error"))
+            || low.contains("fail:")
+            || low.contains("grew:")
+            || low.contains("violation")
+            || low.contains("exception")
+    };
+    let mut errors: Vec<String> = Vec::new();
+    for l in block.iter().filter(|l| is_error(l)) {
+        let s = shorten(l, strip);
+        if !s.is_empty() && !errors.contains(&s) {
+            errors.push(s);
+        }
+        if errors.len() >= 3 {
+            break;
+        }
+    }
+    if errors.is_empty() && step.is_some() {
+        errors = block
+            .iter()
+            .map(|l| shorten(l, strip))
+            .filter(|l| !l.is_empty())
+            .take(2)
+            .collect();
+    }
+    Diagnosis { step, errors }
+}
+
+/// Whose fault the red was. `flaky` lists tests known to fail and then
+/// pass on the same tree.
+pub fn classify(d: &Diagnosis, failed: &[String], flaky: &[String], timed_out: bool) -> Class {
+    let text = format!("{} {}", d.step.as_deref().unwrap_or(""), d.errors.join(" ")).to_lowercase();
+    if let Some(p) = ENVIRONMENT.iter().find(|p| text.contains(*p)) {
+        return Class::Environment(format!("the gate's output mentions \"{p}\""));
+    }
+    if !timed_out && !failed.is_empty() && failed.iter().all(|t| flaky.contains(t)) {
+        return Class::Flake;
+    }
+    Class::Branch
+}
+
+pub fn class_name(c: &Class) -> &'static str {
+    match c {
+        Class::Branch => "branch",
+        Class::Environment(_) => "environment",
+        Class::Flake => "flake",
+    }
+}
+
+/// `gate red at Size gate: SIZE GATE: grew: ... (exit 1)`: the reason a
+/// builder and the owner read. Failing tests are named after the step.
+pub fn red_text(d: &Diagnosis, code: Option<i32>, failed: &[String], minutes: u64) -> String {
+    let base = crate::gate::red_text_of(code, failed, minutes);
+    let head = d.headline();
+    if head.is_empty() {
+        return base;
+    }
+    // `gate red (exit 1)` -> `gate red at <step>: <error> (exit 1)`.
+    match base.strip_prefix("gate red") {
+        Some(rest) if rest.starts_with(" (") => format!("gate red at {head}{rest}"),
+        Some(rest) => format!("gate red at {head};{rest}"),
+        None => base,
+    }
+}
+
+/// The standing alarm a gate environment that keeps failing raises (kv).
+pub const ALARM: &str = "gate_alarm";
+
+fn env_key(id: &str) -> String {
+    format!("envred:{id}")
+}
+
+/// A red that was not the branch's fault: the issue stays in review, is
+/// not charged, and is gated again after a wait that doubles each time
+/// (a flake at once, the environment after 15, 30, then 60 minutes). The
+/// second environment red in a row raises a Needs-you alarm (the machine
+/// needs the owner); the first green gate clears it. A flake that repeats
+/// on the same tip is charged as the branch's after all (`None`).
+pub fn not_charged(
+    repo: &Repo,
+    id: &str,
+    tip: &str,
+    tree: &str,
+    msg: &str,
+    class: &Class,
+) -> Result<Option<Value>> {
+    let c = db::open()?;
+    let was: Value = db::kv_get(&c, &repo.project, &env_key(id))?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or(Value::Null);
+    let n = if was["tip"] == tip {
+        was["n"].as_i64().unwrap_or(0) + 1
+    } else {
+        1
+    };
+    let flake = *class == Class::Flake;
+    if flake && n > 1 {
+        db::kv_set(&c, &repo.project, &env_key(id), "")?;
+        return Ok(None);
+    }
+    let wait = if flake {
+        0
+    } else {
+        (15 * 60_000) << (n - 1).min(2)
+    };
+    let until = now_i64() + wait;
+    db::kv_set(
+        &c,
+        &repo.project,
+        &env_key(id),
+        &json!({"tip": tip, "n": n, "until": until, "why": msg}).to_string(),
+    )?;
+    // The cached red would come back at once: the next gate runs afresh.
+    c.execute(
+        "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
+        params![repo.project, tree],
+    )
+    .db()?;
+    let why = match class {
+        Class::Environment(w) => format!("the gate's environment failed, not {id} ({w})"),
+        _ => "only known flaky tests failed".to_string(),
+    };
+    if !flake && n >= 2 {
+        let text = format!(
+            "the gate's environment failed {n} times in a row on {id}: {msg}. \
+             NEXT: fix the machine (aiq gates it again by itself, every hour at most)"
+        );
+        crate::canary::raise(&c, &repo.project, ALARM, &text, &Value::Null)?;
+    }
+    events::append(
+        repo,
+        Some(id),
+        "integrate",
+        "waiting",
+        json!({"cause": "gate-environment", "class": class_name(class), "reason": format!("{why}: {msg}"), "retry_at": until}),
+    )?;
+    Ok(Some(json!({"issue": id, "state": "waiting", "gated": true,
+        "cause": "gate-environment",
+        "reason": format!("{why}; not charged; gated again after {}: {msg}", crate::holds::clock(until))})))
+}
+
+/// While an environment red waits out its time: the reason, for the
+/// issue's `waiting` row (`None` once it is due, or the tip moved).
+pub fn env_wait(repo: &Repo, id: &str, tip: &str) -> Result<Option<String>> {
+    let c = db::open()?;
+    let v: Value = db::kv_get(&c, &repo.project, &env_key(id))?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or(Value::Null);
+    let until = v["until"].as_i64().unwrap_or(0);
+    Ok((v["tip"] == tip && until > now_i64()).then(|| {
+        format!(
+            "the gate's environment failed (not charged); gated again after {}",
+            crate::holds::clock(until)
+        )
+    }))
+}
+
+/// A green gate: the environment works again.
+pub fn env_clear(repo: &Repo) -> Result<()> {
+    let c = db::open()?;
+    if db::kv_get(&c, &repo.project, ALARM)?.is_some_and(|m| !m.is_empty()) {
+        crate::canary::raise(&c, &repo.project, ALARM, "", &Value::Null)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WT: &str = r"E:\W\PenAndPaperPOC.worktrees\gate";
+
+    // The game's gate log of FW-100-68 (2026-12-01), shortened.
+    const SIZE: &str = "Database: LocalDB (USE_LOCALDB_FOR_TESTS=1)
+  ok     ait check (0:00)
+  start  Build (Release)
+  FAIL   Size gate (0:26, exit 1)
+  cancel Lore checks (a step failed)
+
+=== Size gate: FAIL; the last 80 lines of E:\\W\\logs\\Size-gate.log ===
+SIZE GATE: grew: src/Web/ClientApp/src/app/game-terminal/game-terminal.component.spec.ts 2469 lines (allowed 2459)
+SIZE GATE: FAIL (1 violation(s); limit 600 lines)
+
+  Step                                         Result      Time
+  Size gate                                    FAIL        0:26
+GATE: FAIL (8 steps, 1 skipped)
+=== Scoreboard (informational) ===
+aiq: 0 passed and 0 failed tests read from 1 result folder(s)
+";
+
+    // CORE-6-10's: a compile error after a merge git saw as clean.
+    const BUILD: &str = "  ok     Size gate (0:16)
+  FAIL   Build (Release) (0:26, exit 1)
+
+=== Build (Release): FAIL; the last 80 lines of E:\\W\\logs\\Build-Release-.log ===
+  Domain -> E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Domain\\bin\\Release\\net9.0\\PenAndPaperPOC.Domain.dll
+E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMoraleChecks.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Character?' [E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Application.csproj]
+Build FAILED.
+E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMoraleChecks.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Character?' [E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Application.csproj]
+    0 Warning(s)
+";
+
+    #[test]
+    fn a_size_gate_red_is_the_branch_with_its_step_and_line() {
+        let d = diagnose_text(SIZE, None, WT);
+        assert_eq!(d.step.as_deref(), Some("Size gate"));
+        assert!(
+            d.errors[0].starts_with("SIZE GATE: grew: src/Web/"),
+            "{:?}",
+            d.errors
+        );
+        assert_eq!(classify(&d, &[], &[], false), Class::Branch);
+        let t = red_text(&d, Some(1), &[], 60);
+        assert!(
+            t.starts_with("gate red at Size gate: SIZE GATE: grew:"),
+            "{t}"
+        );
+        assert!(t.ends_with("(exit 1)"), "{t}");
+    }
+
+    #[test]
+    fn a_compile_red_after_a_clean_merge_names_the_file_and_error() {
+        let d = diagnose_text(BUILD, None, WT);
+        assert_eq!(d.step.as_deref(), Some("Build (Release)"));
+        assert_eq!(d.errors.len(), 1, "duplicates are dropped: {:?}", d.errors);
+        assert_eq!(
+            d.errors[0],
+            "src/Application/Game/Combat/FoeMoraleChecks.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Character?'"
+        );
+        assert_eq!(classify(&d, &[], &[], false), Class::Branch);
+    }
+
+    #[test]
+    fn a_localdb_red_is_the_environment() {
+        let log = "  FAIL   Test (Application) (1:02, exit 1)\n\n=== Test (Application): FAIL; the last lines ===\nSystem.Data.SqlClient.SqlException: A network-related or instance-specific error occurred while establishing a connection to SQL Server. (provider: SQL Network Interfaces, error: 50 - Local Database Runtime error occurred. Cannot create an automatic instance.)\n";
+        let d = diagnose_text(log, None, WT);
+        assert!(matches!(
+            classify(&d, &["Some.Test".into()], &[], false),
+            Class::Environment(_)
+        ));
+    }
+
+    #[test]
+    fn a_known_flake_is_not_the_branch() {
+        let log = "  FAIL   Test (Web) (2:10, exit 1)\n";
+        let d = diagnose_text(log, None, WT);
+        let flaky = vec!["Fight.Door_Roll".to_string()];
+        assert_eq!(
+            classify(&d, &["Fight.Door_Roll".into()], &flaky, false),
+            Class::Flake
+        );
+        assert_eq!(
+            classify(
+                &d,
+                &["Fight.Door_Roll".into(), "Other.T".into()],
+                &flaky,
+                false
+            ),
+            Class::Branch
+        );
+    }
+
+    #[test]
+    fn a_gate_that_names_nothing_keeps_the_old_reason() {
+        let d = diagnose_text("something broke\n", None, WT);
+        assert_eq!(d.step, None);
+        assert_eq!(red_text(&d, Some(1), &[], 60), "gate red (exit 1)");
+        let listed = diagnose_text("", Some("Lint".into()), WT);
+        assert_eq!(listed.step.as_deref(), Some("Lint"));
+    }
+}

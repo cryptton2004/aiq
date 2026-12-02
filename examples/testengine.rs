@@ -10,7 +10,8 @@
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
 //! `question` (a question note and a release), `sleep <seconds>`,
-//! `exit <code>`, `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call),
+//! `exit <code>`, `limit <resets-at seconds>` (the plan usage limit: a rejected
+//! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call),
 //! `note <text>` (an ait note), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass` or `verdict fail <lens> <where>
 //! <text>` (written to `AIQ_VERDICT`).
 
@@ -72,6 +73,7 @@ fn main() {
     );
     let script = std::fs::read_to_string(&ctl).unwrap_or_default();
     let mut code = 0;
+    let mut said = "done".to_string();
     for l in script.lines() {
         let mut w: Vec<&str> = l.split_whitespace().collect();
         if w.first() == Some(&"on") {
@@ -126,6 +128,13 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(s));
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
+            ["limit", at] => {
+                println!(
+                    "{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"resetsAt\":{at}}}}}"
+                );
+                said = "You've hit your 5-hour limit".to_string();
+                code = 1;
+            }
             ["note", text @ ..] => {
                 ait(&["note", &issue, &text.join(" ")]);
             }
@@ -176,7 +185,7 @@ fn main() {
         println!("{{\"type\":\"assistant\",\"step\":\"{}\"}}", l.trim());
     }
     println!(
-        "{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s-{attempt}\",\"result\":\"done\",\"usage\":{{\"input_tokens\":10,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":3000,\"output_tokens\":40}}}}"
+        "{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s-{attempt}\",\"result\":\"{said}\",\"usage\":{{\"input_tokens\":10,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":3000,\"output_tokens\":40}}}}"
     );
     std::process::exit(code);
 }

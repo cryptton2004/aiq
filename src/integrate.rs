@@ -108,6 +108,9 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
         Err(why) => return Ok(Prep::Row(waiting(id, "waiting", &why))),
         Ok(a) => a,
     };
+    if let Some(why) = crate::redgate::env_wait(repo, id, &auth.tip)? {
+        return Ok(Prep::Row(waiting(id, "waiting", &why)));
+    }
     let c = crate::db::open()?;
     if crate::db::kv_get(&c, &repo.project, &format!("held:{id}"))?.as_deref()
         == Some(held_print(&auth.show).as_str())
@@ -464,7 +467,7 @@ pub fn rework(
     let notes = show["notes"].as_array().cloned().unwrap_or_default();
     let same = cfg.number("refuse_blocked_same", 2)? as usize;
     let total = cfg.number("refuse_blocked_total", 3)? as usize;
-    let (state, _) = proof::rework_state(&notes, cause, same, total);
+    let (state, _) = proof::rework_state(&notes, cause, msg, same, total);
     let wake = if state == "blocked" {
         " wake: owner"
     } else {

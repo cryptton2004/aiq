@@ -79,7 +79,7 @@ pub fn land(
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
             // Split: the oldest alone, then the rest.
             let why = match &outcome {
-                jobs::Outcome::Red { msg } | jobs::Outcome::EvidenceFailed(msg) => msg.clone(),
+                jobs::Outcome::Red { msg, .. } | jobs::Outcome::EvidenceFailed(msg) => msg.clone(),
                 jobs::Outcome::Green { .. } => String::new(),
             };
             events::append(
@@ -100,7 +100,7 @@ pub fn land(
             jobs::Outcome::EvidenceFailed(msg) => {
                 rows.push(integrate::hold(ait, repo, &last.m.id, &msg, true)?);
             }
-            jobs::Outcome::Red { msg } => {
+            jobs::Outcome::Red { msg, class, .. } => {
                 let m = last.m;
                 if let Some(why) = crate::mainred::after_red(
                     ait,
@@ -115,6 +115,20 @@ pub fn land(
                     rows.push(waiting(&m.id, "waiting", &why));
                     rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
                     break;
+                }
+                if class != crate::redgate::Class::Branch
+                    && let Some(row) = crate::redgate::not_charged(
+                        repo,
+                        &m.id,
+                        &m.auth.tip,
+                        &last.tree,
+                        &msg,
+                        &class,
+                    )?
+                {
+                    // The machine or a known flake, not the branch.
+                    rows.push(row);
+                    continue;
                 }
                 let row = integrate::rework(ait, repo, cfg, &m.id, "gate-red", &msg, true)?;
                 jobs::charged(repo, &last.tree)?;

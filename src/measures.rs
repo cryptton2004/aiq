@@ -94,7 +94,31 @@ pub struct Job {
     pub ended: Option<i64>,
     pub code: Option<i64>,
     pub tokens: i64,
+    pub attempt: i64,
     pub data: Value,
+}
+
+impl Job {
+    /// Where the tokens went: `build` (a first attempt), `rework` (a build
+    /// again: after a refusal, a stop or a pause), `verify`, `refine`, or
+    /// `other` (evidence, framing, retros).
+    pub fn spend(&self) -> &'static str {
+        match self.kind.as_str() {
+            "build" if self.attempt > 1 => "rework",
+            "build" => "build",
+            "verify" => "verify",
+            "refine" => "refine",
+            _ => "other",
+        }
+    }
+
+    /// Input tokens read from the engine's prompt cache (a tenth of the
+    /// price of fresh input).
+    pub fn cache_read(&self) -> i64 {
+        self.data["engine_result"]["usage"]["cache_read_input_tokens"]
+            .as_i64()
+            .unwrap_or(0)
+    }
 }
 
 pub fn jobs(project: &str, from: i64) -> Result<Vec<Job>> {
@@ -102,7 +126,7 @@ pub fn jobs(project: &str, from: i64) -> Result<Vec<Job>> {
     let mut st = c
         .prepare(
             "SELECT id, kind, issue, started, ended, code,
-                    COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0), data
+                    COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0), data, attempt
              FROM jobs WHERE project = ?1 AND started >= ?2 AND kind != 'gate' ORDER BY id",
         )
         .db()?;
@@ -116,6 +140,7 @@ pub fn jobs(project: &str, from: i64) -> Result<Vec<Job>> {
             ended: r.get(4)?,
             code: r.get(5)?,
             tokens: r.get(6)?,
+            attempt: r.get(8)?,
             data: serde_json::from_str(&d).unwrap_or(Value::Null),
         })
     })
@@ -182,6 +207,23 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
     let prices = crate::telemetry::prices()?;
     let all = jobs(p, from)?;
     let tokens: i64 = all.iter().map(|j| j.tokens).sum();
+    let mut by: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
+    for j in &all {
+        let e = by.entry(j.spend()).or_default();
+        e.0 += j.tokens;
+        e.1 += 1;
+    }
+    let cache_read: i64 = all.iter().map(Job::cache_read).sum();
+    let per_publish_by: BTreeMap<&str, Value> = by
+        .iter()
+        .map(|(k, (t, n))| {
+            (
+                *k,
+                json!({"tokens": t, "jobs": n,
+                    "per_publish": (published > 0).then(|| t / published)}),
+            )
+        })
+        .collect();
     let costs: Vec<f64> = all.iter().filter_map(|j| money(&prices, j)).collect();
     let money_total = (!costs.is_empty()).then(|| costs.iter().sum::<f64>());
     // Escapes: main went red after a publish (the gate let something
@@ -237,6 +279,8 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         "refused": refusals.len(), "refused_issues": refused_issues, "causes": causes,
         "jobs": all.len(), "tokens": tokens, "money": money_total,
         "tokens_per_publish": (published > 0).then(|| tokens / published),
+        "tokens_by_spend": per_publish_by,
+        "cache_read_pct": pct(cache_read, tokens),
         "jobs_per_publish": (published > 0).then(|| all.len() as f64 / published as f64),
         "money_per_publish": money_total.filter(|_| published > 0).map(|m| m / published as f64),
         "redo_rate": pct(refused_issues, published + refused_issues),
@@ -344,6 +388,17 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
         "days": days.into_iter().map(|(d, (t, m))| json!({"day_ms": d, "tokens": t, "money": m})).collect::<Vec<_>>(),
         "top": top, "prices": prices,
     }))
+}
+
+/// Tests known to be flaky in the last 30 days (see [`gates`]).
+pub fn flaky_tests(project: &str) -> Result<Vec<String>> {
+    let g = gates(project, now_i64() - 30 * DAY)?;
+    Ok(g["flaky"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["test"].as_str().map(str::to_string))
+        .collect())
 }
 
 /// Gate runs, their durations, and flaky tests: a test that failed on a

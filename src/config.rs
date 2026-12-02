@@ -45,6 +45,7 @@ const KNOWN: &[&str] = &[
     "review_diff_lines",
     "bug_prefix",
     "holdout",
+    "pregate",
     "auto_promote",
     "ideas_per_day",
     "frame_jobs",

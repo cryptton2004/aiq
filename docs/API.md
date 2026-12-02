@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -47,6 +47,8 @@ listed:
 | `fair-share` | several projects sharing one machine's worker slots (`aiq project add --weight`) |
 | `update` | `aiq update` and the update routes in section 5 |
 | `regate` | `aiq regate <ID>` and the dashboard action `regate` |
+| `gate-diagnosis` | a red gate's rows, events and `aiq log` name the failing step and its first errors; a red that is the machine's or a known flake is not charged (cause `gate-environment`) |
+| `usage-limit-hold` | no job starts while the engine's plan usage limit holds; a job that died on it is `paused` until the reset |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -68,7 +70,10 @@ ISO strings come from ait unchanged.
 
 Row states the tests assert: `published`, `held`, `behind`, `queued`,
 `dropped`, `waiting`, `refused`, `submitted`, `interrupted`, `released`,
-`conflict`, `error`. A row in state `error` also has `next` when aiq knows
+`conflict`, `paused`, `error`. A `refused` or `waiting` row may carry
+`cause`: `gate-red`, `conflict`, `review`, `broken-merge` (a refine job saw
+the merged result fail to build), `held-twice`, or `gate-environment` (a red
+that was not the change's: it waits in review, not charged). A row in state `error` also has `next` when aiq knows
 what to run.
 
 **A publish** (`aiq land`'s answer, and each row of `results`):
@@ -129,7 +134,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `start <ID> --as <s>` | `{"dir": string, "generation": string, "brief": path}` |
 | `submit <ID> --as <s>` | `{"state": "submitted"}`, or `CHECK_FAILED` naming what is missing |
 | `delegate <ID>...` | `{"delegated": [{"issue", "state": "building"\|"framing"\|"waits on you", ...}]}` |
-| `log <job>` | `--digest`: `{"digest": {"result": ...}}`; `--tail n`: `{"tail": [lines]}` |
+| `log <job>` | `--digest`: `{"kind", "state", "digest": {"result": ...}}`; for a gate job `{"kind": "gate", "state": "ok"\|"failed"\|..., "log", "step", "errors"}`; `--tail n`: `{"tail": [lines]}` |
 | `trial` | `{"impact": {"arms": [{"arm", "reviews", "rejected", "passed", "missed"}]}, "decisions", "policy"}` |
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
 | `update` | `{"from", "to", "exe", "previous"}`; with `--check`, or when nothing is newer: `{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`; `--rollback` answers like an update |
@@ -138,7 +143,8 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
 | `lint-prompts` | `{"prompts": [{"prohibitions": [...]}]}`, `CHECK_FAILED` when one breaks a rule |
-| `stats`, `price`, `push`, `allow`, `prohibitions`, `boot-cost` | an object; their fields are not part of the contract yet |
+| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`) and `cache_read_pct`; its other fields are not part of the contract yet |
+| `price`, `push`, `allow`, `prohibitions`, `boot-cost` | an object; their fields are not part of the contract yet |
 
 ## 5. HTTP API (`aiq serve`)
 
@@ -184,6 +190,22 @@ contract yet.
 
 ## 6. Changelog
 
+- **2026-12-02, api 1**: `status` (`idle`) and dispatch share one check
+  of why no build starts, in the same order (pause, peak hours, the plan
+  usage limit, the breaker, the owner's queue); `idle` never says "nothing
+  ready to build" while ait has buildable ready issues. While the engine's
+  plan usage report says a window is used up, no job starts; a build that
+  died on the limit is a `paused` row until the reset. A red gate's
+  `reason` reads `gate red at <step>: <first error> (exit n)`, its `gate
+  red` event gains `step`, `errors` and `class` (`branch`, `environment`,
+  `flake`), and an environment or flake red is a `waiting` row with cause
+  `gate-environment` (not charged, gated again later); the second in a row
+  is a `needs_you` item of kind `gate`. A refine job that says the merged
+  result does not build sends the issue back with cause `broken-merge`.
+  `log <job> --digest` answers `kind` and `state`, and a gate job's step.
+  `stats` gains `tokens_by_spend` and `cache_read_pct`; a job's tokens now
+  include its engine's subagents. New config key
+  `pregate`. Features `gate-diagnosis` and `usage-limit-hold`.
 - **2026-12-01, api 1**: the link card's `mismatches` gains the kind
   `orphan` (an issue waiting for the owner still claimed by an aiq worker
   session no job runs as); `fix_link` and each tick release it, and the

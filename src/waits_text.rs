@@ -263,6 +263,7 @@ pub fn alarm(repo: &Repo, kind: &str, msg: &str) -> Result<Value> {
     let headline = match kind {
         "canary" => "The gate canary raised an alarm",
         "config" => "aiq run cannot read its config",
+        "gate" => "The gate keeps failing on the machine, not the change",
         _ => "A job started over its start-up budget",
     };
     Ok(json!({"headline": headline, "facts": facts}))

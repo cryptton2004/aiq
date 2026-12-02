@@ -28,6 +28,7 @@ mod gate;
 mod git;
 mod glob;
 mod guard;
+mod holds;
 mod home;
 mod install;
 mod integrate;
@@ -47,6 +48,7 @@ mod proof;
 mod publish;
 mod queue;
 mod reconcile;
+mod redgate;
 mod refine;
 mod regate;
 mod repairs;
@@ -160,7 +162,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 10] = [
+const FEATURES: [&str; 12] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -171,6 +173,8 @@ const FEATURES: [&str; 10] = [
     "fair-share",
     "regate",
     "readable-waits",
+    "gate-diagnosis",
+    "usage-limit-hold",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {

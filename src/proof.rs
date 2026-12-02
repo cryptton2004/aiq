@@ -173,22 +173,65 @@ pub fn refusal_cause(body: &str) -> Option<String> {
     )
 }
 
+/// What makes two red gates "the same failure": the text after
+/// `gate red at ` (the failing step, its first error and any failing
+/// tests) up to `; main is unchanged`, with digits taken out (line counts
+/// and positions move). `None` for a red that named no step.
+pub fn red_signature(body: &str) -> Option<String> {
+    let rest = body.split_once("gate red at ")?.1;
+    let rest = rest.split("; main is unchanged").next().unwrap_or(rest);
+    let s: String = rest.chars().filter(|c| !c.is_ascii_digit()).collect();
+    Some(s.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// Does this note start afresh (the owner answered, sent it back or had it
+/// gated again)? Refusals before it do not count any more.
+fn owner_reset(body: &str) -> bool {
+    body.starts_with("answer: ")
+        || body.starts_with("owner: send back: ")
+        || body.starts_with("owner: gate again")
+}
+
 /// Where a refused issue goes: `blocked` on the `same`-th refusal for the
 /// same cause or the `total`-th in all (evidence notes not counted), else
-/// `ready`. `notes` are the issue's notes before this refusal.
+/// `ready`. `notes` are the issue's notes before this refusal, `reason` is
+/// this refusal's text. Only refusals since the owner last answered count.
+/// A red gate counts as "the same" only when it is the same failure
+/// ([`red_signature`]): a size gate and then a compile error are two
+/// different things for the builder to fix, not a loop.
 pub fn rework_state(
     notes: &[Value],
     cause: &str,
+    reason: &str,
     same: usize,
     total: usize,
 ) -> (&'static str, bool) {
-    let before: Vec<String> = notes
+    let bodies: Vec<&str> = notes
         .iter()
         .filter(|n| n["kind"] == "note")
-        .filter_map(|n| refusal_cause(n["body"].as_str().unwrap_or("")))
-        .filter(|c| c != "evidence")
+        .filter_map(|n| n["body"].as_str())
         .collect();
-    let same_before = before.iter().filter(|c| *c == cause).count();
+    let from = bodies
+        .iter()
+        .rposition(|b| owner_reset(b))
+        .map_or(0, |i| i + 1);
+    let before: Vec<(String, &str)> = bodies[from..]
+        .iter()
+        .filter_map(|b| refusal_cause(b).map(|c| (c, *b)))
+        .filter(|(c, _)| c != "evidence")
+        .collect();
+    let sig = (cause == "gate-red")
+        .then(|| red_signature(reason))
+        .flatten();
+    let same_before = before
+        .iter()
+        .filter(|(c, b)| {
+            c == cause
+                && (cause != "gate-red"
+                    || (sig.is_some() && red_signature(b) == sig)
+                    || (sig.is_none() && red_signature(b).is_none()))
+        })
+        .count();
     let is_same = same_before + 1 >= same.max(1);
     let blocked = is_same || before.len() + 1 >= total.max(1);
     (if blocked { "blocked" } else { "ready" }, is_same)
@@ -266,24 +309,83 @@ mod tests {
         );
         assert_eq!(refusal_cause("finish held: x"), None);
         let n = |b: &str| json!({"kind": "note", "body": b});
-        assert_eq!(rework_state(&[], "gate-red", 2, 3), ("ready", false));
         assert_eq!(
-            rework_state(&[n("finish refused [gate-red]: x")], "gate-red", 2, 3),
+            rework_state(&[], "gate-red", "gate red (exit 1)", 2, 3),
+            ("ready", false)
+        );
+        assert_eq!(
+            rework_state(
+                &[n("finish refused [gate-red]: x")],
+                "gate-red",
+                "gate red (exit 1)",
+                2,
+                3
+            ),
             ("blocked", true)
         );
         assert_eq!(
-            rework_state(&[n("finish refused [gate-red]: x")], "conflict", 2, 3),
+            rework_state(&[n("finish refused [gate-red]: x")], "conflict", "c", 2, 3),
             ("ready", false)
         );
         let two = [
             n("finish refused [gate-red]: x"),
             n("finish refused [conflict]: y"),
         ];
-        assert_eq!(rework_state(&two, "other", 2, 3), ("blocked", false));
+        assert_eq!(rework_state(&two, "other", "o", 2, 3), ("blocked", false));
         let ev = [
             n("finish refused: the evidence does not hold"),
             n("finish refused [conflict]: y"),
         ];
-        assert_eq!(rework_state(&ev, "gate-red", 2, 3), ("ready", false));
+        assert_eq!(
+            rework_state(&ev, "gate-red", "gate red (exit 1)", 2, 3),
+            ("ready", false)
+        );
+    }
+
+    #[test]
+    fn only_the_same_red_since_the_owner_answered_goes_to_the_owner() {
+        let n = |b: &str| json!({"kind": "note", "body": b});
+        let size = "finish refused [gate-red]: gate red at Size gate: SIZE GATE: grew: a.spec.ts 2469 lines (allowed 2459) (exit 1); main is unchanged; the gate's log is x";
+        let build = "gate red at Build (Release): src/F.cs(62,21): error CS1503: Argument 5 (exit 1); main is unchanged";
+        // FW-100-68: an old red with no step (the gate's own ait check),
+        // then a size gate: two different things, so rework.
+        let old = [n(
+            "finish refused [gate-red]: gate red (exit 1); main is unchanged",
+        )];
+        assert_eq!(
+            rework_state(&old, "gate-red", &size[27..], 2, 3),
+            ("ready", false)
+        );
+        // The same size gate again: the owner.
+        assert_eq!(
+            rework_state(
+                &[n(size)],
+                "gate-red",
+                &size[27..].replace("2469", "2471"),
+                2,
+                3
+            ),
+            ("blocked", true)
+        );
+        // CORE-6-10: three review refusals, the owner answered, then a
+        // compile error: rework, not the owner.
+        let core = [
+            n("finish refused [review]: a"),
+            n("finish refused [review]: b"),
+            n("finish refused [review]: c"),
+            n("answer: Rework all four review findings"),
+        ];
+        assert_eq!(
+            rework_state(&core, "gate-red", build, 2, 3),
+            ("ready", false)
+        );
+        assert_eq!(
+            rework_state(&core[..3], "gate-red", build, 2, 3),
+            ("blocked", false)
+        );
+        assert_eq!(
+            red_signature(build),
+            red_signature(&build.replace("(62,21)", "(64,21)"))
+        );
     }
 }
