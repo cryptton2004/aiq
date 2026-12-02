@@ -252,7 +252,13 @@ pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
 /// tools a job of this kind gets (fewer tools, fewer start-up tokens).
 /// When they name `--tools`, the command's own `--tools` is dropped: a
 /// second `--tools` would add to the first, not replace it.
+/// The result is then made lean (`crate::lean`): no MCP servers, a short
+/// tool list when none is named, and no subagents unless `subagents = on`.
 pub fn with_tools(cfg: &Config, kind: &str, template: &str) -> String {
+    crate::lean::apply(cfg, &tools_appended(cfg, kind, template))
+}
+
+fn tools_appended(cfg: &Config, kind: &str, template: &str) -> String {
     match cfg.values.get(&format!("tools.{kind}")) {
         Some(t) if !t.trim().is_empty() => {
             let base = if crate::proc::names_tools(t) {

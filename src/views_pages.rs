@@ -402,9 +402,9 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         "Money",
                         money(&n["money"]),
                         if c["prices"].as_array().is_some_and(|p| !p.is_empty()) {
-                            "by your prices"
+                            "by your prices, else as the engine reported"
                         } else {
-                            "set prices: aiq price <model> <in> <out>"
+                            "US dollars as the engine reported; aiq price <model> <in> <out> sets your own"
                         },
                     ),
                     card(

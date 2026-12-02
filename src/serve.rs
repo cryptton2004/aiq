@@ -24,11 +24,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 // The page is split to keep each file short: the main page, then the
-// machines panel and the charts.
+// machines panel, the plan usage and the charts.
 const PAGE: &str = concat!(
     include_str!("dashboard.html"),
     "<script>\n",
     include_str!("dashboard_machines.js"),
+    include_str!("dashboard_plan.js"),
     include_str!("dashboard_charts.js"),
     "</script>\n</body>\n</html>\n"
 );

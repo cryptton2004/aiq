@@ -79,6 +79,7 @@ reads it again for each request.
 | `goal` | none; one line put at the top of every brief |
 | `prompt.build` | none; a file (in the repository) appended to every build brief |
 | `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) |
+| `subagents` | `off`; while off, aiq takes `Task`, `Agent` and `SendMessage` out of every claude worker's `--tools`, so a worker does not start subagents that its exit would cut off. `on` keeps them |
 | `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file). When they name `--tools`, they replace the command's own `--tools` (a second `--tools` would add to the first) |
 | `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` |
 | `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on |
@@ -523,7 +524,7 @@ workers; nobody needs to be at the PC.
 
 - **Start.** While fewer than `workers` builds run, and fewer than
   `needs_you_max` items wait on the owner (issues `blocked ... wake: owner`,
-  a canary alarm), the next issue `ait next` offers (per lane, in order) is
+  a canary alarm; the start-up cost alarm is shown but not counted), the next issue `ait next` offers (per lane, in order) is
   claimed as the session `<session_prefix>build-<ID>`, gets the worktree
   `<worktrees>/task-<ID>` on `task/<ID>` (from main; reused if it exists),
   and a job. aiq starts `aiq worker <job>` detached, which runs the engine of
@@ -583,6 +584,20 @@ workers; nobody needs to be at the PC.
   ...`) and carried on once in a new session; a second stop blocks the
   issue for the owner. Issues still claimed by their
   builder's session are started before new work.
+- **Lean worker commands.** Every command aiq runs for a claude worker
+  (any job kind, first run and resume alike, and what `aiq boot-cost`
+  measures) gets `--strict-mcp-config` unless it names
+  `--strict-mcp-config` or `--mcp-config`, and `--tools
+  Read,Edit,Write,Bash,Grep,Glob` when neither it nor `tools.<kind>` names
+  `--tools`. Unless `subagents = on`, `Task`, `Agent` and `SendMessage`
+  are taken out of its `--tools`. Other engines run exactly as written.
+- **Subagent cut off.** A build that exits 0 while a subagent it started
+  is still working (the engine's exit stops it) is not finished: it is not
+  submitted, and is resumed once in its session with the reason
+  `subagent cut off: the engine exited while its subagent was still
+  working (<what it was doing>); ...`, which tells it to finish the work
+  itself. A subagent the worker stopped on purpose does not count. A
+  second stop blocks the issue for the owner, as for any stop.
 - **Usage limit.** A job that ends on the engine's plan usage or rate
   limit (its usage report says rejected, or its result says so: a usage
   or rate limit, `usage_limit_reached`, `rate_limit_error` or a `429`)
@@ -623,7 +638,10 @@ workers; nobody needs to be at the PC.
   (up to `review_diff_lines`). A build over it puts a `boot` item under
   `needs_you` in `aiq status` until a later fresh build starts under it,
   or until a tick finds it under `boot_budget` as the config says now
-  (raising the budget clears an alarm it would not have raised).
+  (raising the budget clears an alarm it would not have raised), or until
+  `aiq boot-cost` measures the build command within `boot_budget` (its
+  answer then says `alarm_cleared: true`). The item does not count toward
+  `needs_you_max`, so it never stops new builds by itself.
   The item gives the job, its tokens and roughly how many of them were its
   brief, and says what may have grown: the engine's own tools, skills or
   MCP servers, the rules file or the pack. Run `aiq boot-cost` to see
@@ -770,7 +788,8 @@ of them fails (exit 7).
 ### `aiq boot-cost`
 
 Runs every `engine.*` and `clean.*` command once in the repository with a
-one-line brief, and reports the input tokens of its first request: what
+one-line brief, made lean as a worker's is (see "Lean worker commands"),
+and reports the input tokens of its first request: what
 every worker pays before it reads its task. Each `tools.<kind>` is measured
 on each of those commands too (`engine.claude + tools.build`), so the
 saving from trimming a kind's tools shows next to the plain command. Run it on the PC where the
@@ -778,7 +797,9 @@ workers run; it calls the model. Logs go under the repository's
 `.git/aiq/boot-cost/`. A command that exits non-zero (not signed in, a
 wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),
 naming the command and its log. An engine's own placeholder messages
-(`<synthetic>`) are never counted as a request.
+(`<synthetic>`) are never counted as a request. When the largest
+`engine.*` command measures within `boot_budget`, a standing start-up
+cost alarm is cleared (`alarm_cleared: true`).
 
 ### `aiq prohibitions`
 
@@ -944,11 +965,14 @@ them. A page you open again shows its last answer at once, with a
 - **Bridge**: tiles (Needs you, Builders, Breaker, Ship train with its ETA
   from the median gate time, Main, Gate, Machines, Ceremony), the link to
   ait (its version, call time, last good call, and mismatches), the plan
-  usage limit when the engine last reported one, goal measures now and over
+  usage the engine last reported (each window, 5-hour and weekly, with
+  the share left, the reset's day and time and a countdown such as
+  `in 49 h 12 min`), goal measures now and over
   the window before ("was"), lanes (running jobs, then queued ready issues,
   dimmed), charts over 24 h, 7 days or 30 days (builders, waiting for you,
   shipped, breaker open, paused) with the owner's markers and automatic
-  ones (setting changes, delegations, breaker), the last 24 h, DORA and the
+  ones (setting changes, delegations, breaker), the last 24 h (with what
+  was spent and the cost per publish), DORA and the
   event log. A marker is added from the chart (name, optional minutes).
   Every Over time chart colours markers by kind (yours purple, setting
   changes yellow, delegations teal, breaker red) with a legend, numbers
@@ -1104,8 +1128,12 @@ subagents its engine started (the engine's own result leaves them out). `--since
 
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists
-the prices. A price applies to every model whose name contains it. Without
-prices, money shows `-`.
+the prices. A price applies to every model whose name contains it. A job no price
+matches is counted at the cost its engine reported (claude's
+`total_cost_usd`, in US dollars); money shows `-` only when neither is
+known. The dashboard's Last 24 h panel shows what was spent and the cost
+per publish, and a job's card shows its cost and its subagents' input
+tokens.
 
 ### Trials: `aiq trial`, `aiq replay --policy <name> [--since 30d]`
 
@@ -1297,7 +1325,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/holds.rs` | why no job or build may start (shared by dispatch and status); the plan usage limit |
 | `src/redgate.rs` | a red gate's failing step and first errors, and whose fault it was |
 | `src/stalls.rs` | the stall checks and why slots are idle |
-| `src/digest.rs` | `aiq log`: a job's digest |
+| `src/digest.rs` | `aiq log`: a job's digest, and the subagents an engine's exit cut off |
+| `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents |
 | `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |
 | `src/telemetry.rs` | samples, `aiq price`, markers |
 | `src/trials.rs` | `aiq trial` and the trial settings |

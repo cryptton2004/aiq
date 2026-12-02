@@ -92,7 +92,7 @@ textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text)
 <main id="main" aria-live="polite"></main>
 </div>
 <div id="toast" role="status"></div>
-<!-- The page ends in serve.rs: the charts script (dashboard_charts.js), then </body></html>. -->
+<!-- The page ends in serve.rs: the machines, plan usage and charts scripts, then </body></html>. -->
 <script>
 "use strict";
 const $ = (s, el) => (el || document).querySelector(s);
@@ -246,13 +246,6 @@ ${k.mismatches.map(x => `<div style="margin-top:8px;font-size:13px;line-height:1
 <div class="sub" style="margin-top:8px">${n ? "aiq's records and ait's disagree on these." : "Claims, states and branches agree."}</div>
 ${n ? `<div style="margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:10px"><button class="btn" data-do="fix_link" data-p="${esc(k.project)}">Delegate fix attempt</button><span class="sub">repairs what both sides settle, and lists what only you can</span></div>` : ""}</div>`;
 }
-function planUsage(d) {
-  const u = d.plan_usage;
-  if (!u || !u.info) return "";
-  const i = u.info, left = i.remaining_percent ?? i.percent_left ?? (i.utilization != null ? Math.round(100 - i.utilization * (i.utilization <= 1 ? 100 : 1)) : null);
-  const reset = i.resets_at || i.reset_at || i.resetsAt;
-  return `<span class="sub">Plan usage${left != null ? ` left <strong style="color:#E6EDF3">${esc(left)}%</strong>` : `: <strong style="color:#E6EDF3">${esc(i.status || "reported")}</strong>`}${reset ? ", resets " + esc(typeof reset === "number" ? hhmm(reset * (reset < 1e12 ? 1000 : 1)) : reset) : ""}</span>`;
-}
 function stalledBox(d) {
   return `<div id="stalled" style="display:flex;flex-direction:column;gap:10px">${(d.stalled || []).map(l => `<div class="panel" role="alert" style="border-color:${C.bad};color:${C.bad};padding:12px 16px">${esc(l)}</div>`).join("")}</div>`;
 }
@@ -281,11 +274,11 @@ ${lanesPanel(d)}
 <div style="display:flex;flex-direction:column;gap:6px">${charts(d.charts)}</div></section>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:18px">
 <section id="ship" class="panel" aria-label="Last 24 hours"><div class="ph"><h2>Last 24 h</h2><span class="sub">${esc(d.project)}</span></div>
-<div class="grid" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr))">
 <div><div class="sub">Shipped</div><div style="font-size:26px;font-weight:700">${l24.shipped}</div></div>
 <div><div class="sub">Median time</div><div style="font-size:26px;font-weight:700">${esc(l24.median || "-")}</div><div class="sub">build to publish</div></div>
 <div><div class="sub">Redone at ship</div><div style="font-size:26px;font-weight:700">${l24.redone} / ${l24.shipped}</div></div>
-<div><div class="sub">Idle slots</div><div style="font-size:26px;font-weight:700">${l24.idle_ready_h + l24.idle_none_h} h</div><div class="sub">${l24.idle_ready_h} h with work ready</div></div></div>
+<div><div class="sub">Idle slots</div><div style="font-size:26px;font-weight:700">${l24.idle_ready_h + l24.idle_none_h} h</div><div class="sub">${l24.idle_ready_h} h with work ready</div></div><div><div class="sub">Spent</div><div style="font-size:26px;font-weight:700">${l24.money != null ? "$" + l24.money.toFixed(2) : "-"}</div><div class="sub">${l24.money_per_publish != null ? "$" + l24.money_per_publish.toFixed(2) + " per publish" : "no costs reported"}</div></div></div>
 <div style="margin-top:18px"><div class="sub" style="margin-bottom:8px">Where the time went, last ${l24.split.items} item(s)</div>
 <div style="display:flex;height:16px;border-radius:4px;overflow:hidden;background:#222934" role="img" aria-label="${esc(split.map(s => s.name + " " + s.pct + "%").join(", "))}">${split.map((s, i) => `<div style="width:${s.pct}%;background:${pc[i]}"></div>`).join("")}</div>
 <div class="sub" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px">${split.map(s => `<span>${esc(s.name)} ${s.pct}%</span>`).join("")}</div></div></section>
@@ -407,7 +400,7 @@ function jobCard(j) {
 <span style="font-size:12px;font-weight:600;color:${C.warn}">${esc(j.state)} ${esc(j.elapsed)}</span></div>
 <div class="sub" style="margin-top:6px">${esc([j.engine, j.model, j.session, "attempt " + j.attempt].filter(Boolean).join(" · "))}</div>
 <div class="grid" style="margin-top:12px;grid-template-columns:repeat(2,minmax(0,1fr))"><div><div class="sub">Tokens in/out</div><div style="font-weight:600">${j.tokens_in ?? "-"} / ${j.tokens_out ?? "-"}</div></div>
-<div><div class="sub">Exit code</div><div style="font-weight:600">${j.code ?? "-"}</div></div></div>
+<div><div class="sub">Exit code</div><div style="font-weight:600">${j.code ?? "-"}</div></div><div><div class="sub">Cost (USD)</div><div style="font-weight:600">${j.cost_usd != null ? j.cost_usd.toFixed(2) : "-"}</div></div><div><div class="sub">Subagent tokens in</div><div style="font-weight:600">${j.subagent_tokens_in ?? 0}</div></div></div>
 <div class="sub" style="margin-top:14px;font-weight:600">Digest</div>
 <ul style="margin:6px 0 0;padding-left:18px;color:#C9D1D9;line-height:1.6;font-size:13px"><li>Tools: ${esc(tools)}</li><li>Log lines: ${j.digest.lines}</li>
 ${j.reason ? `<li>Why it ended: ${esc(j.reason)}</li>` : ""}<li>Last: ${esc(j.digest.last || "-")}</li></ul>

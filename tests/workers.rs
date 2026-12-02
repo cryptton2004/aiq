@@ -555,6 +555,28 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert_ne!(t.issue(&u)["issue"]["state"], "blocked");
     t.ait_ok(&["state", &u, "dropped", "--reason", "test", "--force"]);
 
+    // A run that exits 0 while its subagent is still working (CORE-6-10's
+    // job 70: "the subagent is still working", recorded as done) is not
+    // finished: it is resumed and told to finish the work itself.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build subagent fix merged build
+on 2 build exit 3
+",
+    )
+    .unwrap();
+    let s = t.ready("Delegated", "it is done");
+    let o = t.tick_until(&fast, |o| state(o, &s) == "resumed");
+    let why = worker(&o, &s).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.contains("subagent was still working (fix merged build)"),
+        "{why}"
+    );
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{s}.2"))).unwrap();
+    assert!(brief.contains("do not start subagents"), "{brief}");
+    t.tick_until(&fast, |o| state(o, &s) == "blocked");
+    t.ait_ok(&["state", &s, "dropped", "--reason", "test", "--force"]);
+
     // Frame jobs (frame_jobs = on): a worker's question is answered by a
     // planner before the issue is built again, and a planned issue is split
     // into ready child issues that aiq files.

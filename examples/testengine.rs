@@ -10,7 +10,7 @@
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
 //! `question` (a question note and a release), `sleep <seconds>`,
-//! `exit <code>`, `limit <resets-at seconds>` (the plan usage limit: a rejected
+//! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
 //! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call),
 //! `note <text>` (an ait note), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass` or `verdict fail <lens> <where>
 //! <text>` (written to `AIQ_VERDICT`).
@@ -129,6 +129,17 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(s));
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
+            ["subagent", what @ ..] => {
+                let what = what.join(" ");
+                println!(
+                    "{{\"type\":\"system\",\"subtype\":\"task_started\",\"task_id\":\"a1\",\"run_id\":\"r1\",\"task_type\":\"local_agent\",\"description\":\"{what}\"}}"
+                );
+                println!(
+                    "{{\"type\":\"system\",\"subtype\":\"task_updated\",\"task_id\":\"a1\",\"run_id\":\"r1\",\"patch\":{{\"status\":\"killed\"}}}}"
+                );
+                said =
+                    "The subagent is still working; I'll check when it reports back.".to_string();
+            }
             ["limit", at] => {
                 println!(
                     "{{\"type\":\"rate_limit_event\",\"rate_limit_info\":{{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"resetsAt\":{at}}}}}"

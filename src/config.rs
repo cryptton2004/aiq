@@ -69,6 +69,7 @@ const KNOWN: &[&str] = &[
     "tls_key",
     "gate_machines",
     "agent_needs",
+    "subagents",
 ];
 
 /// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
@@ -265,6 +266,12 @@ impl Config {
 }
 
 impl Config {
+    /// A config read from `text`, for unit tests elsewhere.
+    #[cfg(test)]
+    pub fn from_text(text: &str) -> Result<Config> {
+        Config::from_values(parse(text, Path::new("t.cfg"))?, None)
+    }
+
     /// The keys whose values differ between `self` and `newer` (set,
     /// changed or removed), in key order.
     pub fn changed(&self, newer: &Config) -> Vec<String> {

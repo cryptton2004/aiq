@@ -86,6 +86,10 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
         .keys()
         .filter_map(|k| k.strip_prefix("tools."))
         .collect();
+    // Each command as a build runs it: made lean (crate::lean) first.
+    for (_, line) in keys.iter_mut() {
+        *line = crate::lean::apply(cfg, line);
+    }
     let base = keys.clone();
     for (key, line) in &base {
         for kind in &kinds {
@@ -156,6 +160,20 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
         .next("check that the command runs and is signed in (see its log), then run aiq boot-cost again"));
     }
     crate::events::append(repo, None, "boot-cost", "measured", json!({"runs": rows}))?;
+    // What a build starts with: the largest of the engine commands as built.
+    let build_boot = rows
+        .iter()
+        .filter(|r| {
+            r["command"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("engine.") && !c.contains(" + "))
+        })
+        .filter_map(|r| r["boot_tokens"].as_u64())
+        .max();
+    let cleared = match build_boot {
+        Some(b) => crate::canary::measured_boot(repo, cfg, b)?,
+        None => false,
+    };
     let mut t = String::new();
     for r in &rows {
         t.push_str(&format!(
@@ -166,7 +184,13 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
             r["code"]
         ));
     }
-    Ok(Output::new(json!({"runs": rows}), t))
+    if cleared {
+        t.push_str("the start-up cost alarm is cleared: the build command is within boot_budget\n");
+    }
+    Ok(Output::new(
+        json!({"runs": rows, "alarm_cleared": cleared}),
+        t,
+    ))
 }
 
 /// The first request's input tokens in a stream-json log.
