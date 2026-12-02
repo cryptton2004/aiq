@@ -81,7 +81,12 @@ gate, workers, and a smoke test.
    failing step and its first error. Evidence that does not
    hold keeps it in review with a note, and status says why it waits.
    A cited test may name a test by its method alone (`test:M` for the
-   gate's `Class.M`); a name two classes share is refused as ambiguous.
+   gate's `Class.M`) or a whole class (`test:Class`); a name two classes
+   share is refused as ambiguous. When only a key's spelling is off
+   (`-` for `.`, spaces for dashes) and one passed test reads the same,
+   aiq re-points the key itself. A green gate with only misnamed keys
+   never wakes you: an evidence job or the builder picks from the gate's
+   candidates.
 4. **You decide what only you can.** Questions, protected paths, agents'
    ideas and the same failure twice wait for you on Waits on me. Nothing
    else does.

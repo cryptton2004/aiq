@@ -535,37 +535,37 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     );
     std::fs::write(t.cfg(), cfg).unwrap();
 
-    // With workers on, a light-tier evidence job re-points the keys. One
-    // that writes back the keys it already had changes nothing, so the
-    // owner hears why at once instead of the issue waiting silently.
-    t.with_engine("");
-    std::fs::write(
-        t.dir.join("engine.ctl"),
-        "evidence repoint 1 test:Never.Ran\n",
-    )
-    .unwrap();
-    t.tick_until(&[], |_| t.issue(&id)["issue"]["state"] == "blocked");
-    let reason = t.issue(&id)["issue"]["reason"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    // Only the spelling is off (FW-100-69: `-` where the gate wrote `.`),
+    // and one passed test reads the same: aiq re-points it itself, with no
+    // model and no hold. A whole class is a key too (FW-100-68).
+    let (id3, _) = t.reviewed(
+        "Proof spelled",
+        &[("s.txt", "s\n")],
+        &[
+            "test:LastingInjuriesTests-Works",
+            "test:LastingInjuriesTests",
+        ],
+    );
+    t.tick_until(&[], |_| t.issue(&id3)["issue"]["state"] == "done");
     assert!(
-        reason.contains("wrote back the evidence it already had (1: test:Never.Ran)")
-            && reason.contains("Never.Ran did not pass")
-            && reason.ends_with(" wake: owner"),
-        "{reason}"
+        notes(&t, &id3).iter().any(|n| n
+            == "evidence re-pointed by aiq to the gate's names: \
+                1: test:LastingInjuriesTests-Works -> test:LastingInjuriesTests.Works"),
+        "{:?}",
+        notes(&t, &id3)
     );
     assert!(
-        notes(&t, &id)
-            .iter()
-            .any(|n| n.starts_with("evidence unchanged (job ")),
+        !notes(&t, &id3).iter().any(|n| n.starts_with("finish held")),
         "{:?}",
-        notes(&t, &id)
+        notes(&t, &id3)
     );
 
-    // A job that re-points to the bare method name, which the gate passed
-    // as LastingInjuriesTests.Works: no new review, no new gate, it lands.
+    // With workers on, a light-tier evidence job re-points the keys: here
+    // to the bare method name, which the gate passed as
+    // LastingInjuriesTests.Works. No new review, no new gate, it lands.
+    t.with_engine("");
     std::fs::write(t.dir.join("engine.ctl"), "evidence repoint 1 test:Works\n").unwrap();
+    t.tick_until(&[], |_| t.issue(&id)["issue"]["state"] == "done");
     let (id2, _) = t.reviewed("Proof two", &[("q.txt", "q\n")], &["test:Never.Ran"]);
     let gates = t.gate_calls().len();
     t.tick_until(&[], |_| t.issue(&id2)["issue"]["state"] == "done");
@@ -574,13 +574,19 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
         gates + 1,
         "its own gate once, then the cached green gate"
     );
-    let calls = t.engine_calls();
-    assert_eq!(calls.len(), 2, "{calls:?}");
-    assert!(calls[1].contains("--model haiku"), "{calls:?}");
+    let calls: Vec<String> = t
+        .engine_calls()
+        .into_iter()
+        .filter(|c| c.contains(&format!("issue={id2} ")))
+        .collect();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].contains("--model haiku"), "{calls:?}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{id2}.1"))).unwrap();
     assert!(
         brief.contains("LastingInjuriesTests.Works")
-            && brief.contains("exactly as the gate wrote it"),
+            && brief.contains("exactly as the gate wrote it")
+            && brief.contains("its failed list is empty")
+            && brief.contains("A test is red only when that failed list names it"),
         "{brief}"
     );
     assert!(
@@ -590,6 +596,43 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
         "{:?}",
         notes(&t, &id2)
     );
+
+    // A job that writes back the keys it already had changes nothing. The
+    // gate is green and only names are wrong, so it is never the owner's
+    // (CORE-7-05): the work goes back to its builder with the candidates.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "evidence repoint 1 test:LastingInjuries.Works\n",
+    )
+    .unwrap();
+    let (id4, _) = t.reviewed(
+        "Proof four",
+        &[("r.txt", "r\n")],
+        &["test:LastingInjuries.Works"],
+    );
+    let sent = |id: &str| {
+        notes(&t, id)
+            .into_iter()
+            .find(|n| n.starts_with("finish refused [evidence-keys]: "))
+    };
+    t.tick_until(&[], |_| sent(&id4).is_some());
+    let why = sent(&id4).unwrap();
+    assert!(
+        why.contains("the gate is green but test keys name no passed test")
+            && why
+                .contains("`test:LastingInjuries.Works` (candidates: LastingInjuriesTests.Works)")
+            && why.contains("wrote back the evidence it already had")
+            && !why.contains("wake: owner"),
+        "{why}"
+    );
+    assert!(
+        notes(&t, &id4)
+            .iter()
+            .any(|n| n.starts_with("evidence unchanged (job ")),
+        "{:?}",
+        notes(&t, &id4)
+    );
+    assert_ne!(t.issue(&id4)["issue"]["state"], "blocked");
 }
 
 #[test]

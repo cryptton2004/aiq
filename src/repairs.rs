@@ -142,6 +142,10 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
         return Ok(None);
     }
     let cause = proof::refusal_cause(refusal).unwrap_or_default();
+    // A send-back over test key names asks for new evidence, not new code.
+    if cause == "evidence-keys" {
+        return Ok(None);
+    }
     let exists = |rev: &str, p: &str| -> Result<bool> {
         Ok(git::run(&repo.root, &["cat-file", "-e", &format!("{rev}:{p}")])?.ok)
     };

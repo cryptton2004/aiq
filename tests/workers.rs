@@ -132,6 +132,11 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
     assert!(brief.contains("Project goal: Ship the game"), "{brief}");
     assert!(brief.contains("1. A is built"), "{brief}");
+    // No green gate yet and no `test_keys`: keys as the gate names them.
+    assert!(
+        brief.contains("exactly as the gate's passed list names them. A test key is one name"),
+        "{brief}"
+    );
     // The owner's checkout and main are untouched by the build.
     assert_eq!(t.main_sha(), main);
     assert_eq!(t.porcelain(), "");
@@ -228,8 +233,21 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
             format!("build write more{n}.txt yes\nbuild commit\nbuild check test:More.Works\nverify verdict pass\n"),
         )
         .unwrap();
+        if n == 2 {
+            // The project prints its own keys for builders (FW-101-18).
+            let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+            std::fs::write(t.cfg(), format!("{cfg}test_keys = tools/test-keys\n")).unwrap();
+        }
         let c = t.ready(&format!("Build more {n}"), "more is built");
         t.tick_until(&[], |_| t.issue(&c)["issue"]["state"] == "done");
+        let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{c}.1"))).unwrap();
+        // Before: an example from the last green gate; after: the command.
+        let want = if n == 1 {
+            "names them (one from its last green gate: `Built.Works`)"
+        } else {
+            "exactly as `tools/test-keys` prints them for the tests you ran"
+        };
+        assert!(brief.contains(want), "{n}: {brief}");
     }
     assert!(samples(&t.serve(), &p).is_empty());
 
@@ -684,6 +702,35 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert_eq!(view["stoppable"], false, "{view}");
     assert!(view["dir"].is_string(), "{view}");
     assert!(view["steps"].to_string().contains("Bash ls"), "{view}");
+
+    // A `test:` key with spaces is criterion text, not a test (FW-100-76:
+    // aiq read it as `test:a`). It goes straight back to the builder at
+    // submit: no review, no gate.
+    let t = T::tenant("spaced");
+    t.with_engine("workers = 1\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write s.txt s\non 1 build commit\n\
+         on 1 build check test:a green gate copies its files\n\
+         on 2 build check test:Spaced.Works\nverify verdict pass\n",
+    )
+    .unwrap();
+    let a = t.ready("Spaced", "it copies");
+    let o = t.tick_until(&[], |o| state(o, &a) == "resumed");
+    let why = worker(&o, &a).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.contains("a test key has no spaces")
+            && why.contains("criterion 1: `test:a green gate copies its files`"),
+        "{why}"
+    );
+    assert!(t.gate_calls().is_empty());
+    assert!(
+        t.ait_ok(&["list", "--parent", &a, "--type", "review", "--all"])["issues"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 }
 
 #[test]

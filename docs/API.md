@@ -233,6 +233,23 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-02, api 1**: test keys. New config key `test_keys`, named in
+  the build and rework briefs (without it they show a key from the last
+  green gate); feature `test-keys`. A `test:` key that is the class of
+  passed tests holds. After a green gate aiq re-points a key whose
+  spelling (case and separators aside) matches exactly one passed test:
+  note `evidence re-pointed by aiq to the gate's names: ...`, event
+  `evidence repointed` with `{"keys", "by": "aiq"}`. Hold reasons for a
+  key that did not pass now read `test <key> did not pass in this gate;
+  the passed tests named like it: ...` (or `..., and no passed test is
+  named like it`). Submit refuses a `test:` key with spaces (`a test key
+  has no spaces; ...`). An evidence job that writes nothing, the same
+  evidence, or keys that name no passed test no longer blocks the issue:
+  it is refused back to its builder with cause `evidence-keys` (tick row
+  `{"kind": "evidence", "state": "ready"|"blocked", "reason"}`; event
+  `evidence failed` gains `wrote` and `to`); a repeat blocks it. The
+  `finish held twice` rule counts holds since the issue's last submission.
+
 - **2026-12-02, api 1**: rework cost and the breaker. `stats` gains
   `build_tokens_by_attempt`. A build job's data gains `session_choice`
   (`{"resume", "why"}`) and, for rework, `ceiling` (tokens); a rework job

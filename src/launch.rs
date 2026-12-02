@@ -520,6 +520,13 @@ pub fn submit_checks(
             "it stopped before its criteria were proven: {why}"
         )));
     }
+    // A key with spaces is criterion text, not a test: it goes straight
+    // back, before a review or a gate is spent on it.
+    if let Some(why) = crate::testkeys::shape_refusal(&crit) {
+        return Ok(Err(format!(
+            "it stopped before its criteria were proven: {why}"
+        )));
+    }
     if let Some(why) = crate::repairs::no_progress(repo, show, &tip)? {
         return Ok(Err(why));
     }

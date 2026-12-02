@@ -91,6 +91,7 @@ reads it again for each request.
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
+| `test_keys` | none; a command, run by builders, that prints the keys of the tests they ran exactly as the gate's `passed-tests.txt` writes them. The build and rework briefs say to cite `test:` keys as it prints them; without it they say "as the gate's passed list names them" and show one line of the project's last green gate |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) |
@@ -592,6 +593,16 @@ workers; nobody needs to be at the PC.
   when.
 - **Pre-gate check.** With `pregate` set, the build brief asks the builder
   to merge main into its branch and run that command before it stops.
+- **Test keys.** The format of a `test:` key belongs to the project's gate
+  (its `passed-tests.txt`); aiq knows no language's naming. The build
+  brief says how to cite one: as `test_keys` prints it, or as the gate's
+  passed list names it, with a line of the last green gate as an example.
+  A key is one name with no spaces; a class name (the part before a test's
+  last `.`) stands for every test of that class and holds when the gate
+  passed at least one. At submit, a `test:` key followed by bare words
+  (`test:a green gate copies`, criterion text that aiq would read as
+  `test:a`) goes straight back to the builder, before any review or gate:
+  `a test key has no spaces; ...`.
 - **Token budget.** With `budget.build` set, the worker counts the tokens
   of each engine request; at 85% it stops the engine and the job is
   `paused` for `budget_pause_minutes`, then resumed in the same session. A
@@ -837,20 +848,37 @@ issue is in review is reviewed by a headless worker:
   `aiq allow`). Row: `held: <the hold's reason>; it is gated again once
   its tip or its evidence changes ...`. The `STALLED: gate wait` line of
   `aiq status` says the same for a held issue.
+- **Misspelt keys after a green gate.** A `test:` key that names no
+  passed test, but whose letters and digits (case and separators set
+  aside) are those of exactly one passed test, or of its part after a
+  `.`, is re-pointed by aiq to the gate's name with no model and no hold
+  (`ait criteria --check --force`; note `evidence re-pointed by aiq to the
+  gate's names: <n>: <old> -> <new>`; event `evidence repointed`). Two or
+  more such tests are never picked: the issue is held. A hold names, for
+  each key, the passed tests named like it (`the passed tests named like
+  it: ...`): close spellings, a class the key begins, the same test under
+  another class, and names sharing most of their words.
 - **Evidence jobs.** An issue held in review because its evidence does not
   hold (not a protected path) gets one light-tier job (`tier.light`), as
   `<session_prefix>evidence-<ID>` in a detached checkout of the submitted
-  commit. Its brief has the criteria, the hold and the tests the last gate
-  passed (for a suite of over 300 tests, only those named like a cited
-  test), and asks for names exactly as the gate wrote them; it writes
-  `<n>: <evidence>` lines to `AIQ_EVIDENCE`. aiq applies
-  them (`ait criteria --check --force`), notes `evidence re-pointed by aiq`,
-  and the next integration uses the cached green gate. No new review. A job
-  with nothing usable, or that writes back the evidence the criteria
-  already have, blocks the issue for the owner with that reason (one that
-wrote back the same evidence also leaves an `evidence unchanged (job n)`
-note on the issue); a second, different
-  hold after it blocks it too (`finish held twice`).
+  commit. Its brief has the criteria, the hold, each key that names no
+  passed test with its candidates from the gate's passed list, the tests
+  the last gate passed (for a suite of over 300 tests, only those named
+  like a cited test), and the gate's failed list (a test is red only when
+  that list names it), and asks for keys exactly as the gate wrote them
+  (and names `test_keys` when set); it writes `<n>: <evidence>` lines to
+  `AIQ_EVIDENCE`. aiq reads them against the passed list as above, applies
+  them (`ait criteria --check --force`), notes `evidence re-pointed by
+  aiq`, and the next integration uses the cached green gate. No new
+  review. A job with nothing usable, that writes back the evidence the
+  criteria already have, or whose keys still name no passed test, does
+  not wake the owner: the issue goes back to its builder (`finish refused
+  [evidence-keys]: the gate is green but test keys name no passed test:
+  criterion <n> `test:<key>` (candidates: ...). ...`), with a note
+  `evidence unchanged (job n)` or `evidence not re-pointed (job n)`. A
+  second send-back for the same cause blocks it for the owner, like any
+  repeated refusal. A second, different hold of the same submission
+  blocks it too (`finish held twice`); a new submission starts afresh.
 
 ### The gate canary
 
