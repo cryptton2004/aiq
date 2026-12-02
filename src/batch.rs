@@ -291,11 +291,8 @@ fn finish(
         let mut bad: Vec<String> = Vec::new();
         for c in &crit {
             for k in proof::keys(c["evidence"].as_str().unwrap_or(""), "test") {
-                if !passed.iter().any(|p| p == k) {
-                    bad.push(format!(
-                        "criterion {}: test {k} did not pass in this gate",
-                        c["n"]
-                    ));
+                if let Some(why) = proof::test_refusal(k, passed) {
+                    bad.push(format!("criterion {}: {why}", c["n"]));
                 }
             }
         }

@@ -79,7 +79,9 @@ gate, workers, and a smoke test.
    runs your gate (once per tree), and publishes it to `main` with its
    proof. A red gate or a conflict sends it back to its builder with the
    failing step and its first error. Evidence that does not
-   hold keeps it in review with a note.
+   hold keeps it in review with a note, and status says why it waits.
+   A cited test may name a test by its method alone (`test:M` for the
+   gate's `Class.M`); a name two classes share is refused as ambiguous.
 4. **You decide what only you can.** Questions, protected paths, agents'
    ideas and the same failure twice wait for you on Waits on me. Nothing
    else does.

@@ -233,6 +233,16 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-02, api 1**: test evidence matches by name. A `test:` key
+  names a passed test when it is that test without its class, with more
+  of its namespace, or without a parameterised row's arguments; a key
+  that names two classes' tests holds the issue (`held`, reason `test <key>
+  is ambiguous: ...`). A held issue's tick row reads `held: <reason>; it
+  is gated again once its tip or its evidence changes ...` (was `held as
+  before ...`), and its `STALLED: gate wait` line says the same. An
+  evidence job that writes back the evidence it had ends `blocked` with
+  that reason. git runs with `core.longpaths=true`.
+
 - **2026-12-02, api 1**: several PCs. `aiq agent`, `aiq machines`,
   `aiq migrate`; `GET /api/machines`, `POST /api/machines/migrate` and the
   `/agent/` routes; error codes `UNREACHABLE`, `PROTOCOL`, `AGENT_LOST`
