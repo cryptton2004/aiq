@@ -68,7 +68,8 @@ line `FAIL <step> (...)` for its failing step, followed by a block
 error in the refusal, and does not charge a red whose output names the
 machine (a database that did not start, a full disk). Optionally set
 `pregate` to a quick check (a build and a size check) for builders to run
-before they stop.
+before they stop, and `test_keys` to a command that prints the test keys
+(as your gate's `passed-tests.txt` writes them) for builders to cite.
 
 Commit the config and the gate script through aiq itself: put them on a
 branch, then `aiq land <branch>` from the target repository. Copies of the

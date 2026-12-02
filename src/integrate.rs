@@ -339,8 +339,13 @@ pub fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Res
         return Ok(row);
     }
     // Every loop is bounded (design §14.1): a second, different hold of the
-    // same issue blocks it and wakes the owner.
-    if notes.iter().any(|b| b.starts_with("finish held: ")) {
+    // same submission blocks it and wakes the owner. A new submission (its
+    // builder fixed what a send-back named) starts afresh.
+    let from = notes
+        .iter()
+        .rposition(|b| b.starts_with("submitted "))
+        .map_or(0, |i| i + 1);
+    if notes[from..].iter().any(|b| b.starts_with("finish held: ")) {
         let why = format!("finish held twice: {msg} wake: owner");
         ait.state(id, "blocked", &why)?;
         ait.note(id, &body)?;

@@ -61,13 +61,15 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
         "\n## How to finish\n\n\
          - Work in this folder, on branch `{branch}`, and commit your work there.\n\
          - When a criterion holds, check it with its proof: \
-         `ait criteria {id} --check <n> --evidence \"test:<TestName>\" --gen {g}` \
+         `ait criteria {id} --check <n> --evidence \"test:<key>\" --gen {g}` \
          (a test that proves it; `commit:<sha>` names a commit).\n\
+         {keys}\
          - Your ait session is already set, so every ait call is recorded as yours.\n\
          - If you need an answer to go on, record it with `ait note {id} \"question: ...\"`, \
          give the issue back with `ait release {id} --gen {g}`, and stop.\n\
          - When you stop with commits and every criterion checked, aiq submits the work for review.\n",
-        branch = b.branch
+        branch = b.branch,
+        keys = key_line(repo, cfg)?
     ));
     if let Some(check) = cfg.values.get("pregate").filter(|c| !c.trim().is_empty()) {
         t.push_str(&format!(
@@ -163,6 +165,45 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
         t.push('\n');
     }
     Ok(t)
+}
+
+/// How a builder names a test in its evidence (the key format is the
+/// project gate's): as the `test_keys` command prints it, else as the
+/// gate's passed list names it, with a line of the project's last green
+/// gate as an example.
+pub fn key_line(repo: &Repo, cfg: &Config) -> Result<String> {
+    let rule = "A test key is one name with no spaces; copy it, do not retype it. A class name \
+                (the part before the test's last `.`) stands for every test in that class.";
+    if let Some(cmd) = cfg.values.get("test_keys").filter(|c| !c.trim().is_empty()) {
+        return Ok(format!(
+            "- Cite `test:` keys exactly as `{cmd}` prints them for the tests you ran. {rule}\n"
+        ));
+    }
+    Ok(match last_green_key(repo)? {
+        Some(k) => format!(
+            "- Cite `test:` keys exactly as the gate's passed list names them (one from its \
+             last green gate: `{k}`). {rule}\n"
+        ),
+        None => {
+            format!("- Cite `test:` keys exactly as the gate's passed list names them. {rule}\n")
+        }
+    })
+}
+
+/// A test the project's last green gate passed.
+fn last_green_key(repo: &Repo) -> Result<Option<String>> {
+    use crate::db::{self, Db};
+    let c = db::open()?;
+    let keys: Option<String> = rusqlite::OptionalExtension::optional(c.query_row(
+        "SELECT passed_keys FROM gates WHERE project = ?1 AND result = 'green'
+         AND passed_keys NOT IN ('', '[]') ORDER BY finished DESC LIMIT 1",
+        rusqlite::params![repo.project],
+        |r| r.get(0),
+    ))
+    .db()?;
+    Ok(keys
+        .and_then(|k| serde_json::from_str::<Vec<String>>(&k).ok())
+        .and_then(|v| v.into_iter().find(|k| !k.trim().is_empty())))
 }
 
 /// The findings of the last failed review of `id`, in full (the refusal

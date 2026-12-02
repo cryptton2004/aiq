@@ -289,14 +289,21 @@ fn finish(
             continue;
         }
         let mut bad: Vec<String> = Vec::new();
+        let mut fixes: Vec<(String, crate::testkeys::Resolved)> = Vec::new();
         for c in &crit {
-            for k in proof::keys(c["evidence"].as_str().unwrap_or(""), "test") {
-                if let Some(why) = proof::test_refusal(k, passed) {
-                    bad.push(format!("criterion {}: {why}", c["n"]));
-                }
+            let n = c["n"].to_string();
+            let r = crate::testkeys::resolve(&n, c["evidence"].as_str().unwrap_or(""), passed);
+            bad.extend(r.unheld.iter().map(crate::testkeys::Unheld::text));
+            if !r.repointed.is_empty() {
+                fixes.push((n, r));
             }
         }
         bad.extend(integrate::bad_commit_keys(repo, id, &l.m.auth.tip, &crit)?);
+        if bad.is_empty() && !fixes.is_empty() {
+            // Only the spelling of a key was off and exactly one passed test
+            // reads the same: aiq re-points it, with no model and no hold.
+            repoint(ait, repo, id, &fixes)?;
+        }
         if !bad.is_empty() {
             let msg = format!(
                 "the evidence does not hold after the gate: {}. Main is unchanged",
@@ -321,6 +328,44 @@ fn finish(
         return Ok(None);
     }
     publish(ait, repo, cfg, links)
+}
+
+/// Writes the re-pointed evidence (`ait criteria --check --force`) and
+/// notes what changed.
+fn repoint(
+    ait: &Ait,
+    repo: &Repo,
+    id: &str,
+    fixes: &[(String, crate::testkeys::Resolved)],
+) -> Result<()> {
+    let mut list = Vec::new();
+    for (n, r) in fixes {
+        ait.call(&[
+            "criteria",
+            id,
+            "--check",
+            n,
+            "--evidence",
+            &r.evidence,
+            "--force",
+        ])?;
+        list.extend(r.repointed.iter().map(|(a, b)| format!("{n}: {a} -> {b}")));
+    }
+    ait.note(
+        id,
+        &format!(
+            "evidence re-pointed by aiq to the gate's names: {}",
+            list.join("; ")
+        ),
+    )?;
+    events::append(
+        repo,
+        Some(id),
+        "evidence",
+        "repointed",
+        json!({"keys": list, "by": "aiq"}),
+    )?;
+    Ok(())
 }
 
 fn gated(mut row: Value) -> Value {

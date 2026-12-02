@@ -103,7 +103,8 @@ fn main() {
                     .args(["commit", "-q", "-m", &format!("build {issue}")])
                     .status();
             }
-            ["check", ev] => {
+            ["check", ev @ ..] if !ev.is_empty() => {
+                let ev: &str = &ev.join(" ");
                 let show = ait(&["show", &issue]);
                 let n = show.matches("\"done_by\"").count().max(1);
                 for i in 1..=n {

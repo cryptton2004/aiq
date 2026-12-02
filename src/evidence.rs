@@ -4,13 +4,18 @@
 //! unchanged.
 //!
 //! The worker reads the outcome, the criteria with their current evidence,
-//! the hold reason and the tests the last gate passed, in a detached
-//! checkout of the submitted commit, and writes `<n>: <evidence>` lines to
-//! `AIQ_EVIDENCE`. aiq applies them (`ait criteria --check --force`) and
-//! notes it; the next integration uses the cached gate. A job that leaves
-//! nothing usable, or writes back the evidence the criteria already have
-//! (CORE-7-05: that would leave it held with nothing left to change it),
-//! blocks the issue for the owner. A second hold after the
+//! the hold reason, each key that names no passed test with its candidates
+//! from the gate's passed list, the tests the last gate passed and its
+//! failed list, in a detached checkout of the submitted commit, and writes
+//! `<n>: <evidence>` lines to `AIQ_EVIDENCE`. aiq reads them against the
+//! passed list (a close spelling is re-pointed to the gate's name), applies
+//! them (`ait criteria --check --force`) and notes it; the next integration
+//! uses the cached gate. The gate is green and only names are wrong, so a
+//! job that leaves nothing usable, writes back the evidence the criteria
+//! already have (CORE-7-05) or keys that still name no passed test sends
+//! the issue back to its builder with the candidates (cause
+//! `evidence-keys`), never straight to the owner; a repeat blocks it like
+//! any repeated refusal. A second hold of the same submission after the
 //! re-point blocks it too (§14.1, `finish held twice`).
 
 use crate::ait::Ait;
@@ -18,7 +23,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{integrate, jobs, launch, proof, review};
+use crate::{integrate, jobs, launch, proof, review, testkeys};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -47,16 +52,17 @@ fn tried(repo: &Repo, id: &str, hold: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-/// The tests the last gate of `id` passed.
-fn passed(repo: &Repo, id: &str) -> Result<Vec<String>> {
+/// The tests the last green gate of `id` passed, and those it names as
+/// failed (none, for a green gate).
+fn passed(repo: &Repo, id: &str) -> Result<(Vec<String>, Vec<String>)> {
     let c = db::open()?;
-    let keys: Option<String> = c
+    let keys: Option<(String, String)> = c
         .query_row(
-            "SELECT passed_keys FROM gates WHERE project = ?1 AND result = 'green'
+            "SELECT passed_keys, failed_tests FROM gates WHERE project = ?1 AND result = 'green'
              AND EXISTS (SELECT 1 FROM json_each(gates.members) WHERE value = ?2)
              ORDER BY finished DESC LIMIT 1",
             params![repo.project, id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .map(Some)
         .or_else(|e| match e {
@@ -64,9 +70,22 @@ fn passed(repo: &Repo, id: &str) -> Result<Vec<String>> {
             e => Err(e),
         })
         .db()?;
-    Ok(keys
-        .and_then(|k| serde_json::from_str::<Vec<String>>(&k).ok())
-        .unwrap_or_default())
+    let list = |k: &str| serde_json::from_str::<Vec<String>>(k).unwrap_or_default();
+    Ok(keys.map(|(p, f)| (list(&p), list(&f))).unwrap_or_default())
+}
+
+/// The keys of the criteria that do not hold against `passed`.
+fn unheld(crit: &[Value], passed: &[String]) -> Vec<testkeys::Unheld> {
+    crit.iter()
+        .flat_map(|c| {
+            testkeys::resolve(
+                &c["n"].to_string(),
+                c["evidence"].as_str().unwrap_or(""),
+                passed,
+            )
+            .unheld
+        })
+        .collect()
 }
 
 /// Starts up to `slots` evidence jobs.
@@ -183,15 +202,50 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
             c["evidence"].as_str().unwrap_or("none")
         ));
     }
-    let p = passed(repo, id)?;
-    if !p.is_empty() {
-        t.push_str(&passed_section(&integrate::criteria(show), &p));
+    let crit = integrate::criteria(show);
+    let (p, failed) = passed(repo, id)?;
+    t.push_str(&format!(
+        "\nThe gate is green: it ran the change's tests and {}. A test is red only when \
+         that failed list names it; a test you cannot find under a key is misnamed, not red.\n",
+        if failed.is_empty() {
+            "its failed list is empty".to_string()
+        } else {
+            format!("its failed list names {}", failed.join(", "))
+        }
+    ));
+    let bad = unheld(&crit, &p);
+    if !bad.is_empty() {
+        t.push_str("\n## Keys that name no passed test\n\n");
+        for u in &bad {
+            t.push_str(&format!(
+                "- criterion {}: `test:{}`; candidates from the gate's passed list: {}\n",
+                u.n,
+                u.key,
+                if u.near.is_empty() {
+                    "none".to_string()
+                } else {
+                    u.near.join(", ")
+                }
+            ));
+        }
     }
+    if !p.is_empty() {
+        t.push_str(&passed_section(&crit, &p));
+    }
+    let cmd = cfg
+        .values
+        .get("test_keys")
+        .filter(|c| !c.trim().is_empty())
+        .map(|c| format!(" `{c}` prints the keys of the tests in this folder."))
+        .unwrap_or_default();
     t.push_str(&format!(
         "\n## How to finish\n\nThis folder is a checkout of the change. Write one line per criterion to `{}`:\n\n\
-         ```\n<n>: test:<TestName>\n```\n\n\
-         Copy each test name exactly as the gate wrote it above, with its class (`Class.Method`). \
-         Writing back the evidence the criteria have now changes nothing: the issue then goes to the owner. \
+         ```\n<n>: test:<key>\n```\n\n\
+         Copy each key exactly as the gate wrote it above, with its class (`Class.Method`); a class \
+         name alone stands for every test in that class. Pick from the candidates and the passed \
+         list, never from memory.{cmd} \
+         aiq checks every key you write against the gate's passed list; keys that still name no \
+         passed test send the work back to its builder. \
          (`commit:<sha>` names a commit of the change.) Then stop.\n",
         out.display()
     ));
@@ -263,7 +317,7 @@ fn parse(text: &str) -> Vec<(u64, String)> {
 }
 
 /// Collects evidence jobs; returns their rows and how many still run.
-pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
+pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usize)> {
     let c = db::open()?;
     let mut st = c
         .prepare(
@@ -321,37 +375,83 @@ pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
             .db()?;
             Ok(())
         };
-        if lines.is_empty() {
-            end("failed")?;
-            let why = "an evidence job could not re-point its proof";
-            ait.state(&id, "blocked", &format!("{why} wake: owner"))?;
-            events::append(repo, Some(&id), "evidence", "failed", json!({"job": job}))?;
-            rows.push(json!({"issue": id, "kind": "evidence", "job": job, "state": "blocked", "reason": why}));
-            continue;
-        }
         let crit = integrate::criteria(&ait.show(&id)?);
-        if unchanged(&crit, &lines) {
-            // CORE-7-05: the same keys again would leave the issue held with
-            // nothing to change it; the owner hears why.
+        let (passed, _) = passed(repo, &id)?;
+        let hold = d["hold"].as_str().unwrap_or("");
+        let list: Vec<String> = lines.iter().map(|(n, e)| format!("{n}: {e}")).collect();
+        // What the job wrote, read against the gate's passed list as an
+        // integration would (a close spelling re-pointed to the gate's).
+        let mut lines = lines;
+        let mut still: Vec<testkeys::Unheld> = Vec::new();
+        for (n, ev) in lines.iter_mut() {
+            let r = testkeys::resolve(&n.to_string(), ev, &passed);
+            still.extend(r.unheld);
+            *ev = r.evidence;
+        }
+        let same = !lines.is_empty() && unchanged(&crit, &lines);
+        let failure = if lines.is_empty() {
+            Some("an evidence job could not re-point its proof".to_string())
+        } else if same {
+            Some(format!(
+                "an evidence job wrote back the evidence it already had ({})",
+                list.join("; ")
+            ))
+        } else if !still.is_empty() && !passed.is_empty() {
+            Some(format!(
+                "an evidence job wrote keys that name no passed test ({})",
+                list.join("; ")
+            ))
+        } else {
+            None
+        };
+        if let Some(why) = failure {
+            // The gate is green and only the names are wrong: never the
+            // owner's (CORE-7-05, FW-100-68/-69/-77). The builder gets the
+            // keys that do not hold and the gate's candidates for each; a
+            // second time for the same cause goes to the owner (§14.1).
             end("failed")?;
-            let list: Vec<String> = lines.iter().map(|(n, e)| format!("{n}: {e}")).collect();
-            let hold = d["hold"].as_str().unwrap_or("");
-            let why = format!(
-                "an evidence job wrote back the evidence it already had ({}), so the hold stands: {}",
-                list.join("; "),
-                hold.trim_start_matches("finish held: ")
+            let mut bad = unheld(&crit, &passed);
+            if bad.is_empty() {
+                bad = still;
+            }
+            let keys: Vec<String> = bad
+                .iter()
+                .map(|u| {
+                    format!(
+                        "criterion {} `test:{}` (candidates: {})",
+                        u.n,
+                        u.key,
+                        if u.near.is_empty() {
+                            "none named like it".to_string()
+                        } else {
+                            u.near.join(", ")
+                        }
+                    )
+                })
+                .collect();
+            let msg = format!(
+                "the gate is green but test keys name no passed test: {}. {why}. Re-check each \
+                 criterion with a key exactly as the gate's passed list writes it; the code needs \
+                 no change",
+                if keys.is_empty() {
+                    hold.trim_start_matches("finish held: ").to_string()
+                } else {
+                    keys.join("; ")
+                }
             );
-            ait.state(&id, "blocked", &format!("{why} wake: owner"))?;
             // The note keeps it on the issue's record after the state moves on.
-            ait.note(&id, &format!("evidence unchanged (job {job}): {why}"))?;
+            let what = if same { "unchanged" } else { "not re-pointed" };
+            ait.note(&id, &format!("evidence {what} (job {job}): {why}"))?;
+            let row = integrate::rework(ait, repo, cfg, &id, "evidence-keys", &msg, true)?;
             events::append(
                 repo,
                 Some(&id),
                 "evidence",
                 "failed",
-                json!({"job": job, "unchanged": list}),
+                json!({"job": job, "wrote": list, "to": row["to"]}),
             )?;
-            rows.push(json!({"issue": id, "kind": "evidence", "job": job, "state": "blocked", "reason": why}));
+            rows.push(json!({"issue": id, "kind": "evidence", "job": job,
+                "state": row["to"], "reason": row["reason"]}));
             continue;
         }
         for (n, ev) in &lines {

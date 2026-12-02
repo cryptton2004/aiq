@@ -71,6 +71,7 @@ mod stalls;
 mod status;
 mod sync;
 mod telemetry;
+mod testkeys;
 mod tick;
 mod tls;
 mod trials;
@@ -189,7 +190,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 15] = [
+const FEATURES: [&str; 16] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -205,6 +206,7 @@ const FEATURES: [&str; 15] = [
     "lan",
     "project-ait",
     "machines",
+    "test-keys",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {

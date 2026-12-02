@@ -85,7 +85,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let (verify, verifying) = crate::review::collect(&ait, repo, cfg)?;
     rows.extend(verify);
     rows.extend(crate::guard::cap_ideas(&ait, repo, cfg)?);
-    let (evidence, evidencing) = crate::evidence::collect(&ait, repo)?;
+    let (evidence, evidencing) = crate::evidence::collect(&ait, repo, cfg)?;
     rows.extend(evidence);
     let (frames, framing) = crate::frame::collect(&ait, repo)?;
     rows.extend(frames);

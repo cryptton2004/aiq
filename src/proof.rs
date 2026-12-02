@@ -77,7 +77,7 @@ pub enum TestMatch {
 
 /// A test name without a parameterised row's arguments:
 /// `C.M(1,"a",Fail)` is `C.M`.
-fn method(name: &str) -> &str {
+pub fn method(name: &str) -> &str {
     name.split('(').next().unwrap_or(name).trim()
 }
 
@@ -94,7 +94,8 @@ fn dotted_tail(long: &str, short: &str) -> bool {
 /// without a parameterised row's arguments, and one may carry more of the
 /// class path than the other: `X`, `C.X` and `Ns.C.X` all name `C.X`, and
 /// every row `C.X(1,"a")` of it. A key that names tests of two different
-/// classes is ambiguous, not passed.
+/// classes is ambiguous, not passed. A key that names no test but is the
+/// class (or namespace) of passed tests (`C` for `C.X`) holds as that class.
 pub fn test_match(key: &str, passed: &[String]) -> TestMatch {
     if let Some(p) = passed.iter().find(|p| p.as_str() == key) {
         return TestMatch::Passed(p.clone());
@@ -112,6 +113,16 @@ pub fn test_match(key: &str, passed: &[String]) -> TestMatch {
         }
     }
     match hits.len() {
+        // A class (or namespace) key stands for its tests: it holds when
+        // the gate passed at least one under it (a green gate failed none).
+        0 if passed.iter().any(|p| {
+            method(p)
+                .strip_prefix(k)
+                .is_some_and(|rest| rest.starts_with('.'))
+        }) =>
+        {
+            TestMatch::Passed(k.to_string())
+        }
         0 => TestMatch::Missing,
         1 => TestMatch::Passed(hits.remove(0)),
         _ => TestMatch::Ambiguous(hits),
@@ -407,6 +418,10 @@ mod tests {
         ok("Rolls.Crit", "Rolls.Crit");
         ok("Rolls.Crit(2,\"c\",Pass)", "Rolls.Crit(2,\"c\",Pass)");
         ok("Ns.Short", "Short");
+        // A whole class holds as a class (FW-100-68); a fragment does not.
+        ok("LastingInjuriesTests", "LastingInjuriesTests");
+        ok("Rolls", "Rolls");
+        assert_eq!(test_match("LastingInjuries", &passed), TestMatch::Missing);
         // Only whole name parts count.
         assert_eq!(test_match("WakesWell", &passed), TestMatch::Missing);
         assert_eq!(test_match("Other.Crit", &passed), TestMatch::Missing);
