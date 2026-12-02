@@ -78,13 +78,25 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
         if let Some(t) = revs.iter().filter_map(|r| at(&r["done_at"])).max()
             && now - t > cfg.number("gate_wait_minutes", 120)? as i64 * 60_000
         {
-            hits.push(format!("{id} in review, reviews done {} ago", age(now - t)));
+            // CORE-7-05: a held issue says why, and what releases it.
+            let held = crate::integrate::held_reason(repo, &ait.show(id)?)?;
+            hits.push(match held {
+                Some(why) => format!(
+                    "{id} in review, reviews done {} ago, {}",
+                    age(now - t),
+                    crate::output::line(&why, 300)
+                ),
+                None => format!(
+                    "{id} in review, reviews done {} ago; integration has not taken it",
+                    age(now - t)
+                ),
+            });
         }
     }
     if !hits.is_empty() {
         out.push(format!(
-            "STALLED: gate wait: {}; integration has not taken it (gate_wait_minutes)",
-            hits.join(", ")
+            "STALLED: gate wait: {} (gate_wait_minutes)",
+            hits.join(" | ")
         ));
     }
     // 2. A review nobody started.

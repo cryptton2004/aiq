@@ -8,7 +8,9 @@
 //! checkout of the submitted commit, and writes `<n>: <evidence>` lines to
 //! `AIQ_EVIDENCE`. aiq applies them (`ait criteria --check --force`) and
 //! notes it; the next integration uses the cached gate. A job that leaves
-//! nothing usable blocks the issue for the owner. A second hold after the
+//! nothing usable, or writes back the evidence the criteria already have
+//! (CORE-7-05: that would leave it held with nothing left to change it),
+//! blocks the issue for the owner. A second hold after the
 //! re-point blocks it too (§14.1, `finish held twice`).
 
 use crate::ait::Ait;
@@ -16,7 +18,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{integrate, jobs, launch, review};
+use crate::{integrate, jobs, launch, proof, review};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -183,14 +185,14 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
     }
     let p = passed(repo, id)?;
     if !p.is_empty() {
-        t.push_str(&format!(
-            "\nTests the gate passed on this change: {}\n",
-            p.join(", ")
-        ));
+        t.push_str(&passed_section(&integrate::criteria(show), &p));
     }
     t.push_str(&format!(
         "\n## How to finish\n\nThis folder is a checkout of the change. Write one line per criterion to `{}`:\n\n\
-         ```\n<n>: test:<TestName>\n```\n\n(`commit:<sha>` names a commit of the change.) Then stop.\n",
+         ```\n<n>: test:<TestName>\n```\n\n\
+         Copy each test name exactly as the gate wrote it above, with its class (`Class.Method`). \
+         Writing back the evidence the criteria have now changes nothing: the issue then goes to the owner. \
+         (`commit:<sha>` names a commit of the change.) Then stop.\n",
         out.display()
     ));
     if let Some(file) = cfg.values.get("prompt.evidence")
@@ -201,6 +203,51 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
         t.push('\n');
     }
     Ok(t)
+}
+
+/// Above this many passed tests the brief lists only those that share a
+/// name with a cited test (a real suite passes thousands).
+const LIST_ALL: usize = 300;
+
+/// The tests the gate passed, as the gate wrote them: all of them, or for a
+/// big suite those whose method name a cited test shares.
+fn passed_section(crit: &[Value], passed: &[String]) -> String {
+    if passed.len() <= LIST_ALL {
+        return format!(
+            "\nTests the gate passed on this change: {}\n",
+            passed.join(", ")
+        );
+    }
+    let last = |s: &str| -> String {
+        let m = s.split('(').next().unwrap_or(s).trim();
+        m.rsplit('.').next().unwrap_or(m).to_string()
+    };
+    let wanted: Vec<String> = proof::cited_tests(crit).iter().map(|k| last(k)).collect();
+    let mut near: Vec<&str> = passed
+        .iter()
+        .filter(|p| wanted.contains(&last(p)))
+        .map(String::as_str)
+        .collect();
+    near.truncate(LIST_ALL);
+    format!(
+        "\nThe gate passed {} tests on this change. Those named like a cited test: {}\n",
+        passed.len(),
+        if near.is_empty() {
+            "none".to_string()
+        } else {
+            near.join(", ")
+        }
+    )
+}
+
+/// Does every line the job wrote say what its criterion says now?
+fn unchanged(crit: &[Value], lines: &[(u64, String)]) -> bool {
+    lines.iter().all(|(n, ev)| {
+        crit.iter().any(|c| {
+            c["n"].as_u64() == Some(*n)
+                && proof::same_evidence(c["evidence"].as_str().unwrap_or(""), ev)
+        })
+    })
 }
 
 /// `(criterion, evidence)` lines.
@@ -282,6 +329,29 @@ pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
             rows.push(json!({"issue": id, "kind": "evidence", "job": job, "state": "blocked", "reason": why}));
             continue;
         }
+        let crit = integrate::criteria(&ait.show(&id)?);
+        if unchanged(&crit, &lines) {
+            // CORE-7-05: the same keys again would leave the issue held with
+            // nothing to change it; the owner hears why.
+            end("failed")?;
+            let list: Vec<String> = lines.iter().map(|(n, e)| format!("{n}: {e}")).collect();
+            let hold = d["hold"].as_str().unwrap_or("");
+            let why = format!(
+                "an evidence job wrote back the evidence it already had ({}), so the hold stands: {}",
+                list.join("; "),
+                hold.trim_start_matches("finish held: ")
+            );
+            ait.state(&id, "blocked", &format!("{why} wake: owner"))?;
+            events::append(
+                repo,
+                Some(&id),
+                "evidence",
+                "failed",
+                json!({"job": job, "unchanged": list}),
+            )?;
+            rows.push(json!({"issue": id, "kind": "evidence", "job": job, "state": "blocked", "reason": why}));
+            continue;
+        }
         for (n, ev) in &lines {
             ait.call(&[
                 "criteria",
@@ -316,6 +386,35 @@ pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_job_that_writes_back_the_same_keys_changed_nothing() {
+        let crit = [
+            json!({"n": 1, "evidence": "test:A, test:B"}),
+            json!({"n": 2, "evidence": "test:C"}),
+        ];
+        assert!(super::unchanged(&crit, &[(1, "test:A test:B".into())]));
+        assert!(!super::unchanged(
+            &crit,
+            &[(1, "test:A test:B".into()), (2, "test:X.C".into())]
+        ));
+        assert!(!super::unchanged(&crit, &[(3, "test:C".into())]));
+    }
+
+    #[test]
+    fn a_big_suite_lists_only_the_tests_named_like_a_cited_one() {
+        let crit = [json!({"n": 1, "evidence": "test:Twin"})];
+        let mut passed: Vec<String> = (0..400).map(|i| format!("Many.T{i}")).collect();
+        passed.push("A.Twin(1)".into());
+        passed.push("B.Twin".into());
+        let t = super::passed_section(&crit, &passed);
+        assert!(t.contains("passed 402 tests"), "{t}");
+        assert!(t.ends_with("A.Twin(1), B.Twin\n"), "{t}");
+        assert!(!t.contains("Many.T1"), "{t}");
+        assert!(super::passed_section(&crit, &passed[..3]).contains("Many.T0, Many.T1, Many.T2"));
+    }
+
     #[test]
     fn lines() {
         assert_eq!(

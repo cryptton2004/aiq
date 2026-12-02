@@ -23,6 +23,11 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<Run> {
     let out = Command::new("git")
         .arg("-c")
         .arg("core.quotepath=off")
+        // Git for Windows stops at 260 characters without this: a task
+        // worktree deep in a game's assets was kept, "Filename too long"
+        // (CORE-7-05). Other gits ignore it.
+        .arg("-c")
+        .arg("core.longpaths=true")
         .args(args)
         .current_dir(dir)
         // Inherited from a hook or another git, these would point git at
@@ -164,5 +169,46 @@ mod tests {
             split_z(b"a\0b c\0\0"),
             vec!["a".to_string(), "b c".to_string()]
         );
+    }
+
+    #[test]
+    fn a_worktree_with_paths_over_260_characters_is_removed() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-longpath-{}", std::process::id()));
+        let repo = dir.join("r");
+        std::fs::create_dir_all(&repo).unwrap();
+        let g = |args: &[&str]| {
+            let r = run(&repo, args).unwrap();
+            assert!(r.ok, "git {args:?}: {}", r.stderr);
+        };
+        g(&["init", "-q"]);
+        g(&[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-m",
+            "start",
+        ]);
+        let wt = dir.join("wt");
+        let w = wt.to_string_lossy().to_string();
+        g(&["worktree", "add", "-q", "--detach", &w]);
+        // A build leaves deep output in the worktree (a game's assets).
+        let mut deep = wt.clone();
+        for i in 0..12 {
+            deep.push(format!("a-rather-long-folder-name-{i:02}"));
+        }
+        std::fs::create_dir_all(&deep).unwrap();
+        let file = deep.join("output.bin");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(file.to_string_lossy().len() > 300);
+        g(&["worktree", "remove", "--force", &w]);
+        assert!(!wt.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

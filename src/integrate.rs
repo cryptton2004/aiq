@@ -111,15 +111,8 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
     if let Some(why) = crate::redgate::env_wait(repo, id, &auth.tip)? {
         return Ok(Prep::Row(waiting(id, "waiting", &why)));
     }
-    let c = crate::db::open()?;
-    if crate::db::kv_get(&c, &repo.project, &format!("held:{id}"))?.as_deref()
-        == Some(held_print(&auth.show).as_str())
-    {
-        return Ok(Prep::Row(waiting(
-            id,
-            "held",
-            "held as before; its tip and evidence have not changed",
-        )));
+    if let Some(why) = held_reason(repo, &auth.show)? {
+        return Ok(Prep::Row(waiting(id, "held", &why)));
     }
     let crit = criteria(&auth.show);
     if let Some(why) = proof::criteria_refusal(&crit) {
@@ -296,6 +289,30 @@ fn held_print(show: &Value) -> String {
         .map(|c| c["evidence"].as_str().unwrap_or("").to_string())
         .collect();
     format!("{tip}|{}", ev.join("|"))
+}
+
+/// Why an issue in review is not gated again, or `None`: it was held and
+/// neither its tip nor its evidence changed since. Says what releases it.
+pub fn held_reason(repo: &Repo, show: &Value) -> Result<Option<String>> {
+    let id = show["issue"]["id"].as_str().unwrap_or("");
+    let c = crate::db::open()?;
+    if crate::db::kv_get(&c, &repo.project, &format!("held:{id}"))?.as_deref()
+        != Some(held_print(show).as_str())
+    {
+        return Ok(None);
+    }
+    let last = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str())
+        .rfind(|b| b.starts_with("finish held: "))
+        .map(|b| b.trim_start_matches("finish held: ").to_string())
+        .unwrap_or_else(|| "its proof did not hold".to_string());
+    Ok(Some(format!(
+        "held: {last}; it is gated again once its tip or its evidence changes \
+         (an evidence job, its builder or the owner re-pointing a criterion)"
+    )))
 }
 
 /// The proof does not hold: the issue stays in review with a `finish held:`

@@ -469,7 +469,8 @@ fn conflict_with_main_is_sent_back_for_rework() {
 #[test]
 fn evidence_that_did_not_pass_holds_it_in_review() {
     let t = T::tenant("evidence");
-    ctl(&t, "nopass\npasskey Real.Works\n");
+    // The gate writes class-qualified names (CORE-7-05).
+    ctl(&t, "nopass\npasskey LastingInjuriesTests.Works\n");
     let (id, _) = t.reviewed("Proof", &[("p.txt", "p\n")], &["test:Never.Ran"]);
     let main = t.main_sha();
     let o = t.aiq_cfg(&["tick"]);
@@ -483,35 +484,86 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     );
     assert_eq!(t.main_sha(), main);
     assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
-    // Held is not a refusal, and the same reason is noted once.
-    t.aiq_cfg(&["tick"]);
+    // Held is not a refusal, and the same reason is noted once. While it
+    // waits, the tick and the stall line say why and what releases it.
+    let o = t.aiq_cfg(&["tick"]);
+    let why = row(&o, &id)["reason"].as_str().unwrap().to_string();
+    assert!(
+        why.starts_with("held: ") && why.contains("Never.Ran did not pass"),
+        "{why}"
+    );
+    assert!(
+        why.contains("gated again once its tip or its evidence changes"),
+        "{why}"
+    );
     let held: Vec<String> = notes(&t, &id)
         .into_iter()
         .filter(|n| n.starts_with("finish "))
         .collect();
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(held[0].starts_with("finish held: "));
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(t.cfg(), format!("{cfg}gate_wait_minutes = 0\n")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let s = t.aiq_cfg(&["status"]);
+    let stall = s.json["stalled"][0].as_str().unwrap_or("").to_string();
+    assert!(
+        stall.starts_with("STALLED: gate wait: ")
+            && stall.contains(&id)
+            && stall.contains("Never.Ran did not pass")
+            && stall.contains("its evidence changes"),
+        "{}",
+        s.stdout
+    );
+    std::fs::write(t.cfg(), cfg).unwrap();
 
-    // With workers on, a light-tier evidence job re-points the key to a test
-    // the gate did pass; no new review, no new gate, and it lands.
+    // With workers on, a light-tier evidence job re-points the keys. One
+    // that writes back the keys it already had changes nothing, so the
+    // owner hears why at once instead of the issue waiting silently.
     t.with_engine("");
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "evidence repoint 1 test:Real.Works\n",
+        "evidence repoint 1 test:Never.Ran\n",
     )
     .unwrap();
-    let gates = t.gate_calls().len();
-    t.tick_until(&[], |_| t.issue(&id)["issue"]["state"] == "done");
-    assert_eq!(t.gate_calls().len(), gates, "the cached green gate is used");
-    let calls = t.engine_calls();
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    assert!(calls[0].contains("--model haiku"), "{calls:?}");
+    t.tick_until(&[], |_| t.issue(&id)["issue"]["state"] == "blocked");
+    let reason = t.issue(&id)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
     assert!(
-        notes(&t, &id)
+        reason.contains("wrote back the evidence it already had (1: test:Never.Ran)")
+            && reason.contains("Never.Ran did not pass")
+            && reason.ends_with(" wake: owner"),
+        "{reason}"
+    );
+
+    // A job that re-points to the bare method name, which the gate passed
+    // as LastingInjuriesTests.Works: no new review, no new gate, it lands.
+    std::fs::write(t.dir.join("engine.ctl"), "evidence repoint 1 test:Works\n").unwrap();
+    let (id2, _) = t.reviewed("Proof two", &[("q.txt", "q\n")], &["test:Never.Ran"]);
+    let gates = t.gate_calls().len();
+    t.tick_until(&[], |_| t.issue(&id2)["issue"]["state"] == "done");
+    assert_eq!(
+        t.gate_calls().len(),
+        gates + 1,
+        "its own gate once, then the cached green gate"
+    );
+    let calls = t.engine_calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].contains("--model haiku"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{id2}.1"))).unwrap();
+    assert!(
+        brief.contains("LastingInjuriesTests.Works")
+            && brief.contains("exactly as the gate wrote it"),
+        "{brief}"
+    );
+    assert!(
+        notes(&t, &id2)
             .iter()
             .any(|n| n.starts_with("evidence re-pointed by aiq")),
         "{:?}",
-        notes(&t, &id)
+        notes(&t, &id2)
     );
 }
 
@@ -794,10 +846,17 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
 #[test]
 fn a_second_evidence_hold_blocks_and_wakes_the_owner() {
     let t = T::tenant("twoholds");
-    ctl(&t, "nopass\n");
-    let (id, _) = t.reviewed("Proof twice", &[("q.txt", "q\n")], &["test:First.Key"]);
+    // A bare name two passed tests share is ambiguous, not passed.
+    ctl(&t, "nopass\npasskey A.Twin\npasskey B.Twin\n");
+    let (id, _) = t.reviewed("Proof twice", &[("q.txt", "q\n")], &["test:Twin"]);
     let o = t.aiq_cfg(&["tick"]);
-    assert_eq!(row(&o, &id)["state"], "held", "{}", o.stdout);
+    let r = row(&o, &id);
+    assert_eq!(r["state"], "held", "{}", o.stdout);
+    let why = r["reason"].as_str().unwrap();
+    assert!(
+        why.contains("test Twin is ambiguous") && why.contains("A.Twin, B.Twin"),
+        "{why}"
+    );
     // The evidence is re-pointed, and still does not hold.
     t.ait_ok(&[
         "criteria",

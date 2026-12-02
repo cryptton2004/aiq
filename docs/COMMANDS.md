@@ -256,7 +256,8 @@ missing from the owner's checkout (aiq reads its config and runs the gate
 from there; while `tools/aiq/default.cfg` is missing, main's committed copy
 applies). A standing canary alarm follows, as `NEEDS YOU: ...`. Then up to three
 stall lines, `STALLED: ...`: an issue in review whose reviews have all
-been done for over 2 h but integration has not taken it; a review child
+been done for over 2 h but integration has not taken it (a held one says
+why it is held and what releases it); a review child
 ready and unclaimed for over 30 min (not when its parent is blocked or back
 in rework: then it waits for the parent); nothing published for 24 h while
 issues are ready (once anything was ever published). They are left out
@@ -350,8 +351,8 @@ Issue states:
   today's scripts: `finish refused [<cause>]: ...`.
 - `held`: the proof does not hold (criteria not checked or without evidence,
   no `test:` key, a `commit:` key not on the branch, the evidence check
-  failed, a cited test did not pass in this gate), or the change touches a
-  protected path. It stays in review with one `finish held: ...` note per
+  failed, a cited test did not pass in this gate or names more than one
+  passed test), or the change touches a protected path. It stays in review with one `finish held: ...` note per
   distinct reason; not counted as a refusal. A second, different hold of the
   same issue blocks it (`refused`, `cause` `held-twice`, ` wake: owner`).
 - `interrupted` (with `job`): a gate a crashed aiq left running; the next
@@ -431,7 +432,12 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
 
    The `gate red` event carries `step`, `errors` and `class`.
 4. After green, everything is read again: the authority, the criteria, and
-   each `test:` key must be in `passed-tests.txt`. If main moved meanwhile, it
+   each `test:` key must name a test in `passed-tests.txt`. A key may leave
+   out the class or carry more of it than the gate wrote (`test:M`,
+   `test:C.M` and `test:Ns.C.M` all name `C.M`), and any row of a
+   parameterised test (`C.M(1,"a")`) counts as `C.M`. A key that names
+   tests of two different classes is ambiguous: the issue is held, and the
+   reason names them. If main moved meanwhile, it
    merges and gates again (three gates at most per tick); main going
    backwards refuses.
 5. The merge goes through the publish queue (the publish rule), then
@@ -814,15 +820,20 @@ issue is in review is reviewed by a headless worker:
   is protected by default).
 - **A held issue is not gated again** until its submitted tip or its
   evidence changes (a protected-path hold is checked each tick, for
-  `aiq allow`). Row: `held as before`.
+  `aiq allow`). Row: `held: <the hold's reason>; it is gated again once
+  its tip or its evidence changes ...`. The `STALLED: gate wait` line of
+  `aiq status` says the same for a held issue.
 - **Evidence jobs.** An issue held in review because its evidence does not
   hold (not a protected path) gets one light-tier job (`tier.light`), as
   `<session_prefix>evidence-<ID>` in a detached checkout of the submitted
   commit. Its brief has the criteria, the hold and the tests the last gate
-  passed; it writes `<n>: <evidence>` lines to `AIQ_EVIDENCE`. aiq applies
+  passed (for a suite of over 300 tests, only those named like a cited
+  test), and asks for names exactly as the gate wrote them; it writes
+  `<n>: <evidence>` lines to `AIQ_EVIDENCE`. aiq applies
   them (`ait criteria --check --force`), notes `evidence re-pointed by aiq`,
   and the next integration uses the cached green gate. No new review. A job
-  with nothing usable blocks the issue for the owner; a second, different
+  with nothing usable, or that writes back the evidence the criteria
+  already have, blocks the issue for the owner with that reason; a second, different
   hold after it blocks it too (`finish held twice`).
 
 ### The gate canary

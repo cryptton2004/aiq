@@ -74,7 +74,11 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     let minutes = cfg.number("gate_timeout_minutes", 45)?;
     let c = db::open()?;
     if let Some(g) = db::gate_get(&c, &repo.project, t.tree)? {
-        if g.result == "green" && t.cited.iter().all(|k| g.passed.contains(k)) {
+        if g.result == "green"
+            && t.cited
+                .iter()
+                .all(|k| crate::proof::test_match(k, &g.passed) != crate::proof::TestMatch::Missing)
+        {
             events::append(
                 repo,
                 issue,

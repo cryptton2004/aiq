@@ -64,6 +64,87 @@ pub fn cited_tests(criteria: &[Value]) -> Vec<String> {
     out
 }
 
+/// How one `test:` key reads against the tests a gate passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TestMatch {
+    /// It names exactly one passed test (the name as the gate wrote it,
+    /// without a parameterised row's arguments).
+    Passed(String),
+    /// It names more than one passed test; each is listed.
+    Ambiguous(Vec<String>),
+    Missing,
+}
+
+/// A test name without a parameterised row's arguments:
+/// `C.M(1,"a",Fail)` is `C.M`.
+fn method(name: &str) -> &str {
+    name.split('(').next().unwrap_or(name).trim()
+}
+
+/// `long` is `short` or ends with `.short` (a class or namespace in front).
+fn dotted_tail(long: &str, short: &str) -> bool {
+    long == short
+        || (long.len() > short.len()
+            && long.ends_with(short)
+            && long.as_bytes()[long.len() - short.len() - 1] == b'.')
+}
+
+/// Does a cited test (`test:<key>`) name a test this gate passed? An exact
+/// name always does. Otherwise the key and each passed name are compared
+/// without a parameterised row's arguments, and one may carry more of the
+/// class path than the other: `X`, `C.X` and `Ns.C.X` all name `C.X`, and
+/// every row `C.X(1,"a")` of it. A key that names tests of two different
+/// classes is ambiguous, not passed.
+pub fn test_match(key: &str, passed: &[String]) -> TestMatch {
+    if let Some(p) = passed.iter().find(|p| p.as_str() == key) {
+        return TestMatch::Passed(p.clone());
+    }
+    let k = method(key);
+    if k.is_empty() {
+        return TestMatch::Missing;
+    }
+    let mut hits: Vec<String> = Vec::new();
+    for p in passed {
+        let m = method(p);
+        if !m.is_empty() && (dotted_tail(m, k) || dotted_tail(k, m)) && !hits.iter().any(|h| h == m)
+        {
+            hits.push(m.to_string());
+        }
+    }
+    match hits.len() {
+        0 => TestMatch::Missing,
+        1 => TestMatch::Passed(hits.remove(0)),
+        _ => TestMatch::Ambiguous(hits),
+    }
+}
+
+/// Why a cited test does not hold against a gate's passed tests, or `None`.
+pub fn test_refusal(key: &str, passed: &[String]) -> Option<String> {
+    match test_match(key, passed) {
+        TestMatch::Passed(_) => None,
+        TestMatch::Missing => Some(format!("test {key} did not pass in this gate")),
+        TestMatch::Ambiguous(names) => {
+            let shown: Vec<&str> = names.iter().take(5).map(String::as_str).collect();
+            Some(format!(
+                "test {key} is ambiguous: it names {} passed tests ({}{}); cite one by its full name",
+                names.len(),
+                shown.join(", "),
+                if names.len() > shown.len() {
+                    ", ..."
+                } else {
+                    ""
+                }
+            ))
+        }
+    }
+}
+
+/// The same evidence, read as its keys: two texts that differ only in
+/// spacing or separators are the same.
+pub fn same_evidence(a: &str, b: &str) -> bool {
+    tokens(a).eq(tokens(b))
+}
+
 /// Why the criteria do not prove the issue yet, or `None`.
 pub fn criteria_refusal(criteria: &[Value]) -> Option<String> {
     if criteria.is_empty() {
@@ -285,6 +366,71 @@ mod tests {
                 .contains("names a test")
         );
         assert_eq!(criteria_refusal(&[c(true, "test:x")]), None);
+    }
+
+    #[test]
+    fn a_cited_test_matches_its_passed_name() {
+        // CORE-7-05: the gate writes class-qualified names, the criteria
+        // cite the bare method.
+        let passed: Vec<String> = [
+            "LastingInjuriesTests.ADreamingHero_WakesWell",
+            "Rolls.Crit(1,\"a, b\",Fail)",
+            "Rolls.Crit(2,\"c\",Pass)",
+            "A.Twin",
+            "B.Twin",
+            "Short",
+        ]
+        .map(String::from)
+        .to_vec();
+        let ok = |k: &str, full: &str| {
+            assert_eq!(
+                test_match(k, &passed),
+                TestMatch::Passed(full.into()),
+                "{k}"
+            );
+            assert_eq!(test_refusal(k, &passed), None, "{k}");
+        };
+        ok(
+            "ADreamingHero_WakesWell",
+            "LastingInjuriesTests.ADreamingHero_WakesWell",
+        );
+        ok(
+            "LastingInjuriesTests.ADreamingHero_WakesWell",
+            "LastingInjuriesTests.ADreamingHero_WakesWell",
+        );
+        ok(
+            "Game.Tests.LastingInjuriesTests.ADreamingHero_WakesWell",
+            "LastingInjuriesTests.ADreamingHero_WakesWell",
+        );
+        // Every row of a parameterised test is that test.
+        ok("Crit", "Rolls.Crit");
+        ok("Rolls.Crit", "Rolls.Crit");
+        ok("Rolls.Crit(2,\"c\",Pass)", "Rolls.Crit(2,\"c\",Pass)");
+        ok("Ns.Short", "Short");
+        // Only whole name parts count.
+        assert_eq!(test_match("WakesWell", &passed), TestMatch::Missing);
+        assert_eq!(test_match("Other.Crit", &passed), TestMatch::Missing);
+        assert!(
+            test_refusal("Never.Ran", &passed)
+                .unwrap()
+                .contains("did not pass")
+        );
+        assert_eq!(
+            test_match("Twin", &passed),
+            TestMatch::Ambiguous(vec!["A.Twin".into(), "B.Twin".into()])
+        );
+        let why = test_refusal("Twin", &passed).unwrap();
+        assert!(
+            why.contains("ambiguous") && why.contains("A.Twin, B.Twin"),
+            "{why}"
+        );
+        assert_eq!(test_match("", &passed), TestMatch::Missing);
+    }
+
+    #[test]
+    fn same_evidence_ignores_spacing() {
+        assert!(same_evidence("test:A, test:B", "test:A test:B"));
+        assert!(!same_evidence("test:A", "test:C.A"));
     }
 
     #[test]
