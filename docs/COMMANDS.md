@@ -512,7 +512,13 @@ workers; nobody needs to be at the PC.
 - **No progress after a refusal.** A rework whose changes (since the commit
   that was refused) touch none of the files the refusal named (or, after a
   red gate, none of the tests it named) is not submitted: it counts as a
-  stop, with the reason `no progress: ...`.
+  stop, with the reason `no progress: ...`. A test names a file when a part
+  of its key (split at `.`, `:`, `/`, `\`, `#`) equals the file's name
+  without its extension, or two or more of that name's dotted pieces
+  written together, ignoring case, `_` and `-` (`AgentSelfTest.Case` names
+  `Agent.SelfTest.Gate.ps1`). The rule is skipped when the owner answered
+  after the refusal (an `answer:` or `owner:` note): the rework follows
+  the answer.
 - **One resume.** Anything else (no commit, criteria not proven, stopped by
   the watchdog, a worker that died) resumes the same ait session, and the
   same engine session through `resume.<name>` if set, with the reason in
@@ -527,7 +533,9 @@ workers; nobody needs to be at the PC.
   says so and points at the handoff and the branch's log. Issues still claimed by their
   builder's session are started before new work.
 - **Usage limit.** A job that ends on the engine's plan usage or rate
-  limit did no work: it is `paused` (not a stop, never charged, never sent
+  limit (its usage report says rejected, or its result says so: a usage
+  or rate limit, `usage_limit_reached`, `rate_limit_error` or a `429`)
+  did no work: it is `paused` (not a stop, never charged, never sent
   to the owner) until the reset the engine reported (30 minutes when it
   named none), then resumed. While the engine's last usage report says a
   window is used up, no job of any kind starts; `aiq status` says until
@@ -552,7 +560,9 @@ workers; nobody needs to be at the PC.
   and its `boot_tokens` is empty. Only builds are compared with
   `boot_budget`; reviews never are, since their brief carries the diff
   (up to `review_diff_lines`). A build over it puts a `boot` item under
-  `needs_you` in `aiq status` until a later fresh build starts under it.
+  `needs_you` in `aiq status` until a later fresh build starts under it,
+  or until a tick finds it under `boot_budget` as the config says now
+  (raising the budget clears an alarm it would not have raised).
   The item gives the job, its tokens and roughly how many of them were its
   brief, and says what may have grown: the engine's own tools, skills or
   MCP servers, the rules file or the pack. Run `aiq boot-cost` to see
@@ -1096,6 +1106,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |
 | `src/views_waits.rs` | Waits on me: the owner's decisions |
+| `src/limits.rs` | usage and rate limits: spotting them, pausing and holding workers |
+| `src/boot.rs` | the start-up cost alarm and judging it again |
 | `src/waits_text.rs` | how a Waits on me item reads: headline, details, findings |
 | `src/views_work.rs` | Work, Project settings, and the page's actions |
 | `src/controls.rs` | the page's settings, Stop, the queue's X and push |

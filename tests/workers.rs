@@ -675,6 +675,12 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         "{}",
         check.stdout
     );
+
+    // The owner brings it back with an answer: the rework follows the
+    // answer, so changing nothing the refusal named is not "no progress".
+    t.ait_ok(&["note", &a, "answer: built.txt is right as it is"]);
+    t.ait_ok(&["state", &a, "ready", "--reason", "answered", "--force"]);
+    t.tick_until(&[], |o| state(o, &a) == "submitted");
 }
 
 #[test]
@@ -855,6 +861,18 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
             "{item}"
         );
     }
+    // The owner raises boot_budget: the next tick judges the alarm again
+    // against the new budget and clears it, with no new build.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        cfg.replace("boot_budget = 100", "boot_budget = 1000"),
+    )
+    .unwrap();
+    t.aiq_env(&["tick"], &fast);
+    let o = t.aiq_cfg(&["status"]);
+    let needs = o.json["needs_you"].as_array().unwrap();
+    assert!(!needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
     let o = t.aiq_cfg(&["boot-cost"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     let runs = o.json["runs"].as_array().unwrap();

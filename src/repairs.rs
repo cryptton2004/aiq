@@ -110,7 +110,8 @@ pub fn relevant(repo: &Repo, cause: &str, not: &str, files: &[String]) -> Result
 /// The "no progress" rule for rework (design §16, item 19): when a build
 /// that follows a refusal changed none of the files (or, for a red gate,
 /// none of the tests) the refusal named, why. `None` when there was no
-/// refusal, it named nothing aiq can check, or the rework touched it.
+/// refusal, it named nothing aiq can check, the rework touched it, or the
+/// owner answered after the refusal.
 pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String>> {
     let notes: Vec<&str> = show["notes"]
         .as_array()
@@ -132,6 +133,14 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
         return Ok(None);
     };
     let refusal = notes[r];
+    // The owner answered after the refusal: their answer settles it, and
+    // the rework may follow it anywhere.
+    if notes[r + 1..]
+        .iter()
+        .any(|b| b.starts_with("answer:") || b.starts_with("owner:"))
+    {
+        return Ok(None);
+    }
     let cause = proof::refusal_cause(refusal).unwrap_or_default();
     let exists = |rev: &str, p: &str| -> Result<bool> {
         Ok(git::run(&repo.root, &["cat-file", "-e", &format!("{rev}:{p}")])?.ok)

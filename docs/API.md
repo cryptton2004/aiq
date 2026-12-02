@@ -190,6 +190,12 @@ contract yet.
 
 ## 6. Changelog
 
+- **2026-12-02, api 1**: a job whose result says `usage_limit_reached`,
+  `rate_limit_error` or `429` also counts as ending on the usage limit. A
+  test key now also names a file through two or more of its name's dotted
+  pieces written together; the no-progress rule is skipped after an
+  owner's answer.
+
 - **2026-12-02, api 1**: `status` (`idle`) and dispatch share one check
   of why no build starts, in the same order (pause, peak hours, the plan
   usage limit, the breaker, the owner's queue); `idle` never says "nothing

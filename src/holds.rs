@@ -24,6 +24,9 @@ use serde_json::Value;
 /// limit, by the engine's own words or its usage report.
 pub const LIMITED_SQL: &str =
     "(lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%usage limit%'
+    OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%usage_limit_reached%'
+    OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%rate_limit_error%'
+    OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%api error: 429%'
     OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%rate limit%'
     OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%hit your%limit%'
     OR COALESCE(json_extract(data, '$.digest.plan_usage.status'), '') = 'rejected')";
@@ -36,6 +39,9 @@ pub fn limit_hit(data: &Value) -> bool {
         .to_lowercase();
     text.contains("usage limit")
         || text.contains("rate limit")
+        || text.contains("usage_limit_reached")
+        || text.contains("rate_limit_error")
+        || text.contains("api error: 429")
         || (text.contains("hit your") && text.contains("limit"))
         || data["digest"]["plan_usage"]["status"] == "rejected"
 }
@@ -149,6 +155,9 @@ mod tests {
             "You've hit your 5-hour limit · resets 10:30pm (Europe/Bucharest)"
         )));
         assert!(limit_hit(&d("API Error: rate limit exceeded")));
+        assert!(limit_hit(&d(
+            "API Error: 429 {\"error\":{\"type\":\"usage_limit_reached\"}}"
+        )));
         assert!(!limit_hit(&d("Both findings are fixed.")));
         assert!(limit_hit(
             &json!({"digest": {"plan_usage": {"status": "rejected"}}})
