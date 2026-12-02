@@ -21,8 +21,10 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
+pub use crate::rework::rework;
+use crate::rework::{ceiling_from, choose_session, first_builds, stopped_at_ceiling};
 use crate::{brief, git, proof, reconcile};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -38,6 +40,9 @@ pub struct Resume {
     pub from: Option<i64>,
     /// Why, as the brief says it.
     pub why: String,
+    /// Rework after a refusal or a hold (or a run that carries one on): it
+    /// runs under the rework ceiling.
+    pub rework: bool,
 }
 
 pub fn clean_room(repo: &Repo) -> Result<bool> {
@@ -96,16 +101,18 @@ pub fn launch(
     let pick = cfg.get(&format!("tier.{tier}"), default);
     let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
     let clean = clean_room(repo)?;
-    // A session whose context grew past RESUME_MAX_CONTEXT is not resumed:
-    // every request of a resume re-reads all of it (CORE-7-05's rework read
+    // Resume or start fresh, by what a resume would cost: every request of
+    // a resume re-reads the whole earlier context (CORE-7-05's rework read
     // 430k tokens per request, 12.6M in one job). A fresh session gets the
-    // same brief, with the handoff and the reason, and the branch.
-    let heavy = resume
-        .and_then(|r| r.from)
-        .map(crate::worker::context_of)
-        .transpose()?
-        .flatten()
-        .is_some_and(|n| n > crate::worker::RESUME_MAX_CONTEXT);
+    // same brief, with the handoff, the exact failure and the branch's diff.
+    let choice = match resume.and_then(|r| r.from) {
+        Some(from) => Some(choose_session(
+            crate::worker::context_of(from)?,
+            stopped_at_ceiling(from)?,
+        )),
+        None => None,
+    };
+    let heavy = choice.as_ref().is_some_and(|c| !c.0);
     let (template, resumed) = template(cfg, engine, tier, clean, resume.is_some() && !heavy)?;
     // Without a resume command the engine starts a new session.
     let reused = resume.filter(|r| resumed && !r.engine_session.is_empty());
@@ -162,6 +169,10 @@ pub fn launch(
         .collect::<Vec<_>>()
         .join(" ");
     let budget = cfg.number("budget.build", 0)?;
+    let ceiling = match resume {
+        Some(r) if r.rework => ceiling_from(first_builds(&repo.project)?),
+        _ => 0,
+    };
     let data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
@@ -192,6 +203,8 @@ pub fn launch(
         "arm": crate::prompts::arm(cfg, id),
         "stops": resume.map_or(0, |r| r.stops),
         "resumes": resume.and_then(|r| r.from),
+        "session_choice": choice.map(|(resume, why)| json!({"resume": resume && reused.is_some(), "why": why})),
+        "ceiling": (ceiling > 0).then_some(ceiling),
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
@@ -375,48 +388,6 @@ pub fn uuid() -> String {
         &x[16..20],
         &x[20..32]
     )
-}
-
-/// Rework goes back to the builder's own session (§11): the issue was
-/// refused or held since its last build, and that build ended within
-/// `resume_hours`.
-pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Resume>> {
-    let c = db::open()?;
-    let last: Option<(i64, Option<i64>, String, i64)> = c
-        .query_row(
-            "SELECT id, ended, data, attempt FROM jobs WHERE project = ?1 AND kind = 'build' AND issue = ?2
-             ORDER BY id DESC LIMIT 1",
-            params![repo.project, id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .db()?;
-    let Some((job, ended, data, attempt)) = last else {
-        return Ok(None);
-    };
-    let hours = cfg.number("resume_hours", 24)?;
-    let age = now_i64() - ended.unwrap_or(0);
-    if age > i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX) {
-        return Ok(None);
-    }
-    let show = ait.show(id)?;
-    let Some(note) = show["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|n| n["body"].as_str())
-        .rfind(|b| b.starts_with("finish refused") || b.starts_with("finish held"))
-    else {
-        return Ok(None);
-    };
-    let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-    Ok(Some(Resume {
-        engine_session: d["engine_session"].as_str().unwrap_or("").to_string(),
-        attempt: attempt + 1,
-        stops: 0,
-        from: Some(job),
-        why: format!("your work was sent back: {note}"),
-    }))
 }
 
 /// The handoff aiq writes (as the builder) when it stops a build at its

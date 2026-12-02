@@ -151,7 +151,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
 | `lint-prompts` | `{"prompts": [{"prohibitions": [...]}]}`, `CHECK_FAILED` when one breaks a rule |
-| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`) and `cache_read_pct`; its other fields are not part of the contract yet |
+| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`) and `cache_read_pct`; its other fields are not part of the contract yet |
 | `agent --check` | `{"host", "checks": [{"name", "ok", "detail", "fix"}], "projects_ok": [names], "ready": bool}`; `CHECK_FAILED` (exit 7) when no project can run here. Without `--check` it prints the checks, then runs until stopped |
 | `machines` | `{"machines": [{"name", "role": "host"\|"agent", "online": bool, "busy", "slots", "version", "seen", "missing": [checks]}], "migrate": null or {"to", "state"}}`; `machines forget <name>`: `{"forgotten"}` |
 | `migrate` | `--to <agent>`: `{"to", "state": "draining", "started", "from"}`; `--cancel`: `{"migrate": null}`; alone: `{"migrate": null or {"to", "state": "draining"\|"ready"\|"done"\|"failed", ...}}` |
@@ -232,6 +232,20 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-02, api 1**: rework cost and the breaker. `stats` gains
+  `build_tokens_by_attempt`. A build job's data gains `session_choice`
+  (`{"resume", "why"}`) and, for rework, `ceiling` (tokens); a rework job
+  past its ceiling ends with `why` `stopped at the rework ceiling: ...`.
+  The ceremony breaker counts wasted jobs (on tickets refused again for
+  the same cause) instead of every job, leaves out evidence jobs and
+  interrupted jobs, and its reason (in `status`, `idle` and the
+  `breaker open` event) ends with what would close it; failure and main-red
+  reasons say so too. The bridge's Ceremony tile shows wasted jobs. A tick
+  removes task worktrees earlier publishes left (issue row state `cleaned`
+  with `worktree`; events `cleanup removed` and `cleanup kept`). An
+  evidence job that writes back the same evidence also notes
+  `evidence unchanged (job n): ...` on the issue.
 
 - **2026-12-02, api 1**: test evidence matches by name. A `test:` key
   names a passed test when it is that test without its class, with more

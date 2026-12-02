@@ -398,6 +398,33 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
                 n["cache_read_pct"].as_f64().map_or(0.0, f64::round)
             ));
         }
+        let attempts: Vec<String> = n["build_tokens_by_attempt"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| {
+                let name = if a["attempt"] == 1 {
+                    "first build".to_string()
+                } else {
+                    format!(
+                        "attempt {}",
+                        a["attempt"]
+                            .as_str()
+                            .map_or_else(|| a["attempt"].to_string(), str::to_string)
+                    )
+                };
+                format!(
+                    "{name} {} median ({} jobs, {} in all)",
+                    a["median"], a["jobs"], a["tokens"]
+                )
+            })
+            .collect();
+        if !attempts.is_empty() {
+            text.push_str(&format!(
+                "  build tokens per attempt: {}\n",
+                attempts.join("; ")
+            ));
+        }
         rows.push(n);
     }
     Ok(Output::new(

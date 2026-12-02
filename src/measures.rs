@@ -214,6 +214,7 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         e.1 += 1;
     }
     let cache_read: i64 = all.iter().map(Job::cache_read).sum();
+    let by_attempt = crate::rework::build_attempts(&all);
     let per_publish_by: BTreeMap<&str, Value> = by
         .iter()
         .map(|(k, (t, n))| {
@@ -280,6 +281,7 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         "jobs": all.len(), "tokens": tokens, "money": money_total,
         "tokens_per_publish": (published > 0).then(|| tokens / published),
         "tokens_by_spend": per_publish_by,
+        "build_tokens_by_attempt": by_attempt,
         "cache_read_pct": pct(cache_read, tokens),
         "jobs_per_publish": (published > 0).then(|| all.len() as f64 / published as f64),
         "money_per_publish": money_total.filter(|_| published > 0).map(|m| m / published as f64),

@@ -85,8 +85,36 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
             t.push_str(
                 "This is a new session: the earlier conversation is not here. Read the handoff \
                  above and `git log` on the branch instead of exploring again, and fix exactly \
-                 what the reason names.\n",
+                 what the reason names; leave the rest of the branch as it is.\n",
             );
+            let stat = git::ok(
+                &repo.root,
+                &[
+                    "diff",
+                    "--stat",
+                    &format!("{}...refs/heads/{}", repo.main_ref(cfg), b.branch),
+                ],
+            )
+            .unwrap_or_default();
+            if !stat.trim().is_empty() {
+                t.push_str(&format!(
+                    "\nThe branch so far, against main:\n\n```\n{}\n```\n",
+                    stat.trim_end()
+                ));
+            }
+        }
+        if why.contains("finish refused [review]") {
+            let findings = review_findings(repo, b.id)?;
+            if !findings.is_empty() {
+                t.push_str(&format!(
+                    "\n## What the review found\n\nEach blocking finding (lens | file:line | what):\n{}\n",
+                    findings
+                        .iter()
+                        .map(|f| format!("- {f}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ));
+            }
         }
         let refusal = why
             .split_once("finish refused")
@@ -135,6 +163,30 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
         t.push('\n');
     }
     Ok(t)
+}
+
+/// The findings of the last failed review of `id`, in full (the refusal
+/// note keeps only its first 1500 characters).
+fn review_findings(repo: &Repo, id: &str) -> Result<Vec<String>> {
+    use crate::db::{self, Db};
+    let c = db::open()?;
+    let d: Option<String> = rusqlite::OptionalExtension::optional(c.query_row(
+        "SELECT data FROM events WHERE project = ?1 AND kind = 'verify' AND to_state = 'failed'
+         AND json_extract(data, '$.parent') = ?2 ORDER BY seq DESC LIMIT 1",
+        rusqlite::params![repo.project, id],
+        |r| r.get(0),
+    ))
+    .db()?;
+    Ok(d.and_then(|d| serde_json::from_str::<Value>(&d).ok())
+        .map(|v| {
+            v["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 fn first_line(s: &str) -> &str {

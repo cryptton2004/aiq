@@ -455,13 +455,11 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         ),
         tile(
             "Ceremony",
-            if pubs24 > 0 {
-                format!("{ratio:.1}")
-            } else {
-                format!("{jobs24} jobs")
-            },
-            format!("jobs per publish, limit {ceremony_max}"),
-            if pubs24 > 0 && ratio > ceremony_max as f64 {
+            format!("{jobs24} wasted"),
+            format!(
+                "jobs on tickets refused again for the same cause, 24 h; limit {ceremony_max} per publish"
+            ),
+            if ratio > ceremony_max as f64 {
                 "bad"
             } else {
                 "plain"

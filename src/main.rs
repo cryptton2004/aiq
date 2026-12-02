@@ -63,6 +63,7 @@ mod remote;
 mod repairs;
 mod retro;
 mod review;
+mod rework;
 mod serve;
 mod sha256;
 mod share;

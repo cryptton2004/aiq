@@ -162,13 +162,26 @@ fn cleanup(repo: &Repo, cfg: &Config, id: &str) -> Vec<String> {
     let branch = task_branch(cfg, id);
     let full = format!("refs/heads/{branch}");
     let mut kept = Vec::new();
+    // Once the work is on main, what the build left in the folder (its
+    // output, a game's assets) is not worth keeping it for.
+    let merged = match git::commit(&repo.root, &full) {
+        Ok(Some(tip)) => git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg)).unwrap_or(false),
+        Ok(None) => true,
+        Err(_) => false,
+    };
     if let Ok(wts) = git::worktrees(&repo.root) {
-        for w in wts
-            .iter()
-            .filter(|w| w.branch.as_deref() == Some(full.as_str()))
-        {
+        let dir = std::fs::canonicalize(repo.worktrees_dir(cfg).join(format!("task-{id}"))).ok();
+        for w in wts.iter().filter(|w| {
+            w.branch.as_deref() == Some(full.as_str())
+                || (dir.is_some() && std::fs::canonicalize(&w.path).ok() == dir)
+        }) {
             let p = w.path.to_string_lossy().to_string();
-            match git::run(&repo.root, &["worktree", "remove", &p]) {
+            let mut args = vec!["worktree", "remove"];
+            if merged {
+                args.push("--force");
+            }
+            args.push(&p);
+            match git::run(&repo.root, &args) {
                 Ok(r) if r.ok => {}
                 Ok(r) => kept.push(format!("worktree {p} kept: {}", r.stderr)),
                 Err(e) => kept.push(format!("worktree {p} kept: {}", e.message)),
@@ -191,4 +204,115 @@ fn cleanup(repo: &Repo, cfg: &Config, id: &str) -> Vec<String> {
         Err(e) => kept.push(e.message),
     }
     kept
+}
+
+/// Task worktrees left behind by earlier publishes (CORE-7-05's was kept:
+/// "Filename too long"): each tick removes the folder and branch of an
+/// issue aiq closed since its last build. Rows only for what it touched.
+pub fn sweep_worktrees(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
+    let base = std::fs::canonicalize(repo.worktrees_dir(cfg)).ok();
+    let Some(base) = base else {
+        return Ok(Vec::new());
+    };
+    let c = crate::db::open()?;
+    let mut rows = Vec::new();
+    for w in git::worktrees(&repo.root)? {
+        let Some(id) = w
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("task-"))
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if std::fs::canonicalize(&w.path)
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            != Some(base.clone())
+        {
+            continue;
+        }
+        let tried = format!("sweep_kept:{id}");
+        if !closed_since_last_build(&c, &repo.project, &id)?
+            || crate::db::kv_get(&c, &repo.project, &tried)?.is_some()
+        {
+            continue;
+        }
+        let kept = cleanup(repo, cfg, &id);
+        let at = w.path.to_string_lossy().to_string();
+        if kept.is_empty() {
+            events::append(
+                repo,
+                Some(&id),
+                "cleanup",
+                "removed",
+                json!({"worktree": at}),
+            )?;
+            rows.push(json!({"issue": id, "state": "cleaned", "worktree": at}));
+        } else {
+            // Said once; it is not tried again every tick.
+            crate::db::kv_set(&c, &repo.project, &tried, "1")?;
+            events::append(
+                repo,
+                Some(&id),
+                "cleanup",
+                "kept",
+                json!({"worktree": at, "kept": kept}),
+            )?;
+        }
+    }
+    Ok(rows)
+}
+
+/// aiq closed `id` (its `done` event) after its last build started, and no
+/// build of it is open.
+fn closed_since_last_build(c: &rusqlite::Connection, project: &str, id: &str) -> Result<bool> {
+    use crate::db::Db;
+    let done: Option<i64> = c
+        .query_row(
+            "SELECT MAX(at_ms) FROM events WHERE project = ?1 AND issue = ?2
+             AND kind = 'done' AND to_state = 'done'",
+            rusqlite::params![project, id],
+            |r| r.get(0),
+        )
+        .db()?;
+    let Some(done) = done else {
+        return Ok(false);
+    };
+    let later: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND issue = ?2 AND kind = 'build'
+             AND (started > ?3 OR state IN ('starting', 'running', 'paused'))",
+            rusqlite::params![project, id, done],
+            |r| r.get(0),
+        )
+        .db()?;
+    Ok(later == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_closed_issue_with_no_later_build_is_swept() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE jobs (id INTEGER PRIMARY KEY, project TEXT, kind TEXT, issue TEXT,
+               state TEXT, started INTEGER);
+             CREATE TABLE events (project TEXT, issue TEXT, kind TEXT, to_state TEXT, at_ms INTEGER);
+             INSERT INTO jobs(project, kind, issue, state, started) VALUES
+               ('p', 'build', 'A-1', 'ok', 100), ('p', 'build', 'B-1', 'ok', 100),
+               ('p', 'build', 'B-1', 'running', 300), ('p', 'build', 'C-1', 'running', 100);
+             INSERT INTO events VALUES ('p', 'A-1', 'done', 'done', 200),
+               ('p', 'B-1', 'done', 'done', 200);",
+        )
+        .unwrap();
+        assert!(closed_since_last_build(&c, "p", "A-1").unwrap());
+        // Reopened and building again.
+        assert!(!closed_since_last_build(&c, "p", "B-1").unwrap());
+        // Never closed.
+        assert!(!closed_since_last_build(&c, "p", "C-1").unwrap());
+    }
 }
