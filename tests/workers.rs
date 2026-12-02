@@ -560,9 +560,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // finished: it is resumed and told to finish the work itself.
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build subagent fix merged build
-on 2 build exit 3
-",
+        "on 1 build subagent fix merged build\non 2 build question\n",
     )
     .unwrap();
     let s = t.ready("Delegated", "it is done");
@@ -574,7 +572,9 @@ on 2 build exit 3
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{s}.2"))).unwrap();
     assert!(brief.contains("do not start subagents"), "{brief}");
-    t.tick_until(&fast, |o| state(o, &s) == "blocked");
+    // The resumed run gives the issue back (a question), so no failed job
+    // is left to count toward the breaker in the scenes below.
+    t.tick_until(&fast, |o| state(o, &s) == "released");
     t.ait_ok(&["state", &s, "dropped", "--reason", "test", "--force"]);
 
     // Frame jobs (frame_jobs = on): a worker's question is answered by a
