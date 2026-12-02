@@ -5,25 +5,38 @@ Follow these steps in order. The target repository must already use
 Windows (it is also built and tested on Linux). It needs git 2.38 or newer
 (for `git merge-tree --write-tree`).
 
+aiq is installed once per PC, not into each repository. One `aiq.exe`
+(on PATH) serves every project you register with it, each linked to its own
+ait, and a single `aiq run` ticks them all. A repository holds only its
+config, its gate script and its ait tracker; never put a copy of `aiq.exe`
+in it.
+
 Nothing in the repository changes until the first publish. aiq keeps its own
 records under `AIQ_HOME` (default `%LOCALAPPDATA%\aiq`), never in the
 repository.
 
-## 1. Get the program
+## 1. Install the program (once per PC)
 
 Download the latest `aiq-…-windows-x64.zip` from the Releases page and
-unzip it, or build it from source:
+unzip it, or build it from source in this repository (`.\build.ps1`, which
+leaves `aiq.exe` in the repository root).
+
+Put that one `aiq.exe` in a fixed folder and add the folder to your PATH.
+In PowerShell, from the folder that holds the new `aiq.exe`:
 
 ```powershell
-.\build.ps1            # release build, copies aiq.exe to the repository root
-.\build.ps1 -Gate      # run the quality gate first
-.\build.ps1 -Dest D:\code\my-game\tools\aiq\aiq.exe
+$dir = "$env:LOCALAPPDATA\Programs\aiq"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Copy-Item .\aiq.exe $dir
+$user = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (($user -split ';') -notcontains $dir) {
+    [Environment]::SetEnvironmentVariable('Path', "$user;$dir", 'User')
+}
 ```
 
-`-Jobs` sets build parallelism (default: half the CPU cores).
-
-Put `aiq.exe` on the PATH, or in the target repository's `tools/aiq/`
-(git-ignored there).
+Open a new terminal, and `aiq version` answers from anywhere. Keep this
+the only copy: `aiq update` replaces the exe it runs from, so any other copy
+(for example one inside a project) would stay on its old version.
 
 ## 2. Add the config
 
@@ -36,9 +49,11 @@ key is commented there, and with no file every default applies. Set at least:
 gate = pwsh -NoProfile -File tools/aiq/gate.ps1
 # Everything the gate runs, so no worker can change the referee alone.
 protected_paths = tools/aiq/, scripts/gate/
-# ait, unless AIT_EXE or PATH has it.
-ait = tools/ait/ait.exe
 ```
+
+Which ait a project uses is set when you register it (step 3), so the
+config does not have to name it. If you do set `ait = <path>` here, a
+relative path is from the repository's root, wherever aiq runs.
 
 The config and the gate's script are protected paths: a worker's change to
 them waits for the owner's `aiq allow`. List in `protected_paths` the files
@@ -64,28 +79,38 @@ A running `aiq run` reads the config again before each tick, so a change
 applies without a restart. If the file stops reading, it keeps the last
 good values and `aiq status` says so until you fix it.
 
-## 3. Install
+## 3. Register the project, with its ait
 
-From the target repository:
+From any folder:
 
 ```
-aiq install
-aiq status
+aiq project add D:\code\my-game --name game --ait D:\code\my-game\tools\ait\ait.exe
+aiq project list
+```
+
+`--ait` is the `ait.exe` this project's tracker uses; aiq, its workers and
+the gate then all use that one, whatever `AIT_EXE` or PATH say. Leave it
+out to use the config's `ait`, else `AIT_EXE`, else `ait` on PATH.
+`project list` shows which ait each project uses and where that came from.
+`--weight <n>` gives a project a bigger share of the PC's worker slots. To
+change either later, run `aiq project add` on the same folder again;
+`--ait off` removes the link.
+
+From now on `--project game` reaches the project from any folder.
+
+## 4. Install
+
+```
+aiq install --project game
+aiq status --project game
 ```
 
 `install` adds the gate worktree beside the repository
 (`../<repo>.worktrees/gate`) and leaves your checkout on main. It also
 prints the PowerShell line that starts `aiq run` at log-on through Task
-Scheduler. Run that line once.
-
-## 4. Register the project
-
-```
-aiq project add .
-```
-
-The one `aiq run` on this PC serves every registered project.
-`--weight <n>` gives a project a bigger share of the PC's worker slots.
+Scheduler, pointing at the aiq.exe you installed in step 1. Run that line
+once per PC, not once per project: the one `aiq run` serves every
+registered project, so a project registered later needs nothing more.
 
 ## 5. Workers (optional)
 
@@ -201,9 +226,25 @@ If `tick` answers `CONFIG`, the message says which key or tool is missing.
 `aiq update --rollback` puts the previous exe back. Neither runs while a
 gate runs: they answer `BUSY`; try again when the gate has ended.
 
-Set `ait = <path to ait.exe>` in the config. aiq hands that path to the
-gate as `AIT_EXE`, so a gate step that calls ait uses the same ait (with the
-`default.cfg` beside it) as aiq, whatever `AIT_EXE` the shell had.
+aiq hands the project's ait (from `aiq project add --ait`, or the config's
+`ait`) to the gate as `AIT_EXE`, so a gate step that calls ait uses the
+same ait, with its config, as aiq, whatever `AIT_EXE` the shell had.
+
+## Moving from a copy of aiq inside a project
+
+If a project runs its own `tools/aiq/aiq.exe`, switch it to the single
+installed aiq:
+
+1. Stop the `aiq run` and `aiq serve` that run from the project's copy.
+2. Install aiq once (step 1), from the newest release or from that copy.
+3. Register the project with its ait: `aiq project add <repo> --ait <ait.exe>`
+   (step 3). Its records in `AIQ_HOME` stay as they are.
+4. Point the `aiq run` scheduled task at the installed aiq: run
+   `aiq install --project <name>` again and run the line it prints, after
+   `Unregister-ScheduledTask -TaskName 'aiq run'` if one exists.
+5. Delete the project's `tools/aiq/aiq.exe` (and its `aiq.previous.exe`),
+   and change any script or doc in the project that calls
+   `tools/aiq/aiq.exe` to call `aiq`.
 
 ## Removing aiq
 
@@ -215,15 +256,16 @@ gate as `AIT_EXE`, so a gate step that calls ait uses the same ait (with the
 aiq can build itself the same way. This repository's `tools/aiq/default.cfg`
 runs `tools/aiq/gate.ps1` (the quality gate) as its gate, and protects the
 gate, the tests, the config and the dependency list. To use it, run
-`ait init` here, set `AIT_EXE` where `aiq run` starts, run
-`aiq project add .`, and set an `engine.` line when you want workers.
+`ait init` here, register it with `aiq project add . --ait <ait.exe>`,
+and set an `engine.` line when you want workers. Run the installed aiq,
+not the one `build.ps1` leaves in this repository.
 
 ## Command summary
 
 | Command | What it does |
 |---|---|
 | `aiq install` | adds the gate worktree |
-| `aiq project add . [--weight n]` / `aiq project list` | registers a repository for `aiq run` |
+| `aiq project add <path> [--weight n] [--ait <ait.exe>\|off]` / `aiq project list` | registers a repository for `aiq run`, with the ait it uses |
 | `aiq land <rev>` | queues a commit and publishes it to main if it can go now |
 | `aiq status [--line]` | what is held and why, stalls, why slots are idle (the same reason dispatch has) |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |

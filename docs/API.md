@@ -49,6 +49,7 @@ listed:
 | `update` | `aiq update` and the update routes in section 5 |
 | `regate` | `aiq regate <ID>` and the dashboard action `regate` |
 | `gate-diagnosis` | a red gate's rows, events and `aiq log` name the failing step and its first errors; a red that is the machine's or a known flake is not charged (cause `gate-environment`) |
+| `project-ait` | `aiq project add --ait <program>\|off` links a project to its ait; `project add` and `project list` answer `ait` and `ait_from` |
 | `usage-limit-hold` | no job starts while the engine's plan usage limit holds; a job that died on it is `paused` until the reset |
 
 Every new optional ability adds a name here and a changelog line.
@@ -131,7 +132,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `land <rev>` | a publish (section 2) |
 | `tick` | `{"issues": [issue rows], "results": [publish rows], "canary": {"state": "ok" or "alarm"}}` |
 | `run` | one `{"tick", "project", "pass"}` object per line, `pass` being a `tick` answer; `BUSY` when another `aiq run` holds the machine |
-| `project add` / `project list` | `{"project": name}` / `{"projects": [{"name", "path", "weight"}]}` |
+| `project add` / `project list` | `{"project", "path", "config", "ait", "ait_from"}` / `{"home", "projects": [{"name", "path", "weight", "ait", "ait_from"}]}`; `ait` is the command aiq runs for the project's ait and `ait_from` where it came from (`registry`, `config`, `AIT_EXE`, `PATH`); in `project list` a project whose repository or config cannot be read has `ait: null` and the reason in `ait_from` |
 | `workers [<n>\|off]` | `{"workers": number or null}` |
 | `start <ID> --as <s>` | `{"dir": string, "generation": string, "brief": path}` |
 | `submit <ID> --as <s>` | `{"state": "submitted"}`, or `CHECK_FAILED` naming what is missing |
@@ -203,6 +204,14 @@ answers 401 `UNAUTHORIZED`. A POST's `Origin`, if sent, must be
 `list`: `{"devices": [{"name"}]}`; `remove`: `{"removed"}`.
 
 ## 6. Changelog
+
+- **2026-12-02, api 1**: `aiq project add <path> --ait <program>|off`
+  links a project to its ait (stored in `projects.cfg` as `<name>.ait`);
+  it wins over the config's `ait`, `AIT_EXE` and PATH. `project add` and
+  `project list` gain `ait` and `ait_from`. A relative program path in
+  the config's `ait` is from the project's checkout and one in `AIT_EXE`
+  from the folder aiq started in, so workers and the gate get it as an
+  absolute path. Feature `project-ait`.
 
 - **2026-12-02, api 1**: `aiq serve --lan [--lan-port n] [--bind addr]`
   serves the dashboard to other devices over HTTPS, each signed in with a

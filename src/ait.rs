@@ -1,13 +1,16 @@
 //! ait through its command line with `--json` (aiq never opens its
-//! database). The command is the config's `ait`, else `AIT_EXE`, else `ait`
-//! on PATH; it runs in the main worktree, so ait finds the repository's
-//! own tracker.
+//! database). The command is, first found: the project's registered ait
+//! (`aiq project add --ait`), the config's `ait`, `AIT_EXE`, `ait` on PATH.
+//! A relative program path in the registry or the config is from the
+//! project's main checkout, and one in `AIT_EXE` from the folder aiq was
+//! started in, so it never depends on where a later process runs. ait runs
+//! in the main worktree, so it finds the repository's own tracker.
 
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
 use crate::proc;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 pub struct Ait {
@@ -19,31 +22,13 @@ pub struct Ait {
 
 impl Ait {
     pub fn new(repo: &Repo, cfg: &Config) -> Result<Ait> {
-        let line = cfg
-            .values
-            .get("ait")
-            .cloned()
-            .or_else(|| {
-                std::env::var("AIT_EXE")
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-            })
-            .map(|v| {
-                if cfg.values.contains_key("ait") {
-                    v
-                } else {
-                    // AIT_EXE names one program; quote it so spaces survive.
-                    format!("\"{v}\"")
-                }
-            })
-            .unwrap_or_else(|| "ait".to_string());
         let prefix = cfg
             .values
             .get("session_prefix")
             .cloned()
             .unwrap_or_else(|| "aiq-".to_string());
         Ok(Ait {
-            words: proc::split(&line)?,
+            words: resolve(repo, cfg)?.0,
             dir: repo.root.clone(),
             session: format!("{prefix}integrator"),
         })
@@ -98,7 +83,7 @@ impl Ait {
             .env_remove("AIT_SESSION");
         let out = c.output().map_err(|e| {
             AiqError::config(format!("could not run ait ({}): {e}", self.words.join(" ")))
-                .next("set `ait = <command>` in tools/aiq/default.cfg, or AIT_EXE")
+                .next("aiq project add <repo> --ait <path to ait>, or set `ait = <command>` in tools/aiq/default.cfg")
         })?;
         let text = String::from_utf8_lossy(&out.stdout);
         let v: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
@@ -189,22 +174,49 @@ impl Ait {
     }
 }
 
-/// The ait program for the gate's `AIT_EXE`: the config's `ait` when it
-/// names one program file (a relative path is from the main checkout).
-/// The gate then asks the same ait as aiq, with the config beside it,
-/// whatever `AIT_EXE` the shell that started `aiq run` had. `None` when
-/// `ait` is unset or is a longer command line (the environment is kept).
+/// Where the ait command comes from, for `aiq project list` and errors.
+pub const SOURCES: [&str; 4] = ["registry", "config", "AIT_EXE", "PATH"];
+
+/// The ait command line, each relative program path made absolute, and
+/// where it came from (one of [`SOURCES`]).
+pub fn resolve(repo: &Repo, cfg: &Config) -> Result<(Vec<String>, &'static str)> {
+    let absolute = |mut words: Vec<String>, base: &Path| {
+        if let Some(first) = words.first_mut() {
+            let p = PathBuf::from(&*first);
+            if p.is_relative() && (first.contains('/') || first.contains('\\')) {
+                *first = base.join(p).to_string_lossy().to_string();
+            }
+        }
+        words
+    };
+    if let Some(a) = &repo.ait {
+        let w = vec![a.to_string_lossy().to_string()];
+        return Ok((absolute(w, &repo.root), SOURCES[0]));
+    }
+    if let Some(line) = cfg.values.get("ait") {
+        return Ok((absolute(proc::split(line)?, &repo.root), SOURCES[1]));
+    }
+    if let Some(v) = std::env::var("AIT_EXE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        // AIT_EXE names one program; spaces are part of its path.
+        return Ok((absolute(vec![v], &std::env::current_dir()?), SOURCES[2]));
+    }
+    Ok((vec!["ait".to_string()], SOURCES[3]))
+}
+
+/// The ait program for the gate's `AIT_EXE`: the project's ait (see
+/// [`resolve`]) when it names one program file. The gate then asks the same
+/// ait as aiq, with the config beside it, whatever `AIT_EXE` the shell that
+/// started `aiq run` had. `None` when it is `ait` on PATH or a longer
+/// command line (the environment is kept).
 pub fn program(repo: &Repo, cfg: &Config) -> Option<PathBuf> {
-    let words = proc::split(cfg.values.get("ait")?).ok()?;
+    let (words, _) = resolve(repo, cfg).ok()?;
     let [one] = words.as_slice() else {
         return None;
     };
     let p = PathBuf::from(one);
-    let p = if p.is_relative() && (one.contains('/') || one.contains('\\')) {
-        repo.root.join(p)
-    } else {
-        p
-    };
     p.is_file().then_some(p)
 }
 

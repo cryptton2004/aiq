@@ -40,7 +40,7 @@ pub fn cmd_install(repo: &Repo, cfg: &Config) -> Result<Output> {
     };
     repo.state_dir()?;
     let config = cfg.file.as_ref().map(|p| p.to_string_lossy().to_string());
-    let registered = crate::home::name_of(&repo.root)?;
+    let registered = crate::home::find(&repo.root)?.map(|p| p.name);
     let task = scheduled_task()?;
     let text = format!(
         "gate worktree: {} ({})\nconfig: {}\nproject: {}\n\nTo start `aiq run` at log on (once per PC, in PowerShell):\n{task}",

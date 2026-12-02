@@ -309,6 +309,90 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
         common::ait_exe()
     );
 
+    // Standalone (2026-12-02: the owner asked why aiq is copied into each
+    // project and run from there). One aiq, started from its own folder,
+    // serves a registered project with the ait linked at registration;
+    // neither the config nor the shell names an ait. A relative --ait is
+    // from where the command runs, and is kept as an absolute path.
+    let full = std::fs::read_to_string(t.cfg()).unwrap();
+    let no_ait: String = full
+        .lines()
+        .filter(|l| !l.starts_with("ait ="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(t.cfg(), &no_ait).unwrap();
+    let exe = std::path::Path::new(&common::ait_exe()).to_path_buf();
+    let linked = t.dir.join("tools").join(exe.file_name().unwrap());
+    std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+    std::fs::copy(&exe, &linked).unwrap();
+    let rel = format!("tools/{}", exe.file_name().unwrap().to_string_lossy());
+    let root = t.repo.to_string_lossy().to_string();
+    let cfg = t.cfg().to_string_lossy().to_string();
+    let away = |args: &[&str]| {
+        common::wait(
+            t.aiq_cmd(&t.dir, args, &[("AIT_EXE", "/nowhere/ait")])
+                .spawn()
+                .unwrap(),
+        )
+    };
+    let o = away(&["project", "add", "nowhere", "--ait", "tools/none.exe"]);
+    assert_ne!(o.code, 0, "{}", o.stdout);
+    let o = away(&[
+        "project",
+        "add",
+        &root,
+        "--name",
+        "game",
+        "--ait",
+        "tools/none.exe",
+    ]);
+    assert_eq!(o.code, 3, "a missing --ait is refused: {}", o.stdout);
+    let o = away(&["project", "add", &root, "--name", "game", "--ait", &rel]);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    assert_eq!(o.json["ait_from"], "registry", "{}", o.stdout);
+    assert_eq!(
+        std::path::Path::new(o.json["ait"].as_str().unwrap()),
+        linked,
+        "{}",
+        o.stdout
+    );
+    let (s, _) = t.reviewed("Standalone", &[("s.txt", "s\n")], &["test:S.Works"]);
+    let o = away(&["tick", "--project", "game", "--config", &cfg]);
+    assert_eq!(
+        row(&o, &s)["state"],
+        "published",
+        "{} {}",
+        o.stdout,
+        o.stderr
+    );
+    let handed = || std::fs::read_to_string(t.dir.join("gate.ctl.ait")).unwrap();
+    assert_eq!(
+        std::path::Path::new(&handed()),
+        linked,
+        "the gate is handed the linked ait"
+    );
+    // Cleared, the config's `ait` applies again; a relative one is from the
+    // project's checkout, wherever aiq runs.
+    let o = away(&["project", "add", &root, "--ait", "off"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    std::fs::write(t.cfg(), format!("{no_ait}ait = ../{rel}\n")).unwrap();
+    let (c, _) = t.reviewed("Config ait", &[("c.txt", "c\n")], &["test:C.Works"]);
+    let o = away(&["tick", "--project", "game", "--config", &cfg]);
+    assert_eq!(
+        row(&o, &c)["state"],
+        "published",
+        "{} {}",
+        o.stdout,
+        o.stderr
+    );
+    assert!(
+        std::path::Path::new(&handed()).is_absolute(),
+        "{}",
+        handed()
+    );
+    assert!(std::path::Path::new(&handed()).is_file(), "{}", handed());
+    std::fs::write(t.cfg(), &full).unwrap();
+
     // Incident 2026-12-01 (FW-100-68): a size gate the branch failed went
     // to the owner as "gate red (exit 1)". The reason now names the step
     // and its first error, the builder gets it as rework, and the gate job's

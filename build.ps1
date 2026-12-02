@@ -6,13 +6,14 @@ repository root, where /aiq.exe is git-ignored).
 .EXAMPLE
 .\build.ps1
 .\build.ps1 -Gate
-.\build.ps1 -Dest D:\code\my-game\tools\aiq\aiq.exe
+.\build.ps1 -Dest $env:LOCALAPPDATA\Programs\aiq\aiq.exe
 .\build.ps1 -Jobs 4
 
 -Gate     runs the quality gate (fmt, clippy, tests) before building. The
           scenarios need ait: AIT_EXE, else ..\issue-tracker\target\release\ait.exe.
--Dest     also copies the new aiq.exe to this path (for example the
-          tools\aiq\aiq.exe of a repository that uses aiq).
+-Dest     also copies the new aiq.exe to this path (for example your one
+          installed aiq.exe; never a copy inside a project). With aiq run
+          going, prefer: aiq update --from target\release\aiq.exe
 -Jobs     build parallelism; default is half the CPU cores so the PC stays
           usable.
 

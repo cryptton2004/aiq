@@ -4,6 +4,13 @@ Every command aiq has, what it does, and its options, grouped by what you do. Ev
 `--repo <path>` (default: the current folder) or `--project <name>` (a
 registered project), and `--config <file>`.
 
+aiq is one program for the whole PC, kept in one place (for example
+`%LOCALAPPDATA%\Programs\aiq\aiq.exe`, on PATH), not a copy inside each
+project. Each project is registered once with `aiq project add`, with the
+ait it uses, and one `aiq run` serves them all; it can start from any
+folder. Only the project's config, its gate script and its tracker live in
+the project.
+
 ## Setting up
 
 ### Exit codes
@@ -45,7 +52,7 @@ reads it again for each request.
 |---|---|
 | `main_branch` | `main` |
 | `worktrees` | `../{repo}.worktrees` (relative to the main worktree; `{repo}` is its folder name) |
-| `ait` | `AIT_EXE`, else `ait` on PATH |
+| `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45` |
 | `evidence_check` | none (skipped) |
@@ -133,11 +140,28 @@ limit).
 JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
 "scheduled_task"}`.
 
-### `aiq project add <path> [--name <n>] [--weight <w>]`, `aiq project list`
+### `aiq project add <path> [--name <n>] [--weight <w>] [--ait <program>|off]`, `aiq project list`
 
 Registers a repository (its config must load) under a name (default: its
 folder name). The same folder under two names is refused (4). `--project
-<name>` then reaches it from anywhere.
+<name>` then reaches it from anywhere, and `aiq run` and `aiq stats` with
+no `--project` cover every registered project.
+
+`--ait <program>` links the project to its ait on this PC: the path of
+`ait.exe` (a relative path is from the folder you run the command in; it
+is stored as an absolute path). It is refused (3) unless the file exists.
+The linked ait wins over the config's `ait`, `AIT_EXE` and PATH, for aiq
+itself, in a build worker's `AIQ_AIT` and as the gate's `AIT_EXE`. Because it lives in
+`AIQ_HOME/projects.cfg` (as `<name>.ait = <path>`), not in the repository,
+each PC can keep ait wherever it likes.
+
+Adding a registered folder again changes it: a new `--weight` or `--ait`
+replaces the old one, and what you leave out is kept. `--ait off` removes
+the link, so the config's `ait` (or `AIT_EXE`, or PATH) applies again.
+
+Both answer the ait each project uses and where it came from (`ait`,
+`ait_from`: `registry`, `config`, `AIT_EXE` or `PATH`). `project list` reads
+each project's default config for that.
 
 ### `aiq version`, `aiq help`
 
@@ -151,7 +175,9 @@ name is listed.
 ### `aiq update [--check] [--from <file>] [--rollback]`
 
 Replaces the aiq that runs this command with another one, keeping the one
-it replaces beside it as `aiq.previous.exe`.
+it replaces beside it as `aiq.previous.exe`. It updates only that copy, so
+keep a single aiq.exe on the PC: a second copy (for example one inside a
+project) stays on its old version.
 
 - With no option: asks GitHub for the latest release, and when it is newer
   downloads its zip and the `.sha256` file published beside it, checks one
@@ -373,10 +399,10 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
    writes `passed-tests.txt`, optionally `failed-tests.txt`),
    `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
-   `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the config's `ait`, when it names
-   one program file, so a gate step that calls ait asks the same ait, with
-   its config, as aiq does, whatever `AIT_EXE` the shell that started
-   `aiq run` had). Exit 0 is green. Logs and results are kept under
+   `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the project's ait, from
+   `--ait` or the config's `ait`, when it names one program file, so a gate
+   step that calls ait asks the same ait, with its config, as aiq does,
+   whatever `AIT_EXE` the shell that started `aiq run` had). Exit 0 is green. Logs and results are kept under
    `<git-common-dir>/aiq/runs/`.
    A red gate is read before it is charged. aiq takes the failing step and
    its first error lines from the gate's output (a line `FAIL <step> (...)`

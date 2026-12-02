@@ -100,8 +100,10 @@ Commands:
                  reviews and builds
   run            a tick of every registered project every tick_seconds
                  until stopped [--interval <seconds>] [--ticks <n>]
-  project add <path> [--name n] [--weight w] | project list
-                 the projects aiq serves (AIQ_HOME/projects.cfg)
+  project add <path> [--name n] [--weight w] [--ait <ait.exe>|off]
+                 | project list
+                 the projects aiq serves (AIQ_HOME/projects.cfg), and the
+                 ait each uses; add again to change one
   workers [<n>|off]
                  the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s tip change protected paths
@@ -169,7 +171,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 13] = [
+const FEATURES: [&str; 14] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -183,6 +185,7 @@ const FEATURES: [&str; 13] = [
     "gate-diagnosis",
     "usage-limit-hold",
     "lan",
+    "project-ait",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {
@@ -225,9 +228,14 @@ fn run(raw: &[String]) -> Result<Output> {
         let sub = a.exactly_at_least(1, "add <path> | list")?;
         return match sub[0].as_str() {
             "add" => {
-                a.allow(&["name", "weight"])?;
+                a.allow(&["name", "weight", "ait"])?;
                 let p = a.exactly(2, "add <path>")?[1].clone();
-                project::cmd_add(&PathBuf::from(p), a.opt("name"), a.opt("weight"))
+                project::cmd_add(
+                    &PathBuf::from(p),
+                    a.opt("name"),
+                    a.opt("weight"),
+                    a.opt("ait"),
+                )
             }
             "list" => {
                 a.allow(&[])?;
