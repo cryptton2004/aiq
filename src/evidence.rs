@@ -342,6 +342,8 @@ pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
                 hold.trim_start_matches("finish held: ")
             );
             ait.state(&id, "blocked", &format!("{why} wake: owner"))?;
+            // The note keeps it on the issue's record after the state moves on.
+            ait.note(&id, &format!("evidence unchanged (job {job}): {why}"))?;
             events::append(
                 repo,
                 Some(&id),

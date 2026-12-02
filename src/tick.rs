@@ -34,6 +34,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
         let ait = crate::ait::Ait::new(repo, cfg)?;
         rows.extend(crate::claims::sweep(&ait, repo, cfg)?);
         rows.extend(crate::claims::sweep_orphans(&ait, repo, cfg)?);
+        rows.extend(crate::reconcile::sweep_worktrees(repo, cfg)?);
         rows
     } else {
         Vec::new()

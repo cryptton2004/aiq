@@ -150,6 +150,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         stops,
         from: Some(j.id),
         why: why.to_string(),
+        rework: j.data["ceiling"].as_i64().is_some_and(|c| c > 0),
     };
     if j.state == "paused" {
         let due = j.data["resume_after"].as_i64().unwrap_or(0);
@@ -482,6 +483,7 @@ fn start(
             stops: 0,
             from: None,
             why: "the issue came back to ready; carry on from the branch".to_string(),
+            rework: false,
         });
         let mut r = launch(ait, repo, cfg, id, li, Some(&from))?;
         r["state"] = json!("rework");

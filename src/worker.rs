@@ -134,7 +134,8 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     let timeout = Duration::from_millis(d["timeout_min"].as_u64().unwrap_or(150) * minute);
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
     let budget = d["budget"].as_i64().unwrap_or(0);
-    watch(child, &log, &dir, timeout, stall, budget)
+    let ceiling = d["ceiling"].as_i64().unwrap_or(0);
+    watch(child, &log, &dir, timeout, stall, budget, ceiling)
 }
 
 /// Token use as the log grows: the first request's input (start-up cost)
@@ -145,6 +146,10 @@ struct Meter {
     read: usize,
     boot: Option<i64>,
     used: i64,
+    /// Every input token so far (cache reads too, subagents too), each
+    /// request counted once: what the rework ceiling measures.
+    total_in: i64,
+    seen: std::collections::HashSet<String>,
     /// The worker's folder, whose HEAD marks progress.
     dir: PathBuf,
     head: String,
@@ -192,6 +197,12 @@ impl Meter {
                 );
             }
             self.used += n("input_tokens") + n("cache_creation_input_tokens") + n("output_tokens");
+            let id = v["message"]["id"].as_str().unwrap_or("").to_string();
+            if id.is_empty() || self.seen.insert(id) {
+                self.total_in += n("input_tokens")
+                    + n("cache_creation_input_tokens")
+                    + n("cache_read_input_tokens");
+            }
         }
         self.read += end + 1;
     }
@@ -229,6 +240,7 @@ fn watch(
     timeout: Duration,
     stall: Duration,
     budget: i64,
+    ceiling: i64,
 ) -> Result<(Option<i32>, String, Option<i64>)> {
     let start = Instant::now();
     let mut size = 0u64;
@@ -261,6 +273,12 @@ fn watch(
             Some(format!(
                 "budget: stopped at 85% of its token budget ({} of {budget} tokens)",
                 meter.used
+            ))
+        } else if ceiling > 0 && meter.total_in >= ceiling {
+            Some(format!(
+                "{CEILING}{} tokens read, over its ceiling of {ceiling} (three times this project's \
+                 median first build); the rest goes to a new session with a tight brief",
+                meter.total_in
             ))
         } else if start.elapsed() > timeout {
             Some(format!(
@@ -306,18 +324,42 @@ fn kill_tree(child: &mut Child) {
 /// instead of resuming the old one.
 pub const RESUME_MAX_CONTEXT: i64 = 150_000;
 
-/// The context a job's session had at its last request, if recorded.
+/// How a rework job stopped at its ceiling says why (see [`watch`]).
+pub const CEILING: &str = "stopped at the rework ceiling: ";
+
+/// The context a job's session had at its last request: as recorded, else
+/// read from its log, else (a job that died before its first request,
+/// such as a usage-limit death) the job it resumed. Jobs from before
+/// aiq recorded it (CORE-7-05's job 6, FW-100-66's job 59) were resumed
+/// at 370k to 455k tokens because this was unknown.
 pub fn context_of(job: i64) -> Result<Option<i64>> {
     let c = db::open()?;
-    let v: Option<Option<i64>> = c
-        .query_row(
-            "SELECT json_extract(data, '$.context_tokens') FROM jobs WHERE id = ?1",
-            params![job],
-            |r| r.get(0),
-        )
-        .optional()
-        .db()?;
-    Ok(v.flatten())
+    let mut at = Some(job);
+    for _ in 0..20 {
+        let Some(j) = at else { break };
+        let row: Option<String> = c
+            .query_row("SELECT data FROM jobs WHERE id = ?1", params![j], |r| {
+                r.get(0)
+            })
+            .optional()
+            .db()?;
+        let Some(d) = row.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
+            break;
+        };
+        let known = d["context_tokens"]
+            .as_i64()
+            .or_else(|| {
+                d["log"]
+                    .as_str()
+                    .and_then(|l| last_context(std::path::Path::new(l)))
+            })
+            .filter(|n| *n > 0);
+        if known.is_some() {
+            return Ok(known);
+        }
+        at = d["resumes"].as_i64();
+    }
+    Ok(None)
 }
 
 /// The size of the session's context at its last request (fresh input,
@@ -419,5 +461,26 @@ mod tests {
         assert_eq!(tout, Some(60));
         assert_eq!(keep["subagent_tokens"]["in"], 300_005);
         assert_eq!(ctx, Some(80_005));
+    }
+
+    #[test]
+    fn the_rework_ceiling_counts_every_request_once() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-meter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("engine.log");
+        // A main request, then a subagent's request logged twice (one
+        // line per content block): 100k + 300k read, not 700k.
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","usage":{"input_tokens":0,"cache_read_input_tokens":100000,"output_tokens":10}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"s1","usage":{"input_tokens":0,"cache_read_input_tokens":300000,"output_tokens":20}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"s1","usage":{"input_tokens":0,"cache_read_input_tokens":300000,"output_tokens":20}}}"#,
+        ];
+        std::fs::write(&log, format!("{}\n", lines.join("\n"))).unwrap();
+        let mut m = Meter::default();
+        m.feed(&log);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(m.total_in, 400_000);
     }
 }

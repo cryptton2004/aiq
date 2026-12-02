@@ -105,7 +105,7 @@ reads it again for each request.
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) |
 | `breaker_failures` / `breaker_window` | `3` / `30` minutes (failed jobs in the window that open the breaker; `0` turns this cause off) |
-| `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) |
+| `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more wasted jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) |
 | `gate_wait_minutes` | `120` (reviews done this long and still not integrated is a `STALLED: gate wait` line) |
 | `gate_resources` | none; comma-separated names of what the gate holds exclusively (e.g. `localdb`): gates of different projects run at once unless they share a name |
 | `impact` | none; a command run in the review worktree (`AIQ_ISSUE`, `AIQ_BASE`, `AIQ_TIP` set) whose output (60 lines at most) goes into the verify brief as `## Impact`; a trial (`aiq trial`) |
@@ -341,7 +341,10 @@ JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}],
 Issue states:
 
 - `published`: merged, gated, on main, done in ait; its task worktree and
-  branch are removed (`cleanup` lists anything kept, and why).
+  branch are removed (`cleanup` lists anything kept, and why). A task
+  worktree an earlier publish left behind is removed on a later tick
+  (`cleaned`, with `worktree`), with whatever the build left in it; one
+  that still cannot be removed is said once (a `cleanup kept` event).
 - `queued`: gated green; its merge waits in the publish queue (`held` says
   why, e.g. your edit on a path it changes) and is closed once it lands.
 - `done`: its `Issue-ID` merge was already on main; aiq closed it in ait.
@@ -563,10 +566,21 @@ workers; nobody needs to be at the PC.
 - **Rework goes back to its builder.** An issue refused (red gate, conflict)
   or held after its build comes back to ready; its next build resumes the
   same engine session if the last build ended within `resume_hours`, with
-  the refusal in the brief (`rework`). A session whose context had grown
-  past 150,000 tokens is not resumed (every request of a resume re-reads
-  all of it): the rework starts a new session with the same brief, which
-  says so and points at the handoff and the branch's log. Issues still claimed by their
+  the refusal in the brief (`rework`). Resume or fresh is chosen by what a
+  resume would cost: a session whose context had grown past 150,000 tokens
+  (read from the last job that made a request, its log when it was not
+  recorded) is not resumed, since every request of a resume re-reads all
+  of it. The rework then starts a new session with a tight brief: the
+  refusal's exact failure, the branch's diff stat against main, the
+  criteria and the handoff, and it is told not to explore again. Every
+  rework brief lists a review's blocking findings in full (lens, file and
+  line). The job's data says which was chosen and why (`session_choice`).
+- **Rework ceiling.** A rework job may read at most three times the
+  project's median first build (its last 20; at least 1,000,000 tokens;
+  5,000,000 until three first builds finished), counting cache reads and
+  subagents. Past it the job is stopped (`stopped at the rework ceiling:
+  ...`) and carried on once in a new session; a second stop blocks the
+  issue for the owner. Issues still claimed by their
   builder's session are started before new work.
 - **Usage limit.** A job that ends on the engine's plan usage or rate
   limit (its usage report says rejected, or its result says so: a usage
@@ -833,7 +847,9 @@ issue is in review is reviewed by a headless worker:
   them (`ait criteria --check --force`), notes `evidence re-pointed by aiq`,
   and the next integration uses the cached green gate. No new review. A job
   with nothing usable, or that writes back the evidence the criteria
-  already have, blocks the issue for the owner with that reason; a second, different
+  already have, blocks the issue for the owner with that reason (one that
+wrote back the same evidence also leaves an `evidence unchanged (job n)`
+note on the issue); a second, different
   hold after it blocks it too (`finish held twice`).
 
 ### The gate canary
@@ -1015,10 +1031,18 @@ While the breaker is open no new build starts in the project; reviews,
 evidence, integration, publishes and the main-red fix go on. It opens on
 main red, on `breaker_failures` failed jobs within `breaker_window`
 minutes, on a plan usage or rate limit the engine reported (one whose reset
-the engine named holds only until that reset), or on too much ceremony
-(more than `ceremony_max` jobs per publish over 24 h, naming the three
-issues with the most jobs). Ceremony leaves out jobs that failed on a
-usage or rate limit, or within a minute: they did no work. It closes by itself when the cause
+the engine named holds only until that reset), or on too much ceremony:
+more than `ceremony_max` wasted jobs per publish over 24 h, naming the
+three issues with the most. A job is wasted when its ticket was refused
+again for the same cause after it (for a red gate, the same failing step
+and error); a ticket that is reworked once and lands wastes nothing, so a
+normal flow of build, review, gate, refine and one rework never opens it.
+Jobs aiq or the engine caused never count: one that failed on a usage or
+rate limit or within a minute, an evidence job, one a restart or the
+owner's Stop interrupted. The reason says what would close it (`it closes
+when 1 more ticket publishes, or at 18:40 UTC when job 61 ages out`; for
+failures, when they leave the window; for main red, when main is green).
+It closes by itself when the cause
 clears, or on `aiq resume`, which starts every window afresh. Each opening
 and closing is an event and a marker on the charts; the idle row says
 `breaker open: ...`. Any cause but main red is also a Waits-on-me item
@@ -1041,7 +1065,11 @@ their causes, jobs, tokens and money (per publish too), redo and escape
 rates (an escape is main red or a revert on main), review reject rate, findings per lens, lead time, time to restore
 and DORA with grades. `tokens_by_spend` splits the tokens (and tokens per
 publish) into `build` (first attempts), `rework` (later attempts),
-`verify`, `refine` and `other`; `cache_read_pct` is the share of tokens
+`verify`, `refine` and `other`; `build_tokens_by_attempt` gives, per
+build attempt (`1` is the first build, then `2`, `3`, `"4+"`), `jobs`,
+`tokens`, `median`, `resumed` (how many resumed the earlier session) and
+`at_ceiling` (how many the rework ceiling stopped), so you can see whether
+rework got cheaper; `cache_read_pct` is the share of tokens
 read from the engine's prompt cache (a tenth of the price of fresh input).
 The text output prints both. A job's tokens include those of the
 subagents its engine started (the engine's own result leaves them out). `--since` takes `30m`, `24h` or `7d`.
@@ -1222,6 +1250,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/canary.rs` | the gate canary |
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |
+| `src/rework.rs` | rework: resume or fresh, the rework ceiling, build tokens per attempt |
 | `src/worker.rs` | `aiq worker`: the process around one headless model job |
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |

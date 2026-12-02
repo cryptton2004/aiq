@@ -114,6 +114,24 @@ fn reviewed_issue_merges_with_no_session_open() {
     // Nothing left to do.
     assert_eq!(t.aiq_cfg(&["tick"]).code, 6);
 
+    // A task worktree an earlier publish could not remove (CORE-7-05:
+    // "Filename too long"), with build output in it, goes on the next tick.
+    let left = t.dir.join("game.worktrees").join(format!("task-{id}"));
+    let l = left.to_string_lossy().to_string();
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        &format!("task/{id}"),
+        &l,
+        "main",
+    ]);
+    std::fs::write(left.join("output.dat"), "x\n").unwrap();
+    let o = t.aiq_cfg(&["tick"]);
+    assert!(!left.exists(), "{}", o.stdout);
+    assert_eq!(t.git(&["branch", "--list", &format!("task/{id}")]), "");
+
     // An interactive session works an issue by hand through aiq's paths.
     let hand = t.ready("By hand", "it works");
     t.ait_ok(&["edit", &hand, "--labels", "risk-low"]);
@@ -536,6 +554,13 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
             && reason.contains("Never.Ran did not pass")
             && reason.ends_with(" wake: owner"),
         "{reason}"
+    );
+    assert!(
+        notes(&t, &id)
+            .iter()
+            .any(|n| n.starts_with("evidence unchanged (job ")),
+        "{:?}",
+        notes(&t, &id)
     );
 
     // A job that re-points to the bare method name, which the gate passed
