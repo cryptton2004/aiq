@@ -964,7 +964,8 @@ and DORA with grades. `tokens_by_spend` splits the tokens (and tokens per
 publish) into `build` (first attempts), `rework` (later attempts),
 `verify`, `refine` and `other`; `cache_read_pct` is the share of tokens
 read from the engine's prompt cache (a tenth of the price of fresh input).
-The text output prints both. `--since` takes `30m`, `24h` or `7d`.
+The text output prints both. A job's tokens include those of the
+subagents its engine started (the engine's own result leaves them out). `--since` takes `30m`, `24h` or `7d`.
 
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists

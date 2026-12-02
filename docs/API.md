@@ -203,7 +203,8 @@ contract yet.
   is a `needs_you` item of kind `gate`. A refine job that says the merged
   result does not build sends the issue back with cause `broken-merge`.
   `log <job> --digest` answers `kind` and `state`, and a gate job's step.
-  `stats` gains `tokens_by_spend` and `cache_read_pct`. New config key
+  `stats` gains `tokens_by_spend` and `cache_read_pct`; a job's tokens now
+  include its engine's subagents. New config key
   `pregate`. Features `gate-diagnosis` and `usage-limit-hold`.
 - **2026-12-01, api 1**: the link card's `mismatches` gains the kind
   `orphan` (an issue waiting for the owner still claimed by an aiq worker
