@@ -37,13 +37,17 @@ pub struct Project {
     pub name: String,
     pub path: PathBuf,
     pub weight: u64,
+    /// The ait program this project uses on this machine (`--ait`), which
+    /// wins over the config's `ait`, `AIT_EXE` and PATH.
+    pub ait: Option<PathBuf>,
 }
 
 fn registry_path() -> Result<PathBuf> {
     Ok(dir()?.join("projects.cfg"))
 }
 
-/// The registry: `name = <repo path>` lines, and `name.weight = n`.
+/// The registry: `name = <repo path>` lines, `name.weight = n` and
+/// `name.ait = <ait program>`.
 pub fn projects() -> Result<Vec<Project>> {
     let path = registry_path()?;
     let text = match std::fs::read_to_string(&path) {
@@ -57,6 +61,7 @@ pub fn projects() -> Result<Vec<Project>> {
 fn parse(text: &str, path: &Path) -> Result<Vec<Project>> {
     let mut paths: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut weights: BTreeMap<String, u64> = BTreeMap::new();
+    let mut aits: BTreeMap<String, PathBuf> = BTreeMap::new();
     for (i, raw) in text.lines().enumerate() {
         let l = raw.trim();
         if l.is_empty() || l.starts_with('#') {
@@ -74,6 +79,11 @@ fn parse(text: &str, path: &Path) -> Result<Vec<Project>> {
         if let Some(name) = k.strip_suffix(".weight") {
             let w = v.parse::<u64>().map_err(|_| bad())?;
             weights.insert(name.to_string(), w.max(1));
+        } else if let Some(name) = k.strip_suffix(".ait") {
+            if v.is_empty() {
+                return Err(bad());
+            }
+            aits.insert(name.to_string(), PathBuf::from(v));
         } else if valid_name(k) && !v.is_empty() {
             paths.insert(k.to_string(), PathBuf::from(v));
         } else {
@@ -84,6 +94,7 @@ fn parse(text: &str, path: &Path) -> Result<Vec<Project>> {
         .into_iter()
         .map(|(name, path)| Project {
             weight: weights.get(&name).copied().unwrap_or(1),
+            ait: aits.remove(&name),
             name,
             path,
         })
@@ -97,8 +108,15 @@ pub fn valid_name(n: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// What `register` changes in a project's ait: keep it, set it or clear it.
+pub enum AitChange {
+    Keep,
+    Set(PathBuf),
+    Clear,
+}
+
 /// Adds (or updates) a project in the registry.
-pub fn register(name: &str, path: &Path, weight: Option<u64>) -> Result<()> {
+pub fn register(name: &str, path: &Path, weight: Option<u64>, ait: AitChange) -> Result<()> {
     let mut list = projects()?;
     if let Some(other) = list
         .iter()
@@ -119,18 +137,32 @@ pub fn register(name: &str, path: &Path, weight: Option<u64>) -> Result<()> {
             if let Some(w) = weight {
                 p.weight = w.max(1);
             }
+            match ait {
+                AitChange::Keep => {}
+                AitChange::Set(a) => p.ait = Some(a),
+                AitChange::Clear => p.ait = None,
+            }
         }
         None => list.push(Project {
             name: name.to_string(),
             path: path.to_path_buf(),
             weight: weight.unwrap_or(1).max(1),
+            ait: match ait {
+                AitChange::Set(a) => Some(a),
+                _ => None,
+            },
         }),
     }
-    let mut text = String::from("# aiq projects: name = repository path; name.weight = n\n");
+    let mut text = String::from(
+        "# aiq projects: name = repository path; name.weight = n; name.ait = ait program\n",
+    );
     for p in &list {
         text.push_str(&format!("{} = {}\n", p.name, p.path.display()));
         if p.weight != 1 {
             text.push_str(&format!("{}.weight = {}\n", p.name, p.weight));
+        }
+        if let Some(a) = &p.ait {
+            text.push_str(&format!("{}.ait = {}\n", p.name, a.display()));
         }
     }
     let path = registry_path()?;
@@ -147,12 +179,9 @@ pub fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// The registered name of the repository at `root`, if any.
-pub fn name_of(root: &Path) -> Result<Option<String>> {
-    Ok(projects()?
-        .into_iter()
-        .find(|p| same_path(&p.path, root))
-        .map(|p| p.name))
+/// The registered project whose repository is at `root`, if any.
+pub fn find(root: &Path) -> Result<Option<Project>> {
+    Ok(projects()?.into_iter().find(|p| same_path(&p.path, root)))
 }
 
 #[cfg(test)]
@@ -162,7 +191,7 @@ mod tests {
     #[test]
     fn parses_names_paths_and_weights() {
         let p = parse(
-            "# x\ngame = E:\\a b\\game\ngame.weight = 3\nweb = /w\n",
+            "# x\ngame = E:\\a b\\game\ngame.weight = 3\ngame.ait = E:\\t\\ait.exe\nweb = /w\n",
             Path::new("p"),
         )
         .unwrap();
@@ -171,6 +200,9 @@ mod tests {
         assert_eq!(p[0].path, PathBuf::from("E:\\a b\\game"));
         assert_eq!(p[0].weight, 3);
         assert_eq!(p[1].weight, 1);
+        assert_eq!(p[0].ait, Some(PathBuf::from("E:\\t\\ait.exe")));
+        assert_eq!(p[1].ait, None);
+        assert!(parse("game.ait =", Path::new("p")).is_err());
         assert!(parse("bad name = x", Path::new("p")).is_err());
         assert!(parse("game.weight = x", Path::new("p")).is_err());
     }

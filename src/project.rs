@@ -9,7 +9,14 @@ use crate::output::Output;
 use serde_json::json;
 use std::path::Path;
 
-pub fn cmd_add(path: &Path, name: Option<&str>, weight: Option<&str>) -> Result<Output> {
+/// `aiq project add <path> [--name n] [--weight w] [--ait <program>|off]`.
+/// Adding a registered folder again updates it; what is not given is kept.
+pub fn cmd_add(
+    path: &Path,
+    name: Option<&str>,
+    weight: Option<&str>,
+    ait: Option<&str>,
+) -> Result<Output> {
     let repo = Repo::discover(path)?;
     // The project's own config must load before it is registered.
     let cfg = Config::load(&repo, None)?;
@@ -28,11 +35,44 @@ pub fn cmd_add(path: &Path, name: Option<&str>, weight: Option<&str>) -> Result<
         ),
         None => None,
     };
-    home::register(&name, &repo.root, weight)?;
+    let change = match ait {
+        None => home::AitChange::Keep,
+        Some("off") => home::AitChange::Clear,
+        Some(a) => home::AitChange::Set(ait_program(a)?),
+    };
+    home::register(&name, &repo.root, weight, change)?;
+    // Read back, so the answer shows the ait this project now uses.
+    let repo = Repo::discover(&repo.root)?;
+    let (words, from) = crate::ait::resolve(&repo, &cfg)?;
     Ok(Output::new(
-        json!({"project": name, "path": repo.root, "config": cfg.file}),
-        format!("registered {name} = {}", repo.root.display()),
+        json!({"project": name, "path": repo.root, "config": cfg.file,
+               "ait": words.join(" "), "ait_from": from}),
+        format!(
+            "registered {name} = {}\nait: {} (from {from})",
+            repo.root.display(),
+            words.join(" ")
+        ),
     ))
+}
+
+/// The `--ait` program as an absolute path (a relative one is from the
+/// folder the command runs in), refused unless it is a file.
+fn ait_program(a: &str) -> Result<std::path::PathBuf> {
+    let p = std::path::PathBuf::from(a);
+    let p = if p.is_relative() {
+        // Components, so `tools/ait.exe` is kept with the platform's slashes.
+        std::env::current_dir()?.join(p.components().collect::<std::path::PathBuf>())
+    } else {
+        p
+    };
+    if !p.is_file() {
+        return Err(AiqError::new(
+            "NOT_FOUND",
+            format!("--ait {a}: no such file ({})", p.display()),
+        )
+        .next("pass the path of ait.exe, for example --ait E:\\tools\\ait\\ait.exe"));
+    }
+    Ok(p)
 }
 
 pub fn cmd_list() -> Result<Output> {
@@ -47,7 +87,22 @@ pub fn cmd_list() -> Result<Output> {
                 p.path.display(),
                 p.weight
             ));
-            json!({"name": p.name, "path": p.path, "weight": p.weight})
+            // The ait each project uses, and from where; a project whose
+            // repository or config cannot be read says why instead.
+            let ait = Repo::discover(&p.path)
+                .and_then(|r| Config::load(&r, None).map(|c| (r, c)))
+                .and_then(|(r, c)| crate::ait::resolve(&r, &c));
+            let (ait, from) = match ait {
+                Ok((w, from)) => (json!(w.join(" ")), json!(from)),
+                Err(e) => (serde_json::Value::Null, json!(e.message)),
+            };
+            t.push_str(&format!(
+                "  ait: {} ({})\n",
+                ait.as_str().unwrap_or("?"),
+                from.as_str().unwrap_or("")
+            ));
+            json!({"name": p.name, "path": p.path, "weight": p.weight,
+                   "ait": ait, "ait_from": from})
         })
         .collect();
     if rows.is_empty() {

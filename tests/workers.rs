@@ -195,7 +195,7 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     // Once the owner has read them, jobs that finish later do not bring a
     // new sample (incident: a fresh one every few minutes on a busy day).
     t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
-    let samples = |s: &common::Server, p: &str| -> Vec<String> {
+    let samples = |s: &common::serve::Server, p: &str| -> Vec<String> {
         s.json(&format!("/api/{p}/waits"))["items"]
             .as_array()
             .unwrap()

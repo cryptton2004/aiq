@@ -4,6 +4,13 @@ Every command aiq has, what it does, and its options, grouped by what you do. Ev
 `--repo <path>` (default: the current folder) or `--project <name>` (a
 registered project), and `--config <file>`.
 
+aiq is one program for the whole PC, kept in one place (for example
+`%LOCALAPPDATA%\Programs\aiq\aiq.exe`, on PATH), not a copy inside each
+project. Each project is registered once with `aiq project add`, with the
+ait it uses, and one `aiq run` serves them all; it can start from any
+folder. Only the project's config, its gate script and its tracker live in
+the project.
+
 ## Setting up
 
 ### Exit codes
@@ -45,7 +52,7 @@ reads it again for each request.
 |---|---|
 | `main_branch` | `main` |
 | `worktrees` | `../{repo}.worktrees` (relative to the main worktree; `{repo}` is its folder name) |
-| `ait` | `AIT_EXE`, else `ait` on PATH |
+| `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45` |
 | `evidence_check` | none (skipped) |
@@ -59,6 +66,8 @@ reads it again for each request.
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
+| `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
+| `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
 | `engine.<name>` | none: build dispatch is off until one is set |
 | `resume.<name>` | none (a resume starts the engine afresh, same ait session) |
 | `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`) |
@@ -131,11 +140,28 @@ limit).
 JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
 "scheduled_task"}`.
 
-### `aiq project add <path> [--name <n>] [--weight <w>]`, `aiq project list`
+### `aiq project add <path> [--name <n>] [--weight <w>] [--ait <program>|off]`, `aiq project list`
 
 Registers a repository (its config must load) under a name (default: its
 folder name). The same folder under two names is refused (4). `--project
-<name>` then reaches it from anywhere.
+<name>` then reaches it from anywhere, and `aiq run` and `aiq stats` with
+no `--project` cover every registered project.
+
+`--ait <program>` links the project to its ait on this PC: the path of
+`ait.exe` (a relative path is from the folder you run the command in; it
+is stored as an absolute path). It is refused (3) unless the file exists.
+The linked ait wins over the config's `ait`, `AIT_EXE` and PATH, for aiq
+itself, in a build worker's `AIQ_AIT` and as the gate's `AIT_EXE`. Because it lives in
+`AIQ_HOME/projects.cfg` (as `<name>.ait = <path>`), not in the repository,
+each PC can keep ait wherever it likes.
+
+Adding a registered folder again changes it: a new `--weight` or `--ait`
+replaces the old one, and what you leave out is kept. `--ait off` removes
+the link, so the config's `ait` (or `AIT_EXE`, or PATH) applies again.
+
+Both answer the ait each project uses and where it came from (`ait`,
+`ait_from`: `registry`, `config`, `AIT_EXE` or `PATH`). `project list` reads
+each project's default config for that.
 
 ### `aiq version`, `aiq help`
 
@@ -149,7 +175,9 @@ name is listed.
 ### `aiq update [--check] [--from <file>] [--rollback]`
 
 Replaces the aiq that runs this command with another one, keeping the one
-it replaces beside it as `aiq.previous.exe`.
+it replaces beside it as `aiq.previous.exe`. It updates only that copy, so
+keep a single aiq.exe on the PC: a second copy (for example one inside a
+project) stays on its old version.
 
 - With no option: asks GitHub for the latest release, and when it is newer
   downloads its zip and the `.sha256` file published beside it, checks one
@@ -371,10 +399,10 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
    writes `passed-tests.txt`, optionally `failed-tests.txt`),
    `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
-   `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the config's `ait`, when it names
-   one program file, so a gate step that calls ait asks the same ait, with
-   its config, as aiq does, whatever `AIT_EXE` the shell that started
-   `aiq run` had). Exit 0 is green. Logs and results are kept under
+   `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the project's ait, from
+   `--ait` or the config's `ait`, when it names one program file, so a gate
+   step that calls ait asks the same ait, with its config, as aiq does,
+   whatever `AIT_EXE` the shell that started `aiq run` had). Exit 0 is green. Logs and results are kept under
    `<git-common-dir>/aiq/runs/`.
    A red gate is read before it is charged. aiq takes the failing step and
    its first error lines from the gate's output (a line `FAIL <step> (...)`
@@ -807,11 +835,39 @@ again. No model is called; main is never touched.
 
 ## The dashboard and the numbers
 
-### `aiq serve [--port n]`
+### `aiq serve [--port n] [--lan [--lan-port n] [--bind addr]]`
 
-The dashboard, on `http://127.0.0.1:<port>/` only (default 7420; `--port 0`
+The dashboard, on `http://127.0.0.1:<port>/` (default 7420; `--port 0`
 picks a free one). The first line it prints is `{"url": ...}`; it runs until
-stopped. One built-in page over a small JSON API. With more than one
+stopped.
+
+**From other devices (`--lan`).** The plain dashboard stays on 127.0.0.1;
+`--lan` also serves the same page and buttons over HTTPS (TLS 1.3) on
+`--bind` (default `0.0.0.0`, every network card) at `--lan-port` (default
+the dashboard port + 1, so 7421). It needs a certificate and key, made once
+with `powershell -File tools\make-cert.ps1` (in `AIQ_HOME\tls`, or set
+`tls_cert` / `tls_key`); without them it stops with `CONFIG` and says so.
+Each device needs its own token, made on this PC with
+`aiq remote add <name>`. Open `https://<this PC's address>:7421/` on the
+device, accept the certificate once (it is self-signed; the first line
+`aiq serve` prints, under `lan`, gives its `fingerprint` to compare), and
+type the token on the sign-in page. The device keeps it in a cookie only
+that site may read or send (Secure, HttpOnly, SameSite=Strict), for a year.
+Without a valid token nothing but the sign-in page answers (the API answers
+401). Buttons work only from the page itself (`X-Aiq` header, same
+origin). Updating aiq (Update, Upload, Roll back) is refused from another
+device (403): do that on this PC. Connections from addresses outside
+`lan_allow` (default: private ranges and loopback) are closed without a
+reply. `lan` in the first line also gives the `url`, `port` and `allow`
+list.
+
+### `aiq remote add <name> | remote list | remote remove <name>`
+
+The devices that may open the LAN dashboard. `add` makes a token (32 hex
+characters) and shows it once; only its SHA-256 is kept, in
+`AIQ_HOME/remotes.cfg`. A name is 1-32 letters, digits, `.`, `_` or `-`;
+adding a name that exists is refused (exit 4). `remove` locks that device
+out at once, with no restart. `list` gives `{"devices": [{"name"}]}`. One built-in page over a small JSON API. With more than one
 project, an **All projects** pill shows every project's Bridge together.
 
 Loading: each request runs on its own thread. The Bridge comes in two
@@ -1102,6 +1158,9 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/trials.rs` | `aiq trial` and the trial settings |
 | `src/policy.rs` | dispatch orders and `aiq replay` |
 | `src/serve.rs` | `aiq serve`: the HTTP server and its routes |
+| `src/lan.rs` | `aiq serve --lan`: the HTTPS listener, sign-in and address ranges |
+| `src/remote.rs` | `aiq remote`: device tokens |
+| `src/tls.rs` | TLS setup (rustls) and random tokens |
 | `src/views.rs` | the Bridge and job views |
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |

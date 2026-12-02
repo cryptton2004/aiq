@@ -10,8 +10,9 @@
 //!   event. A POST must come from the page itself (same origin, and the
 //!   `X-Aiq` header a cross-site form cannot set).
 //!
-//! Plain std networking, one request at a time; a request that stalls is
-//! dropped after 10 s.
+//! Plain std networking, one thread per request; a request that stalls is
+//! dropped after 10 s. With `--lan` the same page and API are also served
+//! to other devices over TLS, behind a device token (`src/lan.rs`).
 
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
@@ -43,10 +44,13 @@ fn projects(here: &Repo) -> Result<Vec<(String, PathBuf)>> {
     Ok(list)
 }
 
-/// The server's own project and the `--config` it was started with.
-struct Here<'a> {
+/// The server's own project, the `--config` it was started with, and the
+/// ports it listens on.
+pub struct Here<'a> {
     repo: &'a Repo,
     config: Option<&'a str>,
+    port: u16,
+    lan_port: Option<u16>,
 }
 
 fn open(h: &Here, name: &str) -> Result<(Repo, Config)> {
@@ -62,8 +66,22 @@ fn open(h: &Here, name: &str) -> Result<(Repo, Config)> {
     Ok((repo, cfg))
 }
 
-pub fn cmd_serve(here: &Repo, config: Option<&str>, port: Option<&str>) -> Result<Output> {
-    let h = Here { repo: here, config };
+/// The options of `aiq serve` past `--port`.
+pub struct LanOpts<'a> {
+    pub lan: bool,
+    pub lan_port: Option<&'a str>,
+    pub bind: Option<&'a str>,
+}
+
+pub fn cmd_serve(
+    here: &Repo,
+    config: Option<&str>,
+    port: Option<&str>,
+    o: &LanOpts,
+) -> Result<Output> {
+    if !o.lan && (o.lan_port.is_some() || o.bind.is_some()) {
+        return Err(AiqError::usage("--lan-port and --bind go with --lan"));
+    }
     let port: u16 = match port {
         Some(p) => p
             .parse()
@@ -91,24 +109,46 @@ pub fn cmd_serve(here: &Repo, config: Option<&str>, port: Option<&str>) -> Resul
     })?;
     let addr = l.local_addr()?;
     let url = format!("http://{addr}/");
+    let lan = if o.lan {
+        let cfg = Config::load(here, config)?;
+        Some(crate::lan::prepare(
+            here, &cfg, o.bind, o.lan_port, port, tries,
+        )?)
+    } else {
+        None
+    };
+    let h = Here {
+        repo: here,
+        config,
+        port: addr.port(),
+        lan_port: lan.as_ref().map(|l| l.addr.port()),
+    };
     // The first line says where it listens (tests and scripts read it).
-    println!("{}", json!({"url": url}));
+    let mut first = json!({"url": url});
+    if let Some(l) = &lan {
+        first["lan"] = l.describe();
+    }
+    println!("{first}");
     let _ = std::io::stdout().flush();
     crate::ait::enable_cache();
     // Each request on its own thread: the page asks for its parts at once,
     // and a slow part does not hold up the others. At most 16 at a time.
     let busy = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|sc| {
+        if let Some(lan) = &lan {
+            let h = &h;
+            sc.spawn(move || crate::lan::run(h, lan));
+        }
         for s in l.incoming() {
             let Ok(s) = s else { continue };
             if busy.load(std::sync::atomic::Ordering::Relaxed) >= 16 {
-                let _ = handle(&h, s, addr.port());
+                let _ = handle(&h, s);
                 continue;
             }
             busy.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let (h, busy) = (&h, &busy);
             sc.spawn(move || {
-                let _ = handle(h, s, addr.port());
+                let _ = handle(h, s);
                 busy.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             });
         }
@@ -116,15 +156,15 @@ pub fn cmd_serve(here: &Repo, config: Option<&str>, port: Option<&str>) -> Resul
     Ok(Output::new(json!({"url": url}), format!("served {url}")))
 }
 
-struct Req {
-    method: String,
-    path: String,
+pub struct Req {
+    pub method: String,
+    pub path: String,
     headers: Vec<(String, String)>,
-    body: Vec<u8>,
+    pub body: Vec<u8>,
 }
 
 impl Req {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -132,8 +172,10 @@ impl Req {
     }
 }
 
-fn read(s: &TcpStream) -> Option<Req> {
-    let mut r = BufReader::new(s.try_clone().ok()?);
+/// One request. `lan`: from another device, where no body is larger than
+/// 1 MB (uploading an aiq is for the host only).
+pub fn read<S: Read>(s: &mut S, lan: bool) -> Option<Req> {
+    let mut r = BufReader::new(s);
     let mut first = String::new();
     r.read_line(&mut first).ok()?;
     let mut parts = first.split_whitespace();
@@ -156,7 +198,7 @@ fn read(s: &TcpStream) -> Option<Req> {
         }
     }
     // An uploaded aiq (the Update panel) may be larger than any JSON body.
-    let max = if path.starts_with("/api/update/upload") {
+    let max = if !lan && path.starts_with("/api/update/upload") {
         128 << 20
     } else {
         1 << 20
@@ -174,45 +216,58 @@ fn read(s: &TcpStream) -> Option<Req> {
     })
 }
 
-fn send(mut s: &TcpStream, code: u16, kind: &str, body: &[u8]) {
+/// One answer; `extra` is more header lines, each ending in `\r\n`.
+pub fn send<S: Write>(s: &mut S, code: u16, kind: &str, extra: &str, body: &[u8]) {
     let status = match code {
         200 => "OK",
+        303 => "See Other",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         _ => "Error",
     };
     let head = format!(
         "HTTP/1.1 {code} {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
-         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+         Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{extra}Connection: close\r\n\r\n",
         body.len()
     );
     let _ = s.write_all(head.as_bytes());
     let _ = s.write_all(body);
 }
 
-fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
+fn handle(h: &Here, mut s: TcpStream) -> Option<()> {
     s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
     s.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
-    let req = read(&s)?;
+    let req = read(&mut s, false)?;
+    let port = h.port;
+    let origin_ok = req.header("origin").is_none_or(|o| {
+        o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}")
+    });
+    if respond(h, &mut s, &req, origin_ok) {
+        drop(s);
+        respawn(h);
+    }
+    Some(())
+}
+
+/// Answers one request: the page, or the API. `origin_ok`: the request's
+/// `Origin` (if any) is the page's own. Returns whether aiq must restart
+/// (after an update).
+pub fn respond<S: Write>(h: &Here, s: &mut S, req: &Req, origin_ok: bool) -> bool {
     let path = req.path.split('?').next().unwrap_or("").to_string();
     let query = req.path.split_once('?').map(|(_, q)| q).unwrap_or("");
     if req.method == "GET" && (path == "/" || path == "/index.html") {
-        send(&s, 200, "text/html; charset=utf-8", PAGE.as_bytes());
-        return Some(());
+        send(s, 200, "text/html; charset=utf-8", "", PAGE.as_bytes());
+        return false;
     }
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     if parts.first() != Some(&"api") {
-        send(&s, 404, "text/plain", b"not found");
-        return Some(());
+        send(s, 404, "text/plain", "", b"not found");
+        return false;
     }
-    if req.method == "POST" {
-        let origin_ok = req.header("origin").is_none_or(|o| {
-            o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}")
-        });
-        if !origin_ok || req.header("x-aiq") != Some("1") {
-            send(&s, 403, "text/plain", b"only the dashboard page may act");
-            return Some(());
-        }
+    if req.method == "POST" && (!origin_ok || req.header("x-aiq") != Some("1")) {
+        send(s, 403, "text/plain", "", b"only the dashboard page may act");
+        return false;
     }
     let range = query
         .split('&')
@@ -220,7 +275,7 @@ fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
         .filter(|r| matches!(*r, "24h" | "7d" | "30d"))
         .unwrap_or("24h")
         .to_string();
-    let r = route(h, &req, &parts, &range);
+    let r = route(h, req, &parts, &range);
     let restart = r.as_ref().is_ok_and(|v| v["restart"] == true);
     let (code, body) = match r {
         Ok(v) => (200, v),
@@ -229,26 +284,25 @@ fn handle(h: &Here, s: TcpStream, port: u16) -> Option<()> {
             json!({"error": {"code": e.code, "message": e.message}}),
         ),
     };
-    send(&s, code, "application/json", body.to_string().as_bytes());
-    if restart {
-        drop(s);
-        respawn(port);
-    }
-    Some(())
+    send(s, code, "application/json", "", body.to_string().as_bytes());
+    restart
 }
 
 /// Starts the (new) aiq's dashboard on the same port, then exits this one.
-fn respawn(port: u16) {
+fn respawn(h: &Here) {
     let mut args: Vec<String> = Vec::new();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
-        if a == "--port" {
+        if a == "--port" || a == "--lan-port" {
             it.next();
-        } else if !a.starts_with("--port=") {
+        } else if !a.starts_with("--port=") && !a.starts_with("--lan-port=") {
             args.push(a);
         }
     }
-    args.extend(["--port".to_string(), port.to_string()]);
+    args.extend(["--port".to_string(), h.port.to_string()]);
+    if let Some(p) = h.lan_port {
+        args.extend(["--lan-port".to_string(), p.to_string()]);
+    }
     let started = crate::update::current().and_then(|exe| {
         Ok(std::process::Command::new(exe)
             .args(&args)

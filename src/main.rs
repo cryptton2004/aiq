@@ -34,6 +34,7 @@ mod install;
 mod integrate;
 mod interactive;
 mod jobs;
+mod lan;
 mod launch;
 mod mainred;
 mod measures;
@@ -51,6 +52,7 @@ mod reconcile;
 mod redgate;
 mod refine;
 mod regate;
+mod remote;
 mod repairs;
 mod retro;
 mod review;
@@ -61,6 +63,7 @@ mod stalls;
 mod status;
 mod telemetry;
 mod tick;
+mod tls;
 mod trials;
 mod update;
 mod views;
@@ -97,8 +100,10 @@ Commands:
                  reviews and builds
   run            a tick of every registered project every tick_seconds
                  until stopped [--interval <seconds>] [--ticks <n>]
-  project add <path> [--name n] [--weight w] | project list
-                 the projects aiq serves (AIQ_HOME/projects.cfg)
+  project add <path> [--name n] [--weight w] [--ait <ait.exe>|off]
+                 | project list
+                 the projects aiq serves (AIQ_HOME/projects.cfg), and the
+                 ait each uses; add again to change one
   workers [<n>|off]
                  the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s tip change protected paths
@@ -122,9 +127,13 @@ Commands:
   pause [--reason r] | resume
                  stop or restart new workers in this project (running jobs
                  finish; integration goes on)
-  serve [--port n]
+  serve [--port n] [--lan [--lan-port n] [--bind addr]]
                  the dashboard on http://127.0.0.1:<port>/ (default 7420):
-                 Bridge, Waits on me, Work, Project settings
+                 Bridge, Waits on me, Work, Project settings; --lan also
+                 serves it to other devices over HTTPS (port + 1), each
+                 signed in with its own token
+  remote add <name> | remote list | remote remove <name>
+                 the devices that may open the LAN dashboard (a token each)
   log <job> [--digest | --tail N | --grep p]
                  a job's digest (made in code), or a bounded tail or grep
   stats [--since 7d]
@@ -162,7 +171,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 12] = [
+const FEATURES: [&str; 14] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -175,6 +184,8 @@ const FEATURES: [&str; 12] = [
     "readable-waits",
     "gate-diagnosis",
     "usage-limit-hold",
+    "lan",
+    "project-ait",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {
@@ -201,6 +212,12 @@ fn run(raw: &[String]) -> Result<Output> {
         let to = a.exactly_at_most(1, "workers [<n>|off]")?;
         return project::cmd_workers(to.first().map(String::as_str));
     }
+    if a.command == "remote" {
+        a.allow(&[])?;
+        return remote::cmd_remote(
+            a.exactly_at_least(1, "remote add <name> | list | remove <name>")?,
+        );
+    }
     if a.command == "price" {
         a.allow(&[])?;
         return telemetry::cmd_price(
@@ -211,9 +228,14 @@ fn run(raw: &[String]) -> Result<Output> {
         let sub = a.exactly_at_least(1, "add <path> | list")?;
         return match sub[0].as_str() {
             "add" => {
-                a.allow(&["name", "weight"])?;
+                a.allow(&["name", "weight", "ait"])?;
                 let p = a.exactly(2, "add <path>")?[1].clone();
-                project::cmd_add(&PathBuf::from(p), a.opt("name"), a.opt("weight"))
+                project::cmd_add(
+                    &PathBuf::from(p),
+                    a.opt("name"),
+                    a.opt("weight"),
+                    a.opt("ait"),
+                )
             }
             "list" => {
                 a.allow(&[])?;
@@ -366,9 +388,14 @@ fn run(raw: &[String]) -> Result<Output> {
             peak::cmd_pause(&repo, false, None)
         }
         "serve" => {
-            a.allow(&["port"])?;
+            a.allow(&["port", "lan", "lan-port", "bind"])?;
             a.exactly(0, "no arguments")?;
-            serve::cmd_serve(&repo, a.opt("config"), a.opt("port"))
+            let lan = serve::LanOpts {
+                lan: a.flag("lan"),
+                lan_port: a.opt("lan-port"),
+                bind: a.opt("bind"),
+            };
+            serve::cmd_serve(&repo, a.opt("config"), a.opt("port"), &lan)
         }
         "stats" => {
             a.allow(&["since"])?;

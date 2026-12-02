@@ -46,18 +46,19 @@ work in between, and keeps your own checkout usable while it does.
 
 ## Quick start
 
-Download the latest `aiq-…-windows-x64.zip` from the
-[Releases page](../../releases/latest) and unzip it, or build it (see
-below). Then, in a repository that already uses ait:
+aiq is one program per PC, not a copy per project. Download the latest
+`aiq-…-windows-x64.zip` from the [Releases page](../../releases/latest)
+(or build it, see below), put `aiq.exe` in one folder on your PATH, and
+register each repository that already uses ait, with its ait:
 
 ```
-aiq install                 # adds the gate worktree beside the repository
-aiq land task/FW-12         # queue a commit and publish it if it can go now
-aiq status                  # what is held, and why
-aiq tick                    # publish what can go, integrate reviewed issues
-aiq project add .           # register this repository for aiq run
-aiq run                     # a tick every minute until stopped
+aiq project add D:\code\game --ait D:\code\game\tools\ait\ait.exe
+aiq install --project game  # adds the gate worktree beside the repository
+aiq run                     # every registered project, a tick a minute until stopped
 aiq serve                   # the dashboard on http://127.0.0.1:7420/
+aiq serve --lan             # ...and on https://<this PC>:7421/ for your other devices
+aiq status --project game   # what is held, and why
+aiq land task/FW-12         # (from inside a repository) queue a commit and publish it
 ```
 
 [INSTALL.md](INSTALL.md) walks through it step by step: the config, the
@@ -90,7 +91,9 @@ gate, workers, and a smoke test.
 - The publish queue is git refs, so a crash loses nothing. A crash loses at
   most one gate run.
 - The dashboard listens on `127.0.0.1` only, and accepts actions only from
-  its own page. Settings, Stop, the publish queue and pushing are all
+  its own page. `aiq serve --lan` also opens it to your other devices over
+  HTTPS, each with its own token (`aiq remote add <name>`); updating aiq
+  stays on this PC. Settings, Stop, the publish queue and pushing are all
   there; workers cannot change them.
 - Telemetry stays on your PC.
 - Issue text, commit messages and worker output are treated as data, never
@@ -148,6 +151,8 @@ is at the end of [API.md](docs/API.md).
 ```
 
 or `cargo build --release`. The result is `target/release/aiq.exe`.
+To use a build, install it over your one aiq with
+`aiq update --from target\release\aiq.exe` rather than keeping a second copy.
 Dependencies (`rusqlite` with bundled SQLite, `serde_json`) are pinned by
 `Cargo.lock`. Every change must pass the quality gate, which CI also runs:
 
