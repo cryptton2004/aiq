@@ -4,12 +4,14 @@
 #        major 0.1.0 -> 1.0.0, or none (release the version already in
 #        Cargo.toml, e.g. after bumping it by hand).
 #      The workflow writes the new version into Cargo.toml and Cargo.lock,
-#      runs the gate, builds, pushes a "Release vX.Y.Z" commit to main and
-#      creates the tag and release on that commit. Nothing is pushed if the
-#      gate or the build fails, or if main moved while the run was going.
+#      builds, pushes a "Release vX.Y.Z" commit to main and creates the tag
+#      and release on that commit. Nothing is pushed if the build fails, or
+#      if main moved while the run was going.
 #   2. Push a version tag yourself: git tag v0.1.0 && git push origin v0.1.0
 #      (the tag must match the version in Cargo.toml; nothing is bumped).
-# A version can be released once.
+# It does not run the gate again: it releases only a commit whose CI run
+# (ci.yml, on a push to main or started by hand) passed, and waits up to
+# 25 minutes for one still running. A version can be released once.
 # Users download the zip from the repository's "Releases" page
 # (…/releases/latest always points at the newest one).
 name: Release
@@ -27,6 +29,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release
@@ -35,16 +38,52 @@ concurrency:
 jobs:
   release:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
     steps:
+      # Depth 2: a "Release vX.Y.Z" commit is checked through its parent.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
-      - name: Rust toolchain (stable, with rustfmt and clippy)
+      # CI already ran fmt, clippy and the tests (with the pinned ait) on this
+      # exact commit; the release only checks that, then builds.
+      - name: Check that CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          sha="$GITHUB_SHA"
+          # A "Release vX.Y.Z" commit made by this workflow changes only the
+          # version, and its push starts no CI run: check its parent instead.
+          if [ "$(git log -1 --format=%ae "$sha")" = "41898282+github-actions[bot]@users.noreply.github.com" ] \
+             && git log -1 --format=%s "$sha" | grep -qE '^Release v[0-9]+\.[0-9]+\.[0-9]+$' \
+             && [ "$(git diff --name-only "$sha^" "$sha" | sort | tr '\n' ' ')" = "Cargo.lock Cargo.toml " ]; then
+            echo "$sha is a version-only release commit; checking its parent"
+            sha="$(git rev-parse "$sha^")"
+          fi
+          for i in $(seq 1 50); do
+            # Only push and manual runs: they test the commit itself (a pull
+            # request run tests it merged into its base branch).
+            runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=100" \
+              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")]
+                    | if any(.conclusion == "success") then "success"
+                      elif any(.status != "completed") then "running"
+                      else "none" end')"
+            case "$runs" in
+              success) echo "CI passed on $sha"; exit 0 ;;
+              running) echo "CI is still running on $sha; waiting ($i/50)"; sleep 30 ;;
+              *) break ;;
+            esac
+          done
+          echo "No passing CI run on $sha (or it ran over 25 minutes)." >&2
+          echo "NEXT: fix main until CI is green, or start CI on it (Actions -> CI -> Run workflow), then run Release again." >&2
+          exit 1
+
+      - name: Rust toolchain (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
           rustup default stable
 
       - name: Bump the version
@@ -88,27 +127,6 @@ jobs:
           fi
           echo "VERSION=$want" >> "$GITHUB_ENV"
 
-      # The scenarios need the ait pinned in tools/aiq/ait-version, as in CI.
-      - name: Read the pinned ait
-        run: echo "AIT_REF=$(tr -d '[:space:]' < tools/aiq/ait-version)" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: cryptton2004/ait
-          ref: ${{ env.AIT_REF }}
-          path: _ait
-
-      - name: Build the pinned ait
-        run: |
-          cargo build --release --locked --manifest-path _ait/Cargo.toml
-          echo "AIT_EXE=$PWD/_ait/target/release/ait.exe" >> "$GITHUB_ENV"
-
-      - name: Quality gate
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --all-targets --all-features -- -D warnings
-          cargo test --all-targets
-
       # --locked fails the run if Cargo.lock no longer matches Cargo.toml.
       - name: Build
         run: cargo build --release --locked
@@ -126,7 +144,7 @@ jobs:
           sha256sum "$name.zip" > "$name.zip.sha256"
           ls -la
 
-      # Only after the gate and the build passed. A plain push: if main moved
+      # Only after CI passed and the build passed. A plain push: if main moved
       # meanwhile it is refused and no release is made (run again).
       - name: Push the version bump to main
         if: env.BUMPED == '1'
