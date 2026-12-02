@@ -71,6 +71,10 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
     let usage = usage(&log);
     let digest = crate::digest::of_log(&log);
+    let why = match cut_short(&digest) {
+        Some(cut) if code == Some(0) => cut,
+        _ => why,
+    };
     if !digest["plan_usage"].is_null() {
         let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"]});
         let _ = db::kv_set(&c, "*", "plan_usage", &at.to_string());
@@ -102,6 +106,26 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         format!("job {job}: {why}"),
     ))
 }
+
+/// Why a run that exited 0 is not finished: its engine ended while a
+/// subagent it started was still working, so that work was cut off.
+pub fn cut_short(digest: &Value) -> Option<String> {
+    let cut: Vec<&str> = digest["subagents_cut"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    (!cut.is_empty()).then(|| {
+        format!(
+            "{SUBAGENT_CUT}the engine exited while its subagent was still working ({}); \
+             that work was cut off, so finish it yourself in this session and do not start subagents",
+            cut.join("; ")
+        )
+    })
+}
+
+/// How the reason of a run cut short by its subagent starts.
+pub const SUBAGENT_CUT: &str = "subagent cut off: ";
 
 /// Runs the engine; returns its exit code (`None` when it was stopped), why
 /// it ended, and its start-up tokens (the first request's input).

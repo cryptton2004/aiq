@@ -40,6 +40,7 @@ mod interactive;
 mod jobs;
 mod lan;
 mod launch;
+mod lean;
 mod machines;
 mod mainred;
 mod measures;
@@ -190,7 +191,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 16] = [
+const FEATURES: [&str; 18] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -207,6 +208,8 @@ const FEATURES: [&str; 16] = [
     "project-ait",
     "machines",
     "test-keys",
+    "lean-workers",
+    "engine-costs",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {

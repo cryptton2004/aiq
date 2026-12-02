@@ -126,7 +126,10 @@ workers = 2
 
 `--tools` loads only the built-in tools a worker needs and
 `--strict-mcp-config` loads no MCP servers, so the other tool definitions
-are not paid for in every request. `--allowedTools` is different: it only
+are not paid for in every request. aiq adds both to a claude command that
+lacks them, and takes the subagent tools (`Task`, `Agent`,
+`SendMessage`) out of `--tools` unless you set `subagents = on`: a
+headless worker that ends while its subagent works cuts that work off. `--allowedTools` is different: it only
 pre-approves tools, and every tool still loads. Add a tool to `--tools`
 (for example `Skill`) if a worker's pack needs it.
 
@@ -197,8 +200,10 @@ To open it from another PC or a phone on your home network:
    https://192.168.1.49:7421/), accept the certificate warning once (it is
    your own certificate; compare the fingerprint if you like), and type the
    token. The device stays signed in for a year. To show
-money next to tokens, set your prices once, for example
+money by your own prices, set them once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
+Without prices, aiq shows the cost the engine itself reports (US
+dollars).
 To compare with how things went before aiq, type the old weeks into the
 Measures page ("Weeks before aiq"), and add a marker on switch day
 (`aiq marker add "switch to aiq"`).

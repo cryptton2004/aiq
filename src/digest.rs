@@ -24,10 +24,12 @@ pub fn of_log(log: &Path) -> Value {
     let mut last = String::new();
     let mut result = Value::Null;
     let mut limits = Value::Null;
+    let mut agents = Subagents::default();
     for l in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(l.trim()) else {
             continue;
         };
+        agents.read(&v);
         if v["type"] == "result" {
             result = json!({"subtype": v["subtype"], "is_error": v["is_error"],
                 "turns": v["num_turns"], "cost_usd": v["total_cost_usd"]});
@@ -88,7 +90,71 @@ pub fn of_log(log: &Path) -> Value {
     };
     json!({"tools": tools, "denied": denied, "files": files, "commits": commits,
         "criteria": criteria, "errors": errs, "last": last, "result": result,
-        "plan_usage": limits, "lines": text.lines().count()})
+        "plan_usage": limits, "lines": text.lines().count(), "subagents_cut": agents.cut()})
+}
+
+/// The engine's own subagents (not those a subagent started), by run:
+/// what each was for and how it last stood, and the tasks the main agent
+/// stopped itself.
+#[derive(Default)]
+struct Subagents {
+    runs: Vec<(String, String, String, String)>,
+    stopped: Vec<String>,
+}
+
+impl Subagents {
+    fn read(&mut self, v: &Value) {
+        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        if v["type"] == "system" {
+            match v["subtype"].as_str() {
+                Some("task_started")
+                    if v["task_type"] == "local_agent" && v["owned_by_subagent"] != true =>
+                {
+                    self.runs.push((
+                        s("run_id"),
+                        s("task_id"),
+                        s("description"),
+                        "running".into(),
+                    ));
+                }
+                Some("task_notification") | Some("task_updated") => {
+                    let status = v["status"]
+                        .as_str()
+                        .or(v["patch"]["status"].as_str())
+                        .unwrap_or("");
+                    let run = s("run_id");
+                    if !status.is_empty()
+                        && let Some(r) = self.runs.iter_mut().find(|r| r.0 == run)
+                    {
+                        r.3 = status.to_string();
+                    }
+                }
+                _ => {}
+            }
+        }
+        for t in v["message"]["content"].as_array().into_iter().flatten() {
+            if t["type"] == "tool_use"
+                && matches!(t["name"].as_str(), Some("TaskStop" | "KillShell"))
+            {
+                for x in t["input"].as_object().into_iter().flatten() {
+                    if let Some(id) = x.1.as_str() {
+                        self.stopped.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Subagents still running when the engine exited (or killed by its
+    /// exit): what each was for.
+    fn cut(&self) -> Vec<String> {
+        self.runs
+            .iter()
+            .filter(|r| matches!(r.3.as_str(), "running" | "killed" | "stopped"))
+            .filter(|r| !self.stopped.contains(&r.1))
+            .map(|r| r.2.clone())
+            .collect()
+    }
 }
 
 /// A job's log path, its data, its kind and its state.
@@ -278,6 +344,31 @@ pub fn cmd_log(repo: &Repo, job: &str, tail: Option<&str>, grep: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_subagent_killed_by_the_engine_exiting_counts_as_cut() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-digest-sub-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("engine.log");
+        let lines = [
+            json!({"type":"system","subtype":"task_started","task_id":"a1","run_id":"r1","task_type":"local_agent","description":"first try"}),
+            json!({"type":"system","subtype":"task_notification","task_id":"a1","run_id":"r1","status":"completed"}),
+            json!({"type":"system","subtype":"task_started","task_id":"a1","run_id":"r2","task_type":"local_agent","description":"fix merged build"}),
+            json!({"type":"system","subtype":"task_started","task_id":"b1","run_id":"r3","task_type":"local_agent","owned_by_subagent":true,"description":"inner"}),
+            json!({"type":"system","subtype":"task_started","task_id":"c1","run_id":"r4","task_type":"local_agent","description":"stopped on purpose"}),
+            json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"TaskStop","input":{"task_id":"c1"}}]}}),
+            json!({"type":"system","subtype":"task_updated","task_id":"c1","run_id":"r4","patch":{"status":"killed"}}),
+            json!({"type":"system","subtype":"task_updated","task_id":"a1","run_id":"r2","patch":{"status":"killed"}}),
+            json!({"type":"result","subtype":"success","result":"The subagent is still working"}),
+        ];
+        let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+        std::fs::write(&log, text.join("\n")).unwrap();
+        let d = of_log(&log);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(d["subagents_cut"], json!(["fix merged build"]));
+    }
 
     #[test]
     fn digest_counts_tools_files_and_errors() {

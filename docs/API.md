@@ -52,6 +52,8 @@ listed:
 | `project-ait` | `aiq project add --ait <program>\|off` links a project to its ait; `project add` and `project list` answer `ait` and `ait_from` |
 | `machines` | `aiq agent`, `aiq machines`, `aiq migrate`, `/api/machines` and the `/agent/` routes (section 5, "Other PCs") |
 | `usage-limit-hold` | no job starts while the engine's plan usage limit holds; a job that died on it is `paused` until the reset |
+| `lean-workers` | claude worker commands get no MCP servers, a short tool list and no subagents (`subagents = on` keeps them); a build its exit cut a subagent short is resumed |
+| `engine-costs` | money falls back to the cost the engine reported; Bridge `last24.money` and a job's `cost_usd` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -178,7 +180,7 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `time`, `builders`, `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
 | `/api/version` | `{"version", "api", "schema", "exe", "pid", "previous"}` (`previous`: the version a rollback brings back, or null) |
 | `/api/update/latest` | `{"tag", "newer": bool, "zip", "sha256"}` |
-| `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree) and `stoppable` |
+| `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree), `stoppable`, `cost_usd` (as its engine reported) and `subagent_tokens_in` |
 
 ### Writing (POST `/api/<p>/action`)
 
@@ -232,6 +234,23 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-02, api 1**: lean workers and costs. Every claude worker
+  command gains `--strict-mcp-config` and, when it names no `--tools`,
+  `--tools Read,Edit,Write,Bash,Grep,Glob`; `Task`, `Agent` and
+  `SendMessage` are taken out of its `--tools` unless the new config key
+  `subagents = on`. A build that exits 0 while a subagent it started is
+  still working is resumed, not submitted: its `why` (tick row `reason`,
+  event `build resumed`) starts `subagent cut off: `; `log <job> --digest`
+  gains `subagents_cut` (what each cut-off subagent was doing). The `boot`
+  item under `needs_you` no longer counts toward `needs_you_max`;
+  `boot-cost` clears it when the largest `engine.*` command measures
+  within `boot_budget` (answer field `alarm_cleared`, event `boot cleared`)
+  and measures each command as a worker runs it. Money falls back to the
+  engine's own reported cost (US dollars) when no price matches. Bridge
+  `last24` gains `money` and `money_per_publish`; `/api/<p>/job/<n>`
+  gains `cost_usd` and `subagent_tokens_in`. Features `lean-workers` and
+  `engine-costs`.
 
 - **2026-12-02, api 1**: test keys. New config key `test_keys`, named in
   the build and rework briefs (without it they show a key from the last

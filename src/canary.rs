@@ -183,6 +183,27 @@ pub fn boot_cost(repo: &Repo, cfg: &Config, job: i64, issue: &str, data: &Value)
     Ok(())
 }
 
+/// `aiq boot-cost` measured the build command's start-up at `tokens`: a
+/// standing boot alarm is cleared when that is within `boot_budget`, so a
+/// fix the owner measured does not wait for the next fresh build.
+pub fn measured_boot(repo: &Repo, cfg: &Config, tokens: u64) -> Result<bool> {
+    let c = db::open()?;
+    let standing = db::kv_get(&c, &repo.project, "boot_alarm")?.is_some_and(|m| !m.is_empty());
+    let budget = cfg.number("boot_budget", 0)?;
+    if !standing || (budget > 0 && tokens > budget) {
+        return Ok(false);
+    }
+    raise(&c, &repo.project, "boot_alarm", "", &Value::Null)?;
+    events::append(
+        repo,
+        None,
+        "boot",
+        "cleared",
+        json!({"reason": format!("aiq boot-cost measured {tokens} start-up tokens, within boot_budget {budget}")}),
+    )?;
+    Ok(true)
+}
+
 /// The start-up tokens a standing boot alarm was raised for: from its
 /// parts, or from an older alarm's text (`... with N tokens ...`).
 pub fn alarm_tokens(msg: &str, parts: Option<&Value>) -> Option<u64> {

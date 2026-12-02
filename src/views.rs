@@ -469,7 +469,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let day = now - DAY;
     let n24 = crate::measures::numbers(repo, cfg, day)?;
     let (idle_ready, idle_none) = crate::measures::idle_hours(p, day)?;
-    let last24 = json!({"shipped": n24["published"], "median": n24["lead_ms"].as_i64().map(mins),
+    let last24 = json!({"money": n24["money"], "money_per_publish": n24["money_per_publish"], "shipped": n24["published"], "median": n24["lead_ms"].as_i64().map(mins),
         "redone": n24["refused_issues"], "jobs": n24["jobs"],
         "idle_ready_h": (idle_ready * 10.0).round() / 10.0, "idle_none_h": (idle_none * 10.0).round() / 10.0,
         "split": crate::measures::time_split(p, day)?});
@@ -553,6 +553,7 @@ pub fn job(repo: &Repo, id: i64) -> Result<Value> {
         "engine": d["engine"], "model": d["model"], "elapsed": mins(end - started),
         "engine_session": d["engine_session"], "reason": d["why"], "log": d["log"],
         "boot_tokens": d["boot_tokens"], "digest": digest, "dir": d["dir"],
+        "cost_usd": digest["result"]["cost_usd"], "subagent_tokens_in": d["engine_result"]["subagent_tokens"]["in"],
         "steps": crate::digest::steps(std::path::Path::new(d["log"].as_str().unwrap_or("")), 400),
         "stoppable": kind == "build" && (state == "running" || state == "starting")}),
     )

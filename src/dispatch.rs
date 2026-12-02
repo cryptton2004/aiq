@@ -340,7 +340,7 @@ fn submittable(
 ) -> Result<std::result::Result<String, String>> {
     let id = j.issue.as_str();
     let code = j.data["why"].as_str().unwrap_or("").to_string();
-    if j.code != Some(0) {
+    if j.code != Some(0) || code.starts_with(worker::SUBAGENT_CUT) {
         return Ok(Err(code));
     }
     let dir = PathBuf::from(j.data["dir"].as_str().unwrap_or("."));
@@ -385,6 +385,9 @@ fn lanes(cfg: &Config) -> Vec<Vec<String>> {
 }
 
 /// Owner-facing items that stop new builds at `needs_you_max` (§14.5).
+/// The start-up cost alarm is shown but not counted: it is a cost warning,
+/// not a decision, and only a new build can clear it (on 2026-12-02 it
+/// and four waits held both slots idle for 2.5 hours).
 pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
     let blocked = ait
         .list("blocked")?
@@ -395,7 +398,11 @@ pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
                 .is_some_and(|r| r.trim_end().ends_with("wake: owner"))
         })
         .count();
-    Ok(blocked + crate::canary::standing(repo)?.len())
+    let alarms = crate::canary::standing(repo)?
+        .iter()
+        .filter(|(kind, _)| *kind != "boot")
+        .count();
+    Ok(blocked + alarms)
 }
 
 fn lane_of(lanes: &[Vec<String>], id: &str) -> i64 {

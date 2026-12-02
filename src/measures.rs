@@ -149,13 +149,16 @@ pub fn jobs(project: &str, from: i64) -> Result<Vec<Job>> {
     .db()
 }
 
-/// The money a job cost, by the owner's prices (`None` without one).
+/// The money a job cost: by the owner's prices when one matches its model,
+/// else what the engine itself reported (claude's `total_cost_usd`, in US
+/// dollars); `None` when neither is known.
 pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
     crate::telemetry::job_cost(
         prices,
         j.data["model"].as_str().unwrap_or(""),
         &j.data["engine_result"]["usage"],
     )
+    .or_else(|| j.data["digest"]["result"]["cost_usd"].as_f64())
 }
 
 /// DORA grade, from the published bands (DORA 2023).
