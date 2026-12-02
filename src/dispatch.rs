@@ -53,6 +53,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     let ait = Ait::new(repo, cfg)?;
+    crate::canary::recheck_boot(repo, cfg)?;
     let mut rows = Vec::new();
     let mut running: Vec<(String, i64)> = Vec::new();
     let mut paused: Vec<String> = Vec::new();
@@ -153,14 +154,24 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     if j.state == "paused" {
         let due = j.data["resume_after"].as_i64().unwrap_or(0);
         let limit = j.data["paused_for"] == "limit";
-        if now_i64() < due {
-            return Ok(json!({"issue": id, "job": j.id, "state": "paused",
-                "reason": if limit { "a usage or rate limit; it resumes when it resets" }
-                    else { "over its token budget; it resumes later" }}));
+        let hold = if limit {
+            crate::holds::launch_hold(repo, cfg, 0)?
+        } else {
+            None
+        };
+        if now_i64() < due || hold.is_some() {
+            let reason = match hold {
+                Some(h) => h,
+                None if limit => {
+                    "it stopped on the engine's usage limit; it resumes after the reset".to_string()
+                }
+                None => "over its token budget; it resumes later".to_string(),
+            };
+            return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": reason}));
         }
         set_state(j.id, "interrupted")?;
         let why = if limit {
-            "it stopped at a usage or rate limit, which has reset; continue where you left off"
+            "the engine's usage limit stopped it, not this work; it has reset, so carry on where you were"
         } else {
             "it was paused at its token budget; continue within the budget"
         };
@@ -183,7 +194,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         Some("the worker process is gone (a crash or a reboot)".to_string())
     };
     if j.state == "exited" {
-        crate::boot::cost(repo, cfg, j.id, &j.issue, &j.data)?;
+        crate::canary::boot_cost(repo, cfg, j.id, &j.issue, &j.data)?;
     }
     let me = ait.as_session(&j.session);
     if let Some(w) = j.data["why"]
@@ -226,18 +237,6 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         set_state(j.id, "interrupted")?;
         return Ok(json!({"issue": id, "job": j.id, "state": "released", "reason": why}));
     }
-    if why.starts_with(crate::limits::WHY) {
-        // Not a failed build: paused until the limit resets, not counted.
-        let reset = j.data["limit_reset"].as_i64();
-        let until = crate::limits::pause_until(repo, cfg, id, j.id, reset)?;
-        let c = db::open()?;
-        c.execute(
-            "UPDATE jobs SET state = 'paused', data = json_set(data, '$.resume_after', ?1, '$.paused_for', 'limit') WHERE id = ?2",
-            params![until, j.id],
-        )
-        .db()?;
-        return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": why}));
-    }
     if let Some(b) = why.strip_prefix("budget: ") {
         // Over its token budget: paused, not charged; resumed later (§11).
         // aiq leaves the handoff, bound to the commits it was written at.
@@ -264,6 +263,9 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             json!({"job": j.id, "reason": b}),
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": b}));
+    }
+    if j.state == "exited" && crate::holds::limit_hit(&j.data) {
+        return limit_pause(repo, j);
     }
     if stops >= 1 {
         set_state(j.id, "failed")?;
@@ -297,6 +299,35 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
+}
+
+/// A job that died on the engine's usage limit did no work: it is paused,
+/// not charged a stop, and resumed in its session once the limit resets
+/// (or in 30 minutes when the engine named no reset).
+fn limit_pause(repo: &Repo, j: &Open) -> Result<Value> {
+    let minute = i64::try_from(worker::minute_ms()).unwrap_or(60_000);
+    let until = crate::holds::rejected_until(&j.data["digest"]["plan_usage"])
+        .map(|(t, _)| t + minute)
+        .filter(|t| *t > now_i64())
+        .unwrap_or_else(|| now_i64() + 30 * minute);
+    let c = db::open()?;
+    c.execute(
+        "UPDATE jobs SET state = 'paused', data = json_set(data, '$.resume_after', ?1, '$.paused_for', 'limit') WHERE id = ?2",
+        params![until, j.id],
+    )
+    .db()?;
+    let reason = format!(
+        "the engine's usage limit stopped it; it resumes after {}",
+        crate::holds::clock(until)
+    );
+    events::append(
+        repo,
+        Some(&j.issue),
+        "build",
+        "paused",
+        json!({"job": j.id, "reason": reason}),
+    )?;
+    Ok(json!({"issue": j.issue, "job": j.id, "state": "paused", "reason": reason}))
 }
 
 /// The submitted commit, or why the work cannot be submitted.
@@ -392,7 +423,7 @@ fn start(
     }
     let mut rows = Vec::new();
     // Reviews first (design §6): finished work lands before new work starts.
-    match crate::peak::hold(repo, cfg, cfg.number("timeout.verify", 60)?)? {
+    match crate::holds::launch_hold(repo, cfg, cfg.number("timeout.verify", 60)?)? {
         Some(why) => rows.push(idle(&why)),
         None => {
             let v = crate::review::start(ait, repo, cfg, workers - running.len() - others)?;
@@ -414,7 +445,7 @@ fn start(
             rows.extend(r);
         }
     }
-    if let Some(why) = crate::peak::hold(repo, cfg, cfg.number("timeout.build", 150)?)? {
+    if let Some(why) = crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)? {
         if rows.iter().all(|r| r["state"] != "idle") {
             rows.push(idle(&why));
         }
@@ -478,15 +509,8 @@ fn start(
     if busy >= workers {
         return Ok(rows);
     }
-    if let Some(why) = crate::breaker::check(repo, cfg)? {
-        rows.push(idle(&format!("breaker open: {why}")));
-        return Ok(rows);
-    }
-    let max = cfg.number("needs_you_max", 5)? as usize;
-    let n = needs_you(ait, repo)?;
-    if n >= max {
-        let s = if n == 1 { "item needs" } else { "items need" };
-        rows.push(idle(&format!("{n} {s} you (needs_you_max = {max})")));
+    if let Some(why) = crate::holds::build_hold(ait, repo, cfg, true)? {
+        rows.push(idle(&why));
         return Ok(rows);
     }
     let policy = crate::policy::of(cfg)?;

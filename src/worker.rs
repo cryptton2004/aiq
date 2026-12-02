@@ -12,7 +12,7 @@ use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::now_i64;
 use crate::output::Output;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::path::PathBuf;
@@ -65,14 +65,6 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         ),
     };
     let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
-    // A usage or rate limit is not a failed build (crate::limits).
-    let limit = code
-        .filter(|c| *c != 0)
-        .and_then(|_| crate::limits::hit(&log));
-    let why = match limit {
-        Some(reset) => crate::limits::why(reset),
-        None => why,
-    };
     let usage = usage(&log);
     let digest = crate::digest::of_log(&log);
     if !digest["plan_usage"].is_null() {
@@ -83,7 +75,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         c.execute(
             "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
-                    '$.boot_tokens', ?8, '$.digest', json(?9), '$.limit_reset', ?10)
+                    '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10)
              WHERE id = ?7",
             params![
                 code,
@@ -95,7 +87,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 job,
                 boot,
                 digest.to_string(),
-                limit.flatten()
+                last_context(&log)
             ],
         )
         .db()?;
@@ -306,6 +298,45 @@ fn kill_tree(child: &mut Child) {
 
 /// Tokens in (fresh, cache writes and cache reads) and out, and the engine's
 /// own result line, from the last `result` message of a stream-json log.
+/// Above this many tokens of context, a rework starts a fresh session
+/// instead of resuming the old one.
+pub const RESUME_MAX_CONTEXT: i64 = 150_000;
+
+/// The context a job's session had at its last request, if recorded.
+pub fn context_of(job: i64) -> Result<Option<i64>> {
+    let c = db::open()?;
+    let v: Option<Option<i64>> = c
+        .query_row(
+            "SELECT json_extract(data, '$.context_tokens') FROM jobs WHERE id = ?1",
+            params![job],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    Ok(v.flatten())
+}
+
+/// The size of the session's context at its last request (fresh input,
+/// cache writes and cache reads; the main conversation's, not a
+/// subagent's): what a resume of it replays first.
+pub fn last_context(log: &std::path::Path) -> Option<i64> {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    text.lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+        .filter(|v| {
+            v["type"] == "assistant"
+                && v["message"]["usage"].is_object()
+                && !v["parent_tool_use_id"].is_string()
+        })
+        .map(|v| {
+            let u = &v["message"]["usage"];
+            let n = |k: &str| u[k].as_i64().unwrap_or(0);
+            n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens")
+        })
+        // A run that died on a limit ends with an empty request.
+        .rfind(|n| *n > 0)
+}
+
 fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     let Some(r) = text
@@ -318,14 +349,71 @@ fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     let u = &r["usage"];
     let n = |k: &str| u[k].as_i64().unwrap_or(0);
     let tin = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+    // The engine's result counts its own requests only, not those of the
+    // subagents it started (CORE-6-10's job 63: 0.44M recorded, 20.8M
+    // read). Each subagent request is counted once, by its message id.
+    let (sub_in, sub_out) = subagents(&text);
     let keep = json!({
         "session_id": r["session_id"],
         "subtype": r["subtype"],
         "usage": r["usage"],
+        "subagent_tokens": {"in": sub_in, "out": sub_out},
         "result": r["result"].as_str().map(|s| s.chars().take(2000).collect::<String>()),
     });
     if u.is_null() {
         return (None, None, keep);
     }
-    (Some(tin), Some(n("output_tokens")), keep)
+    (Some(tin + sub_in), Some(n("output_tokens") + sub_out), keep)
+}
+
+/// Input and output tokens of the subagents' requests in a log.
+fn subagents(text: &str) -> (i64, i64) {
+    let mut seen = std::collections::HashSet::new();
+    let (mut tin, mut tout) = (0, 0);
+    for v in text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+    {
+        if v["type"] != "assistant" || !v["parent_tool_use_id"].is_string() {
+            continue;
+        }
+        let u = &v["message"]["usage"];
+        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
+        if !u.is_object() || (!id.is_empty() && !seen.insert(id)) {
+            continue;
+        }
+        let n = |k: &str| u[k].as_i64().unwrap_or(0);
+        tin += n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+        tout += n("output_tokens");
+    }
+    (tin, tout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_requests_count_and_do_not_set_the_context() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-usage-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("engine.log");
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","usage":{"input_tokens":5,"cache_read_input_tokens":80000,"output_tokens":10}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"s1","usage":{"input_tokens":5,"cache_read_input_tokens":300000,"output_tokens":20}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"id":"s1","usage":{"input_tokens":5,"cache_read_input_tokens":300000,"output_tokens":20}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m2","usage":{"input_tokens":0,"output_tokens":0}}}"#,
+            r#"{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":10,"cache_read_input_tokens":90000,"output_tokens":40}}"#,
+        ];
+        std::fs::write(&log, lines.join("\n")).unwrap();
+        let (tin, tout, keep) = usage(&log);
+        let ctx = last_context(&log);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(tin, Some(90_010 + 300_005));
+        assert_eq!(tout, Some(60));
+        assert_eq!(keep["subagent_tokens"]["in"], 300_005);
+        assert_eq!(ctx, Some(80_005));
+    }
 }

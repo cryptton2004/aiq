@@ -382,6 +382,22 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
                 .map(|m| format!(", about {m:.2} in money"))
                 .unwrap_or_default()
         ));
+        let spend: Vec<String> = n["tokens_by_spend"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| match v["per_publish"].as_i64() {
+                Some(p) => format!("{k} {p}"),
+                None => format!("{k} {} (nothing published)", v["tokens"]),
+            })
+            .collect();
+        if !spend.is_empty() {
+            text.push_str(&format!(
+                "  tokens per publish by spend: {}; {}% of all tokens were cache reads\n",
+                spend.join(", "),
+                n["cache_read_pct"].as_f64().map_or(0.0, f64::round)
+            ));
+        }
         rows.push(n);
     }
     Ok(Output::new(

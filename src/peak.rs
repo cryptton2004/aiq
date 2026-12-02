@@ -164,9 +164,6 @@ pub fn hold(repo: &Repo, cfg: &Config, minutes: u64) -> Result<Option<String>> {
     if let Some(why) = db::kv_get(&c, &repo.project, "paused")?.filter(|p| !p.is_empty()) {
         return Ok(Some(format!("paused: {why}")));
     }
-    if let Some(why) = crate::limits::hold()? {
-        return Ok(Some(why));
-    }
     let Some(spec) = cfg
         .values
         .get("peak_hours")

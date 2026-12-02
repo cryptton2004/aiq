@@ -160,6 +160,12 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
         .unwrap();
     wait_for("the run to start", || beat.exists() && !restart.exists());
     std::fs::write(&restart, "updated\n").unwrap();
+    // A second update restarts the restarted run too: its first parent
+    // starts it again (the 2026-12-01 chain of three runs after updates).
+    wait_for("the restarted run", || !restart.exists());
+    let _ = std::fs::remove_file(&beat);
+    wait_for("the restarted run's tick", || beat.exists());
+    std::fs::write(&restart, "updated again\n").unwrap();
     let o = common::wait(run);
     assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
     assert!(!restart.exists());
@@ -170,8 +176,8 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
         .filter(|v| v["pass"].is_object())
         .count();
     assert!(
-        passes >= 4,
-        "a tick, then three after the restart: {}",
+        passes >= 5,
+        "a tick, one or more, then three after the second restart: {}",
         o.stdout
     );
 

@@ -46,6 +46,15 @@ the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
 protect.
 
+So that a red gate tells the builder what to fix, have the gate print a
+line `FAIL <step> (...)` for its failing step, followed by a block
+`=== <step>: FAIL ...` with that step's output (or write the step's name to
+`failed-steps.txt` in `GATE_RESULTS_DIR`). aiq puts the step and its first
+error in the refusal, and does not charge a red whose output names the
+machine (a database that did not start, a full disk). Optionally set
+`pregate` to a quick check (a build and a size check) for builders to run
+before they stop.
+
 Commit the config and the gate script through aiq itself: put them on a
 branch, then `aiq land <branch>` from the target repository. Copies of the
 same files already in your checkout (byte for byte) do not hold that
@@ -202,7 +211,7 @@ gate, the tests, the config and the dependency list. To use it, run
 | `aiq install` | adds the gate worktree |
 | `aiq project add . [--weight n]` / `aiq project list` | registers a repository for `aiq run` |
 | `aiq land <rev>` | queues a commit and publishes it to main if it can go now |
-| `aiq status [--line]` | what is held and why, stalls, why slots are idle |
+| `aiq status [--line]` | what is held and why, stalls, why slots are idle (the same reason dispatch has) |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |
 | `aiq allow <ID>` | lets a change to a protected path land |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |

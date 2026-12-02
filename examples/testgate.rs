@@ -6,7 +6,8 @@
 //! `exit N` (the exit code, default 0), `fail <key>` (written to
 //! failed-tests.txt), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
 //! and fail `<path>` when that file is in the tree it runs on), `sleep N`
-//! (seconds, at most 30, before it ends). By default every cited test is
+//! (seconds, at most 30, before it ends), `say <text>` (a line of the
+//! gate's output, as a real gate names its failing step). By default every cited test is
 //! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
 //! was given.
 
@@ -46,6 +47,10 @@ fn main() {
     let mut failed = Vec::new();
     let mut extra: Vec<String> = Vec::new();
     for l in script.lines() {
+        if let Some(text) = l.strip_prefix("say ") {
+            println!("{text}");
+            continue;
+        }
         let mut w = l.split_whitespace();
         match (w.next(), w.next()) {
             (Some("exit"), Some(n)) => code = n.parse().unwrap_or(1),

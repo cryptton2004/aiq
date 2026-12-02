@@ -76,12 +76,12 @@ reads it again for each request.
 | `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% |
 | `budget_pause_minutes` | `60` (how long a job paused at its budget waits) |
 | `boot_budget` | `0` (none); a build's start-up tokens over it (fresh sessions only) raise a Needs-you item |
-| `limit_wait_minutes` | `30` (how long a build stopped at a usage limit waits when the engine names no reset time) |
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
 | `review_diff_lines` | `800` (diff lines put in a review brief) |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
+| `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) |
@@ -227,11 +227,17 @@ from there; while `tools/aiq/default.cfg` is missing, main's committed copy
 applies). A standing canary alarm follows, as `NEEDS YOU: ...`. Then up to three
 stall lines, `STALLED: ...`: an issue in review whose reviews have all
 been done for over 2 h but integration has not taken it; a review child
-ready and unclaimed for over 30 min; nothing published for 24 h while
+ready and unclaimed for over 30 min (not when its parent is blocked or back
+in rework: then it waits for the parent); nothing published for 24 h while
 issues are ready (once anything was ever published). They are left out
 when ait cannot be reached. With an engine set, `workers: N of M build
-slot(s) idle: <why>` says why slots sit idle (paused, peak hours, the
-owner's queue at `needs_you_max`, or nothing ready).
+slot(s) idle: <why>` says why slots sit idle, by the same checks in the
+same order as dispatch: paused, peak hours, the engine's plan usage limit
+(with its reset time), the breaker (with its reason), the owner's queue at
+`needs_you_max`; then "N issue(s) ready to build; the next tick starts
+them", or "nothing ready to build" only when ait has nothing buildable. A
+standing boot alarm that the current `boot_budget` covers is cleared, not
+shown.
 
 `--line` prints one line for a SessionStart hook: the most urgent line
 (main red, paused, needs you, aiq run stopped, stalled, held, warning), else a
@@ -339,7 +345,9 @@ While it is stale, any other command in a registered project prints
 their own way).
 Prints each tick as it runs (`--json`: one `{"tick", "project", "pass"}` line
 per project per tick). After `aiq update` it ends the tick it is in and
-runs again on the new exe with the same options. Each project ticks on its own thread, so a long gate
+runs again on the new exe with the same options; the process that first
+started it waits for it, and a later update restarts it from that same
+process, so updates never leave a chain of waiting runs. Each project ticks on its own thread, so a long gate
 in one project does not hold up another; gates whose `gate_resources` share
 a name wait for each other (a lock per name in `AIQ_HOME`), and projects
 take turns to dispatch so the machine cap holds.
@@ -368,6 +376,30 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    its config, as aiq does, whatever `AIT_EXE` the shell that started
    `aiq run` had). Exit 0 is green. Logs and results are kept under
    `<git-common-dir>/aiq/runs/`.
+   A red gate is read before it is charged. aiq takes the failing step and
+   its first error lines from the gate's output (a line `FAIL <step> (...)`
+   and the block `=== <step>: FAIL ...` after it, or the first line of
+   `failed-steps.txt` in `GATE_RESULTS_DIR`), with the gate worktree's path
+   taken out, and the refusal reads `gate red at <step>: <first error>
+   (exit n); main is unchanged; the gate's log is <path>`. Then:
+   - **the branch's** (a build or compile error, a size or lint check, a
+     failing test): rework, `ready`, with that reason in the note and the
+     builder's brief. Only the *same* failure again (same step and error,
+     line numbers aside) goes to `blocked ... wake: owner`
+     (`refuse_blocked_same`); `refuse_blocked_total` counts only refusals
+     since the owner last answered, sent it back or had it gated again;
+   - **the machine's** (the step's output names LocalDB or SQL Server
+     failing, a refused connection, a full disk, a file in use, a usage
+     limit): not charged. The issue stays in review (row `waiting`, cause
+     `gate-environment`) and is gated again after 15, 30, then every 60
+     minutes; from the second such red in a row a `gate` item under
+     `needs_you` asks the owner to fix the machine, and the next green gate
+     clears it;
+   - **a known flake** (every failing test failed before on a tree that
+     later passed): gated again at once, not charged; the same flake twice
+     on the same tip is charged as the branch's.
+
+   The `gate red` event carries `step`, `errors` and `class`.
 4. After green, everything is read again: the authority, the criteria, and
    each `test:` key must be in `passed-tests.txt`. If main moved meanwhile, it
    merges and gates again (three gates at most per tick); main going
@@ -487,15 +519,6 @@ workers; nobody needs to be at the PC.
   `Agent.SelfTest.Gate.ps1`). The rule is skipped when the owner answered
   after the refusal (an `answer:` or `owner:` note): the rework follows
   the answer.
-- **Usage and rate limits.** An engine that exits because the account hit
-  a usage or rate limit (a rejected rate-limit event, `429`,
-  `usage_limit_reached`, in the engine's own messages, not a tool's
-  output) did not fail its build. The job is `paused` until the limit
-  resets (a minute after the reset time the engine gave, else
-  `limit_wait_minutes`), no new worker starts on the machine until then
-  (the tick's workers say why), and the job then resumes in its own
-  session. It never counts as a stop, so a limit never blocks an issue
-  on the owner.
 - **One resume.** Anything else (no commit, criteria not proven, stopped by
   the watchdog, a worker that died) resumes the same ait session, and the
   same engine session through `resume.<name>` if set, with the reason in
@@ -504,8 +527,21 @@ workers; nobody needs to be at the PC.
 - **Rework goes back to its builder.** An issue refused (red gate, conflict)
   or held after its build comes back to ready; its next build resumes the
   same engine session if the last build ended within `resume_hours`, with
-  the refusal in the brief (`rework`). Issues still claimed by their
+  the refusal in the brief (`rework`). A session whose context had grown
+  past 150,000 tokens is not resumed (every request of a resume re-reads
+  all of it): the rework starts a new session with the same brief, which
+  says so and points at the handoff and the branch's log. Issues still claimed by their
   builder's session are started before new work.
+- **Usage limit.** A job that ends on the engine's plan usage or rate
+  limit (its usage report says rejected, or its result says so: a usage
+  or rate limit, `usage_limit_reached`, `rate_limit_error` or a `429`)
+  did no work: it is `paused` (not a stop, never charged, never sent
+  to the owner) until the reset the engine reported (30 minutes when it
+  named none), then resumed. While the engine's last usage report says a
+  window is used up, no job of any kind starts; `aiq status` says until
+  when.
+- **Pre-gate check.** With `pregate` set, the build brief asks the builder
+  to merge main into its branch and run that command before it stops.
 - **Token budget.** With `budget.build` set, the worker counts the tokens
   of each engine request; at 85% it stops the engine and the job is
   `paused` for `budget_pause_minutes`, then resumed in the same session. A
@@ -618,7 +654,11 @@ does not commit. Then aiq:
   regions (another file, or lines git had merged by itself); `outside`
   lists those files;
 - charges the normal `conflict` rework when markers remain, the merge is
-  no longer in progress, or the issue was submitted again.
+  no longer in progress, or the issue was submitted again;
+- sends it back without a gate (cause `broken-merge`, `ready`) when the job
+  says the merged result does not build (a last line `BROKEN: <file>:
+  <error>`, which its brief asks for, or words like "the build fails"):
+  the merge stays on the branch and the builder gets the job's words.
 
 One refine job per submitted commit: a second conflict at the same commit
 is the normal rework. Without an engine, conflicts are charged as before.
@@ -719,6 +759,10 @@ issue is in review is reviewed by a headless worker:
   gate (`refuse_blocked_same`, `refuse_blocked_total`); its rework resumes
   the builder's session with the findings. Rows: `started`, `reviewing`,
   `passed`, `changes requested`.
+- **A review reads; it does not run.** The brief says the gate builds the
+  change and runs every cited test after the review, so the reviewer runs
+  no builds or tests (their output filled reviewers' context with
+  400,000 to 1,900,000 tokens per review) and judges from the diff.
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
@@ -901,9 +945,11 @@ Settings set here (aiq.db) win over the config file.
 While the breaker is open no new build starts in the project; reviews,
 evidence, integration, publishes and the main-red fix go on. It opens on
 main red, on `breaker_failures` failed jobs within `breaker_window`
-minutes, on a plan usage or rate limit the engine reported, or on too much
-ceremony (more than `ceremony_max` jobs per publish over 24 h, naming the
-three issues with the most jobs). It closes by itself when the cause
+minutes, on a plan usage or rate limit the engine reported (one whose reset
+the engine named holds only until that reset), or on too much ceremony
+(more than `ceremony_max` jobs per publish over 24 h, naming the three
+issues with the most jobs). Ceremony leaves out jobs that failed on a
+usage or rate limit, or within a minute: they did no work. It closes by itself when the cause
 clears, or on `aiq resume`, which starts every window afresh. Each opening
 and closing is an event and a marker on the charts; the idle row says
 `breaker open: ...`. Any cause but main red is also a Waits-on-me item
@@ -912,9 +958,10 @@ and closing is an event and a marker on the charts; the idle row says
 ### `aiq log <job> [--digest | --tail n | --grep text]`
 
 What a job did without reading its log. The digest (default) is kept at
-the job's end: tool calls by name, denied calls, files changed, commits,
-criteria checked, errors (repeats counted), the engine's result and the
-last text. `--tail n` gives the last lines (at most 200), `--grep text` the
+the job's end: how it ended (or its state), tool calls by name, denied
+calls, files changed, commits, criteria checked, errors (repeats counted),
+the engine's result and the last text. A gate job's digest says green or
+red, its log, and for a red the failing step and first error. `--tail n` gives the last lines (at most 200), `--grep text` the
 matching lines (at most 50).
 
 ### `aiq stats [--since 7d]`, `aiq price [<model> <in> <out> [<cache read> [<cache write>]]]`
@@ -923,7 +970,12 @@ matching lines (at most 50).
 the one `--repo`/`--project`/`--config` names): publishes, refusals and
 their causes, jobs, tokens and money (per publish too), redo and escape
 rates (an escape is main red or a revert on main), review reject rate, findings per lens, lead time, time to restore
-and DORA with grades. `--since` takes `30m`, `24h` or `7d`.
+and DORA with grades. `tokens_by_spend` splits the tokens (and tokens per
+publish) into `build` (first attempts), `rework` (later attempts),
+`verify`, `refine` and `other`; `cache_read_pct` is the share of tokens
+read from the engine's prompt cache (a tenth of the price of fresh input).
+The text output prints both. A job's tokens include those of the
+subagents its engine started (the engine's own result leaves them out). `--since` takes `30m`, `24h` or `7d`.
 
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists
@@ -1041,6 +1093,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/delegate.rs` | `aiq delegate` |
 | `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |
 | `src/breaker.rs` | the breaker |
+| `src/holds.rs` | why no job or build may start (shared by dispatch and status); the plan usage limit |
+| `src/redgate.rs` | a red gate's failing step and first errors, and whose fault it was |
 | `src/stalls.rs` | the stall checks and why slots are idle |
 | `src/digest.rs` | `aiq log`: a job's digest |
 | `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |

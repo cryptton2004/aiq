@@ -21,7 +21,7 @@ work in between, and keeps your own checkout usable while it does.
 | Who opens the work | People | aiq starts headless workers on ready issues, up to the number of slots you set |
 | Your own checkout on `main` | You pull, stash, rebase | aiq fast-forwards it. Your edits never block a publish unless they are on the same paths, and are never touched |
 | Review | Someone has to | Another model reviews only the outcome, the criteria and the diff, never the builder's notes |
-| A red gate in a batch | Often everyone waits | The oldest issue is gated alone. A red is charged only to the issue that caused it |
+| A red gate | Often everyone waits, and someone reads the log | The oldest issue of a batch is gated alone. The reason names the failing step and its first error, and goes to the builder as rework. A red that was the machine's (a database that did not start) or a known flaky test is gated again later and charged to nobody |
 | Main itself is red | Blame lands on the next PR | aiq files a P0 bug, builds it first, and charges nobody |
 | A crash or reboot | The run is lost | Gate results are kept by tree. The queue lives in git. The next tick finishes what was left |
 | Is it worth it? | No numbers | Lead time, redo rate, cost per publish, idle slots, DORA, over 24 h, 7 or 30 days |
@@ -35,7 +35,7 @@ work in between, and keeps your own checkout usable while it does.
 | Workers | Headless builds in their own worktrees: briefs, time limits, a no-progress stop, token budgets, one resume, rework in the builder's own session |
 | Reviews | Blind review by another model, a second pass for `risk-high`, optional holdout checks, evidence jobs |
 | Planning | Optional frame jobs answer workers' questions and split approved issues. Agents' ideas wait for you |
-| Safety rails | Protected paths wait for `aiq allow`. A red gate that was not the change's fault is gated again with `aiq regate` (no rebuild). The breaker stops new builds on main red, repeated failures, a plan limit or too much ceremony. Pause and peak hours too. A gate canary checks the gate still fails what it must |
+| Safety rails | Protected paths wait for `aiq allow`. A red gate that was not the change's fault is gated again by itself, or with `aiq regate` (no rebuild). While the engine's plan usage limit holds, no job starts, and a job it stopped resumes after the reset instead of waiting for you. The breaker stops new builds on main red, repeated failures, a plan limit or too much ceremony (jobs that died on a limit do not count). Pause and peak hours too. A gate canary checks the gate still fails what it must |
 | Dashboard | `aiq serve`: the Bridge, Waits on me (each decision with its buttons), Work (delegate any issue), and pages for time, builders, shipping, gate, machines, agents, cost, code health and DORA |
 | Several projects | One `aiq run` serves every registered project. Free slots go to the project with the least recent worker time for its weight |
 | Machine contract | `--json` everywhere, stable error and exit codes, a versioned HTTP API ([API.md](docs/API.md)) |
@@ -74,11 +74,12 @@ gate, workers, and a smoke test.
    with the reasons, in the same model session.
 3. **Reviewed work is gated and published.** aiq merges it with main,
    runs your gate (once per tree), and publishes it to `main` with its
-   proof. A red gate or a conflict sends it back. Evidence that does not
+   proof. A red gate or a conflict sends it back to its builder with the
+   failing step and its first error. Evidence that does not
    hold keeps it in review with a note.
 4. **You decide what only you can.** Questions, protected paths, agents'
-   ideas and repeated failures wait for you on Waits on me. Nothing else
-   does.
+   ideas and the same failure twice wait for you on Waits on me. Nothing
+   else does.
 
 ## Your data and safety
 

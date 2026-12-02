@@ -29,6 +29,9 @@ pub enum Outcome {
     },
     Red {
         msg: String,
+        /// The failing step and its first errors, and whose fault it was.
+        diag: crate::redgate::Diagnosis,
+        class: crate::redgate::Class,
     },
     /// The project's evidence check failed before the gate.
     EvidenceFailed(String),
@@ -82,12 +85,14 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             return Ok(Outcome::Green { passed: g.passed });
         }
         if g.result == "red" && !g.charged {
-            let msg = format!(
-                "{}; main is unchanged; the gate's log is {}",
-                gate::red_text_of(g.code, &g.failed, minutes),
-                g.log
+            return red(
+                repo,
+                cfg,
+                g.code,
+                &g.failed,
+                std::path::Path::new(&g.log),
+                minutes,
             );
-            return Ok(Outcome::Red { msg });
         }
     }
     // Another project's gate may hold a resource this one needs.
@@ -214,22 +219,47 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         .db()?;
         Ok(())
     })?;
-    events::append(
-        repo,
-        issue,
-        "gate",
-        if green { "green" } else { "red" },
-        json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job, "failed": ran.failed}),
-    )?;
+    let mut ev = json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job, "failed": ran.failed});
+    let out = if green {
+        crate::redgate::env_clear(repo)?;
+        Outcome::Green { passed: ran.passed }
+    } else {
+        let o = red(repo, cfg, ran.code, &ran.failed, &ran.log, minutes)?;
+        if let Outcome::Red { diag, class, .. } = &o {
+            ev["step"] = json!(diag.step);
+            ev["errors"] = json!(diag.errors);
+            ev["class"] = json!(crate::redgate::class_name(class));
+        }
+        o
+    };
+    events::append(repo, issue, "gate", if green { "green" } else { "red" }, ev)?;
     if green {
         fault("after_gate");
-        return Ok(Outcome::Green { passed: ran.passed });
     }
+    Ok(out)
+}
+
+/// A red gate as integration reads it: the reason with the failing step and
+/// its first error, and whose fault it was (`redgate`).
+fn red(
+    repo: &Repo,
+    cfg: &Config,
+    code: Option<i32>,
+    failed: &[String],
+    log: &std::path::Path,
+    minutes: u64,
+) -> Result<Outcome> {
+    let results = log.parent().map(|d| d.join("results"));
+    let strip = repo.gate_worktree(cfg).to_string_lossy().to_string();
+    let diag = crate::redgate::diagnose(log, results.as_deref(), &strip);
+    let flaky = crate::measures::flaky_tests(&repo.project)?;
+    let class = crate::redgate::classify(&diag, failed, &flaky, code.is_none());
     let msg = format!(
-        "{}; main is unchanged; the gate's log is {log}",
-        gate::red_text(&ran, minutes)
+        "{}; main is unchanged; the gate's log is {}",
+        crate::redgate::red_text(&diag, code, failed, minutes),
+        log.display()
     );
-    Ok(Outcome::Red { msg })
+    Ok(Outcome::Red { msg, diag, class })
 }
 
 /// Records that the red gate of `tree` was written to ait as a refusal.

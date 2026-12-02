@@ -42,6 +42,8 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
         rows.push(row);
     }
 
+    // A boot alarm the config has since outgrown is not shown.
+    let _ = crate::canary::recheck_boot(repo, cfg);
     let alarms = crate::canary::standing(repo)?;
     let paused = crate::peak::paused(repo)?;
     let main_red = crate::mainred::current(repo)?;

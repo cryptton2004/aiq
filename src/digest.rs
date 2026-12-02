@@ -91,18 +91,33 @@ pub fn of_log(log: &Path) -> Value {
         "plan_usage": limits, "lines": text.lines().count()})
 }
 
-fn job_log(repo: &Repo, job: i64) -> Result<(String, Value)> {
+/// A job's log path, its data, its kind and its state.
+fn job_log(repo: &Repo, job: i64) -> Result<(String, Value, String, String)> {
     let c = db::open()?;
-    let data: String = c
+    let (data, kind, state, col): (String, String, String, Option<String>) = c
         .query_row(
-            "SELECT data FROM jobs WHERE project = ?1 AND id = ?2",
+            "SELECT data, kind, state, log FROM jobs WHERE project = ?1 AND id = ?2",
             params![repo.project, job],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .db()
         .map_err(|_| AiqError::new("NOT_FOUND", format!("no job {job} in {}", repo.project)))?;
     let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-    Ok((d["log"].as_str().unwrap_or("").to_string(), d))
+    let path = d["log"]
+        .as_str()
+        .map(str::to_string)
+        .or(col)
+        .unwrap_or_default();
+    Ok((path, d, kind, state))
+}
+
+/// How a job ended, in words: what the worker recorded, else its state
+/// (a job is "running" only while it runs).
+fn ended(d: &Value, state: &str) -> String {
+    match d["why"].as_str() {
+        Some(w) => w.to_string(),
+        None => state.to_string(),
+    }
 }
 
 /// The run as readable steps, oldest first, the last `max` of them: what
@@ -162,7 +177,7 @@ pub fn cmd_log(repo: &Repo, job: &str, tail: Option<&str>, grep: Option<&str>) -
     let job: i64 = job
         .parse()
         .map_err(|_| AiqError::usage(format!("'{job}' is not a job number")))?;
-    let (path, d) = job_log(repo, job)?;
+    let (path, d, kind, state) = job_log(repo, job)?;
     if let Some(n) = tail {
         let n: usize = n
             .parse()
@@ -190,6 +205,35 @@ pub fn cmd_log(repo: &Repo, job: &str, tail: Option<&str>, grep: Option<&str>) -
             hits.join("\n"),
         ));
     }
+    if kind == "gate" {
+        let red = state == "failed";
+        let diag = crate::redgate::diagnose(
+            Path::new(&path),
+            Path::new(&path)
+                .parent()
+                .map(|p| p.join("results"))
+                .as_deref(),
+            "",
+        );
+        let head = if !red {
+            String::new()
+        } else if diag.step.is_none() {
+            "\nfailed step: (the gate named none; see its log)".to_string()
+        } else {
+            format!("\nfailed step: {}", diag.headline())
+        };
+        let text = format!(
+            "job {job}: gate {}\nlog: {path}{head}\n",
+            match state.as_str() {
+                "ok" => "green",
+                "failed" => "red",
+                s => s,
+            }
+        );
+        let v = json!({"job": job, "kind": "gate", "state": state, "log": path,
+            "step": diag.step, "errors": diag.errors});
+        return Ok(Output::new(v, text));
+    }
     let dg = if d["digest"].is_object() {
         d["digest"].clone()
     } else {
@@ -203,7 +247,7 @@ pub fn cmd_log(repo: &Repo, job: &str, tail: Option<&str>, grep: Option<&str>) -
         .collect();
     let text = format!(
         "job {job}: {}\ntools: {}; denied {}\nfiles: {}\ncommits {}, criteria checked {}\n{}last: {}\n",
-        d["why"].as_str().unwrap_or("running"),
+        ended(&d, &state),
         if tools.is_empty() {
             "none".to_string()
         } else {
@@ -225,7 +269,10 @@ pub fn cmd_log(repo: &Repo, job: &str, tail: Option<&str>, grep: Option<&str>) -
             .collect::<String>(),
         dg["last"].as_str().unwrap_or("")
     );
-    Ok(Output::new(json!({"job": job, "digest": dg}), text))
+    Ok(Output::new(
+        json!({"job": job, "kind": kind, "state": state, "digest": dg}),
+        text,
+    ))
 }
 
 #[cfg(test)]

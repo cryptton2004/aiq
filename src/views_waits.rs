@@ -160,6 +160,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
         let name = match kind {
             "canary" => "Gate canary",
             "config" => "Config unreadable",
+            "gate" => "Gate environment",
             _ => "Start-up cost",
         };
         items.push(with(json!({"kind": name,
