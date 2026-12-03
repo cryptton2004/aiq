@@ -682,8 +682,20 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.tick_until(&fast, |_| {
         t.issue(&d)["issue"]["state"] == "blocked" && t.issue(&idea)["issue"]["state"] == "blocked"
     });
-    // Answered by dropping them, so new builds are not held for the owner.
-    for id in [&a, &l, &d, &idea] {
+    // Answered by dropping them (and anything else earlier scenes left
+    // waiting on the owner), so new builds are not held for the owner.
+    let blocked = t.ait_ok(&["list", "--state", "blocked", "--limit", "100"]);
+    let mut done: Vec<String> = [&a, &l, &d, &idea].iter().map(|s| s.to_string()).collect();
+    done.extend(
+        blocked["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].as_str().unwrap().to_string()),
+    );
+    done.sort();
+    done.dedup();
+    for id in &done {
         t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
     }
 
