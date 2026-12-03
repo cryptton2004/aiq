@@ -80,8 +80,18 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
     }
     t.push_str(&handoff(repo, &main, &b.show["latest_handoff"])?);
     if let Some(why) = b.resumed {
+        let findings = if why.contains("finish refused [review]") {
+            review_findings(repo, b.id)?
+        } else {
+            Vec::new()
+        };
+        // The findings are listed in full below: say them once.
+        let said = match why.split_once("; findings:") {
+            Some((head, _)) if !findings.is_empty() => head,
+            _ => why,
+        };
         t.push_str(&format!(
-            "\n## You are resuming\n\nYour previous run stopped: {why}\nContinue from where the branch is.\n"
+            "\n## You are resuming\n\nYour previous run stopped: {said}\nContinue from where the branch is.\n"
         ));
         if b.fresh {
             t.push_str(
@@ -105,18 +115,15 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
                 ));
             }
         }
-        if why.contains("finish refused [review]") {
-            let findings = review_findings(repo, b.id)?;
-            if !findings.is_empty() {
-                t.push_str(&format!(
-                    "\n## What the review found\n\nEach blocking finding (lens | file:line | what):\n{}\n",
-                    findings
-                        .iter()
-                        .map(|f| format!("- {f}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ));
-            }
+        if !findings.is_empty() {
+            t.push_str(&format!(
+                "\n## What the review found\n\nEach blocking finding (lens | file:line | what):\n{}\n",
+                findings
+                    .iter()
+                    .map(|f| format!("- {f}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
         }
         let refusal = why
             .split_once("finish refused")

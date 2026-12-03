@@ -85,6 +85,7 @@ const KNOWN_PREFIXES: &[&str] = &[
     "prompt.",
     "timeout.",
     "tools.",
+    "skills.",
 ];
 
 /// Keys `aiq serve` may set for a project (kv `setting:<key>`).
@@ -255,6 +256,9 @@ impl Config {
             .unwrap_or_else(|| "../{repo}.worktrees".to_string());
         if worktrees.is_empty() {
             return Err(AiqError::config("worktrees must not be empty"));
+        }
+        for (k, v) in values.iter().filter(|(k, _)| k.starts_with("skills.")) {
+            crate::skills::check(k, v)?;
         }
         Ok(Config {
             file,

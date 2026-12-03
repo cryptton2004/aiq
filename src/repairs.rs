@@ -2,8 +2,10 @@
 //! that was refused lands (its gate green, its merge on main), aiq records
 //! the cause, the refusal and the files the landed change touched, from
 //! the notes and git; never a worker's own summary. A rework brief for the
-//! same cause gets the three most relevant records: most files in common
-//! with the branch being reworked, then the most recent.
+//! same cause gets the three most relevant records (most files in common
+//! with the branch being reworked, then the most recent), each as one
+//! short line: the issue and its title, why it was refused, and the commit
+//! it landed in, which the worker can `git show` when it needs more.
 
 use crate::config::Repo;
 use crate::db::{self, Db};
@@ -68,6 +70,38 @@ fn rank(records: Vec<(String, Value)>, files: &[String], n: usize) -> Vec<(Strin
     r.into_iter().take(n).map(|(_, _, rec)| rec).collect()
 }
 
+/// The most precedents a rework brief lists.
+const PRECEDENTS: usize = 3;
+/// The most characters of a precedent's refusal a brief quotes.
+const REFUSAL_CHARS: usize = 160;
+
+/// One precedent as a brief lists it: no file list (those ran to
+/// kilobytes of paths per issue), the landing commit instead.
+fn line(id: &str, v: &Value) -> String {
+    let refusal = v["refusal"].as_str().unwrap_or("");
+    // The cause is the same as the rework's own: keep only what follows it.
+    let refusal = refusal
+        .strip_prefix("finish refused [")
+        .and_then(|r| r.split_once("]: ").map(|(_, t)| t))
+        .unwrap_or(refusal);
+    let first = refusal.lines().next().unwrap_or("").trim();
+    let mut why: String = first.chars().take(REFUSAL_CHARS).collect();
+    if first.chars().count() > REFUSAL_CHARS {
+        why.push_str("...");
+    }
+    let merge = v["merge"].as_str().unwrap_or("");
+    let short: String = merge.chars().take(10).collect();
+    let landed = if short.is_empty() {
+        "it later landed".to_string()
+    } else {
+        format!("it landed in {short} (`git show --stat {short}`)")
+    };
+    format!(
+        "- {id} ({}): refused for {why}; {landed}",
+        v["title"].as_str().unwrap_or("")
+    )
+}
+
 /// Up to three records of `cause` from other issues, for a rework brief.
 pub fn relevant(repo: &Repo, cause: &str, not: &str, files: &[String]) -> Result<Vec<String>> {
     let c = db::open()?;
@@ -88,22 +122,9 @@ pub fn relevant(repo: &Repo, cause: &str, not: &str, files: &[String]) -> Result
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    Ok(rank(rows, files, 3)
+    Ok(rank(rows, files, PRECEDENTS)
         .into_iter()
-        .map(|(id, v)| {
-            let f: Vec<&str> = v["files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
-            format!(
-                "- {id} ({}) was refused ({}) and then landed changing: {}",
-                v["title"].as_str().unwrap_or(""),
-                v["refusal"].as_str().unwrap_or(""),
-                f.join(", ")
-            )
-        })
+        .map(|(id, v)| line(&id, &v))
         .collect())
 }
 
@@ -188,6 +209,29 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_precedent_is_one_short_line_with_its_landing_commit() {
+        // As job 236's brief had them: thousands of changed paths and a long
+        // refusal. The brief keeps the title, the reason and the commit.
+        let files: Vec<String> = (0..400)
+            .map(|i| format!("src/Game/Systems/Feature{i}/Handler{i}.cs"))
+            .collect();
+        let v = json!({"title": "Add the lore index", "files": files,
+            "refusal": format!("finish refused [review]: tests do not run the index; findings:\n{}", "x".repeat(250)),
+            "merge": "0123456789abcdef0123456789abcdef01234567"});
+        let l = line("LOR-3", &v);
+        assert_eq!(
+            l,
+            "- LOR-3 (Add the lore index): refused for tests do not run the index; findings:; \
+             it landed in 0123456789 (`git show --stat 0123456789`)"
+        );
+        // Three precedents stay well under a kilobyte together.
+        assert!(3 * line("LOR-3", &v).len() < 1000, "{l}");
+        let long = json!({"title": "t", "refusal": "y".repeat(400), "merge": ""});
+        let l = line("A-1", &long);
+        assert!(l.ends_with("...; it later landed") && l.len() < 220, "{l}");
+    }
 
     #[test]
     fn most_files_in_common_then_most_recent() {

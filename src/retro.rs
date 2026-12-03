@@ -205,7 +205,8 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
-        brief(repo, cfg, &digest(ait, repo, since)?, &out),
+        brief(repo, cfg, &digest(ait, repo, since)?, &out)
+            + &crate::skills::section("retro", &pack, &words),
     )?;
     let data = json!({
         "words": words,

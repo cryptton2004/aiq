@@ -149,7 +149,10 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         .collect();
     let out = logs.join("evidence.txt");
     let brief_path = logs.join("brief.md");
-    std::fs::write(&brief_path, brief(repo, cfg, show, hold, &out)?)?;
+    std::fs::write(
+        &brief_path,
+        brief(repo, cfg, show, hold, &out)? + &crate::skills::section("evidence", &pack, &words),
+    )?;
     let data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),

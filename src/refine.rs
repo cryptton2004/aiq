@@ -147,7 +147,10 @@ fn launch_one(
         })
         .collect();
     let brief_path = logs.join("brief.md");
-    std::fs::write(&brief_path, brief(repo, cfg, &show, paths))?;
+    std::fs::write(
+        &brief_path,
+        brief(repo, cfg, &show, paths) + &crate::skills::section("refine", &pack, &words),
+    )?;
     let data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),

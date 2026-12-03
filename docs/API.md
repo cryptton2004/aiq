@@ -53,6 +53,7 @@ listed:
 | `machines` | `aiq agent`, `aiq machines`, `aiq migrate`, `/api/machines` and the `/agent/` routes (section 5, "Other PCs") |
 | `usage-limit-hold` | no job starts while the engine's plan usage limit holds; a job that died on it is `paused` until the reset |
 | `lean-workers` | claude worker commands get no MCP servers, a short tool list and no subagents (`subagents = on` keeps them); a build its exit cut a subagent short is resumed |
+| `role-skills` | each kind of claude worker loads only the skills `skills.<kind>` names, from its pack; event `skills missing` |
 | `engine-costs` | money falls back to the cost the engine reported; Bridge `last24.money` and a job's `cost_usd` |
 
 Every new optional ability adds a name here and a changelog line.
@@ -234,6 +235,28 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-03, api 1**: role skills. New config keys `skills.<kind>`
+  (`build`, `verify`, `frame`, `refine`, `retro`, `evidence`; defaults
+  `engineering:debug`, `engineering:code-review`,
+  `engineering:testing-strategy`, then `none`). A claude worker command
+  of a kind with skills gains `Skill` in its `--tools`, `--settings
+  {pack}/.aiq-skills/settings.json` and `--plugin-dir
+  {pack}/.aiq-skills/plugins`; one of a kind with none gains
+  `--disable-slash-commands` and loses `Skill`. A command naming
+  `--settings`, `--plugin-dir`, `--disable-slash-commands` or `--bare` is
+  left as it is. Briefs gain a `## Skills` section. A named skill not
+  found gives an event `skills missing` (`kind`, `skills`). `boot-cost`
+  rows gain `kind`, `skills` and `skills_missing`, and a command is also
+  measured as each kind whose skills differ (`<key> + skills.<kind>`).
+  Feature `role-skills`.
+  The start-up alarm compares the start-up before the brief (the first
+  request less the brief at a token per two bytes): the `boot` item's
+  `reason` now says `... with N tokens before its brief ... (M in all; its
+  brief counts for at most B)` and its `tokens` is N; `boot-cost`'s
+  `boot_tokens` takes off its one-line brief the same way. A rework brief
+  lists each precedent on one line with its landing commit instead of its
+  files, and lists a review's findings once.
 
 - **2026-12-02, api 1**: lean workers and costs. Every claude worker
   command gains `--strict-mcp-config` and, when it names no `--tools`,

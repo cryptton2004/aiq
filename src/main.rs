@@ -68,6 +68,7 @@ mod rework;
 mod serve;
 mod sha256;
 mod share;
+mod skills;
 mod stalls;
 mod status;
 mod sync;
@@ -115,8 +116,7 @@ Commands:
                  | project list
                  the projects aiq serves (AIQ_HOME/projects.cfg), and the
                  ait each uses; add again to change one
-  workers [<n>|off]
-                 the machine-wide cap on workers, over every project
+  workers [<n>|off]  the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s tip change protected paths
   regate <ID>    gate an issue a red gate sent back again, on the branch
                  it has (no rebuild): for a red that was not its fault
@@ -131,9 +131,8 @@ Commands:
   prohibitions   the prohibition-list comparison per arm (prohibition_trial)
   trial          the impact-list and decisions-file trials so far
   replay --policy <name> [--since 30d]  what another dispatch order would have picked
-  clean-room [on|off]
-                 workers load only the brief, rules and pack (clean.<engine>)
-  boot-cost      measure each engine command's start-up tokens on this PC
+  clean-room [on|off]  workers load only the brief, rules and pack (clean.<engine>)
+  boot-cost      measure each engine command's start-up tokens per role on this PC
   lint-prompts   count prohibition lines in the prompt.* files
   pause [--reason r] | resume
                  stop or restart new workers in this project (running jobs
@@ -191,7 +190,7 @@ fn main() {
 const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 18] = [
+const FEATURES: [&str; 19] = [
     "serve",
     "update",
     "dashboard-controls",
@@ -210,6 +209,7 @@ const FEATURES: [&str; 18] = [
     "test-keys",
     "lean-workers",
     "engine-costs",
+    "role-skills",
 ];
 
 fn run(raw: &[String]) -> Result<Output> {

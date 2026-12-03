@@ -153,7 +153,7 @@ pub fn launch(
         resumed: resume.map(|r| r.why.as_str()),
         fresh: resume.is_some() && reused.is_none(),
     };
-    let text = brief::build(repo, cfg, &b)?;
+    let text = brief::build(repo, cfg, &b)? + &crate::skills::section("build", &pack, &words);
     let brief_path = logs.join("brief.md");
     std::fs::write(&brief_path, &text)?;
     let ait_line = ait
@@ -253,9 +253,10 @@ pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
 /// When they name `--tools`, the command's own `--tools` is dropped: a
 /// second `--tools` would add to the first, not replace it.
 /// The result is then made lean (`crate::lean`): no MCP servers, a short
-/// tool list when none is named, and no subagents unless `subagents = on`.
+/// tool list when none is named, no subagents unless `subagents = on`, and
+/// only this kind's skills (`crate::skills`).
 pub fn with_tools(cfg: &Config, kind: &str, template: &str) -> String {
-    crate::lean::apply(cfg, &tools_appended(cfg, kind, template))
+    crate::lean::apply(cfg, kind, &tools_appended(cfg, kind, template))
 }
 
 fn tools_appended(cfg: &Config, kind: &str, template: &str) -> String {
@@ -304,7 +305,8 @@ pub fn template(
 }
 
 /// The job's pack folder: a copy of `pack.<kind>.<PREFIX>` (else
-/// `pack.<kind>`), or an empty folder.
+/// `pack.<kind>`), or an empty folder, with this kind's skills
+/// (`crate::skills`) in it.
 pub fn pack(repo: &Repo, cfg: &Config, kind: &str, id: &str, logs: &Path) -> Result<PathBuf> {
     let to = logs.join("pack");
     std::fs::create_dir_all(&to)?;
@@ -322,6 +324,7 @@ pub fn pack(repo: &Repo, cfg: &Config, kind: &str, id: &str, logs: &Path) -> Res
         }
         copy_dir(&src, &to)?;
     }
+    crate::skills::prepare(repo, cfg, kind, id, &to)?;
     Ok(to)
 }
 

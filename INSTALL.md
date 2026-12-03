@@ -130,16 +130,38 @@ are not paid for in every request. aiq adds both to a claude command that
 lacks them, and takes the subagent tools (`Task`, `Agent`,
 `SendMessage`) out of `--tools` unless you set `subagents = on`: a
 headless worker that ends while its subagent works cuts that work off. `--allowedTools` is different: it only
-pre-approves tools, and every tool still loads. Add a tool to `--tools`
-(for example `Skill`) if a worker's pack needs it.
+pre-approves tools, and every tool still loads.
+
+Each kind of job loads only its own skills, not every plugin and skill
+your account has (your own Claude sessions keep all of them; nothing in
+your settings changes):
+
+| Job | Skills by default | When its brief says to use it |
+|---|---|---|
+| build | `engineering:debug` | a test, the pre-gate check or a rework reason fails and the cause is not obvious |
+| review (and refutation) | `engineering:code-review` | as a read-only checklist for security, correctness and missing edge cases; the review still runs nothing |
+| frame | `engineering:testing-strategy` | when splitting an issue, to pick the test that proves each child's criterion |
+| refine, retro, evidence | none | |
+
+`skills.<kind> = <plugin>:<skill>, ...` (or `none`) changes a kind's list
+in the project's config. aiq copies those skills from your Claude folder
+(the plugins synced from claude.ai, or installed ones) into the job's
+pack, gives the worker the `Skill` tool and a settings file that hides
+every other plugin and skill, and names each skill in the brief. A kind
+with no skills gets `--disable-slash-commands` and no `Skill` tool. A
+command that already names `--settings`, `--plugin-dir`,
+`--disable-slash-commands` or `--bare` is left as it is.
 
 The engine runs as you, so it uses your own `claude` login. Leave it unset
 to keep building by hand. Then run `aiq boot-cost` once in your own
 signed-in terminal. It tells you how many tokens a worker pays before
-reading its task. Set `boot_budget` a little above that, so the dashboard
+reading its task, as a build and as each other kind of job whose tools or
+skills differ. Set `boot_budget` a little above that, so the dashboard
 tells you if it grows. Only a build that starts a fresh session is
 compared: a resumed session replays its earlier conversation, and a
-review's brief carries the diff, so neither counts as start-up. Reviews run on the same engine with another model
+review's brief carries the diff, so neither counts as start-up. The brief
+itself is taken off (counted at most, a token per two bytes), so a long
+rebuild brief does not raise the alarm. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
 model.
 
