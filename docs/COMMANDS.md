@@ -80,6 +80,7 @@ reads it again for each request.
 | `prompt.build` | none; a file (in the repository) appended to every build brief |
 | `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) |
 | `subagents` | `off`; while off, aiq takes `Task`, `Agent` and `SendMessage` out of every claude worker's `--tools`, so a worker does not start subagents that its exit would cut off. `on` keeps them |
+| `skills.<kind>` | `build`: `engineering:debug`; `verify` (reviews and refutations): `engineering:code-review`; `frame`: `engineering:testing-strategy`; `refine`, `retro`, `evidence`: `none`. The Claude Code skills a claude worker of that kind loads, as `<plugin>:<skill>` (comma-separated) or `none`; see "Role skills". A name that is not `<plugin>:<skill>` or a plain skill name, or a kind not in that list, is refused (exit 2) |
 | `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file). When they name `--tools`, they replace the command's own `--tools` (a second `--tools` would add to the first) |
 | `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` |
 | `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on |
@@ -591,6 +592,28 @@ workers; nobody needs to be at the PC.
   Read,Edit,Write,Bash,Grep,Glob` when neither it nor `tools.<kind>` names
   `--tools`. Unless `subagents = on`, `Task`, `Agent` and `SendMessage`
   are taken out of its `--tools`. Other engines run exactly as written.
+- **Role skills.** A claude worker loads only the skills its kind of job
+  gets from `skills.<kind>`, never the account's other plugins and skills
+  (the owner's own sessions keep them all; aiq changes no settings file).
+  For a kind with skills, aiq copies each `<plugin>:<skill>` from the
+  Claude folder (`CLAUDE_CONFIG_DIR`, else `.claude` in the home folder:
+  a plugin synced from claude.ai, else the newest installed version) into
+  the job's pack (`.aiq-skills/plugins/<plugin>/skills/<skill>`), and adds
+  `Skill` to the command's `--tools`, `--settings
+  {pack}/.aiq-skills/settings.json` (a per-run settings file that turns
+  off the plugins and skills synced from claude.ai, the skills bundled
+  with Claude Code, Claude Code's own plugin skills and every skill in the
+  user's and the project's skills folders) and `--plugin-dir
+  {pack}/.aiq-skills/plugins`. A plain name (no plugin) is a skill in the
+  project's `.claude/skills` or the user's own skills folder, left on.
+  The brief gets a `## Skills` section naming each skill it loads, when to
+  use it and its limits; the brief wins where a skill says otherwise. A
+  named skill not found on this PC is left out of the job and its brief,
+  with a `skills missing` event. A kind with no skills gets
+  `--disable-slash-commands` and `Skill` is taken out of its `--tools`. A
+  command that already names `--settings`, `--plugin-dir`,
+  `--disable-slash-commands` or `--bare` is left as it is. Jobs handed to
+  another PC take their skills with them in the pack.
 - **Subagent cut off.** A build that exits 0 while a subagent it started
   is still working (the engine's exit stops it) is not finished: it is not
   submitted, and is resumed once in its session with the reason
@@ -648,7 +671,8 @@ workers; nobody needs to be at the PC.
   which.
 - **Packs.** `pack.build.<PREFIX>` (else `pack.build`) names a folder in the
   repository; it is copied into the job's folder and its path is filled in
-  where the command says `{pack}`. aiq does not pick skills itself.
+  where the command says `{pack}`. The role's skills go in it too (see
+  "Role skills").
 - **Clean room.** Off by default. `aiq clean-room on` (per project, an event
   marks the change) makes builds use `clean.<name>` and
   `clean-resume.<name>`, so the worker loads only the brief, the rules file
@@ -790,9 +814,12 @@ of them fails (exit 7).
 Runs every `engine.*` and `clean.*` command once in the repository with a
 one-line brief, made lean as a worker's is (see "Lean worker commands"),
 and reports the input tokens of its first request: what
-every worker pays before it reads its task. Each `tools.<kind>` is measured
-on each of those commands too (`engine.claude + tools.build`), so the
-saving from trimming a kind's tools shows next to the plain command. Run it on the PC where the
+every worker pays before it reads its task. The plain command
+(`engine.claude`) is measured as a build runs it; then, once per distinct
+command, as each other kind of job runs it, named by what makes it differ:
+its tools (`engine.claude + tools.verify`) or its skills
+(`engine.claude + skills.verify`). Each row says which skills it loaded
+(`skills`) and which it named but this PC lacks (`skills_missing`). Run it on the PC where the
 workers run; it calls the model. Logs go under the repository's
 `.git/aiq/boot-cost/`. A command that exits non-zero (not signed in, a
 wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),
@@ -1326,7 +1353,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/redgate.rs` | a red gate's failing step and first errors, and whose fault it was |
 | `src/stalls.rs` | the stall checks and why slots are idle |
 | `src/digest.rs` | `aiq log`: a job's digest, and the subagents an engine's exit cut off |
-| `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents |
+| `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents, the role's skills |
+| `src/skills.rs` | role skills: each kind's skills copied into its pack, its settings file, its brief section |
 | `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |
 | `src/telemetry.rs` | samples, `aiq price`, markers |
 | `src/trials.rs` | `aiq trial` and the trial settings |

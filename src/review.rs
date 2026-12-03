@@ -82,8 +82,7 @@ fn builder(repo: &Repo, id: &str) -> Result<(String, String)> {
     Ok((s("engine"), s("model")))
 }
 
-/// The tier of `issue`'s review (design §6, `Add-Review`): its `reviewer`,
-/// else deep, or standard when the build itself was deep.
+/// The tier of `issue`'s review: its `reviewer`, else deep (standard when the build was deep).
 pub fn review_tier(issue: &Value) -> String {
     match issue["reviewer"].as_str() {
         Some(r) if !r.is_empty() => r.to_string(),
@@ -183,6 +182,7 @@ fn launch_one(
         )?,
         Some(f) => crate::brief::refute(&show, &base, &tip, f, &verdict),
     };
+    let text = text + &crate::skills::section("verify", &pack, &words);
     let brief_path = logs.join("brief.md");
     std::fs::write(&brief_path, &text)?;
     let data = json!({

@@ -7,7 +7,9 @@
 //! - `aiq boot-cost`: runs each configured engine command (`engine.*` and,
 //!   if set, `clean.*`) once in the repository with a one-line brief and
 //!   reports the tokens of its first request: what every worker pays before
-//!   it reads its task. The owner runs it on the PC where workers run.
+//!   it reads its task, as a build runs it and as each other kind of job
+//!   does where its tools or skills differ. The owner runs it on the PC
+//!   where workers run.
 
 use crate::config::{Config, Repo};
 use crate::db::Db;
@@ -74,41 +76,53 @@ pub fn cmd_lint(repo: &Repo, cfg: &Config) -> Result<Output> {
 }
 
 pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
-    let mut keys: Vec<(String, String)> = cfg
+    let base: Vec<(String, String)> = cfg
         .values
         .iter()
         .filter(|(k, _)| k.starts_with("engine.") || k.starts_with("clean."))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    // Each tools.<kind> on each command, to show what trimming the tools saves.
-    let kinds: Vec<&str> = cfg
-        .values
-        .keys()
-        .filter_map(|k| k.strip_prefix("tools."))
-        .collect();
-    // Each command as a build runs it: made lean (crate::lean) first.
-    for (_, line) in keys.iter_mut() {
-        *line = crate::lean::apply(cfg, line);
-    }
-    let base = keys.clone();
-    for (key, line) in &base {
-        for kind in &kinds {
-            keys.push((
-                format!("{key} + tools.{kind}"),
-                crate::launch::with_tools(cfg, kind, line),
-            ));
-        }
-    }
-    if keys.is_empty() {
+    if base.is_empty() {
         return Err(AiqError::config("no engine.<name> is configured")
             .next("set engine.claude = <command> in tools/aiq/default.cfg"));
     }
+    // Each command as a build runs it (made lean, crate::lean), then as
+    // every other kind of job runs it where that differs: its tools
+    // (`+ tools.<kind>`) or its skills (`+ skills.<kind>`).
+    let mut keys: Vec<(String, String, &str)> = Vec::new();
+    for (key, line) in &base {
+        let plain = crate::lean::apply(cfg, "build", line);
+        keys.push((key.clone(), plain.clone(), "build"));
+        // Skills tell commands apart only where the command loads them.
+        let skills = |cmd: &str, kind: &str| {
+            if cmd.contains("--plugin-dir") {
+                crate::skills::names(cfg, kind)
+            } else {
+                Vec::new()
+            }
+        };
+        let mut seen = vec![(plain.clone(), skills(&plain, "build"))];
+        for kind in crate::skills::ROLES {
+            let cmd = crate::launch::with_tools(cfg, kind, line);
+            let this = (cmd.clone(), skills(&cmd, kind));
+            if seen.contains(&this) {
+                continue;
+            }
+            let by = if cfg.values.contains_key(&format!("tools.{kind}")) {
+                "tools"
+            } else {
+                "skills"
+            };
+            keys.push((format!("{key} + {by}.{kind}"), cmd, kind));
+            seen.push(this);
+        }
+    }
     let dir = repo.state_dir()?.join("boot-cost");
-    std::fs::create_dir_all(dir.join("pack"))?;
+    std::fs::create_dir_all(&dir)?;
     let brief = dir.join("brief.md");
     std::fs::write(&brief, "Reply with the single word OK and stop.\n")?;
     let mut rows = Vec::new();
-    for (key, line) in keys {
+    for (key, line, kind) in keys {
         let engine = key
             .split_once('.')
             .map_or("", |(_, e)| e.split(' ').next().unwrap_or(e));
@@ -117,12 +131,19 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
             Some((e, m)) if e == engine => m.to_string(),
             _ => String::new(),
         };
+        // Each kind's own pack, with its skills, as a job of that kind gets.
+        let pack = dir.join(format!("pack-{kind}"));
+        if pack.exists() {
+            std::fs::remove_dir_all(&pack)?;
+        }
+        std::fs::create_dir_all(&pack)?;
+        let skills = crate::skills::prepare(repo, cfg, kind, "", &pack)?;
         let words: Vec<String> = crate::proc::split(&line)?
             .into_iter()
             .map(|w| {
                 w.replace("{model}", &model)
                     .replace("{session}", &crate::launch::uuid())
-                    .replace("{pack}", &dir.join("pack").to_string_lossy())
+                    .replace("{pack}", &pack.to_string_lossy())
             })
             .collect();
         let mut c = crate::proc::command(&words, &repo.root)?;
@@ -135,10 +156,12 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
         } else {
             Value::Null
         };
-        rows.push(
-            json!({"command": key, "boot_tokens": boot, "code": ended.code,
-            "seconds": ended.seconds, "log": log.to_string_lossy()}),
-        );
+        let loads = words.iter().any(|w| w == "--plugin-dir");
+        let names: Vec<&str> = skills.found.iter().map(|(n, _)| n.as_str()).collect();
+        rows.push(json!({"command": key, "kind": kind, "boot_tokens": boot,
+            "skills": if loads { json!(names) } else { json!([]) },
+            "skills_missing": if loads { json!(skills.missing) } else { json!([]) },
+            "code": ended.code, "seconds": ended.seconds, "log": log.to_string_lossy()}));
     }
     let failed: Vec<String> = rows
         .iter()
@@ -176,12 +199,28 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
     };
     let mut t = String::new();
     for r in &rows {
+        let list = |k: &str| {
+            r[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         t.push_str(&format!(
-            "{}: {} start-up tokens ({}s, exit {})\n",
+            "{}: {} start-up tokens ({}s, exit {}){}{}\n",
             r["command"].as_str().unwrap_or(""),
             r["boot_tokens"],
             r["seconds"],
-            r["code"]
+            r["code"],
+            match list("skills") {
+                s if s.is_empty() => String::new(),
+                s => format!(", skills: {s}"),
+            },
+            match list("skills_missing") {
+                s if s.is_empty() => String::new(),
+                s => format!(", not on this PC: {s}"),
+            }
         ));
     }
     if cleared {

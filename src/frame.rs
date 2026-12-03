@@ -143,7 +143,8 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
-        crate::brief::frame(repo, cfg, show, mode, &out)?,
+        crate::brief::frame(repo, cfg, show, mode, &out)?
+            + &crate::skills::section("frame", &pack, &words),
     )?;
     let data = json!({
         "words": words,

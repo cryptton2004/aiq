@@ -13,6 +13,11 @@
 //!   when its main agent stops, so a subagent still working is cut off and
 //!   its tokens are spent for nothing.
 //!
+//! - **Only the role's skills** (`crate::skills`): a job kind with no
+//!   skills gets `--disable-slash-commands` and no `Skill` tool; one with
+//!   skills gets the `Skill` tool, `--settings` and `--plugin-dir` from its
+//!   pack, so it loads those skills and no other.
+//!
 //! Only commands whose program is `claude` (any folder, any extension) are
 //! changed; other engines run exactly as written.
 
@@ -25,8 +30,8 @@ pub const DEFAULT_TOOLS: &str = "Read,Edit,Write,Bash,Grep,Glob";
 const SUBAGENT_TOOLS: &[&str] = &["Task", "Agent", "SendMessage"];
 
 /// `line` (a command as written, with `tools.<kind>` already appended) made
-/// lean for a claude engine.
-pub fn apply(cfg: &Config, line: &str) -> String {
+/// lean for a claude engine running a job of this kind.
+pub fn apply(cfg: &Config, kind: &str, line: &str) -> String {
     let mut words = words(line);
     if !is_claude(words.first().map(String::as_str).unwrap_or("")) {
         return line.to_string();
@@ -37,8 +42,14 @@ pub fn apply(cfg: &Config, line: &str) -> String {
         words.push("--strict-mcp-config".into());
     }
     let on = subagents_on(cfg);
-    if !on {
-        words = without_subagents(words);
+    // A command that sets its own skills keeps them; else the role decides.
+    let own = sets_own_skills(&words);
+    let skills = !own && !crate::skills::names(cfg, kind).is_empty();
+    let no_skill_tool = !own && !skills;
+    if !on || no_skill_tool {
+        words = edit_tools(words, &|t| {
+            (on || !SUBAGENT_TOOLS.contains(&t)) && !(no_skill_tool && t == "Skill")
+        });
     }
     if !words
         .iter()
@@ -51,7 +62,55 @@ pub fn apply(cfg: &Config, line: &str) -> String {
             DEFAULT_TOOLS.into()
         });
     }
+    if skills {
+        words = with_skills(words);
+    } else if !own {
+        words.push("--disable-slash-commands".into());
+    }
     words.join(" ")
+}
+
+fn sets_own_skills(words: &[String]) -> bool {
+    let own = [
+        "--settings",
+        "--plugin-dir",
+        "--disable-slash-commands",
+        "--bare",
+    ];
+    words.iter().any(|w| {
+        own.iter()
+            .any(|o| w == o || w.starts_with(&format!("{o}=")))
+    })
+}
+
+/// The `Skill` tool added to the command's `--tools`, and the role's
+/// settings and skills (written by `crate::skills::prepare`) loaded from
+/// its pack.
+fn with_skills(mut words: Vec<String>) -> Vec<String> {
+    let lists: Vec<usize> = (0..words.len())
+        .filter(|&i| {
+            words[i].starts_with("--tools=")
+                || (i > 0 && words[i - 1] == "--tools" && !words[i].starts_with('-'))
+        })
+        .collect();
+    let has = |w: &str| {
+        w.trim_start_matches("--tools=")
+            .split(',')
+            .any(|t| matches!(t.trim(), "Skill" | "default"))
+    };
+    if let Some(&first) = lists.first()
+        && !lists.iter().any(|&i| has(&words[i]))
+    {
+        words[first].push_str(",Skill");
+    }
+    let dir = format!("{{pack}}/{}", crate::skills::FOLDER);
+    words.extend([
+        "--settings".to_string(),
+        format!("{dir}/settings.json"),
+        "--plugin-dir".to_string(),
+        format!("{dir}/plugins"),
+    ]);
+    words
 }
 
 /// Whether `subagents = on` lets workers keep the subagent tools.
@@ -75,13 +134,13 @@ fn is_claude(prog: &str) -> bool {
     name == "claude" || name.starts_with("claude.")
 }
 
-/// The subagent tools taken out of every `--tools` list; a list left empty
-/// is dropped with its option (the short list then takes its place).
-fn without_subagents(words: Vec<String>) -> Vec<String> {
+/// Every `--tools` list with only the tools `keep` keeps; a list left
+/// empty is dropped with its option (the short list then takes its place).
+fn edit_tools(words: Vec<String>, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
     let keep = |list: &str| {
         list.split(',')
             .map(str::trim)
-            .filter(|t| !t.is_empty() && !SUBAGENT_TOOLS.contains(t))
+            .filter(|t| !t.is_empty() && keep(t))
             .collect::<Vec<_>>()
             .join(",")
     };
@@ -111,7 +170,7 @@ fn without_subagents(words: Vec<String>) -> Vec<String> {
         in_tools = false;
         out.push(w);
     }
-    // A `--tools` whose every name was a subagent tool: drop the option.
+    // A `--tools` whose every name was taken out: drop the option.
     let mut fixed: Vec<String> = Vec::new();
     for (i, w) in out.iter().enumerate() {
         let next_is_option = out.get(i + 1).is_none_or(|n| n.starts_with('-'));
@@ -155,12 +214,18 @@ mod tests {
         Config::from_text(lines).unwrap()
     }
 
+    // `retro` has no skills by default: its commands only gain
+    // `--disable-slash-commands` for them.
     #[test]
     fn a_plain_claude_command_gets_no_mcp_and_the_short_tool_list() {
-        let got = apply(&cfg(""), "claude -p --model {model} --session-id {session}");
+        let got = apply(
+            &cfg(""),
+            "retro",
+            "claude -p --model {model} --session-id {session}",
+        );
         assert_eq!(
             got,
-            "claude -p --model {model} --session-id {session} --strict-mcp-config --tools Read,Edit,Write,Bash,Grep,Glob"
+            "claude -p --model {model} --session-id {session} --strict-mcp-config --tools Read,Edit,Write,Bash,Grep,Glob --disable-slash-commands"
         );
     }
 
@@ -168,23 +233,64 @@ mod tests {
     fn subagent_tools_are_taken_out_unless_subagents_is_on() {
         let line = "claude -p --strict-mcp-config --tools Bash,Read,Task,PowerShell,SendMessage,Agent --allowedTools Bash,Read";
         assert_eq!(
-            apply(&cfg(""), line),
-            "claude -p --strict-mcp-config --tools Bash,Read,PowerShell --allowedTools Bash,Read"
+            apply(&cfg(""), "retro", line),
+            "claude -p --strict-mcp-config --tools Bash,Read,PowerShell --allowedTools Bash,Read --disable-slash-commands"
         );
-        assert_eq!(apply(&cfg("subagents = on\n"), line), line);
         assert_eq!(
-            apply(&cfg(""), "claude --tools=Task,Read --mcp-config m.json"),
-            "claude --tools=Read --mcp-config m.json"
+            apply(&cfg("subagents = on\n"), "retro", line),
+            format!("{line} --disable-slash-commands")
+        );
+        assert_eq!(
+            apply(
+                &cfg(""),
+                "retro",
+                "claude --tools=Task,Read --mcp-config m.json"
+            ),
+            "claude --tools=Read --mcp-config m.json --disable-slash-commands"
         );
     }
 
     #[test]
     fn a_tool_list_of_only_subagents_is_dropped_and_other_engines_are_untouched() {
         assert_eq!(
-            apply(&cfg(""), "C:/bin/claude.exe -p --tools Task --verbose"),
-            "C:/bin/claude.exe -p --verbose --strict-mcp-config --tools Read,Edit,Write,Bash,Grep,Glob"
+            apply(
+                &cfg(""),
+                "retro",
+                "C:/bin/claude.exe -p --tools Task --verbose"
+            ),
+            "C:/bin/claude.exe -p --verbose --strict-mcp-config --tools Read,Edit,Write,Bash,Grep,Glob --disable-slash-commands"
         );
         let codex = "codex exec --model {model}";
-        assert_eq!(apply(&cfg(""), codex), codex);
+        assert_eq!(apply(&cfg(""), "build", codex), codex);
+    }
+
+    #[test]
+    fn a_role_with_skills_loads_only_them_and_one_without_loads_none() {
+        let line = "claude -p --strict-mcp-config --tools Bash,Read,Skill";
+        // The reviewer's default skill: the Skill tool, the settings that
+        // hide every other skill, and its own skills from the pack.
+        assert_eq!(
+            apply(
+                &cfg(""),
+                "verify",
+                "claude -p --strict-mcp-config --tools Bash,Read"
+            ),
+            "claude -p --strict-mcp-config --tools Bash,Read,Skill \
+             --settings {pack}/.aiq-skills/settings.json --plugin-dir {pack}/.aiq-skills/plugins"
+        );
+        assert_eq!(
+            apply(&cfg(""), "verify", line),
+            format!(
+                "{line} --settings {{pack}}/.aiq-skills/settings.json --plugin-dir {{pack}}/.aiq-skills/plugins"
+            )
+        );
+        // `none`: the Skill tool goes and no skill loads.
+        assert_eq!(
+            apply(&cfg("skills.verify = none\n"), "verify", line),
+            "claude -p --strict-mcp-config --tools Bash,Read --disable-slash-commands"
+        );
+        // A command that sets its own skills is left as it is.
+        let own = "claude -p --strict-mcp-config --tools Read --settings my.json";
+        assert_eq!(apply(&cfg(""), "build", own), own);
     }
 }

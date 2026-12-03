@@ -758,7 +758,28 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
 #[test]
 fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let t = T::tenant("rework");
-    t.with_engine("workers = 1\n");
+    // Reviews run a copy of the engine named claude, so aiq treats them as
+    // claude workers: they load only the reviewer's skill, found in the
+    // Claude folder (CLAUDE_CONFIG_DIR) among the account's synced plugins.
+    let bin = t.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(common::testengine(), &claude).unwrap();
+    let synced = t.dir.join("claude/plugins/synced/b1");
+    for s in ["code-review", "debug", "standup"] {
+        let d = synced.join("engineering/skills").join(s);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("SKILL.md"),
+            format!("---\nname: {s}\ndescription: {s}\n---\n"),
+        )
+        .unwrap();
+    }
+    t.with_engine(&format!(
+        "workers = 1\nverify.claude = \"{}\" \"{}\" --model {{model}}\n",
+        claude.display(),
+        t.dir.join("engine.ctl").display()
+    ));
     std::fs::write(
         t.dir.join("engine.ctl"),
         "build write built.txt yes\nbuild commit\nbuild check test:Built.Works\n\
@@ -829,6 +850,38 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         refute.contains("1. tests | built.txt:1 | nothing runs it"),
         "{refute}"
     );
+    // The reviewer's command loads the Skill tool, settings that hide every
+    // other skill and plugin, and only its own skill, copied into its pack;
+    // its brief names the skill and keeps the review read-only.
+    for call in &calls[1..3] {
+        assert!(
+            call.contains(" --tools Read,Edit,Write,Bash,Grep,Glob,Skill "),
+            "{call}"
+        );
+        let plugins = call.split("--plugin-dir ").nth(1).unwrap().trim();
+        let skills = std::path::Path::new(plugins).join("engineering/skills");
+        assert!(skills.join("code-review/SKILL.md").is_file(), "{call}");
+        assert!(!skills.join("debug").exists() && !skills.join("standup").exists());
+        let settings = call
+            .split("--settings ")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap();
+        let s: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
+        assert_eq!(s["syncClaudeAiPlugins"], false, "{s}");
+        assert_eq!(s["disableBundledSkills"], true, "{s}");
+    }
+    assert!(
+        refute.contains("- `engineering:code-review`: use it as a read-only checklist"),
+        "{refute}"
+    );
+    // The builds run another engine: no skill words and no skills section.
+    assert!(!calls[0].contains("--plugin-dir"), "{calls:?}");
+    let build = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
+    assert!(!build.contains("## Skills"), "{build}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.2"))).unwrap();
     assert!(brief.contains("your work was sent back"), "{brief}");
     assert!(
@@ -1076,6 +1129,15 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     assert!(
         runs.iter()
             .any(|r| r["command"] == "clean.claude + tools.build"),
+        "{}",
+        o.stdout
+    );
+    // This engine is not claude: skills never load, so no kind is measured
+    // again for its skills alone.
+    assert!(
+        !runs
+            .iter()
+            .any(|r| r["command"].as_str().unwrap().contains("+ skills.")),
         "{}",
         o.stdout
     );
