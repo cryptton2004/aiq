@@ -933,12 +933,13 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             .stderr(std::process::Stdio::null()),
     );
     let began = std::time::Instant::now();
+    // Either may start first; both are under way before the gate ends.
     common::agent::wait_for(|| {
-        t.engine_calls()
-            .iter()
-            .any(|l| l.starts_with(&format!("issue={b} ")))
+        t.gate_calls().len() > gates
+            && t.engine_calls()
+                .iter()
+                .any(|l| l.starts_with(&format!("issue={b} ")))
     });
-    assert_eq!(t.gate_calls().len(), gates + 1, "the gate is running");
     assert_eq!(t.issue(&g)["issue"]["state"], "in_review");
     assert!(
         began.elapsed().as_secs() < 12,
