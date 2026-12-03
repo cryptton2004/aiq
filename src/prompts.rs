@@ -150,11 +150,12 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
         c.stdin(std::fs::File::open(&brief)?);
         let log = dir.join(format!("{}.log", key.replace(" + ", "+")));
         let ended = crate::proc::run_logged(c, &log, Duration::from_secs(300), &mut |_| Ok(()))?;
-        // A failed run (not signed in, a bad command) measures nothing.
-        let boot = if ended.code == Some(0) {
-            first_input(&log)
-        } else {
-            Value::Null
+        // A failed run (not signed in, a bad command) measures nothing. The
+        // one-line brief is taken off as a build's alarm takes off its brief.
+        let bytes = std::fs::metadata(&brief).map_or(0, |m| m.len());
+        let boot = match first_input(&log).as_u64() {
+            Some(t) if ended.code == Some(0) => json!(crate::canary::start_up(t, bytes).0),
+            _ => Value::Null,
         };
         let loads = words.iter().any(|w| w == "--plugin-dir");
         let names: Vec<&str> = skills.found.iter().map(|(n, _)| n.as_str()).collect();

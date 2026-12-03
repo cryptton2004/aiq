@@ -250,6 +250,13 @@ part of the contract yet.
   rows gain `kind`, `skills` and `skills_missing`, and a command is also
   measured as each kind whose skills differ (`<key> + skills.<kind>`).
   Feature `role-skills`.
+  The start-up alarm compares the start-up before the brief (the first
+  request less the brief at a token per two bytes): the `boot` item's
+  `reason` now says `... with N tokens before its brief ... (M in all; its
+  brief counts for at most B)` and its `tokens` is N; `boot-cost`'s
+  `boot_tokens` takes off its one-line brief the same way. A rework brief
+  lists each precedent on one line with its landing commit instead of its
+  files, and lists a review's findings once.
 
 - **2026-12-02, api 1**: lean workers and costs. Every claude worker
   command gains `--strict-mcp-config` and, when it names no `--tools`,

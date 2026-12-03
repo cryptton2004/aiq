@@ -658,15 +658,19 @@ workers; nobody needs to be at the PC.
   replays its earlier conversation in that request, so it is not measured
   and its `boot_tokens` is empty. Only builds are compared with
   `boot_budget`; reviews never are, since their brief carries the diff
-  (up to `review_diff_lines`). A build over it puts a `boot` item under
+  (up to `review_diff_lines`). What is compared is the start-up before the
+  brief: the first request less the brief, counted at most (a token per
+  two bytes, as dense as briefs of paths and code names get), so a long
+  brief, such as a rebuild's, never trips it on its own. A build over it puts a `boot` item under
   `needs_you` in `aiq status` until a later fresh build starts under it,
   or until a tick finds it under `boot_budget` as the config says now
   (raising the budget clears an alarm it would not have raised), or until
   `aiq boot-cost` measures the build command within `boot_budget` (its
   answer then says `alarm_cleared: true`). The item does not count toward
   `needs_you_max`, so it never stops new builds by itself.
-  The item gives the job, its tokens and roughly how many of them were its
-  brief, and says what may have grown: the engine's own tools, skills or
+  The item gives the job, its start-up before the brief, the first
+  request in all and the most its brief counted for, and says what may
+  have grown: the engine's own tools, skills or
   MCP servers, the rules file or the pack. Run `aiq boot-cost` to see
   which.
 - **Packs.** `pack.build.<PREFIX>` (else `pack.build`) names a folder in the
@@ -793,10 +797,18 @@ is built or framed until you promote it. The job changes nothing itself.
 ### Verified-repair memory
 
 When an issue that was refused lands, aiq records each refusal cause it
-overcame with the refusal and the files the landed change touched (event
-`repair`). A rework brief for a refusal lists up to three such records of
-the same cause: most files in common with the branch first, then the most
-recent. Only landed (gate-verified) work is recorded.
+overcame with the refusal, the files the landed change touched and the
+commit it landed in (event `repair`). A rework brief for a refusal lists up
+to three such records of the same cause, most files in common with the
+branch first, then the most recent, each on one line: the issue and its
+title, why it was refused (its first 160 characters) and the commit it
+landed in, to `git show` when the worker needs more. The files are used
+for the ranking only, never listed. Only landed (gate-verified) work is
+recorded.
+
+A rework brief after a review lists the review's findings once, in full,
+under "What the review found"; the reason it gives for the resume stops
+before them.
 
 ### `aiq clean-room [on|off]`
 
@@ -813,7 +825,8 @@ of them fails (exit 7).
 
 Runs every `engine.*` and `clean.*` command once in the repository with a
 one-line brief, made lean as a worker's is (see "Lean worker commands"),
-and reports the input tokens of its first request: what
+and reports the input tokens of its first request, less its one-line
+brief counted as a build's alarm counts a brief: what
 every worker pays before it reads its task. The plain command
 (`engine.claude`) is measured as a build runs it; then, once per distinct
 command, as each other kind of job runs it, named by what makes it differ:

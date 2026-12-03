@@ -67,6 +67,9 @@ fn main() {
     } else {
         0
     };
+    // The brief costs a token per two bytes (as dense as briefs get), so
+    // the start-up before it stays 175 whatever its length.
+    let replay = replay + brief.len() / 2;
     println!(
         "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":{},\"output_tokens\":1}}}}}}",
         150 + replay

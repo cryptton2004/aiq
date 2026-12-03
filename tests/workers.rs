@@ -888,6 +888,8 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         brief.contains("tests | built.txt:1 | nothing runs it"),
         "{brief}"
     );
+    // Said once: under "What the review found", not again in the reason.
+    assert_eq!(brief.matches("nothing runs it").count(), 1, "{brief}");
     // The rework changes nothing the review named (built.txt): no progress,
     // so it is not submitted; a second time, the issue waits on the owner.
     let o = t.tick_until(&[], |o| state(o, &a) == "resumed");
@@ -1046,7 +1048,9 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     );
     assert!(brief.contains("owner notes"), "{brief}");
 
-    // It started with 175 tokens, over boot_budget 100: the owner sees it.
+    // It started with 175 tokens before its brief, over boot_budget 100:
+    // the owner sees it. The engine charged the brief too (a token per two
+    // bytes), and that part is not start-up.
     let o = t.aiq_cfg(&["status"]);
     let needs = o.json["needs_you"].as_array().unwrap();
     let boot = needs
@@ -1057,7 +1061,7 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     // blaming the rules file or pack alone.
     let why = boot["reason"].as_str().unwrap();
     assert!(
-        why.contains("started a fresh session with 175 tokens"),
+        why.contains("started a fresh session with 175 tokens before its brief"),
         "{why}"
     );
     assert!(why.contains("NEXT: run aiq boot-cost"), "{why}");
