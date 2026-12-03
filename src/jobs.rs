@@ -274,7 +274,13 @@ fn red(
     let strip = repo.gate_worktree(cfg).to_string_lossy().to_string();
     let diag = crate::redgate::diagnose(log, results.as_deref(), &strip);
     let flaky = crate::measures::flaky_tests(&repo.project)?;
-    let mut class = crate::redgate::classify(&diag, failed, &flaky, code.is_none());
+    let hung =
+        code.is_none() && std::fs::read_to_string(log).is_ok_and(|l| l.contains(crate::gate::HUNG));
+    let mut class = if hung {
+        crate::redgate::Class::Hung
+    } else {
+        crate::redgate::classify(&diag, failed, &flaky, code.is_none())
+    };
     if class == crate::redgate::Class::Branch {
         if let Some(why) = crate::redgate::others(&diag, t.members) {
             class = crate::redgate::Class::Others(why);
@@ -286,9 +292,14 @@ fn red(
             class = crate::redgate::Class::Suspect(failed.to_vec());
         }
     }
+    let head = if hung {
+        let m = cfg.number("gate_hang_minutes", 10)?;
+        format!("the gate hung (no CPU use for {m} minutes) and aiq stopped it")
+    } else {
+        crate::redgate::red_text(&diag, code, failed, minutes)
+    };
     let msg = format!(
-        "{}; main is unchanged; the gate's log is {}",
-        crate::redgate::red_text(&diag, code, failed, minutes),
+        "{head}; main is unchanged; the gate's log is {}",
         log.display()
     );
     Ok(Outcome::Red { msg, diag, class })

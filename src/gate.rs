@@ -11,6 +11,10 @@
 //! folder where the gate writes `passed-tests.txt` (and, if it can,
 //! `failed-tests.txt`), one key per line. `GATE_CITED_TESTS` lists the tests
 //! the criteria cite, space-separated, so the gate never skips them.
+//!
+//! A gate whose processes all use no CPU for `gate_hang_minutes` (10; 0 is
+//! off) is hung: aiq stops it and writes [`HUNG`] at the end of its log,
+//! and integration gates it again without charging its issues.
 
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
@@ -126,6 +130,9 @@ pub fn checkout(gate: &Path, commit: &str) -> Result<()> {
     Ok(())
 }
 
+/// The line aiq ends a hung gate's log with.
+pub const HUNG: &str = "aiq: the gate hung";
+
 pub struct Ran {
     /// `None` when it was stopped at the timeout.
     pub code: Option<i32>,
@@ -164,12 +171,24 @@ pub fn run(
     }
     let minutes = cfg.number("gate_timeout_minutes", 45)?;
     let log = dir.join(format!("{key}.log"));
-    let ended = proc::run_logged(
+    let hang = cfg.number("gate_hang_minutes", 10)?;
+    let idle =
+        (hang > 0).then(|| Duration::from_millis(hang.saturating_mul(crate::worker::minute_ms())));
+    let ended = proc::run_watched(
         c,
         &log,
         Duration::from_secs(minutes.saturating_mul(60)),
+        idle,
         on_spawn,
     )?;
+    if ended.hung {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new().append(true).open(&log)?;
+        writeln!(
+            f,
+            "\n{HUNG}: no CPU use for {hang} minutes, so aiq stopped it"
+        )?;
+    }
     let read = |f: &str| -> Vec<String> {
         std::fs::read_to_string(results.join(f))
             .unwrap_or_default()

@@ -64,6 +64,12 @@ the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
 protect.
 
+Under `aiq run` the gate runs beside the scheduling loop, so workers keep
+starting while it runs. A gate whose processes all sit at zero CPU for
+`gate_hang_minutes` (10) is taken as hung: aiq stops it and gates the
+change again, charged to nobody. A gate that legitimately waits that long
+without using CPU (on a remote service, say) needs a higher value.
+
 So that a red gate tells the builder what to fix, have the gate print a
 line `FAIL <step> (...)` for its failing step, followed by a block
 `=== <step>: FAIL ...` with that step's output (or write the step's name to
@@ -175,6 +181,13 @@ itself is taken off (counted at most, a token per two bytes), so a long
 rebuild brief does not raise the alarm. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
 model.
+
+To have reviews hold every change to your project's own rules, write them
+in a file in the repository and set `review_rules = <that file>`. To give
+reviewers facts your tools can work out (what the change adds that already
+exists, say), set `review_facts` to a command that prints them; `{base}`
+and `{tip}` are filled in. Both are capped in the brief, and a facts
+command that fails only leaves the facts out.
 
 ## 6. Tell the agents: write the workflow into the target repo's docs
 

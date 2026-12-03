@@ -178,7 +178,7 @@ fn launch_one(
             parent,
             &base,
             &tip,
-            crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict)?,
+            crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict, &dir)?,
         )?,
         Some(f) => crate::brief::refute(&show, &base, &tip, f, &verdict),
     };

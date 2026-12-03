@@ -251,6 +251,7 @@ fn first_line(s: &str) -> &str {
 /// The blind review brief (S6): built from the outcome, the criteria and
 /// their evidence keys, the intent chain and the diff; no note, handoff or
 /// summary of the builder's.
+#[allow(clippy::too_many_arguments)]
 pub fn review(
     repo: &Repo,
     cfg: &Config,
@@ -259,6 +260,7 @@ pub fn review(
     base: &str,
     tip: &str,
     verdict: &Path,
+    dir: &Path,
 ) -> Result<String> {
     let issue = &show["issue"];
     let id = issue["id"].as_str().unwrap_or("");
@@ -314,6 +316,18 @@ pub fn review(
             tests.join(", ")
         ));
     }
+    let rules = crate::lenses::rules(repo, cfg, tip)?;
+    t.push_str(rules.as_deref().unwrap_or(""));
+    if let Some(logs) = verdict.parent() {
+        t.push_str(&crate::lenses::facts(cfg, dir, logs, base, tip)?.unwrap_or_default());
+    }
+    let (rule, kind) = match rules {
+        Some(_) => (
+            "6. Rules: the change follows the project's rules above.\n",
+            "|rules",
+        ),
+        None => ("", ""),
+    };
     t.push_str(&format!(
         "\n## What to check\n\n\
          1. Criteria: each criterion holds in this change, and its cited test proves it.\n\
@@ -321,13 +335,14 @@ pub fn review(
          3. Wired: new code is reachable from where the outcome needs it, not only from its tests.\n\
          4. Reuse and legibility: the change uses what the codebase already has and reads clearly.\n\
          5. Scope: does the diff do anything beyond the outcome? Name it.\n\
-         \nA review reads; it does not run. After you, the gate builds the change and runs every \
+         {rule}\nA review reads; it does not run. After you, the gate builds the change and runs every \
          cited test, so do not run builds or tests here: their output fills your context and \
-         proves nothing the gate does not. Judge from the diff above, and open a file only where \
-         the diff is not enough.\n\
+         proves nothing the gate does not. Judge from the diff above. Open other files where the \
+         diff is not enough, and search the codebase to check reuse: whether what the diff adds \
+         already exists.\n\
          \n## How to finish\n\n\
          Write your verdict to `{}`, one item per line:\n\n\
-         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse> | <file:line> | <what is wrong>\nscope: none\n```\n\n\
+         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse{kind}> | <file:line> | <what is wrong>\nscope: none\n```\n\n\
          Use `verdict: fail` when the change must be reworked; a fail names at least one finding. \
          `scope:` says what the diff does beyond the outcome, or `none`. \
          Changes you make in this folder are discarded. Then stop.\n",
