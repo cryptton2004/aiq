@@ -526,6 +526,36 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
         text.contains(&format!("C.Works (failed on {g1} and {g2})")),
         "{text}"
     );
+
+    // A gate that hangs (no CPU for gate_hang_minutes; a minute is a
+    // second here) is stopped, not charged, and gated again at once.
+    for id in [&e, &k, &g2] {
+        t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
+    }
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(t.cfg(), format!("{cfg}gate_hang_minutes = 1\n")).unwrap();
+    let fast = [("AIQ_TEST_MINUTE_MS", "1000")];
+    ctl(&t, "sleep 25\n");
+    let (z, _) = t.reviewed("Hang", &[("z.txt", "z\n")], &["test:Z.Works"]);
+    let began = std::time::Instant::now();
+    let o = t.aiq_env(&["tick"], &fast);
+    assert!(began.elapsed().as_secs() < 20, "not stopped when it hung");
+    let r = row(&o, &z);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    assert!(
+        r["reason"].as_str().unwrap().contains("the gate hung"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(t.issue(&z)["issue"]["state"], "in_review");
+    ctl(&t, "");
+    let o = t.aiq_env(&["tick"], &fast);
+    assert_eq!(row(&o, &z)["state"], "published", "{}", o.stdout);
+    assert!(
+        !notes(&t, &z)
+            .iter()
+            .any(|n| n.starts_with("finish refused"))
+    );
 }
 
 #[test]

@@ -126,14 +126,30 @@ pub struct Ended {
     /// The exit code, or `None` when it was stopped at the timeout.
     pub code: Option<i32>,
     pub seconds: u64,
+    /// Stopped because the process and its children used no CPU for the
+    /// idle time `run_watched` was given.
+    pub hung: bool,
 }
 
 /// Runs `c` with stdout and stderr written to `log`, stopping it (and the
 /// processes it started, on Windows) after `timeout`.
 pub fn run_logged(
+    c: Command,
+    log: &Path,
+    timeout: Duration,
+    on_spawn: &mut dyn FnMut(u32) -> Result<()>,
+) -> Result<Ended> {
+    run_watched(c, log, timeout, None, on_spawn)
+}
+
+/// As [`run_logged`], and with `idle` also stopped once the process and
+/// every process it started used no CPU for that long (`hung`). Where the
+/// CPU time cannot be read, nothing is ever called hung.
+pub fn run_watched(
     mut c: Command,
     log: &Path,
     timeout: Duration,
+    idle: Option<Duration>,
     on_spawn: &mut dyn FnMut(u32) -> Result<()>,
 ) -> Result<Ended> {
     let f = File::create(log)?;
@@ -145,10 +161,11 @@ pub fn run_logged(
         .spawn()
         .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
     on_spawn(child.id())?;
-    let code = wait(child, timeout)?;
+    let (code, hung) = wait_idle(child, timeout, idle, log)?;
     Ok(Ended {
         code,
         seconds: start.elapsed().as_secs(),
+        hung,
     })
 }
 
@@ -165,18 +182,111 @@ pub fn run_stdout(mut c: Command, out: &Path, timeout: Duration) -> Result<Optio
     wait(child, timeout)
 }
 
-fn wait(mut child: Child, timeout: Duration) -> Result<Option<i32>> {
+fn wait(child: Child, timeout: Duration) -> Result<Option<i32>> {
+    Ok(wait_idle(child, timeout, None, Path::new(""))?.0)
+}
+
+/// Waits for `child`: its exit code (`None` when stopped), and whether it
+/// was stopped for using no CPU for `idle`. The CPU time of its process
+/// tree is read about four times per `idle` (at most every 30 seconds).
+fn wait_idle(
+    mut child: Child,
+    timeout: Duration,
+    idle: Option<Duration>,
+    log: &Path,
+) -> Result<(Option<i32>, bool)> {
     let start = Instant::now();
+    let every = idle.map(|d| (d / 4).clamp(Duration::from_millis(200), Duration::from_secs(30)));
+    let mut next = start;
+    let mut last: Option<u64> = None;
+    let mut still = start;
     loop {
         if let Some(st) = child.try_wait()? {
-            return Ok(Some(st.code().unwrap_or(-1)));
+            return Ok((Some(st.code().unwrap_or(-1)), false));
         }
         if start.elapsed() > timeout {
             kill_tree(&mut child);
-            return Ok(None);
+            return Ok((None, false));
+        }
+        if let (Some(d), Some(e)) = (idle, every)
+            && Instant::now() >= next
+        {
+            next = Instant::now() + e;
+            match tree_cpu(child.id(), log) {
+                Some(t) if last == Some(t) => {
+                    if still.elapsed() >= d {
+                        kill_tree(&mut child);
+                        return Ok((None, true));
+                    }
+                }
+                Some(t) => {
+                    last = Some(t);
+                    still = Instant::now();
+                }
+                None => still = Instant::now(),
+            }
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The CPU time used so far by `root` and the processes below it, in the
+/// OS's own units, or `None` when it cannot be read.
+fn tree_cpu(root: u32, log: &Path) -> Option<u64> {
+    let rows = if cfg!(windows) {
+        let out = log.with_extension("cpu.txt");
+        let mut c = Command::new("powershell");
+        c.args([
+            "-NoProfile",
+            "-Command",
+            "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.KernelModeTime + $_.UserModeTime)\" }",
+        ])
+        .stdin(Stdio::null());
+        if run_stdout(c, &out, Duration::from_secs(20)).ok()? != Some(0) {
+            return None;
+        }
+        std::fs::read_to_string(&out)
+            .ok()?
+            .lines()
+            .filter_map(|l| {
+                let mut w = l.split_whitespace().map(|n| n.parse::<u64>().ok());
+                Some((w.next()?? as u32, w.next()?? as u32, w.next()??))
+            })
+            .collect::<Vec<_>>()
+    } else {
+        std::fs::read_dir("/proc")
+            .ok()?
+            .filter_map(|e| {
+                let pid = e.ok()?.file_name().to_str()?.parse::<u32>().ok()?;
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+                // After the command's `)`: state, ppid, ..., utime, stime.
+                let f: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+                let ppid = f.get(1)?.parse().ok()?;
+                let t = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
+                Some((pid, ppid, t))
+            })
+            .collect::<Vec<_>>()
+    };
+    tree_sum(&rows, root)
+}
+
+/// The sum of the times of `root` and its descendants in `(pid, parent,
+/// time)` rows; `None` when `root` is not among them.
+fn tree_sum(rows: &[(u32, u32, u64)], root: u32) -> Option<u64> {
+    let mut sum = rows.iter().find(|r| r.0 == root)?.2;
+    let mut todo = vec![root];
+    let mut seen = vec![root];
+    while let Some(p) = todo.pop() {
+        for r in rows.iter().filter(|r| r.1 == p) {
+            if seen.contains(&r.0) {
+                continue;
+            }
+            seen.push(r.0);
+            todo.push(r.0);
+            sum += r.2;
+        }
+    }
+    Some(sum)
 }
 
 fn kill_tree(child: &mut Child) {
@@ -203,6 +313,20 @@ pub fn tail(log: &Path, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_process_trees_cpu_is_its_own_and_its_childrens() {
+        let rows = [
+            (1, 0, 5),
+            (10, 1, 2),
+            (11, 10, 3),
+            (20, 0, 100),
+            (12, 11, 1),
+        ];
+        assert_eq!(tree_sum(&rows, 10), Some(6));
+        assert_eq!(tree_sum(&rows, 1), Some(11));
+        assert_eq!(tree_sum(&rows, 99), None);
+    }
 
     #[test]
     fn splits_words_and_quotes() {

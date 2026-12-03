@@ -25,7 +25,10 @@
 //!   and the change touches no file named after its test class: gated once
 //!   more at once, not charged; the same red again is the branch's. A test
 //!   that is a suspect on two different issues raises a "possibly flaky"
-//!   notice (the door test that failed on KNT-9-10 and CORE-9-03).
+//!   notice (the door test that failed on KNT-9-10 and CORE-9-03);
+//! - **hung**: the gate used no CPU for `gate_hang_minutes` and aiq stopped
+//!   it: gated again at once, never charged; a second hang on the same tip
+//!   waits like the environment and asks the owner.
 
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
@@ -63,6 +66,8 @@ pub enum Class {
     Others(String),
     /// Tests that pass on main and that the change does not touch.
     Suspect(Vec<String>),
+    /// The gate used no CPU for `gate_hang_minutes` and was stopped.
+    Hung,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -210,6 +215,7 @@ pub fn class_name(c: &Class) -> &'static str {
         Class::Flake => "flake",
         Class::Others(_) => "others",
         Class::Suspect(_) => "suspect",
+        Class::Hung => "hung",
     }
 }
 
@@ -326,7 +332,8 @@ fn env_key(id: &str) -> String {
 /// (a flake at once, the environment after 15, 30, then 60 minutes). The
 /// second environment red in a row raises a Needs-you alarm (the machine
 /// needs the owner); the first green gate clears it. A flake that repeats
-/// on the same tip is charged as the branch's after all (`None`).
+/// on the same tip is charged as the branch's after all (`None`); a hung
+/// gate never is.
 pub fn not_charged(
     repo: &Repo,
     cfg: &Config,
@@ -353,7 +360,9 @@ pub fn not_charged(
         db::kv_set(&c, &repo.project, &env_key(id), "")?;
         return Ok(None);
     }
-    let wait = if flake {
+    // A hung gate is gated again at once; a second hang on the same tip
+    // waits like the machine's and asks the owner, never charged.
+    let wait = if flake || (*class == Class::Hung && n == 1) {
         0
     } else {
         (15 * 60_000) << (n - 1).min(2)
@@ -374,6 +383,7 @@ pub fn not_charged(
     let why = match class {
         Class::Environment(w) => format!("the gate's environment failed, not {id} ({w})"),
         Class::Others(w) => format!("{w}, so it is not {id}'s fault"),
+        Class::Hung => format!("the gate hung, not {id}'s fault"),
         Class::Suspect(t) => format!(
             "{} failed, but passes on main and {id} does not touch it: gated once more before it is charged",
             t.join(", ")
@@ -385,6 +395,10 @@ pub fn not_charged(
             Class::Others(w) => format!(
                 "{w}, {n} times in a row on {id}: {msg}. \
                  NEXT: fix those issues in ait (`ait check`); aiq gates it again by itself"
+            ),
+            Class::Hung => format!(
+                "the gate hung {n} times in a row on {id}: {msg}. \
+                 NEXT: look at what the gate waits for (aiq gates it again by itself)"
             ),
             _ => format!(
                 "the gate's environment failed {n} times in a row on {id}: {msg}. \

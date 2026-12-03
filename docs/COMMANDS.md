@@ -55,6 +55,7 @@ reads it again for each request.
 | `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45` |
+| `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
 | `task_branch` | `task/{id}` |
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
@@ -390,8 +391,14 @@ registered) every `tick_seconds` (or `--interval`) until stopped, or
 While it is stale, any other command in a registered project prints
 `WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
 their own way).
-Prints each tick as it runs (`--json`: one `{"tick", "project", "pass"}` line
-per project per tick). After `aiq update` it ends the tick it is in and
+Prints each tick as it runs (`--json`: `{"tick", "project", "pass"}` lines).
+In each project, integration (the publish queue, the gate, the canary) runs
+on a thread of its own beside the scheduling ticks, so builders keep
+starting, and finished jobs are collected, while a gate runs; a new
+integration starts on the first tick after the last one ended. Each half
+prints its own line when it ends: integration's with `main`, `results` and
+`issues`; scheduling's with `issues` (claims and worktrees it swept) and
+`workers`, only when it has rows. `aiq tick` runs the two in turn. After `aiq update` it ends the tick it is in and
 runs again on the new exe with the same options; the process that first
 started it waits for it, and a later update restarts it from that same
 process, so updates never leave a chain of waiting runs. Each project ticks on its own thread, so a long gate
@@ -459,8 +466,14 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      `flaky` item under `needs_you` ("possibly flaky: <test> (failed on A
      and B)") for `flaky_notice_days` (3) days; it holds no build.
 
+   - **a hung gate** (its processes used no CPU for `gate_hang_minutes`,
+     10; aiq stopped it and wrote `aiq: the gate hung` at the end of its
+     log): gated again at once, not charged; a second hang on the same tip
+     waits 15, 30, then 60 minutes like the machine's, with a `gate` item
+     for the owner, and is never charged.
+
    The `gate red` event carries `step`, `errors` and `class` (`branch`,
-   `environment`, `flake`, `others`, `suspect`).
+   `environment`, `flake`, `others`, `suspect`, `hung`).
 4. After green, everything is read again: the authority, the criteria, and
    each `test:` key must name a test in `passed-tests.txt`. A key may leave
    out the class or carry more of it than the gate wrote (`test:M`,

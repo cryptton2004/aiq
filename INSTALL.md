@@ -64,6 +64,12 @@ the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
 protect.
 
+Under `aiq run` the gate runs beside the scheduling loop, so workers keep
+starting while it runs. A gate whose processes all sit at zero CPU for
+`gate_hang_minutes` (10) is taken as hung: aiq stops it and gates the
+change again, charged to nobody. A gate that legitimately waits that long
+without using CPU (on a remote service, say) needs a higher value.
+
 So that a red gate tells the builder what to fix, have the gate print a
 line `FAIL <step> (...)` for its failing step, followed by a block
 `=== <step>: FAIL ...` with that step's output (or write the step's name to

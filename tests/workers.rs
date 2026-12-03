@@ -913,6 +913,39 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             .is_empty()
     );
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
+
+    // The gate runs beside scheduling in `aiq run`: a ready issue starts
+    // building while a slow gate is still running (PenAndPaperPOC,
+    // 2026-12-03: builders waited out every 45-minute gate).
+    std::fs::write(t.ctl(), "sleep 12\n").unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write b.txt b\nbuild commit\nbuild check test:B.Works\nverify verdict pass\n",
+    )
+    .unwrap();
+    let gates = t.gate_calls().len();
+    let (g, _) = t.reviewed("Slow gate", &[("g.txt", "g\n")], &["test:G.Works"]);
+    let b = t.ready("Beside", "it builds");
+    let c = t.cfg().to_string_lossy().to_string();
+    let run = common::agent::Running::spawn(
+        t.aiq_cmd(&t.repo, &["run", "--interval", "1", "--config", &c], &[])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+    let began = std::time::Instant::now();
+    common::agent::wait_for(|| {
+        t.engine_calls()
+            .iter()
+            .any(|l| l.starts_with(&format!("issue={b} ")))
+    });
+    assert_eq!(t.gate_calls().len(), gates + 1, "the gate is running");
+    assert_eq!(t.issue(&g)["issue"]["state"], "in_review");
+    assert!(
+        began.elapsed().as_secs() < 12,
+        "the build waited for the gate"
+    );
+    common::agent::wait_for(|| t.issue(&g)["issue"]["state"] == "done");
+    drop(run);
 }
 
 #[test]
