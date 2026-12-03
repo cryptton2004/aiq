@@ -56,7 +56,8 @@ config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.
 
 The config and the gate's script are protected paths: a worker's change to
-them waits for the owner's `aiq allow`. List in `protected_paths` the files
+them waits for the owner's `aiq allow`, which approves that change as it is
+(a rerun or rebase with the same protected change needs no new allow). List in `protected_paths` the files
 the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
 protect.
@@ -123,6 +124,14 @@ engine.claude = claude -p --output-format stream-json --verbose --strict-mcp-con
 resume.claude = claude -p --output-format stream-json --verbose --strict-mcp-config --tools Read,Edit,Write,Bash,Grep,Glob --resume {session}
 workers = 2
 ```
+
+`workers` is the one number for how many jobs run at once (builds,
+reviews, frame jobs and your delegations together). aiq claims an issue in
+ait only when a worker starts on it, so ait's `wip.in_progress` should be at
+least `workers`; the dashboard warns when it is lower, and an issue ait
+refuses to let aiq claim just waits for the next slot. When nothing is ready
+to build, a free worker frames the next idea or feature ait offers with
+`ait next --frame` (set `frame_when_idle = off` to stop that).
 
 `--tools` loads only the built-in tools a worker needs and
 `--strict-mcp-config` loads no MCP servers, so the other tool definitions
@@ -349,11 +358,11 @@ not the one `build.ps1` leaves in this repository.
 | `aiq land <rev>` | queues a commit and publishes it to main if it can go now |
 | `aiq status [--line]` | what is held and why, stalls, why slots are idle (the same reason dispatch has) |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |
-| `aiq allow <ID>` | lets a change to a protected path land |
+| `aiq allow <ID>` | lets an issue's change to protected paths land, as that change is now |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
 | `aiq workers <n>\|off` | caps workers across every project on this PC |
 | `aiq start\|submit\|release <ID> --as <s>` | work an issue by hand through the same checks |
-| `aiq delegate <ID>...` | hands issues to aiq at once |
+| `aiq delegate <ID>...` | queues issues for the next free workers, ahead of the rest |
 | `aiq pause` / `aiq resume` | stops / restarts new workers (integration keeps going) |
 | `aiq serve` | the dashboard (`--lan`: also for your other devices) |
 | `aiq remote add\|list\|remove` | the devices that may open the dashboard over the network |

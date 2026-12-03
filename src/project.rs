@@ -126,18 +126,23 @@ pub fn root_of(name: &str) -> Result<std::path::PathBuf> {
         })
 }
 
-/// Lets the current tip of `task/<ID>` through the protected-path check.
+/// Lets task/<ID>'s protected-path changes through, as they are now: a
+/// rerun or a rebase with the same protected diff needs no new allow.
 pub fn cmd_allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Output> {
-    let branch = crate::reconcile::task_branch(cfg, id);
-    let tip = crate::git::commit(&repo.root, &format!("refs/heads/{branch}"))?
-        .ok_or_else(|| AiqError::new("NOT_FOUND", format!("no branch {branch}")))?;
-    let c = db::open()?;
-    db::kv_set(&c, &repo.project, &format!("allow:{id}"), &tip)?;
-    crate::events::append(repo, Some(id), "allow", "allowed", json!({"tip": tip}))?;
+    let v = crate::protected::allow(repo, cfg, id)?;
+    let tip = v["tip"].as_str().unwrap_or("").to_string();
+    crate::events::append(
+        repo,
+        Some(id),
+        "allow",
+        "allowed",
+        json!({"tip": tip, "paths": v["paths"]}),
+    )?;
     Ok(Output::new(
-        json!({"issue": id, "tip": tip}),
+        v,
         format!(
-            "{id} at {} may change protected paths; it lands on the next tick",
+            "{id} may change its protected paths as they are at {}; it lands on the next tick \
+             (a different protected change asks again)",
             tip.get(..10).unwrap_or(&tip)
         ),
     ))

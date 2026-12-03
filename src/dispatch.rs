@@ -10,11 +10,18 @@
 //!    Anything else (no commits, unproven criteria, a time limit, no
 //!    progress, a worker that died) resumes the same session once with the
 //!    reason in the brief; a second stop blocks the issue and wakes the owner.
-//! 2. **Start.** While fewer than `workers` builds run (one per lane when
-//!    `lanes` is set), and fewer than `needs_you_max` items wait on the owner,
-//!    the next ready issue (`ait next`, per lane prefix, in order) is
-//!    claimed under its own session `<prefix>build-<ID>`, given a task
-//!    worktree on `task/<ID>`, and handed to `aiq worker <job>` detached.
+//! 2. **Start.** While fewer than `workers` jobs run (one build per lane
+//!    when `lanes` is set): reviews first, then the owner's delegations (in
+//!    the order given), then, while fewer than `needs_you_max` items wait on
+//!    the owner, the next ready issue (`ait next`, per lane prefix, in
+//!    order) is claimed under its own session `<prefix>build-<ID>`, given a
+//!    task worktree on `task/<ID>`, and handed to `aiq worker <job>`
+//!    detached. Slots still free then plan from `ait next --frame`.
+//!
+//! `workers` is the one number for parallelism: aiq claims an issue only
+//! when it starts a job on it. ait's WIP limit is a ceiling aiq reports: a
+//! claim it refuses (`WIP_LIMIT`) leaves the issue waiting for the next
+//! free claim, and the dashboard warns while `workers` is above it.
 //!
 //! Dispatch is off until an `engine.<name>` is configured.
 
@@ -23,7 +30,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::launch::{Resume, launch, rework};
+use crate::launch::{Resume, launch};
 use crate::{jobs, worker};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -94,7 +101,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let (retros, reflecting) = crate::retro::collect(&ait, repo, cfg)?;
     rows.extend(retros);
     let verifying = verifying + evidencing + framing + refining + reflecting;
-    rows.extend(start(&ait, repo, cfg, &running, &paused, verifying)?);
+    rows.extend(crate::slots::start(
+        &ait, repo, cfg, &running, &paused, verifying,
+    )?);
     Ok(rows)
 }
 
@@ -219,6 +228,14 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": reason}));
     }
     let show = ait.show(id)?;
+    // The worker stopped to wait on another issue (`wait: <ID>`): settled
+    // by aiq when that issue is done, never by the owner.
+    if let Some((on, _)) = crate::waits::open_wait(&show)
+        && let Some(r) = crate::waits::park(ait, &me, repo, id, j.id, &on)?
+    {
+        set_state(j.id, "ok")?;
+        return Ok(r);
+    }
     let held = show["claim"]["session"] == j.session.as_str() && show["claim"]["status"] == "live";
     if why.is_none() && !held {
         // The worker gave the issue back (a question), or someone else took it.
@@ -367,25 +384,9 @@ fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -
     )
 }
 
-/// The lanes: prefix groups from `lanes = A,B | C`; none means one lane
-/// of every prefix.
-fn lanes(cfg: &Config) -> Vec<Vec<String>> {
-    match cfg.values.get("lanes") {
-        None => vec![Vec::new()],
-        Some(l) => l
-            .split('|')
-            .map(|g| {
-                g.split(',')
-                    .map(|p| p.trim().to_string())
-                    .filter(|p| !p.is_empty())
-                    .collect()
-            })
-            .collect(),
-    }
-}
-
 /// Owner-facing items that stop new builds at `needs_you_max` (§14.5).
-/// The start-up cost alarm is shown but not counted: it is a cost warning,
+/// The start-up cost alarm and the possibly-flaky notice are shown but not
+/// counted. The start-up cost alarm is a cost warning,
 /// not a decision, and only a new build can clear it (on 2026-12-02 it
 /// and four waits held both slots idle for 2.5 hours).
 pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
@@ -400,197 +401,13 @@ pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
         .count();
     let alarms = crate::canary::standing(repo)?
         .iter()
-        .filter(|(kind, _)| *kind != "boot")
+        .filter(|(kind, _)| *kind != "boot" && *kind != "flaky")
         .count();
     Ok(blocked + alarms)
-}
-
-fn lane_of(lanes: &[Vec<String>], id: &str) -> i64 {
-    let prefix = id.split('-').next().unwrap_or(id);
-    lanes
-        .iter()
-        .position(|l| l.iter().any(|p| p == prefix))
-        .unwrap_or(0) as i64
-}
-
-fn start(
-    ait: &Ait,
-    repo: &Repo,
-    cfg: &Config,
-    running: &[(String, i64)],
-    paused: &[String],
-    verifying: usize,
-) -> Result<Vec<Value>> {
-    let (workers, machine) =
-        crate::project::worker_slots(repo, cfg.number("workers", 2)? as usize)?;
-    let mut running: Vec<(String, i64)> = running.to_vec();
-    let mut others = verifying;
-    if running.len() + others >= workers {
-        let why = machine.unwrap_or_else(|| format!("all {workers} workers are busy"));
-        return Ok(vec![idle(&why)]);
-    }
-    let mut rows = Vec::new();
-    // Reviews first (design §6): finished work lands before new work starts.
-    match crate::holds::launch_hold(repo, cfg, cfg.number("timeout.verify", 60)?)? {
-        Some(why) => rows.push(idle(&why)),
-        None => {
-            let v = crate::review::start(ait, repo, cfg, workers - running.len() - others)?;
-            others += v.len();
-            rows.extend(v);
-            let e = crate::evidence::start(ait, repo, cfg, workers - running.len() - others)?;
-            others += e.len();
-            rows.extend(e);
-            let f = crate::frame::start(ait, repo, cfg, workers - running.len() - others)?;
-            others += f.iter().filter(|r| r["state"] == "started").count();
-            rows.extend(f);
-            let r = crate::retro::start(
-                ait,
-                repo,
-                cfg,
-                workers.saturating_sub(running.len() + others),
-            )?;
-            others += r.len();
-            rows.extend(r);
-        }
-    }
-    if let Some(why) = crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)? {
-        if rows.iter().all(|r| r["state"] != "idle") {
-            rows.push(idle(&why));
-        }
-        return Ok(rows);
-    }
-    let workers = workers.saturating_sub(others);
-    if running.len() >= workers {
-        return Ok(rows);
-    }
-    let lanes = lanes(cfg);
-    let laned = cfg.values.contains_key("lanes");
-    // Rework first: issues sent back to ready while still claimed by their
-    // builder's session go back to that session (deliver before new work).
-    let prefix = cfg.get("session_prefix", "aiq-");
-    let back = ait.call(&["list", "--state", "ready", "--claimed", "--limit", "1000"])?;
-    for issue in back["issues"].as_array().into_iter().flatten() {
-        let Some(id) = issue["id"].as_str() else {
-            continue;
-        };
-        if issue["claim"]["session"] != format!("{prefix}build-{id}").as_str()
-            || running.iter().any(|(r, _)| r == id)
-            || paused.iter().any(|p| p == id)
-            || running.len() >= workers
-        {
-            continue;
-        }
-        let li = lane_of(&lanes, id);
-        if laned && running.iter().any(|(_, l)| *l == li) {
-            continue;
-        }
-        let from = rework(ait, repo, cfg, id)?.unwrap_or_else(|| Resume {
-            engine_session: String::new(),
-            attempt: 1,
-            stops: 0,
-            from: None,
-            why: "the issue came back to ready; carry on from the branch".to_string(),
-            rework: false,
-        });
-        let mut r = launch(ait, repo, cfg, id, li, Some(&from))?;
-        r["state"] = json!("rework");
-        r["reason"] = json!(from.why);
-        rows.push(r);
-        running.push((id.to_string(), li));
-    }
-    // Main red: its fix goes first, whatever its lane (design §6, item 3).
-    if let Some(red) = crate::mainred::current(repo)?
-        && let Some(bug) = red["bug"].as_str().filter(|b| !b.is_empty())
-        && running.len() < workers
-        && !running.iter().any(|(r, _)| r == bug)
-        && !paused.iter().any(|p| p == bug)
-    {
-        let b = ait.show(bug)?;
-        if b["issue"]["state"] == "ready" && b["claim"]["status"] != "live" {
-            let back = rework(ait, repo, cfg, bug)?;
-            let mut r = launch(ait, repo, cfg, bug, -1, back.as_ref())?;
-            r["reason"] = json!("main is red: its fix goes first");
-            rows.push(r);
-            running.push((bug.to_string(), -1));
-        }
-    }
-    let mut busy = running.len();
-    if busy >= workers {
-        return Ok(rows);
-    }
-    if let Some(why) = crate::holds::build_hold(ait, repo, cfg, true)? {
-        rows.push(idle(&why));
-        return Ok(rows);
-    }
-    let policy = crate::policy::of(cfg)?;
-    let mut taken: Vec<String> = running.iter().map(|(i, _)| i.clone()).collect();
-    taken.extend(paused.iter().cloned());
-    for (li, lane) in lanes.iter().enumerate() {
-        let li = li as i64;
-        if laned && running.iter().any(|(_, l)| *l == li) {
-            continue;
-        }
-        let prefixes: Vec<Option<&str>> = if lane.is_empty() {
-            vec![None]
-        } else {
-            lane.iter().map(|p| Some(p.as_str())).collect()
-        };
-        'lane: for p in prefixes {
-            let ready: Vec<Value> = ait.next(p)?.into_iter().filter(buildable).collect();
-            for issue in crate::policy::order(policy, ready.clone()) {
-                if busy >= workers {
-                    break 'lane;
-                }
-                let Some(id) = issue["id"].as_str() else {
-                    continue;
-                };
-                if taken.iter().any(|t| t == id) {
-                    continue;
-                }
-                if crate::frame::open_question(&ait.show(id)?).is_some() {
-                    continue;
-                }
-                if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {
-                    rows.push(json!({"issue": id, "state": "skipped", "reason": why}));
-                    taken.push(id.to_string());
-                    continue;
-                }
-                let back = rework(ait, repo, cfg, id)?;
-                let mut r = launch(ait, repo, cfg, id, li, back.as_ref())?;
-                crate::policy::record(repo, id, &ready, policy)?;
-                if let Some(b) = &back {
-                    r["state"] = json!("rework");
-                    r["reason"] = json!(b.why);
-                }
-                rows.push(r);
-                taken.push(id.to_string());
-                busy += 1;
-                if laned {
-                    break 'lane;
-                }
-            }
-        }
-    }
-    if rows.is_empty() {
-        rows.push(idle("no ready issue to build"));
-    }
-    Ok(rows)
 }
 
 pub fn risk_low(show: &Value) -> bool {
     show["issue"]["labels"]
         .as_array()
         .is_some_and(|l| l.iter().any(|x| x == "risk-low"))
-}
-
-/// Reviews go to reviewers (S6), and milestones and releases are not built.
-fn buildable(issue: &Value) -> bool {
-    !matches!(
-        issue["type"].as_str(),
-        Some("review" | "milestone" | "release")
-    )
-}
-
-fn idle(why: &str) -> Value {
-    json!({"state": "idle", "reason": why})
 }

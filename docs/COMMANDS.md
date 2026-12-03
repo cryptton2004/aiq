@@ -97,13 +97,13 @@ reads it again for each request.
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) |
-| `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions and split approved issues into children |
+| `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions |
+| `frame_when_idle` | `on`: a worker slot left free after every buildable issue has started plans the next issue `ait next --frame` offers; `off` turns it off |
 | `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) |
 | `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) |
 | `retro_every` | `20` publishes (also weekly); `0` turns the retrospective off |
 | `timeout.retro` / `budget.retro` / `prompt.retro` / `pack.retro` | `30` / `0` / none / none (retro jobs, standard tier) |
 | `prohibition_trial` | `off`; `on` splits issues into two arms, with and without the prompt's marked prohibition block (`aiq prohibitions`) |
-| `burst_max` | `10` (jobs on the machine above which `aiq delegate` waits) |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) |
@@ -291,8 +291,13 @@ JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present
 
 ### `aiq allow <ID>`
 
-The owner lets the current tip of `task/<ID>` change protected paths; it
-lands on the next tick. A new tip needs a new `allow`.
+The owner lets `task/<ID>`'s change to protected paths land; it lands on
+the next tick. The allow approves the protected change itself (a
+fingerprint of the changed lines of the protected files against main, line
+numbers left out), not the tip: a rerun, a rebase or a rework with the same
+protected change needs no new allow, and a different protected change is
+held again with `it changed since you allowed it`. JSON: `{"issue", "tip",
+"paths", "print"}`.
 
 ### `aiq regate <ID>`
 
@@ -434,9 +439,23 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      clears it;
    - **a known flake** (every failing test failed before on a tree that
      later passed): gated again at once, not charged; the same flake twice
-     on the same tip is charged as the branch's.
+     on the same tip is charged as the branch's;
+   - **other issues' tracker state** (the failing step is the tracker check,
+     its name contains `ait check`, and every issue id its errors name is
+     outside the gated issues, such as `DONE_NOT_MERGED CORE-102-56` for an
+     issue closed by hand): not charged, handled like the machine's
+     (`gate-environment`, gated again after 15, 30, then 60 minutes; from
+     the second in a row a `gate` item asks the owner to fix those issues);
+   - **a suspect test** (every failing test passed on one of main's last 10
+     green gates, and the change touches no file the test names, by the
+     same rule as "no progress" below): gated once more at once, not
+     charged; the same red again on the same tip is the branch's. A test
+     that is a suspect on two different issues raises a `flaky` item under
+     `needs_you` ("possibly flaky: <test> (failed on A and B)") for three
+     days; it holds no build.
 
-   The `gate red` event carries `step`, `errors` and `class`.
+   The `gate red` event carries `step`, `errors` and `class` (`branch`,
+   `environment`, `flake`, `others`, `suspect`).
 4. After green, everything is read again: the authority, the criteria, and
    each `test:` key must name a test in `passed-tests.txt`. A key may leave
    out the class or carry more of it than the gate wrote (`test:M`,
@@ -523,9 +542,11 @@ Builders page shows each project's worker minutes per weight.
 `aiq tick` (and so `aiq run`) builds ready issues with headless model
 workers; nobody needs to be at the PC.
 
-- **Start.** While fewer than `workers` builds run, and fewer than
+- **Start.** While fewer than `workers` jobs run: reviews first, then your
+  delegations (see `aiq delegate`), then, while fewer than
   `needs_you_max` items wait on the owner (issues `blocked ... wake: owner`,
-  a canary alarm; the start-up cost alarm is shown but not counted), the next issue `ait next` offers (per lane, in order) is
+  a canary alarm; the start-up cost alarm and the possibly-flaky notice are
+  shown but not counted), the next issue `ait next` offers (per lane, in order) is
   claimed as the session `<session_prefix>build-<ID>`, gets the worktree
   `<worktrees>/task-<ID>` on `task/<ID>` (from main; reused if it exists),
   and a job. aiq starts `aiq worker <job>` detached, which runs the engine of
@@ -536,7 +557,18 @@ workers; nobody needs to be at the PC.
 - **The brief** (written by aiq): the project's `goal`, the parent issue's
   outcome, the outcome, the criteria, how to finish (commit on the branch,
   check each criterion with `test:` evidence, a question goes in a note and
-  the issue is released), and `prompt.build` if set.
+  the issue is released, a wait on another issue goes in a `wait:` note),
+  and `prompt.build` if set.
+- **Waiting on another issue.** A worker that can finish only once another
+  issue is done (a check that needs it on main) writes `ait note <ID>
+  "wait: <OTHER-ID> <why>"` and stops. aiq gives its claim back, links
+  `<ID> needs <OTHER-ID>` in ait (so `ait next` holds it back), and moves
+  on (row `waiting`, event `build`/`waiting`). It is not blocked and never
+  shows in Waits on me. Once `<OTHER-ID>` is done, its next build resumes
+  the builder's engine session (however long the wait took) with
+  `<OTHER-ID> is done now ... Merge main into your branch, then finish the
+  rest.` A wait on an issue that was dropped or does not exist is blocked
+  for the owner instead (`... wake: owner`).
 - **The watchdog** is the worker process itself: past `timeout.build`
   minutes, with no new engine output for `stall_minutes`, or when the
   engine makes the same tool call (same name and input) 3 times with no
@@ -704,15 +736,34 @@ through aiq's own paths. `--as` defaults to `AIT_SESSION`.
 
 ### `aiq delegate <ID>... [--now]`
 
-Hands issues to aiq in any state (design §15): idea or planned becomes a
-frame job (your order is the approval, whatever `frame_jobs` says); ready
-becomes a build (a refused one resumes its builder's session); in review
-waits for its review on the next tick; blocked or a decision, or ready
-with an open question or without criteria, is not started: the row says
-`waits on you` with the one question. An issue another session holds is
-`busy`. Delegations are not limited by lanes or `workers`, only by
-`burst_max` jobs running on the machine; peak hours and `aiq pause` refuse
-(5) unless `--now`. Each one is an event (`delegate`, by the owner).
+Queues issues for aiq in any state (design §15) and returns at once:
+nothing is claimed until a worker starts the job. The queue is kept in
+aiq.db and shown on the dashboard (the Bridge's lanes and the Work page).
+Each tick, after reviews, queued issues take the free worker slots first,
+in the order given: idea or planned becomes a frame job (your order is the
+approval); ready becomes a build (a refused one resumes its builder's
+session). Not queued: in review (its review runs on the next tick anyway,
+row `in review`); blocked or a decision, or ready with an open question or
+without criteria (row `waits on you` with the one question). Delegations
+use the project's `workers` like every other job; a claim ait refuses at
+its WIP limit leaves the issue queued for the next free slot, never
+dropped. Peak hours and `aiq pause` keep the queue waiting unless it was
+delegated with `--now`. An issue that leaves those states (done, dropped,
+blocked) leaves the queue. Rows: `queued` (with why), `waits on you`, `in
+review`, `nothing to do`; JSON `{"delegated": [...], "queue": [{"issue",
+"now", "at"}]}`. Each delegation is an event (`delegate`, by the owner),
+as is each start (`delegate`/`started`).
+
+### Workers and ait's WIP limits
+
+`workers` is the one number for how much runs at once: aiq claims an issue
+only when it starts a job on it, so it never holds more claims than jobs
+(a build paused at its budget keeps its claim). ait's `wip.in_progress` is
+a ceiling aiq reports, not a second throttle: when ait refuses a claim
+(`WIP_LIMIT`) the issue waits, row `queued`, and nothing else starts that
+tick. The Bridge shows a warning while `workers` is above
+`wip.in_progress`; raising `workers` is enough as long as ait's limit is at
+least as high.
 
 ### `aiq push [--remote r]`
 
@@ -723,17 +774,19 @@ inside a worker (`AIQ_JOB_TOKEN` set).
 
 ### Frame jobs
 
-Off unless `frame_jobs = on`.
-
-- **Questions.** A worker that needs an answer releases its issue with a
+- **Questions** (`frame_jobs = on`; off by default). A worker that needs an answer releases its issue with a
   `question: ...` note. The issue is not built again until a later
   `answer: ...` note. With frame jobs on, a planning job answers it (note
   `answer: <text> (frame job <n>)`, row `answered`), and the next build's
   brief lists the questions and answers. With them off, the issue is
   blocked `question: ... wake: owner` at once (it is never rebuilt in a loop).
-- **Planning.** An issue `ait next --frame` offers (idea or planned, approved
-  for framing) that no agent filed and that has no children yet gets one
-  planning job in a checkout of main. aiq files the children it proposes as
+- **Planning when idle** (`frame_when_idle`, on by default). Building
+  comes first: when a worker slot is still free after every buildable
+  issue has started (and nothing holds new builds), the next issue
+  `ait next --frame` offers (idea or planned, approved for framing in ait),
+  in its order, that no agent filed and that has no children yet gets one
+  planning job in a checkout of main (row reason `a worker was free and
+  nothing was ready to build`). aiq files the children it proposes as
   ready issues under it, with their `needs` links and the note
   `origin: agent frame job <n>`; they inherit the parent's approval, and the
   brief forbids outcomes beyond the parent's. The parent gets
@@ -1035,7 +1088,14 @@ them. A page you open again shows its last answer at once, with a
   away under **Full message**. Below that come what changes, why it is the
   owner's, its buttons and the command that does the same. Every item has a button: a held publish can
   be taken out of the queue, a sampled transcript opens in the page, an
-  alarm opens the setting it names.
+  alarm opens the setting it names. A hold on a protected path recommends
+  from the change itself, in one line under "aiq's advice": "Land it" when
+  it is small (20 changed lines at most) and leaves the referee alone
+  (aiq's config, the gate and holdout scripts); no recommendation, and
+  "read the diff", when it changes the referee or more. "Send it back" is
+  never recommended for you. The Bridge's lanes list your delegated issues
+  first among the queued ones, and warn while `workers` is above ait's
+  `wip.in_progress`.
 - **Stat cards** (the Bridge's tiles and each page's cards): a value too
   long for its card (a path, the gate command) shows on one line in
   smaller type, cut with `…`; hovering the card shows its label, full
@@ -1043,8 +1103,8 @@ them. A page you open again shows its last answer at once, with a
 - **Work**: every open issue in ait's board order (backlog, ready, waiting,
   running, in review; within each, ait's own priority, rank and id), with
   chips (priority, the running job, who holds the claim), what delegating
-  it would do, a Delegate button, the burst ceiling (`burst_max`) and
-  recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
+  it would do, a Delegate button, your queue of delegated issues (with the
+  `--now` switch) and recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
   and its latest steps (what the worker said, each tool call, errors),
   refreshed every 4 s while it runs; "Open transcript" shows every step. A
   running build has a Stop button: the worker stops the engine, the issue
@@ -1077,8 +1137,8 @@ them. A page you open again shows its last answer at once, with a
   git), and main's commits the remote does not have yet (as of the last
   fetch or push) with "Push all" and "Push up to here", which run
   `aiq push`'s checks.
-- **Project settings**: clean room, pause/resume and automatic promotion as
-  switches, the burst ceiling as a stepper, and the workers, peak hours,
+- **Project settings**: clean room, pause/resume, automatic promotion and
+  frame when idle as switches, and the workers, peak hours,
   pause-at count, gate, gate timeout, protected paths and goal line as
   fields, each saved on its own, checked first (a bad value is refused
   with why), stored in aiq.db where it wins over the config file, and
@@ -1099,7 +1159,7 @@ them. A page you open again shows its last answer at once, with a
 `GET /api/<project>/job/<n>`, `GET /api/version`, `GET /api/update/latest`,
 `POST /api/update` (`{}` for the latest release, `{"rollback": true}`),
 `POST /api/update/upload` (the file as the body, up to 128 MB), `POST /api/<project>/action` with `{"do": ...}`:
-`delegate` (`ids`, `now`), `burst` (`value`), `clean_room`, `auto_promote`
+`delegate` (`ids`, `now`), `clean_room`, `auto_promote`, `frame_when_idle`
 (`on`), `pause` (`reason`), `resume`, `answer` (`id`, `text`: an `answer:`
 note as the session `owner`, and ready again if blocked), `refuse` (`id`,
 `text`: back to ready with the reason), `allow` (`id`), `promote` (`id`:
@@ -1108,7 +1168,7 @@ planned, or ready if planned with criteria), `drop` (`id`), `fix_link`
 issues by a worker that is gone, sends in-review issues whose branch is
 gone back to ready, and lists what is left), `marker` (`text`, `minutes`),
 `read` (`id`: a sampled transcript read), `set` (`key`, `value`: one of
-`auto_promote`, `burst_max`, `workers`, `peak_hours`, `needs_you_max`,
+`auto_promote`, `frame_when_idle`, `workers`, `peak_hours`, `needs_you_max`,
 `goal`, `gate`, `gate_timeout_minutes`, `protected_paths`, `baseline`; an
 empty value goes back to the file), `stop` (`id`: a running build's job),
 `unqueue` (`id`: a queued commit, or its start), `push` (`id`: a commit on
@@ -1359,7 +1419,11 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
-| `src/delegate.rs` | `aiq delegate` |
+| `src/delegate.rs` | `aiq delegate` and its queue |
+| `src/waits.rs` | a worker's `wait:` on another issue |
+| `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |
+| `src/protected.rs` | protected paths: the check, `aiq allow` by content, the advice in Waits on me |
+| `src/features.rs` | the API version and the features `aiq version` lists |
 | `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |
 | `src/breaker.rs` | the breaker |
 | `src/holds.rs` | why no job or build may start (shared by dispatch and status); the plan usage limit |

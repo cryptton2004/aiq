@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -55,6 +55,11 @@ listed:
 | `lean-workers` | claude worker commands get no MCP servers, a short tool list and no subagents (`subagents = on` keeps them); a build its exit cut a subagent short is resumed |
 | `role-skills` | each kind of claude worker loads only the skills `skills.<kind>` names, from its pack; event `skills missing` |
 | `engine-costs` | money falls back to the cost the engine reported; Bridge `last24.money` and a job's `cost_usd` |
+| `delegate-queue` | `aiq delegate` queues ids (`queue` in its answer, in `/work` and as `kind: "delegated"` rows in `bridge_ait`'s `queued`); nothing is claimed until a worker starts the job |
+| `frame-when-idle` | `frame_when_idle` (default on): a worker slot left free after building plans from `ait next --frame` |
+| `issue-waits` | a worker's `wait: <ID>` note parks its issue until `<ID>` is done (row `waiting`), then its builder resumes |
+| `content-allow` | `aiq allow` approves the protected change itself, not the tip; the Protected path item has `advice` and recommends from the change |
+| `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -144,7 +149,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `workers [<n>\|off]` | `{"workers": number or null}` |
 | `start <ID> --as <s>` | `{"dir": string, "generation": string, "brief": path}` |
 | `submit <ID> --as <s>` | `{"state": "submitted"}`, or `CHECK_FAILED` naming what is missing |
-| `delegate <ID>...` | `{"delegated": [{"issue", "state": "building"\|"framing"\|"waits on you", ...}]}` |
+| `delegate <ID>...` | `{"delegated": [{"issue", "state": "queued"\|"waits on you"\|"in review"\|"nothing to do", "reason"}], "queue": [{"issue", "now", "at"}]}`; a queued issue starts in a later tick (`tick` rows `building`, `rework` or `framing`, reason `delegated by the owner`) |
 | `log <job>` | `--digest`: `{"kind", "state", "digest": {"result": ...}}`; for a gate job `{"kind": "gate", "state": "ok"\|"failed"\|..., "log", "step", "errors"}`; `--tail n`: `{"tail": [lines]}` |
 | `trial` | `{"impact": {"arms": [{"arm", "reviews", "rejected", "passed", "missed"}]}, "decisions", "policy"}` |
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
@@ -158,7 +163,8 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `agent --check` | `{"host", "checks": [{"name", "ok", "detail", "fix"}], "projects_ok": [names], "ready": bool}`; `CHECK_FAILED` (exit 7) when no project can run here. Without `--check` it prints the checks, then runs until stopped |
 | `machines` | `{"machines": [{"name", "role": "host"\|"agent", "online": bool, "busy", "slots", "version", "seen", "missing": [checks]}], "migrate": null or {"to", "state"}}`; `machines forget <name>`: `{"forgotten"}` |
 | `migrate` | `--to <agent>`: `{"to", "state": "draining", "started", "from"}`; `--cancel`: `{"migrate": null}`; alone: `{"migrate": null or {"to", "state": "draining"\|"ready"\|"done"\|"failed", ...}}` |
-| `price`, `push`, `allow`, `prohibitions`, `boot-cost` | an object; their fields are not part of the contract yet |
+| `allow <ID>` | `{"issue", "tip", "paths", "print"}`: the protected paths and the fingerprint of their change that is now allowed |
+| `price`, `push`, `prohibitions`, `boot-cost` | an object; their fields are not part of the contract yet |
 
 ## 5. HTTP API (`aiq serve`)
 
@@ -174,7 +180,7 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/projects` | `{"projects": [{"name", "path"}]}` |
 | `/api/<p>/bridge?range=24h\|7d\|30d` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers": [{"name", "at_ms", "until_ms", "auto", "kind": "owner"\|"setting"\|"delegate"\|"breaker"}], ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
-| `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits"}` |
+| `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits", "delegated", "wip_warning"}`; `queued` lists your delegations first (`kind: "delegated"`), then ait's queue (`kind: "queued"`); `wip_warning` is text while `workers` is above ait's `wip.in_progress`, else null |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
 | `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
 | `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
@@ -235,6 +241,29 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-03, api 1**: workers stay busy without the owner.
+  `aiq delegate` queues instead of starting: its rows are `queued` (with
+  why), `waits on you`, `in review` (was `queued`) or `nothing to do`, and
+  the answer gains `queue`; it no longer answers `building`, `framing` or
+  `busy` (those appear in `tick` rows when a worker starts the job).
+  Delegations use `workers`; config key `burst_max`, the `burst` action and
+  the `burst_max` fields of the Bridge, `/work` and `/settings` are gone
+  (`burst_max` in a config file is accepted and ignored). New config key
+  and dashboard setting `frame_when_idle` (default `on`); `frame_jobs` now
+  covers only workers' questions. `/work` gains `queue` and `workers`,
+  `/settings` gains `frame_when_idle`, `bridge_ait` gains `delegated` and
+  `wip_warning`. A claim ait refuses at its WIP limit gives a row `queued`
+  instead of an error. Build rows gain `waiting` (a `wait:` note, with
+  `on`), event `build`/`waiting`. `allow` answers `{"issue", "tip",
+  "paths", "print"}` and a hold after an allow whose protected change
+  differs says `it changed since you allowed it`. The Protected path item
+  gains `advice` and a fact `aiq's advice`; "Land it" is recommended only
+  for a small change that leaves the referee alone, and "Send it back" is
+  never recommended. Gate event `class` gains `others` and `suspect`;
+  `status` `needs_you` gains kind `flaky`, and Waits on me a "Possibly
+  flaky test" item. Features `delegate-queue`, `frame-when-idle`,
+  `issue-waits`, `content-allow`, `red-triage`.
 
 - **2026-12-03, api 1**: role skills. New config keys `skills.<kind>`
   (`build`, `verify`, `frame`, `refine`, `retro`, `evidence`; defaults

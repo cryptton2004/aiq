@@ -65,14 +65,17 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     for i in crate::overview::issues(&ov, "in_review") {
         let id = i["id"].as_str().unwrap_or("");
         if let Some(h) = crate::overview::protected_hold(i) {
+            // Recommended from the change itself, or not at all.
+            let (land, advice) = crate::protected::advice(repo, cfg, id)?;
             items.push(json!({"kind": "Protected path", "tone": "bad", "id": id,
                 "title": i["title"], "since": age(&i["updated_at"]),
                 "ask": format!("Land {id} although it changes a protected path?"),
                 "headline": format!("Land {id}? It changes a protected path"),
-                "facts": [fact("What it changes", &h)],
+                "facts": [fact("What it changes", &h), fact("aiq's advice", &advice)],
                 "change": h,
-                "why": "The gate and aiq's own config are the referee: workers may propose changes to them but never ship them alone.",
-                "options": [opt("Land it", "allow", false), opt("Send it back", "refuse", true)],
+                "advice": advice,
+                "why": "The gate and aiq's own config are the referee: workers may propose changes to them but never ship them alone. Landing it approves this protected change as it is; a different one asks again.",
+                "options": [opt("Land it", "allow", land == Some(true)), opt("Send it back", "refuse", false)],
                 "cmd": format!("git diff {}...{}", cfg.main_branch, crate::reconcile::task_branch(cfg, id))}));
         }
     }
@@ -161,6 +164,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "canary" => "Gate canary",
             "config" => "Config unreadable",
             "gate" => "Gate environment",
+            "flaky" => "Possibly flaky test",
             _ => "Start-up cost",
         };
         items.push(with(json!({"kind": name,

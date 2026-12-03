@@ -27,6 +27,7 @@ mod dispatch;
 mod error;
 mod events;
 mod evidence;
+mod features;
 mod frame;
 mod gate;
 mod git;
@@ -53,6 +54,7 @@ mod proc;
 mod project;
 mod prompts;
 mod proof;
+mod protected;
 mod publish;
 mod queue;
 mod reconcile;
@@ -69,6 +71,7 @@ mod serve;
 mod sha256;
 mod share;
 mod skills;
+mod slots;
 mod stalls;
 mod status;
 mod sync;
@@ -83,6 +86,7 @@ mod views_charts;
 mod views_pages;
 mod views_waits;
 mod views_work;
+mod waits;
 mod waits_text;
 mod weekly;
 mod worker;
@@ -117,15 +121,14 @@ Commands:
                  the projects aiq serves (AIQ_HOME/projects.cfg), and the
                  ait each uses; add again to change one
   workers [<n>|off]  the machine-wide cap on workers, over every project
-  allow <ID>     let task/<ID>'s tip change protected paths
+  allow <ID>     let task/<ID>'s protected-path changes land (until they change)
   regate <ID>    gate an issue a red gate sent back again, on the branch
                  it has (no rebuild): for a red that was not its fault
   start|submit|release <ID> --as <session> [--note t]
                  work an issue by hand through aiq's own paths: claim it and
                  get its worktree and brief; submit it for review; give it back
-  delegate <ID>... [--now]
-                 hand issues to aiq in any state: frame, build or review as
-                 their state says, past lanes and workers (burst_max)
+  delegate <ID>... [--now]  queue issues for the next free workers (frame
+                 or build as their state says); --now: even in peak hours or paused
   push [--remote r]
                  ait backup, ait check --git, then main to origin (ff-only)
   prohibitions   the prohibition-list comparison per arm (prohibition_trial)
@@ -149,8 +152,7 @@ Commands:
                  join a host's aiq serve --lan from this PC and run the jobs
                  and gates it hands over (checks this PC first; --check
                  only prints the checks)
-  machines [forget <name>]
-                 the host and its agents: online, busy slots, what is missing
+  machines [forget <name>]  the host and its agents: online, busy slots, gaps
   migrate --to <agent> | --cancel
                  hand the host role (aiq.db, branches, devices) to an agent
   log <job> [--digest | --tail N | --grep p]
@@ -185,33 +187,6 @@ fn main() {
     std::process::exit(code);
 }
 
-/// The version of the JSON contract in docs/API.md; within it changes are
-/// additive only.
-const API: u32 = 1;
-/// Optional abilities, so a client uses one only when it is listed. A new
-/// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 19] = [
-    "serve",
-    "update",
-    "dashboard-controls",
-    "workers",
-    "delegate",
-    "trials",
-    "replay",
-    "fair-share",
-    "regate",
-    "readable-waits",
-    "gate-diagnosis",
-    "usage-limit-hold",
-    "lan",
-    "project-ait",
-    "machines",
-    "test-keys",
-    "lean-workers",
-    "engine-costs",
-    "role-skills",
-];
-
 fn run(raw: &[String]) -> Result<Output> {
     let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
     let a = Args::parse(raw)?;
@@ -222,7 +197,7 @@ fn run(raw: &[String]) -> Result<Output> {
         a.allow(&[])?;
         let v = env!("CARGO_PKG_VERSION");
         return Ok(Output::new(
-            json!({"version": v, "schema": db::SCHEMA, "api": API, "features": FEATURES}),
+            json!({"version": v, "schema": db::SCHEMA, "api": features::API, "features": features::FEATURES}),
             format!("aiq {v}"),
         ));
     }

@@ -50,9 +50,11 @@ const KNOWN: &[&str] = &[
     "auto_promote",
     "ideas_per_day",
     "frame_jobs",
+    "frame_when_idle",
     "retro_every",
     "prohibition_trial",
     "impact_trial",
+    // Retired (delegations use `workers`); still accepted in old files.
     "burst_max",
     "breaker_failures",
     "breaker_window",
@@ -91,7 +93,7 @@ const KNOWN_PREFIXES: &[&str] = &[
 /// Keys `aiq serve` may set for a project (kv `setting:<key>`).
 pub const DASHBOARD: &[&str] = &[
     "auto_promote",
-    "burst_max",
+    "frame_when_idle",
     "workers",
     "peak_hours",
     "needs_you_max",

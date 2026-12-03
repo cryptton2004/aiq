@@ -126,10 +126,22 @@ pub fn standing(repo: &Repo) -> Result<Vec<(&'static str, String)>> {
         ("boot", "boot_alarm"),
         ("config", crate::tick::CONFIG_ALARM),
         ("gate", crate::redgate::ALARM),
+        ("flaky", crate::redgate::FLAKY),
     ] {
         if let Some(m) = db::kv_get(&c, &repo.project, key)?.filter(|m| !m.is_empty()) {
             out.push((kind, m));
         }
+    }
+    // The possibly-flaky notice lapses after its days.
+    let until = db::kv_get(
+        &c,
+        &repo.project,
+        &format!("{}_until", crate::redgate::FLAKY),
+    )?
+    .and_then(|v| v.parse::<i64>().ok())
+    .unwrap_or(0);
+    if until < crate::events::now_i64() {
+        out.retain(|(k, _)| *k != "flaky");
     }
     Ok(out)
 }

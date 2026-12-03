@@ -57,10 +57,9 @@ fn check(key: &str, v: &str) -> Result<()> {
     match key {
         "workers" => number(0, 32),
         "needs_you_max" => number(1, 100),
-        "burst_max" => number(1, 50),
         "gate_timeout_minutes" => number(1, 600),
-        "auto_promote" if v == "on" || v == "off" => Ok(()),
-        "auto_promote" => Err(AiqError::usage("auto_promote is on or off")),
+        "auto_promote" | "frame_when_idle" if v == "on" || v == "off" => Ok(()),
+        "auto_promote" | "frame_when_idle" => Err(AiqError::usage(format!("{key} is on or off"))),
         "peak_hours" => crate::peak::check(v).map_err(AiqError::usage),
         "gate" => crate::proc::split(v)
             .map(|_| ())
