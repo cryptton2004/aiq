@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -264,6 +264,10 @@ part of the contract yet.
   `status` `needs_you` gains kind `flaky`, and Waits on me a "Possibly
   flaky test" item. New config keys `protected_land_lines` (20),
   `flaky_main_gates` (10), `flaky_issues` (2) and `flaky_notice_days` (3).
+  New config keys `review_rules`, `review_rules_lines` (200),
+  `review_facts`, `review_facts_lines` (100) and `review_facts_seconds`
+  (120); a review verdict's `finding:` may use the kind `rules`. Feature
+  `review-lenses`.
   Features `delegate-queue`, `frame-when-idle`,
   `issue-waits`, `content-allow`, `red-triage`.
 

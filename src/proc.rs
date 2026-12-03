@@ -152,6 +152,19 @@ pub fn run_logged(
     })
 }
 
+/// Runs `c` with its stdout written to `out` (stderr dropped), stopped
+/// after `timeout`: the exit code, `None` at the timeout, or an error when
+/// it could not start.
+pub fn run_stdout(mut c: Command, out: &Path, timeout: Duration) -> Result<Option<i32>> {
+    c.stdout(Stdio::from(File::create(out)?))
+        .stderr(Stdio::null());
+    let prog = c.get_program().to_string_lossy().to_string();
+    let child = c
+        .spawn()
+        .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
+    wait(child, timeout)
+}
+
 fn wait(mut child: Child, timeout: Duration) -> Result<Option<i32>> {
     let start = Instant::now();
     loop {

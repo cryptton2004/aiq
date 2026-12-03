@@ -176,6 +176,13 @@ rebuild brief does not raise the alarm. Reviews run on the same engine with anot
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
 model.
 
+To have reviews hold every change to your project's own rules, write them
+in a file in the repository and set `review_rules = <that file>`. To give
+reviewers facts your tools can work out (what the change adds that already
+exists, say), set `review_facts` to a command that prints them; `{base}`
+and `{tip}` are filled in. Both are capped in the brief, and a facts
+command that fails only leaves the facts out.
+
 ## 6. Tell the agents: write the workflow into the target repo's docs
 
 The target repository's AGENTS.md (and any playbook) must describe aiq as

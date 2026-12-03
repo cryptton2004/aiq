@@ -93,6 +93,8 @@ reads it again for each request.
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
 | `review_diff_lines` | `800` (diff lines put in a review brief) |
+| `review_rules` / `review_rules_lines` | none / `200`; a file in the repository with the project's rules for every change. Its text as the reviewed change has it goes into every review brief under "Project rules", at most that many lines (the brief says when it was cut), with a sixth check ("the change follows the project's rules above") and a `rules` finding kind. Unset, or no such file in the change: nothing is said |
+| `review_facts` / `review_facts_lines` / `review_facts_seconds` | none / `100` / `120`; a command run in the review's checkout before each review (`{base}` and `{tip}` filled in, `AIQ_BASE` and `AIQ_TIP` set; it should only read). Its stdout goes into the brief under "Facts about this change", at most that many lines. If it fails, prints nothing or runs too long, the brief says the facts are missing and the review runs anyway |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
@@ -928,6 +930,16 @@ issue is in review is reviewed by a headless worker:
   of the builder's is in it. It asks for four lenses (criteria, tests,
   wired, reuse and legibility) and "does the diff do anything beyond the
   outcome?", and `prompt.verify` if set.
+- **The project's own lenses.** With `review_rules`, the project's rules
+  file (as the change has it) is in the brief, they win over the
+  reviewer's taste, a sixth check asks that the change follows them, and a
+  `rules` finding names the rule it breaks; like any finding it fails the
+  review. With `review_facts`, the output of the project's own command
+  (say, a list of the symbols the diff adds that already exist) is in the
+  brief as facts to check against. aiq's brief carries no project's
+  conventions itself. The rules add about 50 words plus at most
+  `review_rules_lines` lines; the facts about 30 words plus at most
+  `review_facts_lines` lines.
 - **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
   `summary:`, `finding: <lens> | <where> | <what>` and `scope:` lines to
   the file in `AIQ_VERDICT`. Pass: aiq closes the review as the reviewer
@@ -940,7 +952,9 @@ issue is in review is reviewed by a headless worker:
 - **A review reads; it does not run.** The brief says the gate builds the
   change and runs every cited test after the review, so the reviewer runs
   no builds or tests (their output filled reviewers' context with
-  400,000 to 1,900,000 tokens per review) and judges from the diff.
+  400,000 to 1,900,000 tokens per review) and judges from the diff. It may
+  open other files and search the codebase, to check whether what the diff
+  adds already exists.
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
@@ -1409,6 +1423,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/canary.rs` | the gate canary |
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |
+| `src/lenses.rs` | the project's rules and facts in each review brief (`review_rules`, `review_facts`) |
 | `src/rework.rs` | rework: resume or fresh, the rework ceiling, build tokens per attempt |
 | `src/worker.rs` | `aiq worker`: the process around one headless model job |
 | `src/brief.rs` | the brief a build worker reads |

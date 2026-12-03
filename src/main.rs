@@ -42,6 +42,7 @@ mod jobs;
 mod lan;
 mod launch;
 mod lean;
+mod lenses;
 mod machines;
 mod mainred;
 mod measures;

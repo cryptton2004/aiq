@@ -25,7 +25,8 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let t = T::tenant("build");
     t.with_engine(
         "workers = 1\nneeds_you_max = 1\ngoal = Ship the game\nideas_per_day = 1\n\
-         impact = git show --stat --format= HEAD\npolicy = oldest\n",
+         impact = git show --stat --format= HEAD\npolicy = oldest\n\
+         review_rules = built.txt\nreview_facts = git diff --stat {base} {tip}\n",
     );
     std::fs::write(
         t.dir.join("engine.ctl"),
@@ -164,6 +165,24 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     // The impact trial: the project's impact command, in the review brief.
     assert!(blind.contains("## Impact"), "{blind}");
     assert!(blind.contains("built.txt"), "{blind}");
+    // The project's rules, read from the tree under review (here a file
+    // the change adds), and its facts command's output; a rules check and
+    // a `rules` finding come with them.
+    assert!(blind.contains("## Project rules"), "{blind}");
+    assert!(
+        blind.contains("(`built.txt` as this change has it)"),
+        "{blind}"
+    );
+    assert!(blind.contains("6. Rules: the change follows"), "{blind}");
+    assert!(blind.contains("reuse|rules>"), "{blind}");
+    assert!(blind.contains("## Facts about this change"), "{blind}");
+    assert!(blind.contains("1 file changed"), "{blind}");
+    // The reviewer may look beyond the diff for reuse, never run anything.
+    assert!(
+        blind.contains("search the codebase to check reuse"),
+        "{blind}"
+    );
+    assert!(blind.contains("do not run builds or tests"), "{blind}");
 
     // Reviewed by aiq's own reviewer, A lands on main with nobody at the PC.
     // (It may land in the same tick that started B: wait on the issue.)
@@ -234,6 +253,15 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
             format!("build write more{n}.txt yes\nbuild commit\nbuild check test:More.Works\nverify verdict pass\n"),
         )
         .unwrap();
+        if n == 3 {
+            // A rules file the tree does not have and a facts command that
+            // fails: no rules, the facts missing, the review still runs.
+            let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+            let cfg = cfg
+                .replace("review_rules = built.txt", "review_rules = nope.md")
+                .replace("review_facts = git diff", "review_facts = git no-such");
+            std::fs::write(t.cfg(), cfg).unwrap();
+        }
         if n == 2 {
             // The project prints its own keys for builders (FW-101-18).
             let cfg = std::fs::read_to_string(t.cfg()).unwrap();
@@ -249,6 +277,23 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
             "exactly as `tools/test-keys` prints them for the tests you ran"
         };
         assert!(brief.contains(want), "{n}: {brief}");
+        if n == 3 {
+            let calls = t.engine_calls();
+            let rev = calls
+                .iter()
+                .rev()
+                .find_map(|c| c.split("session=aiq-verify-").nth(1))
+                .and_then(|r| r.split_whitespace().next())
+                .unwrap();
+            let blind =
+                std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.1"))).unwrap();
+            assert!(!blind.contains("## Project rules"), "{blind}");
+            assert!(!blind.contains("|rules"), "{blind}");
+            assert!(
+                blind.contains("The project's facts are missing: `review_facts` exited with"),
+                "{blind}"
+            );
+        }
     }
     assert!(samples(&t.serve(), &p).is_empty());
 

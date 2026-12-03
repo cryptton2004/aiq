@@ -74,7 +74,9 @@ gate, workers, and a smoke test.
    issue's own worktree. It watches the worker, and submits the finished
    work for review itself once every criterion has its evidence.
 2. **Another model reviews it blind.** The review sees the outcome, the
-   criteria and the diff. Findings send the issue back to its builder,
+   criteria and the diff, plus the project's own rules file and facts
+   command when the config names them (`review_rules`, `review_facts`).
+   It may search the codebase for reuse but runs nothing. Findings send the issue back to its builder,
    with the reasons, in the same model session.
 3. **Reviewed work is gated and published.** aiq merges it with main,
    runs your gate (once per tree), and publishes it to `main` with its
