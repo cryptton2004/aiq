@@ -728,8 +728,11 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
     cfg.push_str("protected_paths = tools/aiq/, **/*.ps1\n");
     std::fs::write(t.cfg(), cfg).unwrap();
     let (id, _) = t.reviewed("Edit the gate", &[("tools/aiq/x.cfg", "x\n")], &["test:X"]);
+    // A one-line protected change that leaves the referee alone.
+    let (ps, _) = t.reviewed("Edit a helper", &[("tools/h.ps1", "h\n")], &["test:X"]);
     let main = t.main_sha();
     let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &ps)["state"], "held", "{}", o.stdout);
     let r = row(&o, &id);
     assert_eq!(r["state"], "held", "{}", o.stdout);
     assert!(
@@ -796,6 +799,34 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
                 .all(|o| o["recommended"] == false),
             "{item}"
         );
+        // A small change that leaves the referee alone is recommended to
+        // land, up to the project's protected_land_lines (20 by default).
+        let land = |waits: &serde_json::Value| {
+            let item = waits["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == ps.as_str())
+                .unwrap_or_else(|| panic!("{waits}"))
+                .clone();
+            let rec = item["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["recommended"] == true)
+                .map(|o| o["label"].clone());
+            (rec, item["advice"].as_str().unwrap().to_string())
+        };
+        let (rec, advice) = land(&s.json(&format!("/api/{p}/waits")));
+        assert_eq!(rec, Some(serde_json::json!("Land it")), "{advice}");
+        assert!(advice.contains("1 changed line in 1"), "{advice}");
+        let before = std::fs::read_to_string(t.cfg()).unwrap();
+        std::fs::write(t.cfg(), format!("{before}protected_land_lines = 0\n")).unwrap();
+        let (rec, advice) = land(&s.json(&format!("/api/{p}/waits")));
+        assert_eq!(rec, None, "{advice}");
+        assert!(advice.contains("read the diff"), "{advice}");
+        std::fs::write(t.cfg(), before).unwrap();
+        t.ait_ok(&["state", &ps, "dropped", "--reason", "test", "--force"]);
         let bridge = s.json(&format!("/api/{p}/bridge"));
         assert_eq!(bridge["links"][0]["state"], "in sync", "{bridge}");
         assert!(s.json(&format!("/api/{p}/work"))["issues"].is_array());

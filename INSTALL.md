@@ -41,7 +41,9 @@ the only copy: `aiq update` replaces the exe it runs from, so any other copy
 ## 2. Add the config
 
 Copy `default.cfg` to the target repository's `tools/aiq/default.cfg`. Every
-key is commented there, and with no file every default applies. Set at least:
+key is commented there with aiq's built-in default: a key the project's file
+leaves out keeps that default, and one it sets overrides it (the tuned
+numbers too, such as `protected_land_lines` or `flaky_issues`). Set at least:
 
 ```
 # The command aiq gates a candidate with (exit 0 = green). It runs in the

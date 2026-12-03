@@ -61,11 +61,14 @@ reads it again for each request.
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
 | `tick_seconds` | `60` |
 | `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and the gate's (and holdout's) script are always added when they are in the repository, whether the command names the script by a relative path or an absolute one |
+| `protected_land_lines` | `20`; Waits on me recommends "Land it" for a protected change only when it changes at most this many lines (added plus removed, a binary file counts as more) and leaves the referee alone |
 | `stale_tick_minutes` | `5` |
 | `batch_max` | `3` (most issues in one gate) |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
+| `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
+| `flaky_issues` / `flaky_notice_days` | `2` / `3`; a test that fails as a suspect on this many different issues is flagged possibly flaky, shown for this many days |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
 | `engine.<name>` | none: build dispatch is off until one is set |
@@ -446,13 +449,13 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      issue closed by hand): not charged, handled like the machine's
      (`gate-environment`, gated again after 15, 30, then 60 minutes; from
      the second in a row a `gate` item asks the owner to fix those issues);
-   - **a suspect test** (every failing test passed on one of main's last 10
-     green gates, and the change touches no file the test names, by the
+   - **a suspect test** (every failing test passed on one of main's last
+     `flaky_main_gates` (10) green gates, and the change touches no file the test names, by the
      same rule as "no progress" below): gated once more at once, not
      charged; the same red again on the same tip is the branch's. A test
-     that is a suspect on two different issues raises a `flaky` item under
-     `needs_you` ("possibly flaky: <test> (failed on A and B)") for three
-     days; it holds no build.
+     that is a suspect on `flaky_issues` (2) different issues raises a
+     `flaky` item under `needs_you` ("possibly flaky: <test> (failed on A
+     and B)") for `flaky_notice_days` (3) days; it holds no build.
 
    The `gate red` event carries `step`, `errors` and `class` (`branch`,
    `environment`, `flake`, `others`, `suspect`).
@@ -1090,7 +1093,7 @@ them. A page you open again shows its last answer at once, with a
   be taken out of the queue, a sampled transcript opens in the page, an
   alarm opens the setting it names. A hold on a protected path recommends
   from the change itself, in one line under "aiq's advice": "Land it" when
-  it is small (20 changed lines at most) and leaves the referee alone
+  it is small (`protected_land_lines`, 20 changed lines at most) and leaves the referee alone
   (aiq's config, the gate and holdout scripts); no recommendation, and
   "read the diff", when it changes the referee or more. "Send it back" is
   never recommended for you. The Bridge's lanes list your delegated issues

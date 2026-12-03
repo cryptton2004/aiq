@@ -280,7 +280,7 @@ fn red(
             class = crate::redgate::Class::Others(why);
         } else if crate::redgate::suspect(
             failed,
-            &passing_on_main(repo, t, failed)?,
+            &passing_on_main(repo, cfg, t, failed)?,
             code.is_none(),
         ) {
             class = crate::redgate::Class::Suspect(failed.to_vec());
@@ -294,18 +294,21 @@ fn red(
     Ok(Outcome::Red { msg, diag, class })
 }
 
-/// Of the `failed` tests, those that passed on one of main's last 10 green
-/// gates and that name no file the gated change touches.
-fn passing_on_main(repo: &Repo, t: &Tree, failed: &[String]) -> Result<Vec<String>> {
+/// Of the `failed` tests, those that passed on one of main's last
+/// `flaky_main_gates` green gates and that name no file the gated change touches.
+fn passing_on_main(repo: &Repo, cfg: &Config, t: &Tree, failed: &[String]) -> Result<Vec<String>> {
+    let gates = cfg.number("flaky_main_gates", 10)?;
     let c = db::open()?;
     let mut st = c
         .prepare(
             "SELECT passed_keys FROM gates WHERE project = ?1 AND result = 'green'
-             ORDER BY finished DESC LIMIT 10",
+             ORDER BY finished DESC LIMIT ?2",
         )
         .db()?;
     let passed: Vec<String> = st
-        .query_map(params![repo.project], |r| r.get::<_, String>(0))
+        .query_map(params![repo.project, gates as i64], |r| {
+            r.get::<_, String>(0)
+        })
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?

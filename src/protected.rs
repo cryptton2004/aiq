@@ -20,8 +20,9 @@ use crate::error::{AiqError, Result};
 use crate::{git, glob};
 use serde_json::{Value, json};
 
-/// Changed lines at most for a protected change aiq recommends landing.
-const SMALL: u64 = 20;
+/// Changed lines at most for a protected change aiq recommends landing
+/// (`protected_land_lines`, a project's cfg may set its own).
+pub const LAND_LINES: u64 = 20;
 
 /// The protected paths `tip` changes against main.
 pub fn hits(repo: &Repo, cfg: &Config, tip: &str) -> Result<Vec<String>> {
@@ -117,7 +118,7 @@ pub fn allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
 }
 
 /// The protected paths `id`'s branch changes, with lines added and removed.
-fn numstat(repo: &Repo, cfg: &Config, id: &str) -> Result<Vec<(String, u64)>> {
+fn numstat(repo: &Repo, cfg: &Config, id: &str, big: u64) -> Result<Vec<(String, u64)>> {
     let branch = crate::reconcile::task_branch(cfg, id);
     let Some(tip) = git::commit(&repo.root, &format!("refs/heads/{branch}"))? else {
         return Ok(Vec::new());
@@ -134,8 +135,8 @@ fn numstat(repo: &Repo, cfg: &Config, id: &str) -> Result<Vec<(String, u64)>> {
         .lines()
         .filter_map(|l| {
             let mut f = l.split('\t');
-            let add = f.next()?.parse::<u64>().unwrap_or(SMALL + 1);
-            let del = f.next()?.parse::<u64>().unwrap_or(SMALL + 1);
+            let add = f.next()?.parse::<u64>().unwrap_or(big);
+            let del = f.next()?.parse::<u64>().unwrap_or(big);
             Some((f.next()?.to_string(), add + del))
         })
         .collect())
@@ -144,7 +145,9 @@ fn numstat(repo: &Repo, cfg: &Config, id: &str) -> Result<Vec<(String, u64)>> {
 /// What aiq recommends for a protected-path hold: `Some(true)` land it,
 /// `None` no recommendation; and why, in one line.
 pub fn advice(repo: &Repo, cfg: &Config, id: &str) -> Result<(Option<bool>, String)> {
-    let files = numstat(repo, cfg, id)?;
+    let small = cfg.number("protected_land_lines", LAND_LINES)?;
+    // A binary file's change has no line count: never small.
+    let files = numstat(repo, cfg, id, small + 1)?;
     let lines: u64 = files.iter().map(|(_, n)| n).sum();
     let mut referee: Vec<String> = Vec::new();
     for (p, _) in &files {
@@ -167,7 +170,7 @@ pub fn advice(repo: &Repo, cfg: &Config, id: &str) -> Result<(Option<bool>, Stri
                 referee.join(", ")
             ),
         )
-    } else if n > 0 && lines <= SMALL {
+    } else if n > 0 && lines <= small {
         (
             Some(true),
             format!(

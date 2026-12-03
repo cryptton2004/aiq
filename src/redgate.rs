@@ -27,7 +27,7 @@
 //!   that is a suspect on two different issues raises a "possibly flaky"
 //!   notice (the door test that failed on KNT-9-10 and CORE-9-03).
 
-use crate::config::Repo;
+use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
@@ -247,13 +247,17 @@ pub fn suspect(failed: &[String], main_passed: &[String], timed_out: bool) -> bo
 pub const FLAKY: &str = "flaky_notice";
 
 /// Records the suspect tests of `id`'s red; a test that is now a suspect
-/// on two or more issues raises the "possibly flaky" notice.
+/// on `flaky_issues` issues (2 unless the cfg says) raises the "possibly
+/// flaky" notice, shown for `flaky_notice_days` (3).
 fn remember_suspects(
     c: &rusqlite::Connection,
+    cfg: &Config,
     project: &str,
     id: &str,
     tests: &[String],
 ) -> Result<()> {
+    let issues = cfg.number("flaky_issues", 2)?.max(1) as usize;
+    let days = cfg.number("flaky_notice_days", 3)? as i64;
     let mut seen: serde_json::Map<String, Value> = db::kv_get(c, project, "suspect_tests")?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default();
@@ -264,7 +268,7 @@ fn remember_suspects(
             if !a.iter().any(|x| x == id) {
                 a.push(json!(id));
             }
-            if a.len() >= 2 {
+            if a.len() >= issues {
                 let on: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
                 flagged.push(format!("{t} (failed on {})", on.join(" and ")));
             }
@@ -278,17 +282,17 @@ fn remember_suspects(
     )?;
     if !flagged.is_empty() {
         let text = format!(
-            "possibly flaky: {}; each passes on main and neither change touched it. \
+            "possibly flaky: {}; each passes on main and none of those changes touched it. \
              NEXT: look at the test (aiq gates such reds once more before charging them)",
             flagged.join("; ")
         );
         crate::canary::raise(c, project, FLAKY, &text, &Value::Null)?;
-        // A notice, not a stop: it shows for three days.
+        // A notice, not a stop: it shows for a few days.
         db::kv_set(
             c,
             project,
             &format!("{FLAKY}_until"),
-            &(now_i64() + 3 * 24 * 3_600_000).to_string(),
+            &(now_i64() + days * 24 * 3_600_000).to_string(),
         )?;
     }
     Ok(())
@@ -325,6 +329,7 @@ fn env_key(id: &str) -> String {
 /// on the same tip is charged as the branch's after all (`None`).
 pub fn not_charged(
     repo: &Repo,
+    cfg: &Config,
     id: &str,
     tip: &str,
     tree: &str,
@@ -341,7 +346,7 @@ pub fn not_charged(
         1
     };
     if let Class::Suspect(tests) = class {
-        remember_suspects(&c, &repo.project, id, tests)?;
+        remember_suspects(&c, cfg, &repo.project, id, tests)?;
     }
     let flake = matches!(class, Class::Flake | Class::Suspect(_));
     if flake && n > 1 {

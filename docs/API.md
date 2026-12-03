@@ -262,7 +262,9 @@ part of the contract yet.
   for a small change that leaves the referee alone, and "Send it back" is
   never recommended. Gate event `class` gains `others` and `suspect`;
   `status` `needs_you` gains kind `flaky`, and Waits on me a "Possibly
-  flaky test" item. Features `delegate-queue`, `frame-when-idle`,
+  flaky test" item. New config keys `protected_land_lines` (20),
+  `flaky_main_gates` (10), `flaky_issues` (2) and `flaky_notice_days` (3).
+  Features `delegate-queue`, `frame-when-idle`,
   `issue-waits`, `content-allow`, `red-triage`.
 
 - **2026-12-03, api 1**: role skills. New config keys `skills.<kind>`

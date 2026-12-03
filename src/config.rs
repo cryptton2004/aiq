@@ -52,6 +52,10 @@ const KNOWN: &[&str] = &[
     "frame_jobs",
     "frame_when_idle",
     "retro_every",
+    "protected_land_lines",
+    "flaky_issues",
+    "flaky_notice_days",
+    "flaky_main_gates",
     "prohibition_trial",
     "impact_trial",
     // Retired (delegations use `workers`); still accepted in old files.
