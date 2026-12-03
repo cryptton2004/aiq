@@ -92,6 +92,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             return red(
                 repo,
                 cfg,
+                t,
                 g.code,
                 &g.failed,
                 std::path::Path::new(&g.log),
@@ -243,7 +244,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         crate::redgate::env_clear(repo)?;
         Outcome::Green { passed: ran.passed }
     } else {
-        let o = red(repo, cfg, ran.code, &ran.failed, &ran.log, minutes)?;
+        let o = red(repo, cfg, t, ran.code, &ran.failed, &ran.log, minutes)?;
         if let Outcome::Red { diag, class, .. } = &o {
             ev["step"] = json!(diag.step);
             ev["errors"] = json!(diag.errors);
@@ -263,6 +264,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
 fn red(
     repo: &Repo,
     cfg: &Config,
+    t: &Tree,
     code: Option<i32>,
     failed: &[String],
     log: &std::path::Path,
@@ -272,13 +274,62 @@ fn red(
     let strip = repo.gate_worktree(cfg).to_string_lossy().to_string();
     let diag = crate::redgate::diagnose(log, results.as_deref(), &strip);
     let flaky = crate::measures::flaky_tests(&repo.project)?;
-    let class = crate::redgate::classify(&diag, failed, &flaky, code.is_none());
+    let mut class = crate::redgate::classify(&diag, failed, &flaky, code.is_none());
+    if class == crate::redgate::Class::Branch {
+        if let Some(why) = crate::redgate::others(&diag, t.members) {
+            class = crate::redgate::Class::Others(why);
+        } else if crate::redgate::suspect(
+            failed,
+            &passing_on_main(repo, cfg, t, failed)?,
+            code.is_none(),
+        ) {
+            class = crate::redgate::Class::Suspect(failed.to_vec());
+        }
+    }
     let msg = format!(
         "{}; main is unchanged; the gate's log is {}",
         crate::redgate::red_text(&diag, code, failed, minutes),
         log.display()
     );
     Ok(Outcome::Red { msg, diag, class })
+}
+
+/// Of the `failed` tests, those that passed on one of main's last
+/// `flaky_main_gates` green gates and that name no file the gated change touches.
+fn passing_on_main(repo: &Repo, cfg: &Config, t: &Tree, failed: &[String]) -> Result<Vec<String>> {
+    let gates = cfg.number("flaky_main_gates", 10)?;
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT passed_keys FROM gates WHERE project = ?1 AND result = 'green'
+             ORDER BY finished DESC LIMIT ?2",
+        )
+        .db()?;
+    let passed: Vec<String> = st
+        .query_map(params![repo.project, gates as i64], |r| {
+            r.get::<_, String>(0)
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?
+        .iter()
+        .flat_map(|p| serde_json::from_str::<Vec<String>>(p).unwrap_or_default())
+        .collect();
+    let range = format!("{}..{}", t.main, t.merge);
+    let changed: Vec<String> =
+        crate::git::run(&repo.root, &["diff", "--name-only", "--no-renames", &range])
+            .map(|r| {
+                String::from_utf8_lossy(&r.stdout)
+                    .lines()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+    Ok(failed
+        .iter()
+        .filter(|f| passed.contains(f) && !crate::mainred::touches(f, &changed))
+        .cloned()
+        .collect())
 }
 
 /// Records that the red gate of `tree` was written to ait as a refusal.

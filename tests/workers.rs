@@ -45,7 +45,8 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let msg = o.json["error"]["message"].as_str().unwrap();
     assert!(msg.contains("workers: 1 item needs you"), "{msg}");
     assert!(t.engine_calls().is_empty());
-    t.ait_ok(&["state", &q, "planned", "--force"]);
+    // Out of the way: a planned issue would be framed by an idle worker.
+    t.ait_ok(&["state", &q, "dropped", "--reason", "test", "--force"]);
 
     // Agents do not authorize their own work: their ideas are capped per
     // day, and agent work an agent made ready is not built.
@@ -424,7 +425,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let fast = [("AIQ_TEST_MINUTE_MS", "300")];
     // boot_budget is above the fresh session's start-up (175) and below
     // the resume's first request, which replays the history (90,175).
-    t.with_engine("stall_minutes = 2\nboot_budget = 1000\n");
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
     std::fs::write(
         t.dir.join("engine.ctl"),
         "on 1 build sleep 30\non 2 build exit 3\n",
@@ -636,15 +639,19 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     )
     .unwrap();
     for k in kids["issues"].as_array().unwrap() {
-        t.ait_ok(&["state", k["id"].as_str().unwrap(), "planned", "--force"]);
+        let k = k["id"].as_str().unwrap();
+        t.ait_ok(&["state", k, "dropped", "--reason", "test", "--force"]);
     }
     let l = t.ready("Loop", "it loops");
     let o = t.tick_until(&fast, |o| state(o, &l) == "resumed");
     let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
     assert!(why.contains("the same Bash call 3 times"), "{why}");
 
-    // The owner delegates past `workers`: a ready issue is built at once,
-    // an idea is framed, and the blocked issue shows its question instead.
+    // The owner delegates (PenAndPaperPOC, 2026-12-03: a delegation of 26
+    // ids claimed them all at once and dropped the rest at ait's WIP
+    // limit). The ids are queued and nothing is claimed; the next free
+    // workers start them in order: the ready issue is built, the idea
+    // framed. The blocked issue shows its question instead.
     let d = t.ready("Delegated", "it is done");
     let idea = t.ait_ok(&["add", "CORE", "An idea", "--state", "idea"])["issue"]["id"]
         .as_str()
@@ -654,15 +661,101 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert_eq!(o.code, 0, "{}", o.stdout);
     let rows = o.json["delegated"].as_array().unwrap();
     let st = |id: &str| rows.iter().find(|r| r["issue"] == id).unwrap()["state"].clone();
-    assert_eq!(st(&d), "building", "{}", o.stdout);
-    assert_eq!(st(&idea), "framing", "{}", o.stdout);
+    assert_eq!(st(&d), "queued", "{}", o.stdout);
+    assert_eq!(st(&idea), "queued", "{}", o.stdout);
     assert_eq!(st(&a), "waits on you", "{}", o.stdout);
+    assert_eq!(o.json["queue"].as_array().unwrap().len(), 2, "{}", o.stdout);
+    assert!(
+        t.issue(&d)["claim"].is_null(),
+        "claimed before a worker started"
+    );
     let r = rows.iter().find(|r| r["issue"] == a.as_str()).unwrap();
     assert!(
         r["reason"].as_str().unwrap().contains("wake: owner"),
         "{}",
         o.stdout
     );
+    // Each starts on the tick that finds it a free worker, not always the
+    // same one.
+    let seen = std::cell::RefCell::new((false, false));
+    t.tick_until(&fast, |o| {
+        let mut s = seen.borrow_mut();
+        s.0 |= state(o, &d) == "building";
+        s.1 |= state(o, &idea) == "framing";
+        s.0 && s.1
+    });
+    assert_eq!(t.issue(&d)["claim"]["session"], format!("aiq-build-{d}"));
+    // Both stop (the build loops twice, the planner proposes nothing) and
+    // wait on the owner, which frees the workers again.
+    t.tick_until(&fast, |_| {
+        t.issue(&d)["issue"]["state"] == "blocked" && t.issue(&idea)["issue"]["state"] == "blocked"
+    });
+    // Answered by dropping them (and anything else earlier scenes left
+    // waiting on the owner), so new builds are not held for the owner.
+    let blocked = t.ait_ok(&["list", "--state", "blocked", "--limit", "100"]);
+    let mut done: Vec<String> = [&a, &l, &d, &idea].iter().map(|s| s.to_string()).collect();
+    done.extend(
+        blocked["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].as_str().unwrap().to_string()),
+    );
+    done.sort();
+    done.dedup();
+    for id in &done {
+        t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
+    }
+
+    // A worker that can finish only once another issue is done says so
+    // with a `wait:` note (KNT-9-15, 2026-12-03, asked the owner to answer
+    // once KNT-9-10 was on main). aiq gives its claim back and ait keeps it
+    // out of `next`; it never waits on the owner. Once the other issue is
+    // done, its builder resumes in the same session.
+    let x = t.ready("Merge first", "it is merged");
+    t.ait_ok(&["claim", &x, "--as", "h1"]);
+    let w = t.ready("Needs the merge", "it works with the merge");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!("on 1 build note wait: {x} must be on main first\non 2 build question\n"),
+    )
+    .unwrap();
+    let o = t.tick_until(&fast, |o| state(o, &w) == "waiting");
+    let why = worker(&o, &w).unwrap()["reason"].as_str().unwrap();
+    assert!(why.contains(&format!("waits for {x}")), "{why}");
+    let issue = t.issue(&w);
+    assert_eq!(issue["issue"]["state"], "ready", "{issue}");
+    assert_ne!(issue["claim"]["status"], "live", "{issue}");
+    let built = || {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={w} ")))
+            .count()
+    };
+    t.aiq_env(&["tick"], &fast);
+    assert_eq!(built(), 1, "built again while it waits");
+    t.ait_ok(&[
+        "done",
+        &x,
+        "--summary",
+        "merged",
+        "--gen",
+        "1",
+        "--as",
+        "h1",
+        "--force",
+    ]);
+    t.tick_until(&fast, |_| built() == 2);
+    let calls = t.engine_calls();
+    let again = calls
+        .iter()
+        .rfind(|c| c.starts_with(&format!("issue={w} ")))
+        .unwrap();
+    assert!(again.contains(&format!("session=aiq-build-{w}")), "{again}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{w}.2"))).unwrap();
+    assert!(brief.contains(&format!("{x} is done now")), "{brief}");
+    t.tick_until(&fast, |o| state(o, &w) == "released");
+    t.ait_ok(&["state", &w, "dropped", "--reason", "test", "--force"]);
 
     // The owner watches a running build on the dashboard and stops it: it
     // is not resumed, and the issue waits for them with a take-over line.
@@ -682,9 +775,31 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .to_string();
     let (code, o) = srv.act(&p, &format!(r#"{{"do":"delegate","ids":["{s}"]}}"#));
     assert_eq!(code, 200, "{o}");
-    assert_eq!(o["delegated"][0]["state"], "building", "{o}");
+    assert_eq!(o["delegated"][0]["state"], "queued", "{o}");
+    // The Bridge lists it first among the queued lanes.
+    let lanes = srv.json(&format!("/api/{p}/bridge_ait"));
+    assert_eq!(lanes["queued"][0]["issue"], s.as_str(), "{lanes}");
+    assert_eq!(lanes["queued"][0]["kind"], "delegated", "{lanes}");
+    // The tick that starts it runs with no pipes: on Windows the worker
+    // inherits its handles, so reading the tick's output would wait for
+    // the whole build.
+    let c = t.cfg().to_string_lossy().to_string();
+    let status = t
+        .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success() || status.code() == Some(6), "{status:?}");
+    let job = srv.json(&format!("/api/{p}/work"))["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["issue"] == s.as_str() && j["kind"] == "build")
+        .unwrap_or_else(|| panic!("no build job for {s}"))["job"]
+        .as_i64()
+        .unwrap();
     // Builders lists it with a Stop button, and so does its job card.
-    let job = o["delegated"][0]["job"].as_i64().unwrap();
     let builders = srv.json(&format!("/api/{p}/page/builders"));
     let running = builders["tables"]
         .as_array()

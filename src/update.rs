@@ -72,7 +72,7 @@ pub fn status() -> Result<Value> {
     let prev = previous(&cur);
     let before = prev.exists().then(|| probe(&prev).ok()).flatten();
     Ok(json!({
-        "version": env!("CARGO_PKG_VERSION"), "api": crate::API, "schema": crate::db::SCHEMA,
+        "version": env!("CARGO_PKG_VERSION"), "api": crate::features::API, "schema": crate::db::SCHEMA,
         "exe": cur.to_string_lossy(), "pid": std::process::id(),
         "previous": before.map(|v| v["version"].clone()),
     }))
@@ -342,14 +342,14 @@ fn no_gate_running() -> Result<()> {
 fn install(cand: &Path) -> Result<Value> {
     no_gate_running()?;
     let v = probe(cand).map_err(AiqError::usage)?;
-    if v["api"].as_u64() != Some(u64::from(crate::API)) {
+    if v["api"].as_u64() != Some(u64::from(crate::features::API)) {
         return Err(AiqError::new(
             "REFUSED",
             format!(
                 "aiq {} speaks API {}, this one {}: not installed",
                 v["version"],
                 v["api"],
-                crate::API
+                crate::features::API
             ),
         ));
     }

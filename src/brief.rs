@@ -67,6 +67,10 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
          - Your ait session is already set, so every ait call is recorded as yours.\n\
          - If you need an answer to go on, record it with `ait note {id} \"question: ...\"`, \
          give the issue back with `ait release {id} --gen {g}`, and stop.\n\
+         - If what is left can only be done once another issue is merged or done (a check that \
+         needs it on main), do not ask the owner and do not watch for it: commit what you have, \
+         record `ait note {id} \"wait: <OTHER-ID> <why>\"` and stop. aiq resumes you in this \
+         session once <OTHER-ID> is done.\n\
          - When you stop with commits and every criterion checked, aiq submits the work for review.\n",
         branch = b.branch,
         keys = key_line(repo, cfg)?

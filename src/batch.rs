@@ -119,6 +119,7 @@ pub fn land(
                 if class != crate::redgate::Class::Branch
                     && let Some(row) = crate::redgate::not_charged(
                         repo,
+                        cfg,
                         &m.id,
                         &m.auth.tip,
                         &last.tree,

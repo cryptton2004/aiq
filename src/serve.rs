@@ -4,7 +4,7 @@
 //!
 //! - `GET /api/projects`, `GET /api/<project>/{bridge,waits,work,settings}`,
 //!   `GET /api/<project>/job/<n>`;
-//! - `POST /api/<project>/action` with `{"do": ...}`: delegate, burst,
+//! - `POST /api/<project>/action` with `{"do": ...}`: delegate,
 //!   clean_room, auto_promote, pause, resume, answer, allow, promote, drop,
 //!   fix_link. Every action is the same code path as its command and is an
 //!   event. A POST must come from the page itself (same origin, and the

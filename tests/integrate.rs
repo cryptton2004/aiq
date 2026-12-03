@@ -465,6 +465,67 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &e)["state"], "waiting", "{}", o.stdout);
     assert_eq!(t.gate_calls().len(), gates, "not gated again at once");
+
+    // KNT-9-10 (2026-12-03): the gate's tracker check failed on another
+    // issue, closed by hand outside the batch. Not this branch's fault: not
+    // charged, gated again later.
+    ctl(
+        &t,
+        "exit 1\nsay   FAIL   ait check (0:01, exit 1)\nsay === ait check: FAIL ===\n\
+         say DONE_NOT_MERGED CORE-102-56 is done but not merged\n",
+    );
+    let (k, _) = t.reviewed("Tracker", &[("k.txt", "k\n")], &["test:K.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &k);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    let why = r["reason"].as_str().unwrap();
+    assert!(why.contains("failed on CORE-102-56 only"), "{why}");
+    assert!(
+        !notes(&t, &k)
+            .iter()
+            .any(|n| n.starts_with("finish refused"))
+    );
+
+    // A test that passed on main's recent gates fails on a branch that
+    // does not touch it (StealthDoorTests on KNT-9-10 and CORE-9-03): gated
+    // once more before it is charged; the same red again is the branch's.
+    ctl(&t, "exit 1\nfail C.Works\n");
+    let (g1, _) = t.reviewed("Door one", &[("g1.txt", "g\n")], &["test:G1.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &g1);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    assert!(
+        r["reason"].as_str().unwrap().contains("passes on main"),
+        "{}",
+        o.stdout
+    );
+    let gates = t.gate_calls().len();
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &g1)["to"], "ready", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), gates + 1, "gated once more");
+    // A red of its own in between, then the same test on another branch
+    // that does not touch it: a "possibly flaky" notice, which holds no
+    // build.
+    ctl(&t, "exit 1\nfail H.Works\n");
+    let (h, _) = t.reviewed("Own red", &[("h.txt", "h\n")], &["test:H.Works"]);
+    assert_eq!(row(&t.aiq_cfg(&["tick"]), &h)["to"], "ready");
+    ctl(&t, "exit 1\nfail C.Works\n");
+    let (g2, _) = t.reviewed("Door two", &[("g2.txt", "g\n")], &["test:G2.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &g2)["state"], "waiting", "{}", o.stdout);
+    let s = t.aiq_cfg(&["status"]);
+    let flaky = s.json["needs_you"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["kind"] == "flaky")
+        .unwrap_or_else(|| panic!("{}", s.stdout))
+        .clone();
+    let text = flaky["reason"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("C.Works (failed on {g1} and {g2})")),
+        "{text}"
+    );
 }
 
 #[test]
@@ -667,8 +728,11 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
     cfg.push_str("protected_paths = tools/aiq/, **/*.ps1\n");
     std::fs::write(t.cfg(), cfg).unwrap();
     let (id, _) = t.reviewed("Edit the gate", &[("tools/aiq/x.cfg", "x\n")], &["test:X"]);
+    // A one-line protected change that leaves the referee alone.
+    let (ps, _) = t.reviewed("Edit a helper", &[("tools/h.ps1", "h\n")], &["test:X"]);
     let main = t.main_sha();
     let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &ps)["state"], "held", "{}", o.stdout);
     let r = row(&o, &id);
     assert_eq!(r["state"], "held", "{}", o.stdout);
     assert!(
@@ -720,6 +784,49 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
             "{item}"
         );
         assert_eq!(item["facts"][0]["label"], "What it changes", "{item}");
+        // The recommendation comes from the change: this one edits aiq's
+        // own config (the referee), so nothing is recommended, and never a
+        // fixed "Send it back" (2026-12-03).
+        assert!(
+            item["advice"].as_str().unwrap().contains("referee"),
+            "{item}"
+        );
+        assert!(
+            item["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|o| o["recommended"] == false),
+            "{item}"
+        );
+        // A small change that leaves the referee alone is recommended to
+        // land, up to the project's protected_land_lines (20 by default).
+        let land = |waits: &serde_json::Value| {
+            let item = waits["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == ps.as_str())
+                .unwrap_or_else(|| panic!("{waits}"))
+                .clone();
+            let rec = item["options"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["recommended"] == true)
+                .map(|o| o["label"].clone());
+            (rec, item["advice"].as_str().unwrap().to_string())
+        };
+        let (rec, advice) = land(&s.json(&format!("/api/{p}/waits")));
+        assert_eq!(rec, Some(serde_json::json!("Land it")), "{advice}");
+        assert!(advice.contains("1 changed line in 1"), "{advice}");
+        let before = std::fs::read_to_string(t.cfg()).unwrap();
+        std::fs::write(t.cfg(), format!("{before}protected_land_lines = 0\n")).unwrap();
+        let (rec, advice) = land(&s.json(&format!("/api/{p}/waits")));
+        assert_eq!(rec, None, "{advice}");
+        assert!(advice.contains("read the diff"), "{advice}");
+        std::fs::write(t.cfg(), before).unwrap();
+        t.ait_ok(&["state", &ps, "dropped", "--reason", "test", "--force"]);
         let bridge = s.json(&format!("/api/{p}/bridge"));
         assert_eq!(bridge["links"][0]["state"], "in sync", "{bridge}");
         assert!(s.json(&format!("/api/{p}/work"))["issues"].is_array());
@@ -729,10 +836,10 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         assert_eq!(code, 403);
         let (code, r) = s.act(&p, &allow);
         assert_eq!(code, 200, "{r}");
-        let (code, _) = s.act(&p, r#"{"do":"burst","value":4}"#);
+        let (code, _) = s.act(&p, r#"{"do":"frame_when_idle","on":false}"#);
         assert_eq!(code, 200);
         let set = s.json(&format!("/api/{p}/settings"));
-        assert_eq!(set["burst_max"], 4, "{set}");
+        assert_eq!(set["frame_when_idle"], false, "{set}");
         // Every page answers, over each range; the owner's marker lands.
         for page in [
             "time", "builders", "ship", "gate", "machines", "agents", "cost", "health", "dora",
@@ -906,7 +1013,51 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
             .clone();
         assert_eq!(mine["kind"], "owner", "{marks}");
     }
+    // An allow approves the protected change, not the tip (KNT-9-10,
+    // 2026-12-03). The owner allows it; the builder then submits a new tip
+    // with a different protected change: aiq asks again.
     assert_eq!(t.aiq_cfg(&["allow", &id]).code, 0);
+    let wt = t.dir.join(format!("wt-task-{id}"));
+    let resubmit = |text: &str| {
+        std::fs::write(wt.join("tools/aiq/x.cfg"), text).unwrap();
+        t.git_in(&wt, &["add", "-A"]);
+        t.git_in(&wt, &["commit", "-q", "--amend", "-m", "rebuilt"]);
+        let sha = t.git_in(&wt, &["rev-parse", "HEAD"]);
+        t.ait_ok(&["reopen", &id, "--reason", "rework"]);
+        t.submit(&id, &sha, &["test:X"]);
+        let rev =
+            t.ait_ok(&["list", "--parent", &id, "--type", "review", "--all"])["issues"][0]["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+        let g = t.ait_ok(&["claim", &rev, "--as", "r1"])["claim"]["generation"].to_string();
+        t.ait_ok(&[
+            "done",
+            &rev,
+            "--summary",
+            "ok",
+            "--gen",
+            &g,
+            "--ran",
+            "opus, high",
+            "--as",
+            "r1",
+        ]);
+    };
+    resubmit("x\ny\n");
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &id);
+    assert_eq!(r["state"], "held", "{}", o.stdout);
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .contains("it changed since you allowed it"),
+        "{r}"
+    );
+    // Back to the protected change the owner allowed, on yet another tip:
+    // it lands with no new allow.
+    resubmit("x\n");
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);
 }
