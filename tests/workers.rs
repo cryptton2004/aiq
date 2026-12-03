@@ -425,7 +425,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let fast = [("AIQ_TEST_MINUTE_MS", "300")];
     // boot_budget is above the fresh session's start-up (175) and below
     // the resume's first request, which replays the history (90,175).
-    t.with_engine("stall_minutes = 2\nboot_budget = 1000\n");
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
     std::fs::write(
         t.dir.join("engine.ctl"),
         "on 1 build sleep 30\non 2 build exit 3\n",
@@ -673,8 +675,14 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         "{}",
         o.stdout
     );
+    // Each starts on the tick that finds it a free worker, not always the
+    // same one.
+    let seen = std::cell::RefCell::new((false, false));
     t.tick_until(&fast, |o| {
-        state(o, &d) == "building" && state(o, &idea) == "framing"
+        let mut s = seen.borrow_mut();
+        s.0 |= state(o, &d) == "building";
+        s.1 |= state(o, &idea) == "framing";
+        s.0 && s.1
     });
     assert_eq!(t.issue(&d)["claim"]["session"], format!("aiq-build-{d}"));
     // Both stop (the build loops twice, the planner proposes nothing) and
@@ -772,9 +780,26 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let lanes = srv.json(&format!("/api/{p}/bridge_ait"));
     assert_eq!(lanes["queued"][0]["issue"], s.as_str(), "{lanes}");
     assert_eq!(lanes["queued"][0]["kind"], "delegated", "{lanes}");
-    let o = t.tick_until(&[], |o| state(o, &s) == "building");
+    // The tick that starts it runs with no pipes: on Windows the worker
+    // inherits its handles, so reading the tick's output would wait for
+    // the whole build.
+    let c = t.cfg().to_string_lossy().to_string();
+    let status = t
+        .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success() || status.code() == Some(6), "{status:?}");
+    let job = srv.json(&format!("/api/{p}/work"))["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["issue"] == s.as_str() && j["kind"] == "build")
+        .unwrap_or_else(|| panic!("no build job for {s}"))["job"]
+        .as_i64()
+        .unwrap();
     // Builders lists it with a Stop button, and so does its job card.
-    let job = worker(&o, &s).unwrap()["job"].as_i64().unwrap();
     let builders = srv.json(&format!("/api/{p}/page/builders"));
     let running = builders["tables"]
         .as_array()
