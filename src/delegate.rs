@@ -57,7 +57,7 @@ pub fn cmd_delegate(repo: &Repo, cfg: &Config, ids: &[String], now: bool) -> Res
     let hold = if now {
         None
     } else {
-        crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)?
+        crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)?
     };
     let mut q = queue(repo)?;
     let mut rows = Vec::new();

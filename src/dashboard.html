@@ -261,6 +261,7 @@ ${planUsage(d)}<span class="sub">Peak hours: <strong style="color:#E6EDF3">${esc
 ${d.paused ? `<span class="sub">Paused: <strong style="color:${C.warn}">${esc(d.paused)}</strong></span>` : ""}
 <a class="btn" href="#work">Delegate work</a></div></header>
 ${stalledBox(d)}
+${changedLine(d)}
 ${tiles(d)}
 ${machinesPanel()}
 ${linkPanel(d)}
@@ -466,7 +467,7 @@ function settings(d) {
 <div class="row">${sw(d.auto_promote, "auto_promote", "Promote agent ideas automatically")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Promote agent ideas automatically</div>
 <div class="sub" style="font-size:13px;margin-top:3px">Off: ideas filed by agents wait in Waits on me until you promote them.</div></div></div>
 <div class="row" style="border-bottom:none"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Pause new builds at</div><div class="sub" style="font-size:13px;margin-top:3px">Open items in Waits on me (1 to 100). Reviews, gates and publishes keep running.</div>${field("needs_you_max", d.needs_you_max)}</div></div>
-<p class="sub" style="margin:10px 0 0">Saved here, these win over ${esc(d.config_file || "the config file")}; "Reset to file" goes back to it. Workers cannot change them: only this page or the file can.</p></section>
+<p class="sub" style="margin:10px 0 0">Saved here, these win over ${esc(d.config_file || "the config file")}; "Reset to file" goes back to it. Every other key is under All settings below.</p></section>
 <aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
 <section class="panel" aria-label="Referee"><h2 style="margin-bottom:6px">Referee (only you change it)</h2>
 <div class="sub" style="font-weight:600;margin-top:10px">Gate command</div>${field("gate", d.gate, "the command that must pass")}
@@ -479,7 +480,8 @@ ${updatePanel()}
 <section class="panel" aria-label="Goal"><h2 style="margin-bottom:6px">Goal line</h2><p style="margin:0;font-size:13px;line-height:1.55;color:#C9D1D9">Planners see it; builders and reviewers get only their ticket.</p>${field("goal", d.goal, "one line")}
 <a href="#measures" style="display:inline-block;margin-top:10px;font-size:13px">Measures, week by week</a></section></aside></div>
 <section class="panel" aria-label="Changes"><h2 style="margin-bottom:10px">Changes to this project</h2>
-${d.changes.map(c => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(c.at_ms))}</span><span style="color:#C9D1D9">${esc(c.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
+${d.changes.map(c => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(c.at_ms))}</span><span style="color:#C9D1D9">${esc(c.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>
+${allSettings(d)}`;
 }
 
 // ---- Update aiq ----
@@ -524,6 +526,7 @@ document.addEventListener("click", async e => {
     if (view() !== "work") { location.hash = "work"; return; }
     return render();
   }
+  if (ds.aset || ds.areset || ds.anew) return allSettingsAct(b);
   try {
     if (ds.set || ds.reset) {
       const k = ds.set || ds.reset, v = ds.set ? $("#set-" + k).value.trim() : "";

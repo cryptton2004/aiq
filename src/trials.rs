@@ -52,7 +52,7 @@ pub fn markers(repo: &Repo, cfg: &Config) -> Result<()> {
 /// the prohibition trial's, so the two do not line up).
 pub fn impact_arm(cfg: &Config, id: &str) -> Option<&'static str> {
     cfg.values.get("impact")?;
-    if cfg.get("impact_trial", "off") != "on" {
+    if !cfg.on("impact_trial") {
         return Some("with");
     }
     let sum: u32 = id.bytes().map(u32::from).sum();
@@ -212,6 +212,8 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                 .collect(),
+            file_values: Default::default(),
+            dashboard: Default::default(),
             main_branch: "main".into(),
             worktrees: String::new(),
         }

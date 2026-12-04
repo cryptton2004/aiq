@@ -413,6 +413,22 @@ fn projects_are_registered_and_reached_by_name() {
     assert_eq!(r.code, 200, "{}", r.body);
     let o = t.aiq_in(&t.dir, &["status", "--project", "demo"]);
     assert!(o.stdout.contains("from the laptop"), "{}", o.stdout);
+    // Over the LAN a limit can be lifted, but a command cannot be changed:
+    // that stays on the host's own dashboard.
+    let set = |body: &str| {
+        https(
+            port,
+            &fp,
+            "POST",
+            "/api/demo/action",
+            &format!("{cookie}X-Aiq: 1\r\nContent-Type: application/json\r\n"),
+            body,
+        )
+    };
+    let r = set(r#"{"do":"set","key":"review_diff_lines","value":"5000","for_hours":4}"#);
+    assert_eq!(r.code, 200, "{}", r.body);
+    let r = set(r#"{"do":"set","key":"gate","value":"sh evil.sh"}"#);
+    assert!(r.body.contains("REFUSED"), "{} {}", r.code, r.body);
     // Updating aiq stays on the host.
     let r = https(
         port,

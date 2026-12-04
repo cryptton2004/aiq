@@ -263,8 +263,8 @@ fn remember_suspects(
     id: &str,
     tests: &[String],
 ) -> Result<()> {
-    let issues = cfg.number("flaky_issues", 2)?.max(1) as usize;
-    let days = cfg.number("flaky_notice_days", 3)? as i64;
+    let issues = cfg.num("flaky_issues")?.max(1) as usize;
+    let days = cfg.num("flaky_notice_days")? as i64;
     let mut seen: serde_json::Map<String, Value> = db::kv_get(c, project, "suspect_tests")?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default();

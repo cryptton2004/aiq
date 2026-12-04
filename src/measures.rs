@@ -294,7 +294,7 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         "reviews": reviews, "review_reject_rate": pct(verify_failed.len() as i64, reviews),
         "findings_per_lens": lenses,
         "lead_ms": lead, "restore_ms": restore, "dora": dora,
-        "workers": cfg.number("workers", 2)?,
+        "workers": cfg.num("workers")?,
     }))
 }
 

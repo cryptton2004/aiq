@@ -35,7 +35,7 @@ pub fn rules(repo: &Repo, cfg: &Config, tip: &str) -> Result<Option<String>> {
     if text.trim().is_empty() {
         return Ok(None);
     }
-    let max = cfg.number("review_rules_lines", 200)? as usize;
+    let max = cfg.num("review_rules_lines")? as usize;
     Ok(Some(section(
         "Project rules",
         &format!(
@@ -66,7 +66,7 @@ pub fn facts(
         .map(|w| w.replace("{base}", base).replace("{tip}", tip))
         .collect();
     let out = logs.join("facts.txt");
-    let secs = cfg.number("review_facts_seconds", 120)?;
+    let secs = cfg.num("review_facts_seconds")?;
     let ran = crate::proc::command(&words, dir).and_then(|mut c| {
         c.env("AIQ_BASE", base).env("AIQ_TIP", tip);
         crate::proc::run_stdout(c, &out, Duration::from_secs(secs))
@@ -87,7 +87,7 @@ pub fn facts(
     if text.trim().is_empty() {
         return missing("`review_facts` printed nothing".into());
     }
-    let max = cfg.number("review_facts_lines", 100)? as usize;
+    let max = cfg.num("review_facts_lines")? as usize;
     Ok(Some(section(
         "Facts about this change",
         "What the project's own tools say about this change. Treat them as facts to check \

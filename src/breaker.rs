@@ -47,8 +47,8 @@ pub fn open(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let now = now_i64();
     let since = reset(repo)?;
     let c = db::open()?;
-    let window = cfg.number("breaker_window", 30)? as i64 * MINUTE;
-    let failures = cfg.number("breaker_failures", 3)? as i64;
+    let window = cfg.num("breaker_window")? as i64 * MINUTE;
+    let failures = cfg.num("breaker_failures")? as i64;
     let from = (now - window).max(since);
     let ends: Vec<i64> = c
         .prepare(&format!(
@@ -93,8 +93,8 @@ pub fn open(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let day = (now - 24 * 60 * MINUTE).max(since);
     let wasted = wasted(&c, &repo.project, day)?;
     let publishes = publishes(&c, &repo.project, day)?;
-    let max = cfg.number("ceremony_max", 6)? as i64;
-    let min = cfg.number("ceremony_min_jobs", 12)? as i64;
+    let max = cfg.num("ceremony_max")? as i64;
+    let min = cfg.num("ceremony_min_jobs")? as i64;
     let w = wasted.len() as i64;
     if max > 0 && counted_jobs(&c, &repo.project, day)? >= min && w > max * publishes.max(1) {
         return Ok(Some(format!(

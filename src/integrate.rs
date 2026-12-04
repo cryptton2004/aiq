@@ -39,7 +39,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         "gate.lock",
         "another aiq is integrating in this repository",
     )?;
-    let max = cfg.number("batch_max", 3)?.max(1) as usize;
+    let max = cfg.num("batch_max")?.max(1) as usize;
     let queued = reconcile::queued_ids(repo, cfg)?;
     let mut rows = jobs::recover(repo)?;
     let mut members: Vec<Member> = Vec::new();
@@ -480,8 +480,8 @@ fn refuse(
 ) -> Result<Value> {
     let show = ait.show(id)?;
     let notes = show["notes"].as_array().cloned().unwrap_or_default();
-    let same = cfg.number("refuse_blocked_same", 2)? as usize;
-    let total = cfg.number("refuse_blocked_total", 3)? as usize;
+    let same = cfg.num("refuse_blocked_same")? as usize;
+    let total = cfg.num("refuse_blocked_total")? as usize;
     let known = match red {
         Some(_) => crate::repeat::earlier(repo, id)?,
         None => Default::default(),

@@ -85,7 +85,7 @@ pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<Stri
             .filter(|d| !d.trim().is_empty())
     };
     if let Some(diff) = since {
-        let max = cfg.number("review_diff_lines", 800)? as usize;
+        let max = cfg.num("review_diff_lines")? as usize;
         let lines: Vec<&str> = diff.lines().collect();
         t.push_str(&format!(
             "\n## What the rework changed\n\n`git diff {} {tip}`, since the tip round {} \

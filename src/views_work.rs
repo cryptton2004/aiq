@@ -113,7 +113,7 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         .db()?;
     Ok(
         json!({"project": repo.project, "issues": issues, "jobs": jobs,
-        "queue": crate::delegate::queue(repo)?, "workers": cfg.number("workers", 2)?, "running": open.len(),
+        "queue": crate::delegate::queue(repo)?, "workers": cfg.num("workers")?, "running": open.len(),
         "peak": cfg.values.get("peak_hours"), "paused": crate::peak::paused(repo)?}),
     )
 }
@@ -135,20 +135,22 @@ pub fn settings(repo: &Repo, cfg: &Config) -> Result<Value> {
     Ok(
         json!({"project": repo.project, "path": repo.root.to_string_lossy(), "weight": weight,
         "clean_room": crate::launch::clean_room(repo)?,
-        "auto_promote": cfg.get("auto_promote", "off") == "on",
+        "auto_promote": cfg.on("auto_promote"),
         "frame_when_idle": crate::frame::idle_enabled(cfg),
-        "workers": cfg.number("workers", 2)?,
+        "workers": cfg.num("workers")?,
         "lanes": cfg.values.get("lanes"), "lane_list": lanes,
         "peak_hours": cfg.values.get("peak_hours"),
         "paused": crate::peak::paused(repo)?,
-        "needs_you_max": cfg.number("needs_you_max", 5)?,
-        "gate": cfg.values.get("gate"), "gate_timeout_minutes": cfg.number("gate_timeout_minutes", 30)?,
+        "needs_you_max": cfg.num("needs_you_max")?,
+        "gate": cfg.values.get("gate"), "gate_timeout_minutes": cfg.num("gate_timeout_minutes")?,
         "protected": crate::integrate::protected_globs(cfg, &repo.root),
         "protected_paths": cfg.values.get("protected_paths"), "baseline": cfg.values.get("baseline"),
         "canary": {"last": db::kv_get(&c, &repo.project, "canary_last")?,
             "alarm": db::kv_get(&c, &repo.project, "canary_alarm")?.filter(|a| !a.is_empty())},
         "goal": cfg.values.get("goal"),
-        "overridden": crate::controls::overridden(repo)?,
+        "overridden": crate::controls::overridden(cfg),
+        "all": crate::settings_view::rows(cfg),
+        "for_hours": crate::controls::FOR_HOURS,
         "config_file": cfg.file.as_ref().map(|f| f.to_string_lossy().to_string()),
         "changes": log(&repo.project, 0, "AND kind IN ('setting', 'owner', 'allow', 'link')", 30)?}),
     )
@@ -161,16 +163,9 @@ fn s<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| AiqError::usage(format!("missing \"{key}\"")))
 }
 
-fn setting(repo: &Repo, key: &str, value: &str) -> Result<()> {
-    let c = db::open()?;
-    db::kv_set(&c, &repo.project, &format!("setting:{key}"), value)?;
-    events::append(
-        repo,
-        None,
-        "setting",
-        value,
-        json!({"setting": format!("{key} = {value}")}),
-    )
+/// A switch on the page: the same as saving the key in All settings.
+fn setting(repo: &Repo, cfg: &Config, key: &str, value: &str) -> Result<()> {
+    crate::controls::set(repo, cfg, &json!({"key": key, "value": value}), false).map(|_| ())
 }
 
 fn owner(repo: &Repo, id: &str, to: &str, what: &str) -> Result<()> {
@@ -178,7 +173,7 @@ fn owner(repo: &Repo, id: &str, to: &str, what: &str) -> Result<()> {
 }
 
 /// One dashboard action. The body is `{"do": <action>, ...}`.
-pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
+pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> {
     let ait = Ait::new(repo, cfg)?;
     let me = ait.as_session(OWNER);
     let on = body["on"] == true;
@@ -196,7 +191,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
             Ok(crate::delegate::cmd_delegate(repo, cfg, &ids, body["now"] == true)?.json)
         }
         k @ ("auto_promote" | "frame_when_idle") => {
-            setting(repo, k, if on { "on" } else { "off" })?;
+            setting(repo, cfg, k, if on { "on" } else { "off" })?;
             Ok(json!({k: on}))
         }
         "clean_room" => {
@@ -253,7 +248,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
             Ok(json!({"issue": id, "state": "dropped"}))
         }
         "fix_link" => fix_link(repo, cfg, &ait),
-        "set" => crate::controls::set(repo, body),
+        "set" => crate::controls::set(repo, cfg, body, lan),
         "stop" => crate::controls::stop(repo, body),
         "unqueue" => crate::controls::unqueue(repo, body),
         "push" => crate::controls::push(repo, cfg, body),

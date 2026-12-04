@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 /// Why no more work may go into review, when ait's `wip.in_review` is at
 /// its limit (an ait without `overview` reports no limit: never full).
 pub fn review_lane_full(ait: &Ait, cfg: &Config) -> Result<Option<String>> {
-    if cfg.get("review_lane_hold", "on") == "off" || !crate::overview::has(ait, "overview") {
+    if !cfg.on("review_lane_hold") || !crate::overview::has(ait, "overview") {
         return Ok(None);
     }
     let ov = ait.call(&["overview", "--limit", "1"])?;

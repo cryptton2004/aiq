@@ -52,12 +52,12 @@ pub fn open_question(show: &Value) -> Option<String> {
 }
 
 pub fn enabled(cfg: &Config) -> bool {
-    cfg.get("frame_jobs", "off") == "on"
+    cfg.on("frame_jobs")
 }
 
 /// Planning when a slot is idle is on unless `frame_when_idle = off`.
 pub fn idle_enabled(cfg: &Config) -> bool {
-    cfg.get("frame_when_idle", "on") != "off"
+    cfg.on("frame_when_idle")
 }
 
 /// Ready issues waiting on an answer: framed (or blocked for the owner when
@@ -151,7 +151,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
     let template = launch::template(cfg, &engine, "frame", clean, false)?.0;
     let session = format!("{}frame-{id}", cfg.get("session_prefix", "aiq-"));
     let me = ait.as_session(&session);
-    let timeout = cfg.number("timeout.frame", 30)?;
+    let timeout = cfg.num("timeout.frame")?;
     let main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
         .trim()
         .to_string();
@@ -207,8 +207,8 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         "log": logs.join("engine.log").to_string_lossy(),
         "out": out.to_string_lossy(),
         "timeout_min": timeout,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "budget": cfg.number("budget.frame", 0)?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "budget": cfg.num("budget.frame")?,
         "engine": engine,
         "model": model,
         "mode": mode,

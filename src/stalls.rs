@@ -76,7 +76,7 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
             continue;
         }
         if let Some(t) = revs.iter().filter_map(|r| at(&r["done_at"])).max()
-            && now - t > cfg.number("gate_wait_minutes", 120)? as i64 * 60_000
+            && now - t > cfg.num("gate_wait_minutes")? as i64 * 60_000
         {
             // APP-7-05: a held issue says why, and what releases it.
             let held = crate::integrate::held_reason(repo, &ait.show(id)?)?;
@@ -168,7 +168,7 @@ pub fn idle(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     if !crate::dispatch::enabled(cfg) {
         return Ok(None);
     }
-    let slots = cfg.number("workers", 2)? as usize;
+    let slots = cfg.num("workers")? as usize;
     let c = db::open()?;
     let busy: i64 = c
         .query_row(
@@ -183,7 +183,7 @@ pub fn idle(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         return Ok(None);
     }
     let ait = Ait::new(repo, cfg)?;
-    let why = match crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)? {
+    let why = match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)? {
         Some(h) => h,
         None => match crate::holds::build_hold(&ait, repo, cfg, false)? {
             Some(h) => h,

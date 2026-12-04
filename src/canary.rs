@@ -23,7 +23,7 @@ pub fn maybe(repo: &Repo, cfg: &Config) -> Result<Option<Value>> {
     let Some(want) = cfg.values.get("canary_commit") else {
         return Ok(None);
     };
-    let hours = cfg.number("canary_hours", 24)?;
+    let hours = cfg.num("canary_hours")?;
     let c = db::open()?;
     let last = db::kv_get(&c, &repo.project, LAST)?
         .and_then(|v| v.parse::<i64>().ok())
@@ -170,7 +170,7 @@ pub fn boot_cost(repo: &Repo, cfg: &Config, job: i64, issue: &str, data: &Value)
     if data["resumed_session"] == true {
         return Ok(());
     }
-    let budget = cfg.number("boot_budget", 0)?;
+    let budget = cfg.num("boot_budget")?;
     if budget == 0 {
         return Ok(());
     }
@@ -215,7 +215,7 @@ pub fn boot_cost(repo: &Repo, cfg: &Config, job: i64, issue: &str, data: &Value)
 pub fn measured_boot(repo: &Repo, cfg: &Config, tokens: u64) -> Result<bool> {
     let c = db::open()?;
     let standing = db::kv_get(&c, &repo.project, "boot_alarm")?.is_some_and(|m| !m.is_empty());
-    let budget = cfg.number("boot_budget", 0)?;
+    let budget = cfg.num("boot_budget")?;
     if !standing || (budget > 0 && tokens > budget) {
         return Ok(false);
     }
@@ -248,7 +248,7 @@ pub fn recheck_boot(repo: &Repo, cfg: &Config) -> Result<()> {
     let Some(msg) = db::kv_get(&c, &repo.project, "boot_alarm")?.filter(|m| !m.is_empty()) else {
         return Ok(());
     };
-    let budget = cfg.number("boot_budget", 0)?;
+    let budget = cfg.num("boot_budget")?;
     let tokens = alarm_tokens(&msg, parts(repo, "boot")?.as_ref());
     if budget == 0 || tokens.is_some_and(|t| t <= budget) {
         raise(&c, &repo.project, "boot_alarm", "", &Value::Null)?;

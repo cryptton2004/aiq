@@ -67,15 +67,31 @@ pub struct Tree<'a> {
     pub cited: &'a [String],
 }
 
+/// The referee a gate result is earned under: a digest of the gate,
+/// evidence check and holdout commands in force.
+pub fn referee(cfg: &Config) -> String {
+    let mut text = String::new();
+    for k in ["gate", "evidence_check", "holdout"] {
+        text.push_str(cfg.values.get(k).map_or("", String::as_str));
+        text.push('\0');
+    }
+    crate::sha256::hex(text.as_bytes())
+}
+
 /// The gate result for `t.tree`: from the cache when it is green there with
 /// every cited test passed (or red and not yet charged), else by running
 /// the evidence check and the gate on `t.merge` in the gate worktree.
 pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // A batch's events name no single issue; their data lists the members.
     let issue = (t.members.len() == 1).then_some(t.id);
-    let minutes = cfg.number("gate_timeout_minutes", 45)?;
+    let minutes = cfg.num("gate_timeout_minutes")?;
     let c = db::open()?;
-    if let Some(g) = db::gate_get(&c, &repo.project, t.tree)? {
+    // A result counts only under the referee it was earned under: the
+    // gate, evidence and holdout commands (the dashboard may change them).
+    let fair = referee(cfg);
+    let mark = format!("gate_referee:{}", t.tree);
+    let same = db::kv_get(&c, &repo.project, &mark)?.is_none_or(|r| r == fair);
+    if let Some(g) = db::gate_get(&c, &repo.project, t.tree)?.filter(|_| same) {
         if g.result == "green"
             && t.cited
                 .iter()
@@ -234,6 +250,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             ],
         )
         .db()?;
+        db::kv_set(c, &repo.project, &mark, &fair)?;
         c.execute(
             "UPDATE jobs SET state = ?1, ended = ?2, log = ?3 WHERE id = ?4",
             params![if green { "ok" } else { "failed" }, now_i64(), log, job],
@@ -295,7 +312,7 @@ fn red(
         }
     }
     let head = if hung {
-        let m = cfg.number("gate_hang_minutes", 10)?;
+        let m = cfg.num("gate_hang_minutes")?;
         format!("the gate hung (no CPU use for {m} minutes) and aiq stopped it")
     } else {
         crate::redgate::red_text(&diag, code, failed, minutes)
@@ -315,7 +332,7 @@ fn red(
 /// Of the `failed` tests, those that passed on one of main's last
 /// `flaky_main_gates` green gates and that name no file the gated change touches.
 fn passing_on_main(repo: &Repo, cfg: &Config, t: &Tree, failed: &[String]) -> Result<Vec<String>> {
-    let gates = cfg.number("flaky_main_gates", 10)?;
+    let gates = cfg.num("flaky_main_gates")?;
     let c = db::open()?;
     let mut st = c
         .prepare(
@@ -454,4 +471,20 @@ pub fn stop_orphan(pid: u32, token: &str, program: &str) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     c.status().is_ok_and(|s| s.success())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::Config;
+
+    #[test]
+    fn a_gate_result_belongs_to_its_referee() {
+        let a = Config::from_text("gate = sh gate.sh\n").unwrap();
+        let b = Config::from_text("gate = sh gate.sh --quick\n").unwrap();
+        let c = Config::from_text("gate = sh gate.sh\nholdout = sh h.sh\n").unwrap();
+        let d = Config::from_text("gate = sh gate.sh\nworkers = 4\n").unwrap();
+        assert_ne!(super::referee(&a), super::referee(&b));
+        assert_ne!(super::referee(&a), super::referee(&c));
+        assert_eq!(super::referee(&a), super::referee(&d));
+    }
 }

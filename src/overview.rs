@@ -99,7 +99,7 @@ pub fn protected_hold(i: &Value) -> Option<String> {
 
 /// An idea an agent session filed that the owner has not moved yet.
 pub fn unpromoted(cfg: &Config, i: &Value) -> Option<String> {
-    if cfg.get("auto_promote", "off") == "on" {
+    if cfg.on("auto_promote") {
         return None;
     }
     let by = i["added_by"].as_str().unwrap_or("");

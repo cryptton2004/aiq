@@ -37,7 +37,7 @@ pub fn split(root: &Path, dir: &Path, cfg: &Config, base: &str, tip: &str) -> Re
     let names = git::split_z(&r.stdout);
     let globs = skip_globs(cfg);
     let generated = generated(dir, &names);
-    let max = cfg.number("review_diff_lines", 800)? as usize;
+    let max = cfg.num("review_diff_lines")? as usize;
     Ok(fit(&diff, &names, max, |n| {
         generated.iter().any(|g| g == n) || globs.iter().any(|g| glob::matches(g, n))
     }))
