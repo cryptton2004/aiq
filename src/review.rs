@@ -32,6 +32,9 @@ use crate::{git, integrate, jobs, launch};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use verdict::{Verdict, parse, refuted, unread};
+
+mod verdict;
 
 /// Open review children nobody holds, whose parent is in review.
 fn open_reviews(ait: &Ait) -> Result<Vec<Value>> {
@@ -166,17 +169,17 @@ fn launch_one(
         })
         .collect();
     let verdict = logs.join("verdict.txt");
-    let text = match refute {
-        None => crate::trials::with_impact(
-            cfg,
-            &dir,
-            &logs,
-            parent,
-            &base,
-            &tip,
-            crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict, &dir)?,
-        )?,
-        Some(f) => crate::brief::refute(&show, &base, &tip, f, &verdict),
+    let (text, unshown) = match refute {
+        None => {
+            let (brief, unshown) =
+                crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict, &dir)?;
+            let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
+            (brief, unshown)
+        }
+        Some(f) => (
+            crate::brief::refute(&show, &base, &tip, f, &verdict),
+            Vec::new(),
+        ),
     };
     let text = text + &crate::skills::section("verify", &pack, &words);
     let brief_path = logs.join("brief.md");
@@ -212,6 +215,7 @@ fn launch_one(
         "mode": if refute.is_some() { "refute" } else { "review" },
         "impact": if refute.is_some() { Value::Null } else { crate::trials::arm_value(cfg, parent) },
         "findings": refute.unwrap_or_default(),
+        "unshown": unshown,
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
@@ -250,89 +254,10 @@ pub fn remove_worktree(repo: &Repo, dir: &Path) {
     let _ = git::run(&repo.root, &["worktree", "prune"]);
 }
 
-/// A reviewer's verdict.
-#[derive(Debug, PartialEq)]
-struct Verdict {
-    pass: bool,
-    summary: String,
-    findings: Vec<String>,
-}
-
-fn parse(text: &str) -> std::result::Result<Verdict, String> {
-    let mut pass = None;
-    let mut summary = String::new();
-    let mut findings = Vec::new();
-    for l in text.lines() {
-        let Some((k, v)) = l.split_once(':') else {
-            continue;
-        };
-        let v = v.trim();
-        match k.trim().to_lowercase().as_str() {
-            "verdict" => pass = Some(v.eq_ignore_ascii_case("pass")),
-            "summary" => summary = v.to_string(),
-            "finding" if !v.is_empty() => findings.push(v.to_string()),
-            "scope" if !v.is_empty() && !v.eq_ignore_ascii_case("none") => {
-                findings.push(format!("scope | | {v}"))
-            }
-            _ => {}
-        }
-    }
-    let Some(pass) = pass else {
-        return Err("it wrote no `verdict:` line".to_string());
-    };
-    if !pass && findings.is_empty() {
-        return Err("it failed the change without naming a finding".to_string());
-    }
-    Ok(Verdict {
-        pass,
-        summary,
-        findings,
-    })
-}
-
 fn risk_high(show: &Value) -> bool {
     show["issue"]["labels"]
         .as_array()
         .is_some_and(|l| l.iter().any(|x| x == "risk-high"))
-}
-
-/// The verdict after a refutation pass: the findings it upheld (all of
-/// them when it wrote nothing usable) fail the change; none, it passes.
-fn refuted(text: &str, findings: &Value) -> Verdict {
-    let all: Vec<String> = findings
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f.as_str().map(str::to_string))
-        .collect();
-    let mut upheld = Vec::new();
-    let mut refuted = Vec::new();
-    for l in text.lines() {
-        let Some((k, v)) = l.split_once(':') else {
-            continue;
-        };
-        let n: Option<usize> = v.split('|').next().and_then(|n| n.trim().parse().ok());
-        match (k.trim().to_lowercase().as_str(), n) {
-            ("upheld", Some(n)) => upheld.push(n),
-            ("refuted", Some(n)) => refuted.push(n),
-            _ => {}
-        }
-    }
-    let kept: Vec<String> = all
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| upheld.contains(&(i + 1)) || !refuted.contains(&(i + 1)))
-        .map(|(_, f)| f.clone())
-        .collect();
-    Verdict {
-        pass: kept.is_empty(),
-        summary: if kept.is_empty() {
-            "every finding was refuted".to_string()
-        } else {
-            format!("{} of {} findings upheld", kept.len(), all.len())
-        },
-        findings: kept,
-    }
 }
 
 /// A verify job not yet collected.
@@ -436,8 +361,11 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
         let read = if j.data["mode"] == "refute" {
             Ok(refuted(&text.unwrap_or_default(), &j.data["findings"]))
         } else {
+            let log =
+                std::fs::read_to_string(j.data["log"].as_str().unwrap_or("")).unwrap_or_default();
             text.map_err(|_| "it wrote no verdict".to_string())
                 .and_then(|t| parse(&t))
+                .and_then(|v| unread(v, &j.data["unshown"], &log))
         };
         match read {
             Ok(v) => return verdict_done(ait, &me, repo, cfg, j, &g, &v),
@@ -571,26 +499,4 @@ fn verdict_done(
         "state": "changes requested", "summary": summary, "findings": v.findings,
         "to": row["to"]}),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn verdicts() {
-        let v = parse("verdict: pass\nsummary: fine\nscope: none\n").unwrap();
-        assert!(v.pass && v.findings.is_empty());
-        let v = parse("Verdict: fail\nfinding: tests | a.rs:3 | asserts nothing\n").unwrap();
-        assert!(!v.pass);
-        assert_eq!(v.findings, ["tests | a.rs:3 | asserts nothing"]);
-        assert!(parse("verdict: fail\nscope: none\n").is_err());
-        assert!(parse("looks good to me").is_err());
-        let f = json!(["a", "b"]);
-        assert!(refuted("refuted: 1 | no\nrefuted: 2 | no\n", &f).pass);
-        assert_eq!(refuted("refuted: 1 | no\n", &f).findings, ["b"]);
-        assert_eq!(refuted("", &f).findings, ["a", "b"]);
-        let v = parse("verdict: pass\nscope: also renames the API\n").unwrap();
-        assert_eq!(v.findings, ["scope | | also renames the API"]);
-    }
 }
