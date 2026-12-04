@@ -250,7 +250,7 @@ pub fn heartbeat(cfg: &Config) -> Result<Value> {
     let last = std::fs::read_to_string(path)
         .ok()
         .and_then(|t| t.trim().parse::<i64>().ok());
-    let limit = cfg.number("stale_tick_minutes", 5)?;
+    let limit = cfg.num("stale_tick_minutes")?;
     Ok(match last {
         None => json!({"last_tick_ms": null, "minutes_ago": null, "stale": true}),
         Some(ms) => {

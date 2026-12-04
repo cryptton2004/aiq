@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -59,6 +59,7 @@ listed:
 | `frame-when-idle` | `frame_when_idle` (default on): a worker slot left free after building plans from `ait next --frame` |
 | `issue-waits` | a worker's `wait: <ID>` note parks its issue until `<ID>` is done (row `waiting`), then its builder resumes |
 | `content-allow` | `aiq allow` approves the protected change itself, not the tip; the Protected path item has `advice` and recommends from the change |
+| `all-settings` | every config key on `/settings` (`all`), timed dashboard values (`set` with `for_hours`), `settings_changed` on the Bridge |
 | `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice |
 
 Every new optional ability adds a name here and a changelog line.
@@ -184,7 +185,7 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
 | `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits", "delegated", "wip_warning"}`; `queued` lists your delegations first (`kind: "delegated"`), then ait's queue (`kind: "queued"`); `wip_warning` is text while `workers` is above ait's `wip.in_progress`, else null |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
-| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
+| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`, `for_hours` (the lengths a value may be set for), and `all`: one object per key, `{"key", "group", "kind", "choices", "help", "default", "file", "dashboard", "until_ms", "value", "edit", "timed", "lan"}`, where a missing layer is null, `value` is the value in force, `edit` is `live`, `local` (a command or path), `identity` (names branches, folders or sessions) or `restart`, `timed` says whether it may be set for a while and `lan` whether the LAN dashboard may change it). `bridge` and `bridge_core` gain `settings_changed`: `[{"key", "value", "until_ms"}]`, the keys the dashboard has changed now |
 | `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
 | `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `time`, `builders`, `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
 | `/api/version` | `{"version", "api", "schema", "exe", "pid", "previous"}` (`previous`: the version a rollback brings back, or null) |
@@ -199,7 +200,12 @@ absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
 `refuse`, `drop`, `allow`, `promote` (`id`, `text`), `regate` (`id`; answers
 like `aiq regate`), `fix_link`, `set`
-(`key`, `value`; a value it refuses answers `USAGE`), `stop` (`id`: a job;
+(`key`, `value`: text, a number or true/false, `""` going back to the file;
+optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
+`{"key", "value", "until_ms"}`; any config key aiq knows, family keys
+included; a value it refuses, a missing or non-text value, or a timed
+`identity`/`restart` key answers `USAGE`; an `identity` key while a job of
+the project runs answers `REFUSED`), `stop` (`id`: a job;
 only a running build, else `REFUSED`), `unqueue` (`id`: a commit or its
 start; 404 when not queued), `push` (`id`: a commit on main, or empty), and
 the delegation actions the pages use. `POST /api/update` (`{}`: the latest
@@ -219,7 +225,7 @@ API, plus `GET /login` (the sign-in form) and `POST /login` (form body
 valid `aiq_device` cookie, a page answers 303 to `/login` and `/api/...`
 answers 401 `UNAUTHORIZED`. A POST's `Origin`, if sent, must be
 `https://<Host>`. `POST /api/update` and `/api/update/upload` answer 403
-`REFUSED`. `aiq remote add <name> --json` answers `{"device", "token"}`;
+`REFUSED`. A `set` of a key whose `lan` is false answers `REFUSED`. `aiq remote add <name> --json` answers `{"device", "token"}`;
 `list`: `{"devices": [{"name"}]}`; `remove`: `{"removed"}`.
 
 ### Other PCs (`aiq agent`)
@@ -243,6 +249,16 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-04, api 1 (later)**: every config key can be set on the
+  dashboard. `/settings` gains `all` and `for_hours`; `bridge` and
+  `bridge_core` gain `settings_changed`; the `set` action takes any key aiq
+  knows and an optional `for_hours`, refuses a missing or non-text value
+  (it used to mean "back to the file"), and over the LAN refuses commands,
+  paths, names and network keys (`gate` and `protected_paths` included,
+  which the LAN could change before). A `setting` event's data may carry
+  `until_ms` (set for a while) or `ended_ms` (a value whose time ended).
+  Feature `all-settings`.
 
 - **2026-12-04, api 1 (later)**: new optional config key `recheck` and
   feature `recheck`. A build job's data gains `recheck` (what to run) and

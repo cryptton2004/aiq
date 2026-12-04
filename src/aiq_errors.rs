@@ -88,7 +88,7 @@ pub fn after(ait: &Ait, repo: &Repo, cfg: &Config, f: &Failed, why: &str) -> Res
     if f.data["fresh_retry"] != true {
         return fresh(ait, repo, cfg, f);
     }
-    let minutes = cfg.number("aiq_error_pause_minutes", 30)?;
+    let minutes = cfg.num("aiq_error_pause_minutes")?;
     let until =
         now_i64() + i64::try_from(minutes * crate::worker::minute_ms()).unwrap_or(i64::MAX / 2);
     let c = db::open()?;

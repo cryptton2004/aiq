@@ -117,7 +117,7 @@ fn goal_measures(repo: &Repo, cfg: &Config, window: i64) -> Result<Vec<Value>> {
         + crate::measures::events(p, "allow", "", now - window)?.len() as i64;
     let pubs = cur["published"].as_i64().unwrap_or(0);
     let (idle_ready, idle_none) = crate::measures::idle_hours(p, now - window)?;
-    let slot_h = (cfg.number("workers", 2)? as f64) * window as f64 / HOUR as f64;
+    let slot_h = (cfg.num("workers")? as f64) * window as f64 / HOUR as f64;
     let pct = |v: &Value| v.as_f64().map_or("-".to_string(), |x| format!("{x:.0}%"));
     let status = |ok: Option<bool>| match ok {
         Some(true) => ("On target", "ok"),
@@ -356,7 +356,7 @@ pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
 /// ait's `wip.in_progress` is a ceiling aiq reports, not a second throttle:
 /// a warning while this project's `workers` is above it.
 pub fn wip_warning(cfg: &Config, ov: &Value) -> Result<Option<String>> {
-    let workers = cfg.number("workers", 2)?;
+    let workers = cfg.num("workers")?;
     Ok(ov["wip"]["in_progress"]["limit"]
         .as_u64()
         .filter(|limit| workers > *limit)
@@ -402,7 +402,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    let workers = cfg.number("workers", 2)?;
+    let workers = cfg.num("workers")?;
     let builds = lanes
         .iter()
         .filter(|l| l["kind"] == "build" && l["state"] != "paused")
@@ -410,7 +410,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let breaker = crate::breaker::open(repo, cfg)?;
     let last_open = log(p, 0, "AND kind = 'breaker' AND to_state = 'open'", 1)?;
     let (jobs24, pubs24) = crate::breaker::ceremony(&c, p, now - DAY)?;
-    let ceremony_max = cfg.number("ceremony_max", 6)?;
+    let ceremony_max = cfg.num("ceremony_max")?;
     let ratio = jobs24 as f64 / pubs24.max(1) as f64;
     let (train, train_note) = ship_train(p)?;
     let tile = |label: &str, value: String, note: String, tone: &str| json!({"label": label, "value": value, "note": note, "tone": tone});
@@ -501,7 +501,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         json!({"project": p, "range": r, "tiles": tiles, "links": [], "waits": null,
         "measures": goal_measures(repo, cfg, window.max(7 * DAY))?,
         "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r)?, "last24": last24, "dora": n7["dora"],
-        "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "paused": paused,
+        "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "settings_changed": crate::settings_view::changed(cfg), "paused": paused,
         "stalled": [], "idle": null, "plan_usage": plan,
         "breaker": breaker, "workers": workers}),
     )

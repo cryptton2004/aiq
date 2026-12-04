@@ -187,7 +187,7 @@ pub fn check(
     let Some(line) = cfg.values.get(key) else {
         return Ok(None);
     };
-    let minutes = cfg.number("gate_timeout_minutes", 45)?;
+    let minutes = cfg.num("gate_timeout_minutes")?;
     let spec = json!({
         "key": key, "line": line, "commit": merge, "root": repo.root,
         "env": env.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),

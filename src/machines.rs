@@ -216,7 +216,7 @@ pub fn place_job(repo: &Repo, cfg: &Config, job: i64) -> Result<Option<String>> 
         AND state IN ('starting', 'running') AND json_extract(data, '$.machine') IS NULL";
     const ALL: &str = "SELECT COUNT(*) FROM jobs WHERE ?1 = ?1 AND id != ?2
         AND state IN ('starting', 'running') AND json_extract(data, '$.machine') IS NULL";
-    let own = cfg.number("workers", 2)? as usize;
+    let own = cfg.num("workers")? as usize;
     let room = local(MINE, &repo.project)? < own
         && crate::project::machine_cap()?.is_none_or(|cap| local(ALL, &1).is_ok_and(|n| n < cap));
     if room {

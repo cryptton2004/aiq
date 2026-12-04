@@ -5,7 +5,7 @@
 pub const API: u32 = 1;
 /// Optional abilities, so a client uses one only when it is listed. A new
 /// one adds its name here and a line to the docs/API.md changelog.
-pub const FEATURES: [&str; 32] = [
+pub const FEATURES: &[&str] = &[
     "serve",
     "update",
     "dashboard-controls",
@@ -38,4 +38,5 @@ pub const FEATURES: [&str; 32] = [
     "project-remove",
     "recheck",
     "review-read-check",
+    "all-settings",
 ];

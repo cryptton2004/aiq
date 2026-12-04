@@ -34,7 +34,7 @@ pub fn is_agent(cfg: &Config, session: &str) -> bool {
 
 /// Why `id` may not be built: agent work no owner promoted.
 pub fn unpromoted(ait: &Ait, cfg: &Config, id: &str) -> Result<Option<String>> {
-    if cfg.get("auto_promote", "off") == "on" {
+    if cfg.on("auto_promote") {
         return Ok(None);
     }
     let v = ait.call(&["activity", "--issue", id, "--limit", "500"])?;
@@ -63,7 +63,7 @@ pub fn unpromoted(ait: &Ait, cfg: &Config, id: &str) -> Result<Option<String>> {
 /// Why an idea or planned issue may not be framed: an agent filed it and
 /// only agents have moved it since.
 pub fn unpromoted_idea(ait: &Ait, cfg: &Config, id: &str) -> Result<Option<String>> {
-    if cfg.get("auto_promote", "off") == "on" {
+    if cfg.on("auto_promote") {
         return Ok(None);
     }
     let v = ait.call(&["activity", "--issue", id, "--limit", "500"])?;
@@ -84,7 +84,7 @@ pub fn unpromoted_idea(ait: &Ait, cfg: &Config, id: &str) -> Result<Option<Strin
 
 /// Drops the ideas agent sessions filed beyond `ideas_per_day` in 24 h.
 pub fn cap_ideas(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
-    let max = cfg.number("ideas_per_day", 10)? as usize;
+    let max = cfg.num("ideas_per_day")? as usize;
     let v = ait.call(&["activity", "--since", "24h", "--limit", "5000"])?;
     let filed: Vec<(String, String)> = v["events"]
         .as_array()
@@ -124,6 +124,8 @@ mod tests {
         let cfg = Config {
             file: None,
             values: Default::default(),
+            file_values: Default::default(),
+            dashboard: Default::default(),
             main_branch: "main".into(),
             worktrees: "w".into(),
         };

@@ -136,7 +136,7 @@ pub fn build_hold(ait: &Ait, repo: &Repo, cfg: &Config, record: bool) -> Result<
     if let Some(why) = breaker {
         return Ok(Some(format!("breaker open: {why}")));
     }
-    let max = cfg.number("needs_you_max", 5)? as usize;
+    let max = cfg.num("needs_you_max")? as usize;
     let n = crate::dispatch::needs_you(ait, repo)?;
     if n >= max {
         let s = if n == 1 { "item needs" } else { "items need" };

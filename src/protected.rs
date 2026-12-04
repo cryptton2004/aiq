@@ -20,10 +20,6 @@ use crate::error::{AiqError, Result};
 use crate::{git, glob};
 use serde_json::{Value, json};
 
-/// Changed lines at most for a protected change aiq recommends landing
-/// (`protected_land_lines`, a project's cfg may set its own).
-pub const LAND_LINES: u64 = 20;
-
 /// The protected paths `tip` changes against main.
 pub fn hits(repo: &Repo, cfg: &Config, tip: &str) -> Result<Vec<String>> {
     let globs = crate::integrate::protected_globs(cfg, &repo.root);
@@ -145,7 +141,7 @@ fn numstat(repo: &Repo, cfg: &Config, id: &str, big: u64) -> Result<Vec<(String,
 /// What aiq recommends for a protected-path hold: `Some(true)` land it,
 /// `None` no recommendation; and why, in one line.
 pub fn advice(repo: &Repo, cfg: &Config, id: &str) -> Result<(Option<bool>, String)> {
-    let small = cfg.number("protected_land_lines", LAND_LINES)?;
+    let small = cfg.num("protected_land_lines")?;
     // A binary file's change has no line count: never small.
     let files = numstat(repo, cfg, id, small + 1)?;
     let lines: u64 = files.iter().map(|(_, n)| n).sum();

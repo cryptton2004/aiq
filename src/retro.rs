@@ -122,7 +122,7 @@ fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
 
 /// Starts the retro when it is due and none runs.
 pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
-    let every = cfg.number("retro_every", 20)?;
+    let every = cfg.num("retro_every")?;
     if every == 0 || slots == 0 {
         return Ok(Vec::new());
     }
@@ -222,9 +222,9 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
         "out": out.to_string_lossy(),
-        "timeout_min": cfg.number("timeout.retro", 30)?,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "budget": cfg.number("budget.retro", 0)?,
+        "timeout_min": cfg.num("timeout.retro")?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "budget": cfg.num("budget.retro")?,
         "engine": engine,
         "model": model,
     });

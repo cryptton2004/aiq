@@ -50,6 +50,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
 /// The integration half of a pass: `{main, results, issues, canary?}`.
 fn integration(repo: &Repo, cfg: &Config) -> Result<Value> {
     not_handed_over()?;
+    // Dashboard values set for a while whose time is up: removed, each
+    // with one event (the loaded config already ignores them).
+    crate::controls::expire(repo, cfg)?;
     let q = queue::tick(repo, cfg)?;
     // While the host role is being handed over, no gate starts.
     let draining = crate::migrate::holding()?.is_some();
@@ -277,7 +280,7 @@ pub fn cmd_run(
     let every = |cfg: &Config| -> Result<u64> {
         match fixed {
             Some(s) => Ok(s),
-            None => cfg.number("tick_seconds", 60),
+            None => cfg.num("tick_seconds"),
         }
     };
     let secs = match projects.first() {
@@ -504,11 +507,16 @@ fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
             *cfg = newer;
             alarm("");
         }
-        Err(e) => alarm(&format!(
-            "aiq run cannot read the config ({}), so it keeps the values it read last; \
+        Err(e) => {
+            // The last good values, without the dashboard's lifts whose
+            // time is up.
+            cfg.drop_expired(crate::events::now_i64());
+            alarm(&format!(
+                "aiq run cannot read the config ({}), so it keeps the values it read last; \
              NEXT: fix the file, and the next tick reads it again",
-            e.message
-        )),
+                e.message
+            ));
+        }
     }
 }
 

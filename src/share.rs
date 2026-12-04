@@ -112,7 +112,7 @@ pub fn gate_resources(cfg: &Config) -> Result<Vec<Lock>> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let wait = Duration::from_secs(cfg.number("gate_timeout_minutes", 45)? * 60);
+    let wait = Duration::from_secs(cfg.num("gate_timeout_minutes")? * 60);
     let home = home::dir()?;
     let mut held = Vec::new();
     let mut sorted = names.clone();

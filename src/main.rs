@@ -75,6 +75,8 @@ mod review_history;
 mod reviewdiff;
 mod rework;
 mod serve;
+mod settings;
+mod settings_view;
 mod sha256;
 mod share;
 mod skills;

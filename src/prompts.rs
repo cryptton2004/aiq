@@ -31,7 +31,7 @@ fn prohibition(line: &str) -> bool {
 }
 
 pub fn cmd_lint(repo: &Repo, cfg: &Config) -> Result<Output> {
-    let max = cfg.number("prompt_prohibitions_max", 3)? as usize;
+    let max = cfg.num("prompt_prohibitions_max")? as usize;
     let mut rows = Vec::new();
     let mut bad = 0;
     for (key, file) in cfg.values.iter().filter(|(k, _)| k.starts_with("prompt.")) {
@@ -263,7 +263,7 @@ fn first_input(log: &std::path::Path) -> Value {
 /// issue's builds are in, with `prohibition_trial = on`: the issue id's
 /// bytes decide, so every build of one issue sees the same brief.
 pub fn arm(cfg: &Config, id: &str) -> Option<&'static str> {
-    (cfg.get("prohibition_trial", "off") == "on").then(|| {
+    cfg.on("prohibition_trial").then(|| {
         if id.bytes().map(u32::from).sum::<u32>() % 2 == 0 {
             "with"
         } else {

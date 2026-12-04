@@ -912,7 +912,7 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         for bad in [
             r#"{"do":"set","key":"peak_hours","value":"25:00-26:00"}"#,
             r#"{"do":"set","key":"workers","value":"99"}"#,
-            r#"{"do":"set","key":"main_branch","value":"x"}"#,
+            r#"{"do":"set","key":"main_branch","value":"-x"}"#,
             r#"{"do":"set","key":"baseline","value":"speed 2026-11-23 1"}"#,
         ] {
             let (code, r) = s.act(&p, bad);
@@ -922,6 +922,66 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         assert_eq!(code, 200);
         let set = s.json(&format!("/api/{p}/settings"));
         assert!(!set["overridden"].to_string().contains("workers"), "{set}");
+        // Every key is on the page with its default, the file's value and
+        // the dashboard's; a limit can be lifted for a while (a wide
+        // refactor's review, 2026-12-04), and the Bridge says so until the
+        // lift ends, after which aiq goes back to the default by itself.
+        let (code, r) = s.act(
+            &p,
+            r#"{"do":"set","key":"review_diff_lines","value":"5000","for_hours":24}"#,
+        );
+        assert_eq!(code, 200, "{r}");
+        let set = s.json(&format!("/api/{p}/settings"));
+        let row = set["all"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["key"] == "review_diff_lines")
+            .unwrap()
+            .clone();
+        assert_eq!(row["default"], "800", "{row}");
+        assert_eq!(row["dashboard"], "5000", "{row}");
+        assert_eq!(row["value"], "5000", "{row}");
+        assert!(row["until_ms"].as_i64().is_some(), "{row}");
+        assert!(set["all"].to_string().contains(r#""key":"engine.claude""#));
+        let core = s.json(&format!("/api/{p}/bridge_core"));
+        assert!(
+            core["settings_changed"]
+                .to_string()
+                .contains(r#""key":"review_diff_lines""#),
+            "{core}"
+        );
+        for bad in [
+            r#"{"do":"set","key":"review_diff_lines","value":"abc"}"#,
+            r#"{"do":"set","key":"review_diff_lines","value":"9","for_hours":5}"#,
+            r#"{"do":"set","key":"review_diff_lines"}"#,
+            r#"{"do":"set","key":"main_branch","value":"trunk","for_hours":4}"#,
+            r#"{"do":"set","key":"burst_max","value":"3"}"#,
+        ] {
+            let (code, r) = s.act(&p, bad);
+            assert_ne!(code, 200, "{bad}: {r}");
+        }
+        // The lift's time passes (moved in aiq.db): the page shows the
+        // default at once, and the next tick removes it with one event
+        // (checked below, after this scenario's own ticks).
+        let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+        db.execute(
+            "UPDATE kv SET value = '1' WHERE key = 'setting_until:review_diff_lines'",
+            [],
+        )
+        .unwrap();
+        let set = s.json(&format!("/api/{p}/settings"));
+        assert!(
+            !set["overridden"].to_string().contains("review_diff_lines"),
+            "{set}"
+        );
+        let core = s.json(&format!("/api/{p}/bridge_core"));
+        assert!(
+            !core["settings_changed"]
+                .to_string()
+                .contains("review_diff_lines"),
+            "{core}"
+        );
         // A gate script named by an absolute path inside the repository is
         // protected like a relative one, even with protected_paths set; one
         // outside the repository (this test's gate) is a status warning.
@@ -1091,6 +1151,17 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
     resubmit("x\n");
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &id)["state"], "published", "{}", o.stdout);
+    // The dashboard's ended lift: removed by the first tick after its time,
+    // with exactly one event, however many ticks follow.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let ended: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE kind = 'setting' AND data LIKE '%5000 ended%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(ended, 1);
 }
 
 #[test]
