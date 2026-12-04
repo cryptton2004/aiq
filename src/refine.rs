@@ -322,10 +322,26 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut running = 0;
     for (job, id, state, pid, token, program, started, data) in open {
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        let alive = state != "exited"
-            && (pid
-                .is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                || (pid.is_none() && now_i64() - started < 60_000));
+        // A process not found is looked at again before it counts as gone.
+        let seen = if state == "exited" {
+            crate::faults::Seen::Gone
+        } else {
+            crate::faults::look(
+                job,
+                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
+                    || (pid.is_none() && now_i64() - started < 60_000),
+                &d,
+            )?
+        };
+        let alive = seen != crate::faults::Seen::Gone;
+        let lost = state != "exited" && !alive;
+        if lost {
+            crate::faults::mark(
+                job,
+                "running",
+                "the worker process is gone (a crash, a reboot or an aiq update)",
+            )?;
+        }
         if alive {
             running += 1;
             rows.push(json!({"issue": id, "kind": "refine", "job": job, "state": "refining"}));

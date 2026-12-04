@@ -165,11 +165,15 @@ refuses to let aiq claim just waits for the next slot. When nothing is ready
 to build, a free worker frames the next idea or feature ait offers with
 `ait next --frame` (set `frame_when_idle = off` to stop that).
 
-aiq resumes only sessions it started. If the engine still cannot find one
-(`No conversation found`), or fails before its first turn, aiq starts a
-fresh session on the same branch at once, with the reason and the issue's
-notes in its brief; it is not charged to the work, does not open the
-breaker, and shows as an aiq error on the Bridge. If ait has a
+aiq resumes only sessions whose first turn it saw. If the engine still
+cannot find one (`No conversation found`), or fails before its first turn,
+aiq starts a fresh session on the same branch at once, with the reason and
+the issue's notes in its brief; it is not charged to the work, does not
+open the breaker, and shows as an aiq error on the Bridge. A worker that
+vanishes (a crash, a reboot, an aiq update) is treated the same way. After
+`fault_retries` (2) such faults on one issue, aiq parks it as an "aiq
+fault" on Waits on me with a Try again button, instead of retrying for
+ever. If ait has a
 `wip.in_review` limit, aiq starts no new build while review is full and
 holds finished builds until there is room (`review_lane_hold = off` turns
 this off). A worker waiting on a long tool call (a pre-gate check) gets

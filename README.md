@@ -89,6 +89,9 @@ gate, workers, and a smoke test.
    the issue, and says of each earlier finding whether it still holds;
    only a finding that still holds makes it a repeat that waits for you,
    while new findings go back to the builder (up to `review_rounds`).
+   A worker lost to a crash, a reboot or an aiq update is restarted
+   without charging the work, and parked as an aiq fault after
+   `fault_retries`.
 3. **Reviewed work is gated and published.** aiq merges it with main,
    runs your gate (once per tree), and publishes it to `main` with its
    proof. A red gate or a conflict sends it back to its builder with the
