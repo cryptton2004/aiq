@@ -318,10 +318,17 @@ pub fn cmd_run(
     // --config names one project's file; a run over the registry reads
     // each project's own.
     let explicit = if projects.len() == 1 { explicit } else { None };
+    let registered: Vec<String> = crate::home::projects()
+        .map(|l| l.into_iter().map(|p| p.name).collect())
+        .unwrap_or_default();
+    let registered = &registered;
     std::thread::scope(|s| {
         let mut threads = Vec::new();
         for ((repo, first), mine) in projects.iter().zip(&live) {
             let (longest, ticks, stop, every) = (&longest, &ticks, &stop, &every);
+            // Only a project registered when the run began follows the
+            // registry (`aiq project remove`, `aiq project pause`).
+            let watched = registered.contains(&repo.project);
             threads.push(s.spawn(move || {
                 std::thread::scope(|inner| {
                     let mut n = 0u64;
@@ -336,15 +343,29 @@ pub fn cmd_run(
                             }
                         }
                         let began = crate::events::now_i64();
+                        // A project removed from the registry is no longer
+                        // served; a paused one skips its ticks.
+                        let standing = if watched {
+                            crate::project::standing(&repo.project)
+                                .unwrap_or(crate::project::Standing::Active)
+                        } else {
+                            crate::project::Standing::Active
+                        };
+                        if standing == crate::project::Standing::Removed {
+                            break;
+                        }
+                        let skip = standing != crate::project::Standing::Active;
                         // A new integration starts once the last one ended.
-                        if gate.as_ref().is_none_or(|g| g.is_finished()) {
+                        if !skip && gate.as_ref().is_none_or(|g| g.is_finished()) {
                             if let Some(g) = gate.take() {
                                 let _ = g.join();
                             }
                             let c = cfg.clone();
                             gate = Some(inner.spawn(move || one(repo, &c, n, json_mode, true)));
                         }
-                        one(repo, &cfg, n, json_mode, false);
+                        if !skip {
+                            one(repo, &cfg, n, json_mode, false);
+                        }
                         longest.fetch_max(
                             crate::events::now_i64() - began,
                             std::sync::atomic::Ordering::Relaxed,

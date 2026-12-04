@@ -118,6 +118,9 @@ pub fn start(
             }
             Err(e) => Err(e),
         };
+    // A full review lane holds every build that would end in review
+    // (`crate::backpressure`); main red's fix still goes first.
+    let lane_full = crate::backpressure::review_lane_full(ait, cfg)?;
     // Rework first: issues sent back to ready while still claimed by their
     // builder's session go back to that session (deliver before new work).
     let prefix = cfg.get("session_prefix", "aiq-");
@@ -130,6 +133,7 @@ pub fn start(
             || running.iter().any(|(r, _)| r == id)
             || paused.iter().any(|p| p == id)
             || running.len() >= workers
+            || lane_full.is_some()
         {
             continue;
         }
@@ -173,6 +177,10 @@ pub fn start(
     }
     let mut busy = running.len();
     if busy >= workers {
+        return Ok(rows);
+    }
+    if let Some(why) = lane_full {
+        rows.push(idle(&why));
         return Ok(rows);
     }
     if let Some(why) = crate::holds::build_hold(ait, repo, cfg, true)? {

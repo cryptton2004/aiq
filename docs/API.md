@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -145,6 +145,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `land <rev>` | a publish (section 2) |
 | `tick` | `{"issues": [issue rows], "results": [publish rows], "canary": {"state": "ok" or "alarm"}}` |
 | `run` | one `{"tick", "project", "pass"}` object per line, `pass` being a `tick` answer; `BUSY` when another `aiq run` holds the machine |
+| `project remove` / `project pause` / `project resume` | `{"project", "removed": true}` / `{"project", "project_paused": string or null}` |
 | `project add` / `project list` | `{"project", "path", "config", "ait", "ait_from"}` / `{"home", "projects": [{"name", "path", "weight", "ait", "ait_from"}]}`; `ait` is the command aiq runs for the project's ait and `ait_from` where it came from (`registry`, `config`, `AIT_EXE`, `PATH`); in `project list` a project whose repository or config cannot be read has `ait: null` and the reason in `ait_from` |
 | `workers [<n>\|off]` | `{"workers": number or null}` |
 | `start <ID> --as <s>` | `{"dir": string, "generation": string, "brief": path}` |
@@ -241,6 +242,24 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-04, api 1**: aiq's own engine errors and a full review lane.
+  A build job whose engine failed before its first turn, or could not find
+  the session it was told to resume, keeps `aiq_error` in its data; `tick`
+  rows for it are `resumed` (a fresh session at once) or `paused` (after
+  a second one, for `aiq_error_pause_minutes`), with event
+  `build`/`aiq-error`; such jobs never count toward the breaker. New
+  `tick` row state `held` (a finished build waiting for room in review,
+  event `build`/`held` once). The Bridge gains the tile `aiq errors`. New
+  config keys `stall_tool_minutes` (90), `aiq_error_pause_minutes` (30)
+  and `review_lane_hold` (`on`). A worker stopped for no output while a
+  tool call runs says `(no progress, with a tool call still running)`.
+  Features `aiq-errors`, `review-lane-hold`. New commands `project
+  remove <name>` (`{"project", "removed": true}`; `REFUSED` while a job of
+  it runs) and `project pause <name> [--reason r]` / `project resume
+  <name>` (`{"project", "project_paused"}`); `project list` rows gain
+  `paused`, and `status` `paused` reports a paused project. Feature
+  `project-remove`.
 
 - **2026-12-03, api 1**: workers stay busy without the owner.
   `aiq delegate` queues instead of starting: its rows are `queued` (with

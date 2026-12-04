@@ -118,6 +118,7 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
                     stat.trim_end()
                 ));
             }
+            t.push_str(&notes(b.show));
         }
         if !findings.is_empty() {
             t.push_str(&format!(
@@ -479,4 +480,27 @@ fn handoff(repo: &Repo, main: &str, h: &Value) -> Result<String> {
         }
     }
     Ok(t)
+}
+
+/// The issue's newest notes (up to 10, oldest first), for a fresh session
+/// that carries on earlier work: what the earlier one learnt and was told.
+fn notes(show: &Value) -> String {
+    let all: Vec<&str> = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str())
+        .filter(|b| !b.starts_with("submitted "))
+        .collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    let last = &all[all.len().saturating_sub(10)..];
+    format!(
+        "\n## The issue's notes\n\n{}\n",
+        last.iter()
+            .map(|n| format!("- {}", crate::output::line(n, 600)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    )
 }

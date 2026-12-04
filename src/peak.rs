@@ -221,6 +221,12 @@ pub fn cmd_pause(repo: &Repo, pause: bool, reason: Option<&str>) -> Result<Outpu
 /// The pause reason, if the project is paused.
 pub fn paused(repo: &Repo) -> Result<Option<String>> {
     let c = db::open()?;
+    if let Some(r) = db::kv_get(&c, &repo.project, "project_paused")?.filter(|p| !p.is_empty()) {
+        return Ok(Some(format!(
+            "the whole project is paused ({r}); aiq project resume {} serves it again",
+            repo.project
+        )));
+    }
     Ok(db::kv_get(&c, &repo.project, "paused")?.filter(|p| !p.is_empty()))
 }
 

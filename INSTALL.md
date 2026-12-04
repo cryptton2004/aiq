@@ -106,6 +106,12 @@ out to use the config's `ait`, else `AIT_EXE`, else `ait` on PATH.
 change either later, run `aiq project add` on the same folder again;
 `--ait off` removes the link.
 
+To stop a project for a while (no builds, reviews, gates or publishes),
+`aiq project pause game --reason "trial over"`, and `aiq project resume
+game` later. To stop serving it altogether, `aiq project remove game`: its
+history and files are kept, and `aiq project add` brings it back. A
+running `aiq run` picks up both at its next tick, with no restart.
+
 From now on `--project game` reaches the project from any folder.
 
 ## 4. Install
@@ -140,6 +146,16 @@ least `workers`; the dashboard warns when it is lower, and an issue ait
 refuses to let aiq claim just waits for the next slot. When nothing is ready
 to build, a free worker frames the next idea or feature ait offers with
 `ait next --frame` (set `frame_when_idle = off` to stop that).
+
+aiq resumes only sessions it started. If the engine still cannot find one
+(`No conversation found`), or fails before its first turn, aiq starts a
+fresh session on the same branch at once, with the reason and the issue's
+notes in its brief; it is not charged to the work, does not open the
+breaker, and shows as an aiq error on the Bridge. If ait has a
+`wip.in_review` limit, aiq starts no new build while review is full and
+holds finished builds until there is room (`review_lane_hold = off` turns
+this off). A worker waiting on a long tool call (a pre-gate check) gets
+`stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).
 
 `--tools` loads only the built-in tools a worker needs and
 `--strict-mcp-config` loads no MCP servers, so the other tool definitions
@@ -370,6 +386,7 @@ not the one `build.ps1` leaves in this repository.
 |---|---|
 | `aiq install` | adds the gate worktree |
 | `aiq project add <path> [--weight n] [--ait <ait.exe>\|off]` / `aiq project list` | registers a repository for `aiq run`, with the ait it uses |
+| `aiq project pause <name>` / `resume <name>` / `remove <name>` | stops one project entirely, serves it again, or takes it out of the registry; `aiq run` follows at its next tick |
 | `aiq land <rev>` | queues a commit and publishes it to main if it can go now |
 | `aiq status [--line]` | what is held and why, stalls, why slots are idle (the same reason dispatch has) |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |

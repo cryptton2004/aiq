@@ -79,6 +79,9 @@ reads it again for each request.
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
 | `timeout.build` | `150` minutes |
 | `stall_minutes` | `20` (no new engine output that long stops it) |
+| `stall_tool_minutes` | `90` (the same, while a tool call the engine started is still running, such as a long pre-gate check or test run; never shorter than `stall_minutes`) |
+| `aiq_error_pause_minutes` | `30` (after a fresh session also failed on one of aiq's own engine errors, the wait before the next fresh try) |
+| `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
 | `goal` | none; one line put at the top of every brief |
 | `prompt.build` | none; a file (in the repository) appended to every build brief |
@@ -172,7 +175,27 @@ the link, so the config's `ait` (or `AIT_EXE`, or PATH) applies again.
 
 Both answer the ait each project uses and where it came from (`ait`,
 `ait_from`: `registry`, `config`, `AIT_EXE` or `PATH`). `project list` reads
-each project's default config for that.
+each project's default config for that, and says whether it is paused
+(`paused`: the reason, or null).
+
+### `aiq project remove <name>`, `aiq project pause <name> [--reason r]`, `aiq project resume <name>`
+
+`project remove` takes a project out of `projects.cfg`. A running `aiq
+run` stops serving it at its next tick, with no restart (a run whose only
+project it was ends). It is refused (4) while a job of the project is
+running: `NEXT: aiq pause --project <name>, wait for its jobs to end,
+then aiq project remove <name>`. Its history in aiq.db, its config, its
+tracker, its worktrees and its repository are left as they are; `aiq
+project add` brings it back. An unknown name is 3. Answer `{"project",
+"removed": true}`.
+
+`project pause` stops the whole project at the running `aiq run`'s next
+tick: no builds, reviews, gates or publishes, until `project resume`.
+Jobs already running end on their own and are collected after the resume.
+`aiq status` shows `paused` (`the whole project is paused (<reason>); ...`)
+and the Bridge shows it paused. It differs from `aiq pause`, which stops
+only new workers while integration goes on. Answer `{"project",
+"project_paused": reason or null}`; each change is a `setting` event.
 
 ### `aiq version`, `aiq help`
 
@@ -588,7 +611,10 @@ workers; nobody needs to be at the PC.
   rest.` A wait on an issue that was dropped or does not exist is blocked
   for the owner instead (`... wake: owner`).
 - **The watchdog** is the worker process itself: past `timeout.build`
-  minutes, with no new engine output for `stall_minutes`, or when the
+  minutes, with no new engine output for `stall_minutes` (`stall_tool_minutes`
+  while a tool call the engine started has not answered yet, such as a
+  long pre-gate check; the reason then says `with a tool call still
+  running`), or when the
   engine makes the same tool call (same name and input) 3 times with no
   commit in the task folder in between, it stops the engine (no progress). It records the exit and the token usage of the engine's last
   stream-json `result` line in aiq.db.
@@ -600,7 +626,34 @@ workers; nobody needs to be at the PC.
   is added with `--group auto` when ait lists the `group-auto` feature;
   with an older ait that refuses the review's id because the parent's id
   group is full (`GROUP_FULL`), the review goes to the prefix's newest
-  group with room, or a new group. A collect that fails is an `error` event in the log.
+  group with room, or a new group. A collect that fails is an `error` event in the log,
+  and no second build starts on that issue until its job is collected.
+  Each submit step is done once: the `submitted <sha>` note is written
+  only when the issue has no note for that sha yet, `in_review` only when
+  it is not in review already, and a review child only when it has no
+  open one, so a collect that failed half-way never repeats a note.
+- **A full review lane holds builds.** While ait's `wip.in_review` is at
+  its limit (`ait overview`), a finished build is held: row `held` with
+  the reason, one `build`/`held` event, no note, no relaunch, and no
+  worker slot taken. It is submitted on the first tick with room. No new
+  build or rework starts meanwhile (row `idle`: `ait's review lane is
+  full (8/8 in review): gates are the bottleneck; ...`); main red's fix
+  still goes first. `review_lane_hold = off` turns this off.
+- **aiq's own engine errors.** An engine that exits non-zero before its
+  first turn (no model request), or answers `No conversation found` for a
+  session aiq told it to resume, failed on how aiq started it, not on the
+  work. The job keeps `aiq_error` (why) in its data and ends
+  `interrupted`; event `build`/`aiq-error`. It is never a stop, never
+  blocks the issue, and never counts toward the breaker or the ceremony.
+  The build goes on at once in a fresh session on the same branch (row
+  `resumed`, reason `aiq could not resume or start your earlier session,
+  so this is a fresh session on the same branch. Before that: <the reason
+  the failed job had>`), whose brief carries that reason, the review's
+  findings and the issue's notes. When the fresh session fails the same
+  way, the job is `paused` for `aiq_error_pause_minutes` and then tries a
+  fresh session again. A resume is only ever asked for a session aiq
+  recorded: an issue that comes back to ready with no earlier job starts
+  a new session.
 - **No progress after a refusal.** A rework whose changes (since the commit
   that was refused) touch none of the files the refusal named (or, after a
   red gate, none of the tests it named) is not submitted: it counts as a
@@ -625,7 +678,8 @@ workers; nobody needs to be at the PC.
   recorded) is not resumed, since every request of a resume re-reads all
   of it. The rework then starts a new session with a tight brief: the
   refusal's exact failure, the branch's diff stat against main, the
-  criteria and the handoff, and it is told not to explore again. Every
+  criteria, the handoff and the issue's last 10 notes (`submitted` notes
+  left out), and it is told not to explore again. Every
   rework brief lists a review's blocking findings in full (lens, file and
   line). The job's data says which was chosen and why (`session_choice`).
 - **Rework ceiling.** A rework job may read at most three times the
@@ -931,7 +985,10 @@ Each tick, before new builds, an open review child nobody holds whose
 issue is in review is reviewed by a headless worker:
 
 - **A different model.** The review's tier is set at submit: the issue's
-  `reviewer`, else `deep` (or `standard` when the build was deep); then
+  `reviewer`, else `deep` (or `standard` when the build was deep). ait is
+  only ever given a tier: a `reviewer` that names an engine or a model
+  (`codex`, `opus`) becomes the tier whose `tier.<t>` uses it, else the
+  default; then
   `tier.<t>`. If that is the builder's own engine and model, the other of
   deep and standard is used. The command is `verify.<name>`, else
   `engine.<name>` (`clean.<name>` in the clean room), always a fresh
@@ -1085,7 +1142,8 @@ most once a second, with `overview --if-head` where ait has it, else
 them. A page you open again shows its last answer at once, with a
 "refreshing" spinner, while it reloads.
 
-- **Bridge**: tiles (Needs you, Builders, Breaker, Ship train with its ETA
+- **Bridge**: tiles (Needs you, Builders, Breaker, aiq errors (aiq's own
+  engine errors in the last 24 h and the newest one's reason), Ship train with its ETA
   from the median gate time, Main, Gate, Machines, Ceremony), the link to
   ait (its version, call time, last good call, and mismatches), the plan
   usage the engine last reported (each window, 5-hour and weekly, with
