@@ -40,7 +40,7 @@ fn three_reviewed_issues_land_in_one_gate() {
     let (a, sa) = t.reviewed(
         "A",
         &[("s.txt", "from a\n")],
-        &["test:Heals", "test:Cart.Adds"],
+        &["test:Adds", "test:Cart.Adds"],
     );
     // B conflicts only with A: it waits for the next round, untouched.
     let (b, _) = t.reviewed("B", &[("s.txt", "from b\n")], &["test:B.Ok"]);
@@ -64,7 +64,7 @@ fn three_reviewed_issues_land_in_one_gate() {
     let main = t.main_sha();
     assert_eq!(
         t.gate_calls(),
-        vec![format!("head={main} cited=Heals Cart.Adds C.Ok D.Ok")]
+        vec![format!("head={main} cited=Adds Cart.Adds C.Ok D.Ok")]
     );
     // main is a chain of one proof merge per issue, in order.
     assert_eq!(t.git(&["rev-parse", "main^2"]), sd);
