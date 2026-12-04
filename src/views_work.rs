@@ -69,6 +69,13 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
             ),
             (None, "ready") => "build it (or ask you for criteria first)".to_string(),
             (None, "blocked" | "decision") => "show you its question first".to_string(),
+            (None, "in_review")
+                if crate::protected::has_allow(repo, id)?
+                    && crate::protected::standing(&ait, repo, cfg, id)
+                        == crate::protected::Standing::Allowed =>
+            {
+                "allowed past its protected path: the next gate takes it".to_string()
+            }
             (None, "in_review") => "review and land it on the next tick".to_string(),
             _ => String::new(),
         };

@@ -510,6 +510,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     Ok(
         json!({"project": p, "range": r, "tiles": tiles, "links": [], "waits": null,
         "measures": goal_measures(repo, cfg, window.max(7 * DAY))?, "measures_days": window.max(7 * DAY) / DAY,
+        "owner_touches": crate::touches::bridge(p, now - window.max(7 * DAY), now, crate::measures::numbers(repo, cfg, now - window.max(7 * DAY))?["published"].as_i64().unwrap_or(0))?,
         "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r)?, "last24": last24, "dora": n7["dora"],
         "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "settings_changed": crate::settings_view::changed(cfg), "paused": paused,
         "stalled": [], "idle": null, "plan_usage": plan,
