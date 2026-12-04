@@ -1412,7 +1412,19 @@ them. A page you open again shows its last answer at once, with a
   it is small (`protected_land_lines`, 20 changed lines at most) and leaves the referee alone
   (aiq's config, the gate and holdout scripts); no recommendation, and
   "read the diff", when it changes the referee or more. "Send it back" is
-  never recommended for you. The Bridge's lanes list your delegated issues
+  never recommended for you. A hold on a protected path is listed only
+  while integration's own check (the current authorized tip, its protected
+  diff, the allows on record) would still hold it: once allowed it leaves
+  the list at once, and the Work page says `allowed past its protected
+  path: the next gate takes it` when the change is reviewed and nothing
+  else stops it. When aiq cannot check it again (no branch, the branch
+  moved, a git error), it stays listed with the reason. The Bridge's
+  Goal measures add "Your touches": the owner's actions in the same window
+  by cause (allow, answer, send back, gate again, drop, promote, try
+  again), each counted once whether it came from the command line or the
+  dashboard, and per publish (none when nothing was published). Answers
+  and unblocks made in ait itself leave no aiq event and are named as not
+  measured. The Bridge's lanes list your delegated issues
   first among the queued ones, and warn while `workers` is above ait's
   `wip.in_progress`.
 - **Stat cards** (the Bridge's tiles and each page's cards): a value too
@@ -1787,7 +1799,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/delegate.rs` | `aiq delegate` and its queue |
 | `src/waits.rs` | a worker's `wait:` on another issue |
 | `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |
-| `src/protected.rs` | protected paths: the check, `aiq allow` by content, the advice in Waits on me |
+| `src/protected.rs` | protected paths: the check, `aiq allow` by content, whether a hold still stands, the advice in Waits on me |
+| `src/touches.rs` | the owner's touches by cause, for the Bridge |
 | `src/features.rs` | the API version and the features `aiq version` lists |
 | `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |
 | `src/breaker.rs` | the breaker |

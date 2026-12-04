@@ -264,6 +264,15 @@ part of the contract yet.
   `aiq's triage`. New action `overrule` (`id`: the triage job's number;
   `NOT_FOUND`, `REFUSED` when already overruled, `BUSY` while a worker
   holds the issue). `features` gains `triage-jobs`.
+
+- **2026-12-05, api 1 (earlier)**: Waits on me lists a `Protected path`
+  item only while integration would still hold the change (an allowed one
+  leaves at once; one aiq cannot check again stays, its `change` saying
+  why). A Work row's `will` may read `allowed past its protected path: the
+  next gate takes it`. `bridge` and `bridge_core` gain `owner_touches`:
+  `total`, `published`, `per_publish` (null when nothing was published),
+  `by_cause` (`cause`, `n`) and `unmeasured`. Feature `owner-touches`.
+
 - **2026-12-05, api 1 (earlier)**: new optional config key
   `fault_retries` (default 2). A build or review whose worker vanished
   gets `data.aiq_error` and an `aiq-error` event (`verify`/`aiq-error` is

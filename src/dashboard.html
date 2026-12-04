@@ -266,7 +266,8 @@ ${linkPanel(d)}
 <section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures</h2><span class="sub">last ${d.measures_days} days against the ${d.measures_days} days before ("was"); targets from the goal page</span></div>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
 <div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>
-<div style="margin-top:8px;font-size:12px;font-weight:600;color:${tone(m.tone)}">${esc(m.status)}</div><div class="sub" style="font-size:11px;margin-top:2px">was ${esc(m.was)}</div></div>`).join("")}</div></section>
+<div style="margin-top:8px;font-size:12px;font-weight:600;color:${tone(m.tone)}">${esc(m.status)}</div><div class="sub" style="font-size:11px;margin-top:2px">was ${esc(m.was)}</div></div>`).join("")}</div>
+${d.owner_touches ? `<p class="sub" style="margin:10px 0 0" aria-label="Your touches by cause">Your touches: ${d.owner_touches.total}${d.owner_touches.per_publish == null ? " (nothing published)" : ` (${d.owner_touches.per_publish} per publish)`}${d.owner_touches.by_cause.map(c => ` · ${esc(c.cause)} ${c.n}`).join("")}. Not measured: ${esc(d.owner_touches.unmeasured)}.</p>` : ""}</section>
 ${lanesPanel(d)}
 <section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time</h2>
 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${ranges()}<input type="text" id="mname" aria-label="Marker name" placeholder="marker name" style="width:150px;padding:6px 10px"><button class="pill" style="border-style:dashed" data-do="marker">+ Marker</button></div></div>

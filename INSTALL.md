@@ -375,6 +375,9 @@ aiq serve                   # open http://127.0.0.1:7420/, see the Bridge, then 
 ```
 
 If `tick` answers `CONFIG`, the message says which key or tool is missing.
+On the Bridge, Goal measures end with "Your touches": how often you had
+to step in, by cause, over the same days. Answers you type into ait
+directly are not counted there.
 
 ## 11. Upgrading `aiq`
 
