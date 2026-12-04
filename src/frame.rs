@@ -1,23 +1,28 @@
 //! Frame jobs (design §6 dispatch item 5, §11 mid-run questions, §14.2;
-//! slice S6). Off unless `frame_jobs = on`.
+//! slice S6).
 //!
-//! - **Questions.** A worker that needs an answer releases its issue with a
-//!   `question: ...` note. That issue is not built again until the question
-//!   is answered: with frame jobs on, a planning model answers it (`answer:`)
-//!   or passes it to the owner; with them off, the issue is blocked
-//!   `... wake: owner` at once.
-//! - **Planning.** An issue `ait next --frame` offers (idea or planned,
-//!   approved for framing) that no agent filed on its own is split into
-//!   ready child issues with their dependencies. The planner proposes; aiq
-//!   files the children (`origin: agent frame job <n>`), so they inherit the
-//!   parent's approval, and the brief says they may add no outcome beyond
-//!   the parent's.
+//! - **Questions** (`frame_jobs = on`, default off). A worker that needs an
+//!   answer releases its issue with a `question: ...` note. That issue is
+//!   not built again until the question is answered: with frame jobs on, a
+//!   planning model answers it (`answer:`) or passes it to the owner; with
+//!   them off, the issue is blocked `... wake: owner` at once.
+//! - **Planning when idle** (`frame_when_idle = on`, the default). When a
+//!   worker slot is still free after every buildable issue has started, the
+//!   next issue `ait next --frame` offers (idea or planned, approved for
+//!   framing in ait) that no agent filed on its own is split into ready
+//!   child issues with their dependencies, in `next --frame`'s order.
+//!   Building always comes first. The planner proposes; aiq files the
+//!   children (`origin: agent frame job <n>`), so they inherit the parent's
+//!   approval, and the brief says they may add no outcome beyond the
+//!   parent's.
 //!
 //! The planner writes `child: <title> | <outcome> | <criterion>; ...`,
 //! `needs: <n> <m>` (child n needs child m), `answer: <text>` or
 //! `owner: <question>` lines to `AIQ_PLAN`. Nothing usable blocks the issue
 //! for the owner. It runs on `tier.frame` (default `claude:sonnet`) in a
 //! detached checkout of main; `pack.frame` can carry the design notes.
+//! A claim ait refuses at its WIP limit starts nothing: the issue waits for
+//! the next free claim.
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -50,9 +55,14 @@ pub fn enabled(cfg: &Config) -> bool {
     cfg.get("frame_jobs", "off") == "on"
 }
 
+/// Planning when a slot is idle is on unless `frame_when_idle = off`.
+pub fn idle_enabled(cfg: &Config) -> bool {
+    cfg.get("frame_when_idle", "on") != "off"
+}
+
 /// Ready issues waiting on an answer: framed (or blocked for the owner when
-/// frame jobs are off), then planning jobs, up to `slots`.
-pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
+/// frame jobs are off), up to `slots`.
+pub fn questions(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
     for issue in ait.list("ready")? {
         let Some(id) = issue["id"].as_str() else {
@@ -68,22 +78,46 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
         if !enabled(cfg) {
             ait.state(id, "blocked", &format!("{q} wake: owner"))?;
             rows.push(json!({"issue": id, "state": "blocked", "reason": q}));
-        } else if rows.len() < slots {
-            rows.push(launch_one(ait, repo, cfg, &show, "question")?);
+        } else if started(&rows) < slots {
+            match launch_one(ait, repo, cfg, &show, "question") {
+                Ok(r) => rows.push(r),
+                Err(e) if crate::ait::is_wip_limit(&e) => {
+                    rows.push(wip_row(id, &e));
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
         }
     }
-    if !enabled(cfg) {
+    Ok(rows)
+}
+
+fn started(rows: &[Value]) -> usize {
+    rows.iter().filter(|r| r["state"] == "started").count()
+}
+
+/// The row of a job ait's WIP limit kept from starting.
+pub fn wip_row(id: &str, e: &crate::error::AiqError) -> Value {
+    json!({"issue": id, "state": "queued",
+        "reason": format!("waits for a free claim: {} (raise ait's WIP limit to at least `workers`)", e.message)})
+}
+
+/// Planning jobs for the slots building left free: the issues `ait next
+/// --frame` offers, in its order, up to `slots`.
+pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    if !idle_enabled(cfg) || slots == 0 {
         return Ok(rows);
     }
     let v = ait.call(&["next", "--frame", "--limit", "20"])?;
     for issue in v["issues"].as_array().into_iter().flatten() {
-        if rows.iter().filter(|r| r["state"] == "started").count() >= slots {
+        if started(&rows) >= slots {
             break;
         }
         let Some(id) = issue["id"].as_str() else {
             continue;
         };
-        if crate::guard::unpromoted_idea(ait, cfg, id)?.is_some() {
+        if !issue["claim"].is_null() || crate::guard::unpromoted_idea(ait, cfg, id)?.is_some() {
             continue;
         }
         // Framed once (by aiq or by hand): its children carry the work.
@@ -95,7 +129,17 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
         {
             continue;
         }
-        rows.push(launch_one(ait, repo, cfg, &show, "plan")?);
+        match launch_one(ait, repo, cfg, &show, "plan") {
+            Ok(mut r) => {
+                r["reason"] = json!("a worker was free and nothing was ready to build");
+                rows.push(r);
+            }
+            Err(e) if crate::ait::is_wip_limit(&e) => {
+                rows.push(wip_row(id, &e));
+                break;
+            }
+            Err(e) => return Err(e),
+        }
     }
     Ok(rows)
 }
@@ -111,8 +155,9 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
     let main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
         .trim()
         .to_string();
-    let dir = review::worktree(repo, cfg, &format!("frame-{id}"), &main)?;
+    // The claim first: one ait refuses (a WIP limit) leaves nothing behind.
     let g = me.claim(id, timeout.div_ceil(60) + 1)?["claim"]["generation"].to_string();
+    let dir = review::worktree(repo, cfg, &format!("frame-{id}"), &main)?;
     let token = format!("{:x}-{:x}-f", now_i64(), std::process::id());
     let exe = std::env::current_exe()?;
     let c = db::open()?;
@@ -143,7 +188,8 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
-        crate::brief::frame(repo, cfg, show, mode, &out)?,
+        crate::brief::frame(repo, cfg, show, mode, &out)?
+            + &crate::skills::section("frame", &pack, &words),
     )?;
     let data = json!({
         "words": words,

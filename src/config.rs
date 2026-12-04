@@ -19,6 +19,7 @@ const KNOWN: &[&str] = &[
     "worktrees",
     "gate",
     "gate_timeout_minutes",
+    "gate_hang_minutes",
     "evidence_check",
     "batch_max",
     "refuse_blocked_same",
@@ -37,12 +38,20 @@ const KNOWN: &[&str] = &[
     "canary_hours",
     "goal",
     "stall_minutes",
+    "stall_tool_minutes",
+    "aiq_error_pause_minutes",
+    "review_lane_hold",
     "needs_you_max",
     "resume_hours",
     "boot_budget",
     "budget_pause_minutes",
     "prompt_prohibitions_max",
     "review_diff_lines",
+    "review_rules",
+    "review_rules_lines",
+    "review_facts",
+    "review_facts_lines",
+    "review_facts_seconds",
     "bug_prefix",
     "holdout",
     "pregate",
@@ -50,9 +59,15 @@ const KNOWN: &[&str] = &[
     "auto_promote",
     "ideas_per_day",
     "frame_jobs",
+    "frame_when_idle",
     "retro_every",
+    "protected_land_lines",
+    "flaky_issues",
+    "flaky_notice_days",
+    "flaky_main_gates",
     "prohibition_trial",
     "impact_trial",
+    // Retired (delegations use `workers`); still accepted in old files.
     "burst_max",
     "breaker_failures",
     "breaker_window",
@@ -85,18 +100,20 @@ const KNOWN_PREFIXES: &[&str] = &[
     "prompt.",
     "timeout.",
     "tools.",
+    "skills.",
 ];
 
 /// Keys `aiq serve` may set for a project (kv `setting:<key>`).
 pub const DASHBOARD: &[&str] = &[
     "auto_promote",
-    "burst_max",
+    "frame_when_idle",
     "workers",
     "peak_hours",
     "needs_you_max",
     "goal",
     "gate",
     "gate_timeout_minutes",
+    "gate_hang_minutes",
     "protected_paths",
     "baseline",
     "lan_allow",
@@ -255,6 +272,9 @@ impl Config {
             .unwrap_or_else(|| "../{repo}.worktrees".to_string());
         if worktrees.is_empty() {
             return Err(AiqError::config("worktrees must not be empty"));
+        }
+        for (k, v) in values.iter().filter(|(k, _)| k.starts_with("skills.")) {
+            crate::skills::check(k, v)?;
         }
         Ok(Config {
             file,

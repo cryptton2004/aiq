@@ -75,6 +75,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         Some(cut) if code == Some(0) => cut,
         _ => why,
     };
+    let seen = json!({"engine_result": usage.2, "digest": digest});
+    let aiq_error = crate::aiq_errors::classify(code, &log, &seen);
     if !digest["plan_usage"].is_null() {
         let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"]});
         let _ = db::kv_set(&c, "*", "plan_usage", &at.to_string());
@@ -83,7 +85,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         c.execute(
             "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
-                    '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10)
+                    '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10,
+                    '$.aiq_error', ?11)
              WHERE id = ?7",
             params![
                 code,
@@ -95,7 +98,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 job,
                 boot,
                 digest.to_string(),
-                last_context(&log)
+                last_context(&log),
+                aiq_error
             ],
         )
         .db()?;
@@ -159,7 +163,27 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
     let budget = d["budget"].as_i64().unwrap_or(0);
     let ceiling = d["ceiling"].as_i64().unwrap_or(0);
-    watch(child, &log, &dir, timeout, stall, budget, ceiling)
+    // A tool call still running (a long pre-gate or test run) writes no
+    // output: it gets `stall_tool_minutes`, not `stall_minutes`.
+    let tool_stall = Duration::from_millis(d["tool_stall_min"].as_u64().unwrap_or(90) * minute);
+    let limits = Limits {
+        timeout,
+        stall,
+        tool_stall: tool_stall.max(stall),
+        budget,
+        ceiling,
+    };
+    watch(child, &log, &dir, &limits)
+}
+
+/// When the watchdog stops the engine.
+#[derive(Clone, Copy)]
+struct Limits {
+    timeout: Duration,
+    stall: Duration,
+    tool_stall: Duration,
+    budget: i64,
+    ceiling: i64,
 }
 
 /// Token use as the log grows: the first request's input (start-up cost)
@@ -181,6 +205,8 @@ struct Meter {
     calls: std::collections::HashMap<String, u32>,
     /// A tool call repeated 3 times with no commit in between (§11).
     looped: Option<String>,
+    /// Tool calls started and not yet answered (their `tool_use` ids).
+    open: std::collections::HashSet<String>,
 }
 
 impl Meter {
@@ -197,6 +223,13 @@ impl Meter {
             let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
             };
+            if v["type"] == "user" {
+                for t in v["message"]["content"].as_array().into_iter().flatten() {
+                    if let Some(id) = t["tool_use_id"].as_str() {
+                        self.open.remove(id);
+                    }
+                }
+            }
             if v["type"] != "assistant" {
                 continue;
             }
@@ -237,6 +270,9 @@ impl Meter {
             if t["type"] != "tool_use" {
                 continue;
             }
+            if let Some(id) = t["id"].as_str() {
+                self.open.insert(id.to_string());
+            }
             let head = crate::git::run(&self.dir, &["rev-parse", "HEAD"])
                 .map(|r| r.out().trim().to_string())
                 .unwrap_or_default();
@@ -261,11 +297,15 @@ fn watch(
     mut child: Child,
     log: &std::path::Path,
     dir: &std::path::Path,
-    timeout: Duration,
-    stall: Duration,
-    budget: i64,
-    ceiling: i64,
+    l: &Limits,
 ) -> Result<(Option<i32>, String, Option<i64>)> {
+    let Limits {
+        timeout,
+        stall,
+        tool_stall,
+        budget,
+        ceiling,
+    } = *l;
     let start = Instant::now();
     let mut size = 0u64;
     let mut moved = Instant::now();
@@ -313,10 +353,15 @@ fn watch(
             Some(format!(
                 "stopped: the same {tool} call 3 times with no commit (no progress)"
             ))
-        } else if moved.elapsed() > stall {
+        } else if moved.elapsed() > quiet(&meter, stall, tool_stall) {
             Some(format!(
-                "stopped: no new output for {} min (no progress)",
-                stall.as_secs() / 60
+                "stopped: no new output for {} min (no progress{})",
+                quiet(&meter, stall, tool_stall).as_secs() / 60,
+                if meter.open.is_empty() {
+                    ""
+                } else {
+                    ", with a tool call still running"
+                }
             ))
         } else {
             None
@@ -326,6 +371,15 @@ fn watch(
             return Ok((None, why, meter.boot));
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// How long the log may stay quiet: longer while a tool call runs.
+fn quiet(meter: &Meter, stall: Duration, tool_stall: Duration) -> Duration {
+    if meter.open.is_empty() {
+        stall
+    } else {
+        tool_stall
     }
 }
 
@@ -485,6 +539,31 @@ mod tests {
         assert_eq!(tout, Some(60));
         assert_eq!(keep["subagent_tokens"]["in"], 300_005);
         assert_eq!(ctx, Some(80_005));
+    }
+
+    #[test]
+    fn a_running_tool_call_gets_the_longer_quiet_time() {
+        // FRM-105-11 (2026-12-04) was stopped as "no progress" while its
+        // pre-gate check ran: the engine writes nothing until it ends.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-quiet-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("engine.log");
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"pregate"}}]}}"#;
+        std::fs::write(&log, format!("{call}\n")).unwrap();
+        let (stall, tool) = (Duration::from_secs(20), Duration::from_secs(90));
+        let mut m = Meter {
+            dir: dir.clone(),
+            ..Meter::default()
+        };
+        m.feed(&log);
+        assert_eq!(quiet(&m, stall, tool), tool);
+        let answer = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#;
+        std::fs::write(&log, format!("{call}\n{answer}\n")).unwrap();
+        m.feed(&log);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(quiet(&m, stall, tool), stall);
     }
 
     #[test]

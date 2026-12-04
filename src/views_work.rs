@@ -113,7 +113,7 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         .db()?;
     Ok(
         json!({"project": repo.project, "issues": issues, "jobs": jobs,
-        "burst_max": cfg.number("burst_max", 10)?, "running": open.len(),
+        "queue": crate::delegate::queue(repo)?, "workers": cfg.number("workers", 2)?, "running": open.len(),
         "peak": cfg.values.get("peak_hours"), "paused": crate::peak::paused(repo)?}),
     )
 }
@@ -136,7 +136,7 @@ pub fn settings(repo: &Repo, cfg: &Config) -> Result<Value> {
         json!({"project": repo.project, "path": repo.root.to_string_lossy(), "weight": weight,
         "clean_room": crate::launch::clean_room(repo)?,
         "auto_promote": cfg.get("auto_promote", "off") == "on",
-        "burst_max": cfg.number("burst_max", 10)?,
+        "frame_when_idle": crate::frame::idle_enabled(cfg),
         "workers": cfg.number("workers", 2)?,
         "lanes": cfg.values.get("lanes"), "lane_list": lanes,
         "peak_hours": cfg.values.get("peak_hours"),
@@ -195,17 +195,9 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value) -> Result<Value> {
             }
             Ok(crate::delegate::cmd_delegate(repo, cfg, &ids, body["now"] == true)?.json)
         }
-        "burst" => {
-            let n = body["value"]
-                .as_u64()
-                .filter(|n| (1..=50).contains(n))
-                .ok_or_else(|| AiqError::usage("burst takes a number from 1 to 50"))?;
-            setting(repo, "burst_max", &n.to_string())?;
-            Ok(json!({"burst_max": n}))
-        }
-        "auto_promote" => {
-            setting(repo, "auto_promote", if on { "on" } else { "off" })?;
-            Ok(json!({"auto_promote": on}))
+        k @ ("auto_promote" | "frame_when_idle") => {
+            setting(repo, k, if on { "on" } else { "off" })?;
+            Ok(json!({k: on}))
         }
         "clean_room" => {
             Ok(crate::launch::cmd_clean_room(repo, Some(if on { "on" } else { "off" }))?.json)

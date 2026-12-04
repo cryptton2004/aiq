@@ -10,8 +10,10 @@
 mod agent;
 mod agent_host;
 mod agent_run;
+mod aiq_errors;
 mod ait;
 mod args;
+mod backpressure;
 mod batch;
 mod breaker;
 mod brief;
@@ -27,6 +29,7 @@ mod dispatch;
 mod error;
 mod events;
 mod evidence;
+mod features;
 mod frame;
 mod gate;
 mod git;
@@ -41,6 +44,7 @@ mod jobs;
 mod lan;
 mod launch;
 mod lean;
+mod lenses;
 mod machines;
 mod mainred;
 mod measures;
@@ -53,6 +57,7 @@ mod proc;
 mod project;
 mod prompts;
 mod proof;
+mod protected;
 mod publish;
 mod queue;
 mod reconcile;
@@ -68,12 +73,15 @@ mod rework;
 mod serve;
 mod sha256;
 mod share;
+mod skills;
+mod slots;
 mod stalls;
 mod status;
 mod sync;
 mod telemetry;
 mod testkeys;
 mod tick;
+mod tiers;
 mod tls;
 mod trials;
 mod update;
@@ -82,6 +90,7 @@ mod views_charts;
 mod views_pages;
 mod views_waits;
 mod views_work;
+mod waits;
 mod waits_text;
 mod weekly;
 mod worker;
@@ -115,25 +124,22 @@ Commands:
                  | project list
                  the projects aiq serves (AIQ_HOME/projects.cfg), and the
                  ait each uses; add again to change one
-  workers [<n>|off]
-                 the machine-wide cap on workers, over every project
-  allow <ID>     let task/<ID>'s tip change protected paths
+  workers [<n>|off]  the machine-wide cap on workers, over every project
+  allow <ID>     let task/<ID>'s protected-path changes land (until they change)
   regate <ID>    gate an issue a red gate sent back again, on the branch
                  it has (no rebuild): for a red that was not its fault
   start|submit|release <ID> --as <session> [--note t]
                  work an issue by hand through aiq's own paths: claim it and
                  get its worktree and brief; submit it for review; give it back
-  delegate <ID>... [--now]
-                 hand issues to aiq in any state: frame, build or review as
-                 their state says, past lanes and workers (burst_max)
+  delegate <ID>... [--now]  queue issues for the next free workers (frame
+                 or build as their state says); --now: even in peak hours or paused
   push [--remote r]
                  ait backup, ait check --git, then main to origin (ff-only)
   prohibitions   the prohibition-list comparison per arm (prohibition_trial)
   trial          the impact-list and decisions-file trials so far
   replay --policy <name> [--since 30d]  what another dispatch order would have picked
-  clean-room [on|off]
-                 workers load only the brief, rules and pack (clean.<engine>)
-  boot-cost      measure each engine command's start-up tokens on this PC
+  clean-room [on|off]  workers load only the brief, rules and pack (clean.<engine>)
+  boot-cost      measure each engine command's start-up tokens per role on this PC
   lint-prompts   count prohibition lines in the prompt.* files
   pause [--reason r] | resume
                  stop or restart new workers in this project (running jobs
@@ -150,8 +156,7 @@ Commands:
                  join a host's aiq serve --lan from this PC and run the jobs
                  and gates it hands over (checks this PC first; --check
                  only prints the checks)
-  machines [forget <name>]
-                 the host and its agents: online, busy slots, what is missing
+  machines [forget <name>]  the host and its agents: online, busy slots, gaps
   migrate --to <agent> | --cancel
                  hand the host role (aiq.db, branches, devices) to an agent
   log <job> [--digest | --tail N | --grep p]
@@ -186,32 +191,6 @@ fn main() {
     std::process::exit(code);
 }
 
-/// The version of the JSON contract in docs/API.md; within it changes are
-/// additive only.
-const API: u32 = 1;
-/// Optional abilities, so a client uses one only when it is listed. A new
-/// one adds its name here and a line to the docs/API.md changelog.
-const FEATURES: [&str; 18] = [
-    "serve",
-    "update",
-    "dashboard-controls",
-    "workers",
-    "delegate",
-    "trials",
-    "replay",
-    "fair-share",
-    "regate",
-    "readable-waits",
-    "gate-diagnosis",
-    "usage-limit-hold",
-    "lan",
-    "project-ait",
-    "machines",
-    "test-keys",
-    "lean-workers",
-    "engine-costs",
-];
-
 fn run(raw: &[String]) -> Result<Output> {
     let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
     let a = Args::parse(raw)?;
@@ -222,7 +201,7 @@ fn run(raw: &[String]) -> Result<Output> {
         a.allow(&[])?;
         let v = env!("CARGO_PKG_VERSION");
         return Ok(Output::new(
-            json!({"version": v, "schema": db::SCHEMA, "api": API, "features": FEATURES}),
+            json!({"version": v, "schema": db::SCHEMA, "api": features::API, "features": features::FEATURES}),
             format!("aiq {v}"),
         ));
     }
@@ -281,25 +260,7 @@ fn run(raw: &[String]) -> Result<Output> {
         );
     }
     if a.command == "project" {
-        let sub = a.exactly_at_least(1, "add <path> | list")?;
-        return match sub[0].as_str() {
-            "add" => {
-                a.allow(&["name", "weight", "ait"])?;
-                let p = a.exactly(2, "add <path>")?[1].clone();
-                project::cmd_add(
-                    &PathBuf::from(p),
-                    a.opt("name"),
-                    a.opt("weight"),
-                    a.opt("ait"),
-                )
-            }
-            "list" => {
-                a.allow(&[])?;
-                a.exactly(1, "list")?;
-                project::cmd_list()
-            }
-            other => Err(AiqError::usage(format!("unknown 'project {other}'"))),
-        };
+        return project::cmd(&a);
     }
     if a.command == "worker" {
         // Started by aiq itself for one job (design §3); not for people.

@@ -1,0 +1,188 @@
+//! Protected paths (design §14.4): a change to the referee (aiq's config,
+//! the gate's scripts, `protected_paths`) waits for the owner.
+//!
+//! - **An allow sticks to the content.** `aiq allow <ID>` approves the
+//!   protected paths' diff as it is now: a fingerprint of the changed lines
+//!   of those paths against main (line numbers left out). A rerun, a
+//!   rebase or a rework that leaves that diff as it was needs no new allow;
+//!   a different protected diff asks again (the 2026-12-03 KNT-9-10 case:
+//!   one line of a protected script, allowed, then held again after an
+//!   unrelated red moved its tip).
+//! - **An honest recommendation.** The Waits view recommends from the
+//!   change itself: a small change that leaves the referee alone (aiq's
+//!   config, the gate and holdout scripts) is recommended to land; a change
+//!   to the referee, or a large one, recommends nothing and says to read the
+//!   diff. Never a fixed "Send it back".
+
+use crate::config::{Config, Repo};
+use crate::db;
+use crate::error::{AiqError, Result};
+use crate::{git, glob};
+use serde_json::{Value, json};
+
+/// Changed lines at most for a protected change aiq recommends landing
+/// (`protected_land_lines`, a project's cfg may set its own).
+pub const LAND_LINES: u64 = 20;
+
+/// The protected paths `tip` changes against main.
+pub fn hits(repo: &Repo, cfg: &Config, tip: &str) -> Result<Vec<String>> {
+    let globs = crate::integrate::protected_globs(cfg, &repo.root);
+    let range = format!("{}...{tip}", repo.main_ref(cfg));
+    let r = git::run(
+        &repo.root,
+        &["diff", "--name-only", "-z", "--no-renames", &range, "--"],
+    )?;
+    if !r.ok {
+        return Err(AiqError::git(format!("git diff failed: {}", r.stderr)));
+    }
+    Ok(git::split_z(&r.stdout)
+        .into_iter()
+        .filter(|p| globs.iter().any(|g| glob::matches(g, p)))
+        .collect())
+}
+
+/// The fingerprint of the protected diff: the changed lines of `paths`
+/// against main, without hunk positions or blob ids, so a rebase that
+/// moves them keeps it.
+pub fn print(repo: &Repo, cfg: &Config, tip: &str, paths: &[String]) -> Result<String> {
+    let range = format!("{}...{tip}", repo.main_ref(cfg));
+    let mut args = vec![
+        "diff",
+        "--no-color",
+        "--no-renames",
+        "--no-ext-diff",
+        "-U0",
+        &range,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    let r = git::run(&repo.root, &args)?;
+    if !r.ok {
+        return Err(AiqError::git(format!("git diff failed: {}", r.stderr)));
+    }
+    let kept: String = String::from_utf8_lossy(&r.stdout)
+        .lines()
+        .filter(|l| !l.starts_with("@@") && !l.starts_with("index "))
+        .map(|l| format!("{}\n", l.trim_end_matches('\r')))
+        .collect();
+    Ok(crate::sha256::hex(kept.as_bytes()))
+}
+
+fn key(id: &str) -> String {
+    format!("allow:{id}")
+}
+
+/// Why the change may not ship without the owner: a path it changes matches
+/// the protected globs, unless the owner allowed this protected diff.
+pub fn check(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<String>> {
+    let hit = hits(repo, cfg, tip)?;
+    if hit.is_empty() {
+        return Ok(None);
+    }
+    let c = db::open()?;
+    let allowed = db::kv_get(&c, &repo.project, &key(id))?.unwrap_or_default();
+    // An older aiq's allow held the tip itself.
+    if allowed == tip {
+        return Ok(None);
+    }
+    let was: Value = serde_json::from_str(&allowed).unwrap_or(Value::Null);
+    if was["print"].as_str() == Some(print(repo, cfg, tip, &hit)?.as_str()) {
+        return Ok(None);
+    }
+    let again = if was.is_null() {
+        ""
+    } else {
+        "; it changed since you allowed it"
+    };
+    Ok(Some(format!(
+        "protected path {}{again} (the owner ships it with: aiq allow {id})",
+        hit.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+    )))
+}
+
+/// `aiq allow <ID>`: approves task/<ID>'s protected diff as it is now.
+pub fn allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
+    let branch = crate::reconcile::task_branch(cfg, id);
+    let tip = git::commit(&repo.root, &format!("refs/heads/{branch}"))?
+        .ok_or_else(|| AiqError::new("NOT_FOUND", format!("no branch {branch}")))?;
+    let hit = hits(repo, cfg, &tip)?;
+    let p = print(repo, cfg, &tip, &hit)?;
+    let c = db::open()?;
+    db::kv_set(
+        &c,
+        &repo.project,
+        &key(id),
+        &json!({"tip": tip, "print": p, "paths": hit}).to_string(),
+    )?;
+    Ok(json!({"issue": id, "tip": tip, "paths": hit, "print": p}))
+}
+
+/// The protected paths `id`'s branch changes, with lines added and removed.
+fn numstat(repo: &Repo, cfg: &Config, id: &str, big: u64) -> Result<Vec<(String, u64)>> {
+    let branch = crate::reconcile::task_branch(cfg, id);
+    let Some(tip) = git::commit(&repo.root, &format!("refs/heads/{branch}"))? else {
+        return Ok(Vec::new());
+    };
+    let hit = hits(repo, cfg, &tip)?;
+    if hit.is_empty() {
+        return Ok(Vec::new());
+    }
+    let range = format!("{}...{tip}", repo.main_ref(cfg));
+    let mut args = vec!["diff", "--numstat", "--no-renames", &range, "--"];
+    args.extend(hit.iter().map(String::as_str));
+    let r = git::run(&repo.root, &args)?;
+    Ok(String::from_utf8_lossy(&r.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            let add = f.next()?.parse::<u64>().unwrap_or(big);
+            let del = f.next()?.parse::<u64>().unwrap_or(big);
+            Some((f.next()?.to_string(), add + del))
+        })
+        .collect())
+}
+
+/// What aiq recommends for a protected-path hold: `Some(true)` land it,
+/// `None` no recommendation; and why, in one line.
+pub fn advice(repo: &Repo, cfg: &Config, id: &str) -> Result<(Option<bool>, String)> {
+    let small = cfg.number("protected_land_lines", LAND_LINES)?;
+    // A binary file's change has no line count: never small.
+    let files = numstat(repo, cfg, id, small + 1)?;
+    let lines: u64 = files.iter().map(|(_, n)| n).sum();
+    let mut referee: Vec<String> = Vec::new();
+    for (p, _) in &files {
+        let own = glob::matches("tools/aiq/*.cfg", p);
+        let script = ["gate", "holdout"].iter().any(|k| {
+            crate::integrate::referee_script(cfg, k, &repo.root)
+                .is_some_and(|r| r.as_deref() == Ok(p))
+        });
+        if own || script {
+            referee.push(p.clone());
+        }
+    }
+    let n = files.len();
+    let s = if lines == 1 { "" } else { "s" };
+    Ok(if !referee.is_empty() {
+        (
+            None,
+            format!(
+                "It changes the referee itself ({}): read the diff before you decide.",
+                referee.join(", ")
+            ),
+        )
+    } else if n > 0 && lines <= small {
+        (
+            Some(true),
+            format!(
+                "Recommended: {lines} changed line{s} in {n} protected file(s), none of them the gate or aiq's config."
+            ),
+        )
+    } else {
+        (
+            None,
+            format!(
+                "{lines} changed line{s} in {n} protected file(s): read the diff before you decide."
+            ),
+        )
+    })
+}

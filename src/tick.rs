@@ -2,6 +2,12 @@
 //! `tick_seconds`). A pass publishes what the queue can publish, closes
 //! issues whose merges reached main, integrates the reviewed issues (up to
 //! `batch_max` in one gate), and runs the gate canary when it is due.
+//!
+//! In `aiq run` the two halves of a pass run side by side in each project:
+//! integration (the publish queue, the gate, the sweeps, the canary) on a
+//! thread of its own, started again once it ends, and scheduling (the
+//! workers) every `tick_seconds`, so builders keep starting while a gate
+//! runs. `aiq tick` runs both halves in turn.
 
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
@@ -17,45 +23,68 @@ fn has_tracker(repo: &Repo, cfg: &Config) -> bool {
     cfg.values.contains_key("ait") || repo.common_dir.join("ait").join("tracker.db").exists()
 }
 
-pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
-    // After the copy of aiq.db was made for the new host, nothing here may
-    // change it any more.
+/// After the copy of aiq.db was made for the new host, nothing here may
+/// change it any more.
+fn not_handed_over() -> Result<()> {
     if crate::migrate::handed_over()? {
         return Err(AiqError::new(
             "NOTHING_TO_DO",
             "this PC handed the host role over; the new host does the work",
         ));
     }
+    Ok(())
+}
+
+pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
+    let mut out = integration(repo, cfg)?;
+    let s = scheduling(repo, cfg)?;
+    if let (Some(a), Some(b)) = (out["issues"].as_array_mut(), s["issues"].as_array()) {
+        a.extend(b.iter().cloned());
+    }
+    if s["workers"] != json!([]) {
+        out["workers"] = s["workers"].clone();
+    }
+    Ok(out)
+}
+
+/// The integration half of a pass: `{main, results, issues, canary?}`.
+fn integration(repo: &Repo, cfg: &Config) -> Result<Value> {
+    not_handed_over()?;
     let q = queue::tick(repo, cfg)?;
     // While the host role is being handed over, no gate starts.
     let draining = crate::migrate::holding()?.is_some();
     let issues = if has_tracker(repo, cfg) && !draining {
-        let mut rows = integrate::pass(repo, cfg)?;
-        let ait = crate::ait::Ait::new(repo, cfg)?;
-        rows.extend(crate::claims::sweep(&ait, repo, cfg)?);
-        rows.extend(crate::claims::sweep_orphans(&ait, repo, cfg)?);
-        rows.extend(crate::reconcile::sweep_worktrees(repo, cfg)?);
-        rows
-    } else {
-        Vec::new()
-    };
-    let workers = if has_tracker(repo, cfg) {
-        crate::trials::markers(repo, cfg)?;
-        let _one = crate::share::dispatch_lock()?;
-        crate::dispatch::pass(repo, cfg)?
+        integrate::pass(repo, cfg)?
     } else {
         Vec::new()
     };
     let canary = crate::canary::maybe(repo, cfg)?;
     let main = crate::publish::main_sha(repo, cfg)?;
     let mut out = json!({"main": main, "results": q["results"], "issues": issues});
-    if !workers.is_empty() {
-        out["workers"] = json!(workers);
-    }
     if let Some(c) = canary {
         out["canary"] = c;
     }
     Ok(out)
+}
+
+/// The scheduling half of a pass: `{issues, workers}`, the claims and
+/// worktrees it swept and the workers' rows.
+fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
+    not_handed_over()?;
+    if !has_tracker(repo, cfg) {
+        return Ok(json!({"issues": [], "workers": []}));
+    }
+    let _one = crate::share::dispatch_lock()?;
+    let mut rows = Vec::new();
+    if crate::migrate::holding()?.is_none() {
+        let ait = crate::ait::Ait::new(repo, cfg)?;
+        rows.extend(crate::claims::sweep(&ait, repo, cfg)?);
+        rows.extend(crate::claims::sweep_orphans(&ait, repo, cfg)?);
+        rows.extend(crate::reconcile::sweep_worktrees(repo, cfg)?);
+    }
+    crate::trials::markers(repo, cfg)?;
+    let workers = crate::dispatch::pass(repo, cfg)?;
+    Ok(json!({"issues": rows, "workers": workers}))
 }
 
 fn text(p: &Value) -> String {
@@ -165,14 +194,30 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
     Ok(Output::new(p, t))
 }
 
-/// One pass of one project in `aiq run`: printed as it ends, an event when
-/// it fails, and the project's `last_tick`.
-fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool) {
+/// One half of a pass of one project in `aiq run`: printed as it ends
+/// (scheduling only when it has workers' rows), an event when it fails,
+/// and, for scheduling, the project's `last_tick`.
+fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) {
     if crate::migrate::handed_over().unwrap_or(false) {
         return;
     }
     let now = crate::events::now_i64().to_string();
-    let row = match pass(repo, cfg) {
+    let ran = if gate_half {
+        integration(repo, cfg)
+    } else {
+        scheduling(repo, cfg)
+    };
+    if !gate_half
+        && ran
+            .as_ref()
+            .is_ok_and(|p| p["workers"] == json!([]) && p["issues"] == json!([]))
+    {
+        if let Ok(c) = crate::db::open() {
+            let _ = crate::db::kv_set(&c, &repo.project, "last_tick", &now);
+        }
+        return;
+    }
+    let row = match ran {
         Ok(p) => p,
         Err(e) => {
             // aiq's own errors are events too (design §11).
@@ -186,7 +231,7 @@ fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool) {
             e.to_json()
         }
     };
-    if let Ok(c) = crate::db::open() {
+    if !gate_half && let Ok(c) = crate::db::open() {
         let _ = crate::db::kv_set(&c, &repo.project, "last_tick", &now);
     }
     let mut out = std::io::stdout().lock();
@@ -260,7 +305,9 @@ pub fn cmd_run(
     let stop = std::sync::atomic::AtomicBool::new(false);
     // Each project ticks on its own thread (design §12), so one project's
     // 45-minute gate never holds up another's publishes or dispatch. Gates
-    // that share a `gate_resources` name still wait for each other.
+    // that share a `gate_resources` name still wait for each other. Within
+    // a project, integration runs on a thread of its own beside the
+    // scheduling ticks, so a gate never holds up new builds either.
     let longest = std::sync::atomic::AtomicI64::new(0);
     let ticks = std::sync::atomic::AtomicU64::new(0);
     // Each project's config as its last tick read it (the samples use it).
@@ -271,44 +318,76 @@ pub fn cmd_run(
     // --config names one project's file; a run over the registry reads
     // each project's own.
     let explicit = if projects.len() == 1 { explicit } else { None };
+    let registered: Vec<String> = crate::home::projects()
+        .map(|l| l.into_iter().map(|p| p.name).collect())
+        .unwrap_or_default();
+    let registered = &registered;
     std::thread::scope(|s| {
         let mut threads = Vec::new();
         for ((repo, first), mine) in projects.iter().zip(&live) {
             let (longest, ticks, stop, every) = (&longest, &ticks, &stop, &every);
+            // Only a project registered when the run began follows the
+            // registry (`aiq project remove`, `aiq project pause`).
+            let watched = registered.contains(&repo.project);
             threads.push(s.spawn(move || {
-                let mut n = 0u64;
-                let mut cfg = first.clone();
-                loop {
-                    n += 1;
-                    if n > 1 {
-                        refresh(repo, &mut cfg, explicit);
-                        if let Ok(mut m) = mine.lock() {
-                            *m = cfg.clone();
+                std::thread::scope(|inner| {
+                    let mut n = 0u64;
+                    let mut cfg = first.clone();
+                    let mut gate: Option<std::thread::ScopedJoinHandle<'_, ()>> = None;
+                    loop {
+                        n += 1;
+                        if n > 1 {
+                            refresh(repo, &mut cfg, explicit);
+                            if let Ok(mut m) = mine.lock() {
+                                *m = cfg.clone();
+                            }
+                        }
+                        let began = crate::events::now_i64();
+                        // A project removed from the registry is no longer
+                        // served; a paused one skips its ticks.
+                        let standing = if watched {
+                            crate::project::standing(&repo.project)
+                                .unwrap_or(crate::project::Standing::Active)
+                        } else {
+                            crate::project::Standing::Active
+                        };
+                        if standing == crate::project::Standing::Removed {
+                            break;
+                        }
+                        let skip = standing != crate::project::Standing::Active;
+                        // A new integration starts once the last one ended.
+                        if !skip && gate.as_ref().is_none_or(|g| g.is_finished()) {
+                            if let Some(g) = gate.take() {
+                                let _ = g.join();
+                            }
+                            let c = cfg.clone();
+                            gate = Some(inner.spawn(move || one(repo, &c, n, json_mode, true)));
+                        }
+                        if !skip {
+                            one(repo, &cfg, n, json_mode, false);
+                        }
+                        longest.fetch_max(
+                            crate::events::now_i64() - began,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                        ticks.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+                        if max.is_some_and(|m| n >= m) {
+                            break;
+                        }
+                        // Sleep in slices, so an update's restart waits only
+                        // for the tick that is running, not for the next one.
+                        let secs = every(&cfg).unwrap_or(secs);
+                        let wake = std::time::Instant::now() + Duration::from_secs(secs.max(1));
+                        while std::time::Instant::now() < wake
+                            && !stop.load(std::sync::atomic::Ordering::Relaxed)
+                        {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
                         }
                     }
-                    let began = crate::events::now_i64();
-                    one(repo, &cfg, n, json_mode);
-                    longest.fetch_max(
-                        crate::events::now_i64() - began,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                    ticks.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
-                    if max.is_some_and(|m| n >= m) {
-                        break;
-                    }
-                    // Sleep in slices, so an update's restart waits only
-                    // for the tick that is running, not for the next one.
-                    let secs = every(&cfg).unwrap_or(secs);
-                    let wake = std::time::Instant::now() + Duration::from_secs(secs.max(1));
-                    while std::time::Instant::now() < wake
-                        && !stop.load(std::sync::atomic::Ordering::Relaxed)
-                    {
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        break;
-                    }
-                }
+                })
             }));
         }
         // The heartbeat and the samples, from this thread.

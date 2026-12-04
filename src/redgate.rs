@@ -16,9 +16,21 @@
 //!   starting, a refused connection, a full disk, a usage limit): the issue
 //!   stays in review and is gated again later, never charged;
 //! - **flake**: every failing test is one that failed before on a tree that
-//!   later passed: gated again, never charged.
+//!   later passed: gated again, never charged;
+//! - **others**: the tracker check (`ait check`) failed on other issues
+//!   only, none of the ones in the gate (KNT-9-10, 2026-12-03: `ait check:
+//!   DONE_NOT_MERGED CORE-102-56`, an issue closed by hand): not charged,
+//!   gated again later, like the environment;
+//! - **suspect**: every failing test passed on main's recent green gates
+//!   and the change touches no file named after its test class: gated once
+//!   more at once, not charged; the same red again is the branch's. A test
+//!   that is a suspect on two different issues raises a "possibly flaky"
+//!   notice (the door test that failed on KNT-9-10 and CORE-9-03);
+//! - **hung**: the gate used no CPU for `gate_hang_minutes` and aiq stopped
+//!   it: gated again at once, never charged; a second hang on the same tip
+//!   waits like the environment and asks the owner.
 
-use crate::config::Repo;
+use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
@@ -50,6 +62,12 @@ pub enum Class {
     Branch,
     Environment(String),
     Flake,
+    /// The tracker check failed on other issues only (named here).
+    Others(String),
+    /// Tests that pass on main and that the change does not touch.
+    Suspect(Vec<String>),
+    /// The gate used no CPU for `gate_hang_minutes` and was stopped.
+    Hung,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,7 +213,95 @@ pub fn class_name(c: &Class) -> &'static str {
         Class::Branch => "branch",
         Class::Environment(_) => "environment",
         Class::Flake => "flake",
+        Class::Others(_) => "others",
+        Class::Suspect(_) => "suspect",
+        Class::Hung => "hung",
     }
+}
+
+/// The issues a failing tracker check names, when it names only issues
+/// outside the gate (`members`). The step is the one whose name has
+/// `ait check` in it.
+pub fn others(d: &Diagnosis, members: &[String]) -> Option<String> {
+    let step = d.step.as_deref()?.to_lowercase();
+    if !step.contains("ait check") {
+        return None;
+    }
+    let mut ids: Vec<String> = Vec::new();
+    for e in &d.errors {
+        for id in crate::waits::issue_ids(e) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    (!ids.is_empty() && ids.iter().all(|i| !members.contains(i))).then(|| {
+        format!(
+            "the tracker check failed on {} only, not on an issue in this gate",
+            ids.join(", ")
+        )
+    })
+}
+
+/// Every failing test passed on main's recent green gates and is not one
+/// the change touches (`main_passed` holds only such tests).
+pub fn suspect(failed: &[String], main_passed: &[String], timed_out: bool) -> bool {
+    !timed_out && !failed.is_empty() && failed.iter().all(|t| main_passed.contains(t))
+}
+
+/// The notice a test that is a suspect on two issues raises.
+pub const FLAKY: &str = "flaky_notice";
+
+/// Records the suspect tests of `id`'s red; a test that is now a suspect
+/// on `flaky_issues` issues (2 unless the cfg says) raises the "possibly
+/// flaky" notice, shown for `flaky_notice_days` (3).
+fn remember_suspects(
+    c: &rusqlite::Connection,
+    cfg: &Config,
+    project: &str,
+    id: &str,
+    tests: &[String],
+) -> Result<()> {
+    let issues = cfg.number("flaky_issues", 2)?.max(1) as usize;
+    let days = cfg.number("flaky_notice_days", 3)? as i64;
+    let mut seen: serde_json::Map<String, Value> = db::kv_get(c, project, "suspect_tests")?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let mut flagged = Vec::new();
+    for t in tests {
+        let list = seen.entry(t.clone()).or_insert_with(|| json!([]));
+        if let Some(a) = list.as_array_mut() {
+            if !a.iter().any(|x| x == id) {
+                a.push(json!(id));
+            }
+            if a.len() >= issues {
+                let on: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                flagged.push(format!("{t} (failed on {})", on.join(" and ")));
+            }
+        }
+    }
+    db::kv_set(
+        c,
+        project,
+        "suspect_tests",
+        &Value::Object(seen).to_string(),
+    )?;
+    if !flagged.is_empty() {
+        let text = format!(
+            "possibly flaky: {}; each passes on main and none of those changes touched it. \
+             NEXT: look at the test (aiq gates such reds once more before charging them)",
+            flagged.join("; ")
+        );
+        crate::canary::raise(c, project, FLAKY, &text, &Value::Null)?;
+        // A notice, not a stop: it shows for a few days.
+        db::kv_set(
+            c,
+            project,
+            &format!("{FLAKY}_until"),
+            &(now_i64() + days * 24 * 3_600_000).to_string(),
+        )?;
+    }
+    Ok(())
 }
 
 /// `gate red at Size gate: SIZE GATE: grew: ... (exit 1)`: the reason a
@@ -226,9 +332,11 @@ fn env_key(id: &str) -> String {
 /// (a flake at once, the environment after 15, 30, then 60 minutes). The
 /// second environment red in a row raises a Needs-you alarm (the machine
 /// needs the owner); the first green gate clears it. A flake that repeats
-/// on the same tip is charged as the branch's after all (`None`).
+/// on the same tip is charged as the branch's after all (`None`); a hung
+/// gate never is.
 pub fn not_charged(
     repo: &Repo,
+    cfg: &Config,
     id: &str,
     tip: &str,
     tree: &str,
@@ -244,12 +352,17 @@ pub fn not_charged(
     } else {
         1
     };
-    let flake = *class == Class::Flake;
+    if let Class::Suspect(tests) = class {
+        remember_suspects(&c, cfg, &repo.project, id, tests)?;
+    }
+    let flake = matches!(class, Class::Flake | Class::Suspect(_));
     if flake && n > 1 {
         db::kv_set(&c, &repo.project, &env_key(id), "")?;
         return Ok(None);
     }
-    let wait = if flake {
+    // A hung gate is gated again at once; a second hang on the same tip
+    // waits like the machine's and asks the owner, never charged.
+    let wait = if flake || (*class == Class::Hung && n == 1) {
         0
     } else {
         (15 * 60_000) << (n - 1).min(2)
@@ -269,13 +382,29 @@ pub fn not_charged(
     .db()?;
     let why = match class {
         Class::Environment(w) => format!("the gate's environment failed, not {id} ({w})"),
+        Class::Others(w) => format!("{w}, so it is not {id}'s fault"),
+        Class::Hung => format!("the gate hung, not {id}'s fault"),
+        Class::Suspect(t) => format!(
+            "{} failed, but passes on main and {id} does not touch it: gated once more before it is charged",
+            t.join(", ")
+        ),
         _ => "only known flaky tests failed".to_string(),
     };
     if !flake && n >= 2 {
-        let text = format!(
-            "the gate's environment failed {n} times in a row on {id}: {msg}. \
-             NEXT: fix the machine (aiq gates it again by itself, every hour at most)"
-        );
+        let text = match class {
+            Class::Others(w) => format!(
+                "{w}, {n} times in a row on {id}: {msg}. \
+                 NEXT: fix those issues in ait (`ait check`); aiq gates it again by itself"
+            ),
+            Class::Hung => format!(
+                "the gate hung {n} times in a row on {id}: {msg}. \
+                 NEXT: look at what the gate waits for (aiq gates it again by itself)"
+            ),
+            _ => format!(
+                "the gate's environment failed {n} times in a row on {id}: {msg}. \
+                 NEXT: fix the machine (aiq gates it again by itself, every hour at most)"
+            ),
+        };
         crate::canary::raise(&c, &repo.project, ALARM, &text, &Value::Null)?;
     }
     events::append(
@@ -300,7 +429,7 @@ pub fn env_wait(repo: &Repo, id: &str, tip: &str) -> Result<Option<String>> {
     let until = v["until"].as_i64().unwrap_or(0);
     Ok((v["tip"] == tip && until > now_i64()).then(|| {
         format!(
-            "the gate's environment failed (not charged); gated again after {}",
+            "the gate's last red was not this change's fault (not charged); gated again after {}",
             crate::holds::clock(until)
         )
     }))
@@ -418,5 +547,27 @@ E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMorale
         assert_eq!(red_text(&d, Some(1), &[], 60), "gate red (exit 1)");
         let listed = diagnose_text("", Some("Lint".into()), WT);
         assert_eq!(listed.step.as_deref(), Some("Lint"));
+    }
+
+    #[test]
+    fn a_tracker_check_on_other_issues_is_not_the_branchs() {
+        // KNT-9-10's red on 2026-12-03, as the game's gate prints it.
+        let log = "  FAIL   ait check (0:01, exit 1)\n=== ait check: FAIL ===\n\
+                   DONE_NOT_MERGED CORE-102-56 is done but not merged\n";
+        let d = diagnose_text(log, None, WT);
+        let own = vec!["KNT-9-10".to_string()];
+        let why = others(&d, &own).unwrap();
+        assert!(why.contains("CORE-102-56 only"), "{why}");
+        // Naming an issue in the gate, it is the branch's after all.
+        assert_eq!(others(&d, &["CORE-102-56".to_string()]), None);
+        // Another step naming an issue is not the tracker check.
+        let d = diagnose_text("  FAIL   Build (0:20, exit 1)\nerror CORE-1-01\n", None, WT);
+        assert_eq!(others(&d, &own), None);
+        assert!(suspect(&["A.B".into()], &["A.B".into()], false));
+        assert!(!suspect(
+            &["A.B".into(), "C.D".into()],
+            &["A.B".into()],
+            false
+        ));
     }
 }

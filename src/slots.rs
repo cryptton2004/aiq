@@ -1,0 +1,267 @@
+//! Starting jobs in free worker slots (design §6), each tick after the
+//! collect: reviews first, then the owner's delegations, then rework, main
+//! red's fix and the next ready issues per lane, then planning in the slots
+//! building left free. `workers` is the one number for parallelism: aiq
+//! claims an issue only when it starts a job on it, and a claim ait refuses
+//! at its WIP limit leaves the issue waiting for the next free claim.
+
+use crate::ait::Ait;
+use crate::config::{Config, Repo};
+use crate::error::Result;
+use crate::launch::{Resume, launch, rework};
+use serde_json::{Value, json};
+
+/// The lanes: prefix groups from `lanes = A,B | C`; none means one lane
+/// of every prefix.
+fn lanes(cfg: &Config) -> Vec<Vec<String>> {
+    match cfg.values.get("lanes") {
+        None => vec![Vec::new()],
+        Some(l) => l
+            .split('|')
+            .map(|g| {
+                g.split(',')
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
+            .collect(),
+    }
+}
+
+fn lane_of(lanes: &[Vec<String>], id: &str) -> i64 {
+    let prefix = id.split('-').next().unwrap_or(id);
+    lanes
+        .iter()
+        .position(|l| l.iter().any(|p| p == prefix))
+        .unwrap_or(0) as i64
+}
+
+pub fn start(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    running: &[(String, i64)],
+    paused: &[String],
+    verifying: usize,
+) -> Result<Vec<Value>> {
+    let (workers, machine) =
+        crate::project::worker_slots(repo, cfg.number("workers", 2)? as usize)?;
+    let mut running: Vec<(String, i64)> = running.to_vec();
+    let mut others = verifying;
+    if running.len() + others >= workers {
+        let why = machine.unwrap_or_else(|| format!("all {workers} workers are busy"));
+        let mut rows = vec![idle(&why)];
+        rows.extend(crate::delegate::waiting(repo, &why)?);
+        return Ok(rows);
+    }
+    let mut rows = Vec::new();
+    // Reviews first (design §6): finished work lands before new work starts.
+    match crate::holds::launch_hold(repo, cfg, cfg.number("timeout.verify", 60)?)? {
+        Some(why) => rows.push(idle(&why)),
+        None => {
+            let v = crate::review::start(ait, repo, cfg, workers - running.len() - others)?;
+            others += v.len();
+            rows.extend(v);
+            let e = crate::evidence::start(ait, repo, cfg, workers - running.len() - others)?;
+            others += e.len();
+            rows.extend(e);
+            let f = crate::frame::questions(ait, repo, cfg, workers - running.len() - others)?;
+            others += f.iter().filter(|r| r["state"] == "started").count();
+            rows.extend(f);
+            let r = crate::retro::start(
+                ait,
+                repo,
+                cfg,
+                workers.saturating_sub(running.len() + others),
+            )?;
+            others += r.len();
+            rows.extend(r);
+        }
+    }
+    // The owner's delegations next, in the order given; `--now` ones even
+    // in peak hours or while paused.
+    let hold = crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)?;
+    let free = workers.saturating_sub(running.len() + others);
+    let mut wip_full = false;
+    for r in crate::delegate::start(ait, repo, cfg, free, hold.as_deref())? {
+        if r["state"] == "building" || r["state"] == "rework" {
+            running.push((r["issue"].as_str().unwrap_or("").to_string(), -1));
+        } else if r["state"] == "framing" {
+            others += 1;
+        }
+        wip_full |= r["wip"] == true;
+        rows.push(r);
+    }
+    if let Some(why) = hold {
+        if rows.iter().all(|r| r["state"] != "idle") {
+            rows.push(idle(&why));
+        }
+        return Ok(rows);
+    }
+    let workers = workers.saturating_sub(others);
+    if running.len() >= workers || wip_full {
+        return Ok(rows);
+    }
+    let lanes = lanes(cfg);
+    let laned = cfg.values.contains_key("lanes");
+    // A claim ait refuses at its WIP limit starts nothing and fails
+    // nothing: the issue waits for the next free claim.
+    let mut try_launch =
+        |id: &str, lane: i64, from: Option<&Resume>, rows: &mut Vec<Value>| match launch(
+            ait, repo, cfg, id, lane, from,
+        ) {
+            Ok(r) => Ok(Some(r)),
+            Err(e) if crate::ait::is_wip_limit(&e) => {
+                rows.push(crate::frame::wip_row(id, &e));
+                wip_full = true;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        };
+    // A full review lane holds every build that would end in review
+    // (`crate::backpressure`); main red's fix still goes first.
+    let lane_full = crate::backpressure::review_lane_full(ait, cfg)?;
+    // Rework first: issues sent back to ready while still claimed by their
+    // builder's session go back to that session (deliver before new work).
+    let prefix = cfg.get("session_prefix", "aiq-");
+    let back = ait.call(&["list", "--state", "ready", "--claimed", "--limit", "1000"])?;
+    for issue in back["issues"].as_array().into_iter().flatten() {
+        let Some(id) = issue["id"].as_str() else {
+            continue;
+        };
+        if issue["claim"]["session"] != format!("{prefix}build-{id}").as_str()
+            || running.iter().any(|(r, _)| r == id)
+            || paused.iter().any(|p| p == id)
+            || running.len() >= workers
+            || lane_full.is_some()
+        {
+            continue;
+        }
+        let li = lane_of(&lanes, id);
+        if laned && running.iter().any(|(_, l)| *l == li) {
+            continue;
+        }
+        let from = rework(ait, repo, cfg, id)?.unwrap_or_else(|| Resume {
+            engine_session: String::new(),
+            attempt: 1,
+            stops: 0,
+            from: None,
+            why: "the issue came back to ready; carry on from the branch".to_string(),
+            rework: false,
+        });
+        let Some(mut r) = try_launch(id, li, Some(&from), &mut rows)? else {
+            return Ok(rows);
+        };
+        r["state"] = json!("rework");
+        r["reason"] = json!(from.why);
+        rows.push(r);
+        running.push((id.to_string(), li));
+    }
+    // Main red: its fix goes first, whatever its lane (design §6, item 3).
+    if let Some(red) = crate::mainred::current(repo)?
+        && let Some(bug) = red["bug"].as_str().filter(|b| !b.is_empty())
+        && running.len() < workers
+        && !running.iter().any(|(r, _)| r == bug)
+        && !paused.iter().any(|p| p == bug)
+    {
+        let b = ait.show(bug)?;
+        if b["issue"]["state"] == "ready" && b["claim"]["status"] != "live" {
+            let back = rework(ait, repo, cfg, bug)?;
+            let Some(mut r) = try_launch(bug, -1, back.as_ref(), &mut rows)? else {
+                return Ok(rows);
+            };
+            r["reason"] = json!("main is red: its fix goes first");
+            rows.push(r);
+            running.push((bug.to_string(), -1));
+        }
+    }
+    let mut busy = running.len();
+    if busy >= workers {
+        return Ok(rows);
+    }
+    if let Some(why) = lane_full {
+        rows.push(idle(&why));
+        return Ok(rows);
+    }
+    if let Some(why) = crate::holds::build_hold(ait, repo, cfg, true)? {
+        rows.push(idle(&why));
+        return Ok(rows);
+    }
+    let policy = crate::policy::of(cfg)?;
+    let mut taken: Vec<String> = running.iter().map(|(i, _)| i.clone()).collect();
+    taken.extend(paused.iter().cloned());
+    'lanes: for (li, lane) in lanes.iter().enumerate() {
+        let li = li as i64;
+        if laned && running.iter().any(|(_, l)| *l == li) {
+            continue;
+        }
+        let prefixes: Vec<Option<&str>> = if lane.is_empty() {
+            vec![None]
+        } else {
+            lane.iter().map(|p| Some(p.as_str())).collect()
+        };
+        'lane: for p in prefixes {
+            let ready: Vec<Value> = ait.next(p)?.into_iter().filter(buildable).collect();
+            for issue in crate::policy::order(policy, ready.clone()) {
+                if busy >= workers {
+                    break 'lane;
+                }
+                let Some(id) = issue["id"].as_str() else {
+                    continue;
+                };
+                if taken.iter().any(|t| t == id) {
+                    continue;
+                }
+                if crate::frame::open_question(&ait.show(id)?).is_some() {
+                    continue;
+                }
+                if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {
+                    rows.push(json!({"issue": id, "state": "skipped", "reason": why}));
+                    taken.push(id.to_string());
+                    continue;
+                }
+                if let Some(why) = crate::waits::waiting(ait, repo, id)? {
+                    rows.push(json!({"issue": id, "state": "waiting", "reason": why}));
+                    taken.push(id.to_string());
+                    continue;
+                }
+                let back = rework(ait, repo, cfg, id)?;
+                let Some(mut r) = try_launch(id, li, back.as_ref(), &mut rows)? else {
+                    break 'lanes;
+                };
+                crate::policy::record(repo, id, &ready, policy)?;
+                if let Some(b) = &back {
+                    r["state"] = json!("rework");
+                    r["reason"] = json!(b.why);
+                }
+                rows.push(r);
+                taken.push(id.to_string());
+                busy += 1;
+                if laned {
+                    break 'lane;
+                }
+            }
+        }
+    }
+    // Slots building left free plan the next approved idea or feature
+    // (`ait next --frame`); never while ait refuses claims.
+    if busy < workers && !wip_full {
+        rows.extend(crate::frame::plan_idle(ait, repo, cfg, workers - busy)?);
+    }
+    if rows.is_empty() {
+        rows.push(idle("no ready issue to build and nothing to frame"));
+    }
+    Ok(rows)
+}
+
+/// Reviews go to reviewers (S6), and milestones and releases are not built.
+fn buildable(issue: &Value) -> bool {
+    !matches!(
+        issue["type"].as_str(),
+        Some("review" | "milestone" | "release")
+    )
+}
+
+fn idle(why: &str) -> Value {
+    json!({"state": "idle", "reason": why})
+}

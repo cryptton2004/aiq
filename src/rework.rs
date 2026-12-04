@@ -32,12 +32,25 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
     let Some((job, ended, data, attempt)) = last else {
         return Ok(None);
     };
+    let show = ait.show(id)?;
+    let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+    // It waited on another issue that is done now: back to its builder's
+    // session however long the wait took.
+    if let Some(why) = crate::waits::resume_reason(ait, &show) {
+        return Ok(Some(Resume {
+            engine_session: d["engine_session"].as_str().unwrap_or("").to_string(),
+            attempt: attempt + 1,
+            stops: 0,
+            from: Some(job),
+            why,
+            rework: false,
+        }));
+    }
     let hours = cfg.number("resume_hours", 24)?;
     let age = now_i64() - ended.unwrap_or(0);
     if age > i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX) {
         return Ok(None);
     }
-    let show = ait.show(id)?;
     let Some(note) = show["notes"]
         .as_array()
         .into_iter()
@@ -47,7 +60,6 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
     else {
         return Ok(None);
     };
-    let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
     Ok(Some(Resume {
         engine_session: d["engine_session"].as_str().unwrap_or("").to_string(),
         attempt: attempt + 1,

@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -53,7 +53,13 @@ listed:
 | `machines` | `aiq agent`, `aiq machines`, `aiq migrate`, `/api/machines` and the `/agent/` routes (section 5, "Other PCs") |
 | `usage-limit-hold` | no job starts while the engine's plan usage limit holds; a job that died on it is `paused` until the reset |
 | `lean-workers` | claude worker commands get no MCP servers, a short tool list and no subagents (`subagents = on` keeps them); a build its exit cut a subagent short is resumed |
+| `role-skills` | each kind of claude worker loads only the skills `skills.<kind>` names, from its pack; event `skills missing` |
 | `engine-costs` | money falls back to the cost the engine reported; Bridge `last24.money` and a job's `cost_usd` |
+| `delegate-queue` | `aiq delegate` queues ids (`queue` in its answer, in `/work` and as `kind: "delegated"` rows in `bridge_ait`'s `queued`); nothing is claimed until a worker starts the job |
+| `frame-when-idle` | `frame_when_idle` (default on): a worker slot left free after building plans from `ait next --frame` |
+| `issue-waits` | a worker's `wait: <ID>` note parks its issue until `<ID>` is done (row `waiting`), then its builder resumes |
+| `content-allow` | `aiq allow` approves the protected change itself, not the tip; the Protected path item has `advice` and recommends from the change |
+| `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -139,11 +145,12 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `land <rev>` | a publish (section 2) |
 | `tick` | `{"issues": [issue rows], "results": [publish rows], "canary": {"state": "ok" or "alarm"}}` |
 | `run` | one `{"tick", "project", "pass"}` object per line, `pass` being a `tick` answer; `BUSY` when another `aiq run` holds the machine |
+| `project remove` / `project pause` / `project resume` | `{"project", "removed": true}` / `{"project", "project_paused": string or null}` |
 | `project add` / `project list` | `{"project", "path", "config", "ait", "ait_from"}` / `{"home", "projects": [{"name", "path", "weight", "ait", "ait_from"}]}`; `ait` is the command aiq runs for the project's ait and `ait_from` where it came from (`registry`, `config`, `AIT_EXE`, `PATH`); in `project list` a project whose repository or config cannot be read has `ait: null` and the reason in `ait_from` |
 | `workers [<n>\|off]` | `{"workers": number or null}` |
 | `start <ID> --as <s>` | `{"dir": string, "generation": string, "brief": path}` |
 | `submit <ID> --as <s>` | `{"state": "submitted"}`, or `CHECK_FAILED` naming what is missing |
-| `delegate <ID>...` | `{"delegated": [{"issue", "state": "building"\|"framing"\|"waits on you", ...}]}` |
+| `delegate <ID>...` | `{"delegated": [{"issue", "state": "queued"\|"waits on you"\|"in review"\|"nothing to do", "reason"}], "queue": [{"issue", "now", "at"}]}`; a queued issue starts in a later tick (`tick` rows `building`, `rework` or `framing`, reason `delegated by the owner`) |
 | `log <job>` | `--digest`: `{"kind", "state", "digest": {"result": ...}}`; for a gate job `{"kind": "gate", "state": "ok"\|"failed"\|..., "log", "step", "errors"}`; `--tail n`: `{"tail": [lines]}` |
 | `trial` | `{"impact": {"arms": [{"arm", "reviews", "rejected", "passed", "missed"}]}, "decisions", "policy"}` |
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
@@ -157,7 +164,8 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `agent --check` | `{"host", "checks": [{"name", "ok", "detail", "fix"}], "projects_ok": [names], "ready": bool}`; `CHECK_FAILED` (exit 7) when no project can run here. Without `--check` it prints the checks, then runs until stopped |
 | `machines` | `{"machines": [{"name", "role": "host"\|"agent", "online": bool, "busy", "slots", "version", "seen", "missing": [checks]}], "migrate": null or {"to", "state"}}`; `machines forget <name>`: `{"forgotten"}` |
 | `migrate` | `--to <agent>`: `{"to", "state": "draining", "started", "from"}`; `--cancel`: `{"migrate": null}`; alone: `{"migrate": null or {"to", "state": "draining"\|"ready"\|"done"\|"failed", ...}}` |
-| `price`, `push`, `allow`, `prohibitions`, `boot-cost` | an object; their fields are not part of the contract yet |
+| `allow <ID>` | `{"issue", "tip", "paths", "print"}`: the protected paths and the fingerprint of their change that is now allowed |
+| `price`, `push`, `prohibitions`, `boot-cost` | an object; their fields are not part of the contract yet |
 
 ## 5. HTTP API (`aiq serve`)
 
@@ -173,7 +181,7 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/projects` | `{"projects": [{"name", "path"}]}` |
 | `/api/<p>/bridge?range=24h\|7d\|30d` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers": [{"name", "at_ms", "until_ms", "auto", "kind": "owner"\|"setting"\|"delegate"\|"breaker"}], ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
-| `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits"}` |
+| `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits", "delegated", "wip_warning"}`; `queued` lists your delegations first (`kind: "delegated"`), then ait's queue (`kind: "queued"`); `wip_warning` is text while `workers` is above ait's `wip.in_progress`, else null |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
 | `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
 | `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
@@ -243,6 +251,80 @@ part of the contract yet.
   `resumed`, `reason` starting ``its verdict names no `read:` line for``),
   and a second time the review is blocked for the owner. Verify job data
   gains `unshown` (the listed files).
+
+- **2026-12-04, api 1**: aiq's own engine errors and a full review lane.
+  A build job whose engine failed before its first turn, or could not find
+  the session it was told to resume, keeps `aiq_error` in its data; `tick`
+  rows for it are `resumed` (a fresh session at once) or `paused` (after
+  a second one, for `aiq_error_pause_minutes`), with event
+  `build`/`aiq-error`; such jobs never count toward the breaker. New
+  `tick` row state `held` (a finished build waiting for room in review,
+  event `build`/`held` once). The Bridge gains the tile `aiq errors`. New
+  config keys `stall_tool_minutes` (90), `aiq_error_pause_minutes` (30)
+  and `review_lane_hold` (`on`). A worker stopped for no output while a
+  tool call runs says `(no progress, with a tool call still running)`.
+  Features `aiq-errors`, `review-lane-hold`. New commands `project
+  remove <name>` (`{"project", "removed": true}`; `REFUSED` while a job of
+  it runs) and `project pause <name> [--reason r]` / `project resume
+  <name>` (`{"project", "project_paused"}`); `project list` rows gain
+  `paused`, and `status` `paused` reports a paused project. Feature
+  `project-remove`.
+
+- **2026-12-03, api 1**: workers stay busy without the owner.
+  `aiq delegate` queues instead of starting: its rows are `queued` (with
+  why), `waits on you`, `in review` (was `queued`) or `nothing to do`, and
+  the answer gains `queue`; it no longer answers `building`, `framing` or
+  `busy` (those appear in `tick` rows when a worker starts the job).
+  Delegations use `workers`; config key `burst_max`, the `burst` action and
+  the `burst_max` fields of the Bridge, `/work` and `/settings` are gone
+  (`burst_max` in a config file is accepted and ignored). New config key
+  and dashboard setting `frame_when_idle` (default `on`); `frame_jobs` now
+  covers only workers' questions. `/work` gains `queue` and `workers`,
+  `/settings` gains `frame_when_idle`, `bridge_ait` gains `delegated` and
+  `wip_warning`. A claim ait refuses at its WIP limit gives a row `queued`
+  instead of an error. Build rows gain `waiting` (a `wait:` note, with
+  `on`), event `build`/`waiting`. `allow` answers `{"issue", "tip",
+  "paths", "print"}` and a hold after an allow whose protected change
+  differs says `it changed since you allowed it`. The Protected path item
+  gains `advice` and a fact `aiq's advice`; "Land it" is recommended only
+  for a small change that leaves the referee alone, and "Send it back" is
+  never recommended. Gate event `class` gains `others` and `suspect`;
+  `status` `needs_you` gains kind `flaky`, and Waits on me a "Possibly
+  flaky test" item. New config keys `protected_land_lines` (20),
+  `flaky_main_gates` (10), `flaky_issues` (2) and `flaky_notice_days` (3).
+  New config keys `review_rules`, `review_rules_lines` (200),
+  `review_facts`, `review_facts_lines` (100) and `review_facts_seconds`
+  (120); a review verdict's `finding:` may use the kind `rules`. Feature
+  `review-lenses`. `aiq run` runs integration beside scheduling in each
+  project: `--json` prints integration's and scheduling's `pass` lines
+  separately (scheduling's only when it has rows, with `issues` and
+  `workers`). New config key `gate_hang_minutes` (10); gate event `class`
+  gains `hung`. Features `gate-beside-scheduling`, `hung-gate`.
+  Features `delegate-queue`, `frame-when-idle`,
+  `issue-waits`, `content-allow`, `red-triage`.
+
+- **2026-12-03, api 1**: role skills. New config keys `skills.<kind>`
+  (`build`, `verify`, `frame`, `refine`, `retro`, `evidence`; defaults
+  `engineering:debug`, `engineering:code-review`,
+  `engineering:testing-strategy`, then `none`). A claude worker command
+  of a kind with skills gains `Skill` in its `--tools`, `--settings
+  {pack}/.aiq-skills/settings.json` and `--plugin-dir
+  {pack}/.aiq-skills/plugins`; one of a kind with none gains
+  `--disable-slash-commands` and loses `Skill`. A command naming
+  `--settings`, `--plugin-dir`, `--disable-slash-commands` or `--bare` is
+  left as it is. Briefs gain a `## Skills` section. A named skill not
+  found gives an event `skills missing` (`kind`, `skills`). `boot-cost`
+  rows gain `kind`, `skills` and `skills_missing`, and a command is also
+  measured as each kind whose skills differ (`<key> + skills.<kind>`).
+  Feature `role-skills`.
+  The start-up alarm compares the start-up before the brief (the first
+  request less the brief at a token per two bytes): the `boot` item's
+  `reason` now says `... with N tokens before its brief ... (M in all; its
+  brief counts for at most B)` and its `tokens` is N; `boot-cost`'s
+  `boot_tokens` takes off its one-line brief the same way. A rework brief
+  lists each precedent on one line with its landing commit instead of its
+  files, and lists a review's findings once.
+
 - **2026-12-02, api 1**: lean workers and costs. Every claude worker
   command gains `--strict-mcp-config` and, when it names no `--tools`,
   `--tools Read,Edit,Write,Bash,Grep,Glob`; `Task`, `Agent` and

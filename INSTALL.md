@@ -41,7 +41,9 @@ the only copy: `aiq update` replaces the exe it runs from, so any other copy
 ## 2. Add the config
 
 Copy `default.cfg` to the target repository's `tools/aiq/default.cfg`. Every
-key is commented there, and with no file every default applies. Set at least:
+key is commented there with aiq's built-in default: a key the project's file
+leaves out keeps that default, and one it sets overrides it (the tuned
+numbers too, such as `protected_land_lines` or `flaky_issues`). Set at least:
 
 ```
 # The command aiq gates a candidate with (exit 0 = green). It runs in the
@@ -56,10 +58,17 @@ config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.
 
 The config and the gate's script are protected paths: a worker's change to
-them waits for the owner's `aiq allow`. List in `protected_paths` the files
+them waits for the owner's `aiq allow`, which approves that change as it is
+(a rerun or rebase with the same protected change needs no new allow). List in `protected_paths` the files
 the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
 protect.
+
+Under `aiq run` the gate runs beside the scheduling loop, so workers keep
+starting while it runs. A gate whose processes all sit at zero CPU for
+`gate_hang_minutes` (10) is taken as hung: aiq stops it and gates the
+change again, charged to nobody. A gate that legitimately waits that long
+without using CPU (on a remote service, say) needs a higher value.
 
 So that a red gate tells the builder what to fix, have the gate print a
 line `FAIL <step> (...)` for its failing step, followed by a block
@@ -97,6 +106,12 @@ out to use the config's `ait`, else `AIT_EXE`, else `ait` on PATH.
 change either later, run `aiq project add` on the same folder again;
 `--ait off` removes the link.
 
+To stop a project for a while (no builds, reviews, gates or publishes),
+`aiq project pause game --reason "trial over"`, and `aiq project resume
+game` later. To stop serving it altogether, `aiq project remove game`: its
+history and files are kept, and `aiq project add` brings it back. A
+running `aiq run` picks up both at its next tick, with no restart.
+
 From now on `--project game` reaches the project from any folder.
 
 ## 4. Install
@@ -124,26 +139,73 @@ resume.claude = claude -p --output-format stream-json --verbose --strict-mcp-con
 workers = 2
 ```
 
+`workers` is the one number for how many jobs run at once (builds,
+reviews, frame jobs and your delegations together). aiq claims an issue in
+ait only when a worker starts on it, so ait's `wip.in_progress` should be at
+least `workers`; the dashboard warns when it is lower, and an issue ait
+refuses to let aiq claim just waits for the next slot. When nothing is ready
+to build, a free worker frames the next idea or feature ait offers with
+`ait next --frame` (set `frame_when_idle = off` to stop that).
+
+aiq resumes only sessions it started. If the engine still cannot find one
+(`No conversation found`), or fails before its first turn, aiq starts a
+fresh session on the same branch at once, with the reason and the issue's
+notes in its brief; it is not charged to the work, does not open the
+breaker, and shows as an aiq error on the Bridge. If ait has a
+`wip.in_review` limit, aiq starts no new build while review is full and
+holds finished builds until there is room (`review_lane_hold = off` turns
+this off). A worker waiting on a long tool call (a pre-gate check) gets
+`stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).
+
 `--tools` loads only the built-in tools a worker needs and
 `--strict-mcp-config` loads no MCP servers, so the other tool definitions
 are not paid for in every request. aiq adds both to a claude command that
 lacks them, and takes the subagent tools (`Task`, `Agent`,
 `SendMessage`) out of `--tools` unless you set `subagents = on`: a
 headless worker that ends while its subagent works cuts that work off. `--allowedTools` is different: it only
-pre-approves tools, and every tool still loads. Add a tool to `--tools`
-(for example `Skill`) if a worker's pack needs it.
+pre-approves tools, and every tool still loads.
+
+Each kind of job loads only its own skills, not every plugin and skill
+your account has (your own Claude sessions keep all of them; nothing in
+your settings changes):
+
+| Job | Skills by default | When its brief says to use it |
+|---|---|---|
+| build | `engineering:debug` | a test, the pre-gate check or a rework reason fails and the cause is not obvious |
+| review (and refutation) | `engineering:code-review` | as a read-only checklist for security, correctness and missing edge cases; the review still runs nothing |
+| frame | `engineering:testing-strategy` | when splitting an issue, to pick the test that proves each child's criterion |
+| refine, retro, evidence | none | |
+
+`skills.<kind> = <plugin>:<skill>, ...` (or `none`) changes a kind's list
+in the project's config. aiq copies those skills from your Claude folder
+(the plugins synced from claude.ai, or installed ones) into the job's
+pack, gives the worker the `Skill` tool and a settings file that hides
+every other plugin and skill, and names each skill in the brief. A kind
+with no skills gets `--disable-slash-commands` and no `Skill` tool. A
+command that already names `--settings`, `--plugin-dir`,
+`--disable-slash-commands` or `--bare` is left as it is.
 
 The engine runs as you, so it uses your own `claude` login. Leave it unset
 to keep building by hand. Then run `aiq boot-cost` once in your own
 signed-in terminal. It tells you how many tokens a worker pays before
-reading its task. Set `boot_budget` a little above that, so the dashboard
+reading its task, as a build and as each other kind of job whose tools or
+skills differ. Set `boot_budget` a little above that, so the dashboard
 tells you if it grows. Only a build that starts a fresh session is
 compared: a resumed session replays its earlier conversation, and a
 review's brief carries the diff (up to `review_diff_lines`, 800 lines;
 the reviewer reads the files beyond that with git and must list them as
-read), so neither counts as start-up. Reviews run on the same engine with another model
+read), so neither counts as start-up. The brief
+itself is taken off (counted at most, a token per two bytes), so a long
+rebuild brief does not raise the alarm. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
 model.
+
+To have reviews hold every change to your project's own rules, write them
+in a file in the repository and set `review_rules = <that file>`. To give
+reviewers facts your tools can work out (what the change adds that already
+exists, say), set `review_facts` to a command that prints them; `{base}`
+and `{tip}` are filled in. Both are capped in the brief, and a facts
+command that fails only leaves the facts out.
 
 ## 6. Tell the agents: write the workflow into the target repo's docs
 
@@ -326,14 +388,15 @@ not the one `build.ps1` leaves in this repository.
 |---|---|
 | `aiq install` | adds the gate worktree |
 | `aiq project add <path> [--weight n] [--ait <ait.exe>\|off]` / `aiq project list` | registers a repository for `aiq run`, with the ait it uses |
+| `aiq project pause <name>` / `resume <name>` / `remove <name>` | stops one project entirely, serves it again, or takes it out of the registry; `aiq run` follows at its next tick |
 | `aiq land <rev>` | queues a commit and publishes it to main if it can go now |
 | `aiq status [--line]` | what is held and why, stalls, why slots are idle (the same reason dispatch has) |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |
-| `aiq allow <ID>` | lets a change to a protected path land |
+| `aiq allow <ID>` | lets an issue's change to protected paths land, as that change is now |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
 | `aiq workers <n>\|off` | caps workers across every project on this PC |
 | `aiq start\|submit\|release <ID> --as <s>` | work an issue by hand through the same checks |
-| `aiq delegate <ID>...` | hands issues to aiq at once |
+| `aiq delegate <ID>...` | queues issues for the next free workers, ahead of the rest |
 | `aiq pause` / `aiq resume` | stops / restarts new workers (integration keeps going) |
 | `aiq serve` | the dashboard (`--lan`: also for your other devices) |
 | `aiq remote add\|list\|remove` | the devices that may open the dashboard over the network |

@@ -122,7 +122,7 @@ const hhmm = ms => { const d = new Date(ms); return String(d.getHours()).padStar
 const when = ms => { const d = new Date(ms), n = new Date(); return d.toDateString() === n.toDateString() ? "today " + hhmm(ms) : d.toLocaleDateString(undefined, {day: "numeric", month: "short"}) + " " + hhmm(ms); };
 const ago = iso => { if (!iso) return ""; const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)); return m >= 60 ? Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " m" : m + " m"; };
 const tone = t => ({ok: C.ok, warn: C.warn, bad: C.bad, idea: C.idea})[t] || C.plain;
-const logColor = e => /refused|red|failed|alarm/.test(e.to) ? C.bad : e.to === "published" ? C.ok : /held|blocked|paused|waits/.test(e.to + e.text) ? C.warn : "#C9D1D9";
+const logColor = e => /refused|red|failed|alarm|aiq-error/.test(e.to) ? C.bad : e.to === "published" ? C.ok : /held|blocked|paused|waits/.test(e.to + e.text) ? C.warn : "#C9D1D9";
 
 function pills() {
   const all = projects.length > 1 ? [{name: "*", label: "All projects"}] : [];
@@ -230,7 +230,7 @@ ${l.job ? `<a class="mono" href="#work" data-job="${l.job}">${esc(l.issue || "jo
 <div class="bar" aria-label="${esc(l.kind + " " + l.elapsed)}"><div style="width:${pct}%;background:#58A6FF"></div></div>
 <span class="sub mono" style="text-align:right">${esc(l.elapsed)}</span></div>`;
   }).join("") || '<div class="sub">No job runs now.</div>';
-  return `<section id="lanes" class="panel" aria-label="Lanes, running now"><div class="ph"><h2>Lanes, running now</h2><span class="sub">${d.lanes.filter(l => l.state !== "queued").length} running, ${d.workers} slot(s), burst ${d.burst_max}${d.idle ? "; " + esc(d.idle) : ""}; dimmed rows are queued</span></div>
+  return `<section id="lanes" class="panel" aria-label="Lanes, running now"><div class="ph"><h2>Lanes, running now</h2><span class="sub">${d.lanes.filter(l => l.state !== "queued").length} running, ${d.workers} slot(s)${d.delegated ? ", " + d.delegated + " delegated" : ""}${d.idle ? "; " + esc(d.idle) : ""}; dimmed rows are queued</span></div>${d.wip_warning ? '<div role="alert" style="margin:8px 0;color:' + C.warn + '">' + esc(d.wip_warning) + "</div>" : ""}
 <div style="overflow-x:auto"><div style="min-width:680px">${rows}</div></div>${d.waits == null && project !== "*" ? '<div style="margin-top:10px">' + spin("Asking ait what is queued") + "</div>" : ""}</section>`;
 }
 function linkCard(k) {
@@ -380,11 +380,9 @@ ${filters.map(([k, l]) => `<button class="pill${workFilter === k ? " on" : ""}" 
 <div class="sub line" style="grid-template-columns:80px minmax(0,2.4fr) 90px minmax(0,2fr) 120px;padding:10px 20px;font-weight:600"><span>Issue</span><span>Title</span><span>State</span><span>If you delegate it, aiq will</span><span></span></div>
 ${issues || '<div class="sub" style="padding:14px 20px">No open issue in this view.</div>'}</div></div></section>
 <aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
-<section class="panel" aria-label="Burst"><h2 style="margin-bottom:6px">Burst past the lanes</h2>
-<p class="sub" style="margin:0 0 14px;font-size:13px;line-height:1.5">Your delegations are owner orders: they start now even when the lanes are busy. Claims, review, the gate and budgets still apply.</p>
-<div style="display:flex;align-items:center;gap:12px"><button class="step" data-burst="-1" aria-label="Fewer at once">−</button>
-<div style="text-align:center;min-width:92px"><div style="font-size:28px;font-weight:700">${d.burst_max}</div><div class="sub">at once on this machine</div></div>
-<button class="step" data-burst="1" aria-label="More at once">+</button></div>
+<section class="panel" aria-label="Your queue"><h2 style="margin-bottom:6px">Your queue</h2>
+<p class="sub" style="margin:0 0 14px;font-size:13px;line-height:1.5">Delegated issues start first, in this order, as soon as one of the ${d.workers} worker(s) is free. Nothing is claimed until a worker starts it.</p>
+${(d.queue || []).map(q => `<div class="mono" style="padding:3px 0">${esc(q.issue)}${q.now ? ' <span class="sub">--now</span>' : ""}</div>`).join("") || '<div class="sub">Nothing queued.</div>'}
 <div class="sub" style="margin-top:10px">${d.running} job(s) of this project run now${d.paused ? "; paused: " + esc(d.paused) : ""}${d.peak ? "; peak hours " + esc(d.peak) : ""}.</div>
 <label style="display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;cursor:pointer"><input type="checkbox" id="now" ${delegateNow ? "checked" : ""} style="width:18px;height:18px;accent-color:#F0B44C">Run now, even in peak hours or paused (--now)</label>
 <div class="sub mono" style="margin-top:10px">aiq delegate &lt;ID&gt;${delegateNow ? " --now" : ""}</div></section>
@@ -459,9 +457,9 @@ function settings(d) {
 <p class="sub" style="margin:0 0 4px">Every switch here writes an event and a marker on the Bridge charts, so you can compare before and after.</p>
 <div class="row">${sw(d.clean_room, "clean_room", "Clean room launch")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Clean room launch <span style="font-size:12px;color:${d.clean_room ? C.ok : "#9AA6B2"};margin-left:6px">${d.clean_room ? "ON" : "OFF"}</span></div>
 <div class="sub" style="font-size:13px;margin-top:3px;line-height:1.5">Workers load only the brief, this project's rules file and the job's pack. Nothing else from your user settings.</div></div></div>
-<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Scheduled work uses at most this many workers for this project (0 to 32).</div>${field("workers", d.workers)}</div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
-<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Burst ceiling</div><div class="sub" style="font-size:13px;margin-top:3px">Your delegations may run past the lanes up to this many jobs at once.</div></div>
-<button class="step" data-burst="-1" aria-label="Lower">−</button><div style="font-size:20px;font-weight:700" class="mono">${d.burst_max}</div><button class="step" data-burst="1" aria-label="Raise">+</button></div>
+<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Every job of this project, your delegations included, uses one of these workers (0 to 32). Raising it is enough; aiq warns if ait's WIP limit is lower.</div>${field("workers", d.workers)}</div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
+<div class="row">${sw(d.frame_when_idle, "frame_when_idle", "Frame when idle")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Frame when idle</div>
+<div class="sub" style="font-size:13px;margin-top:3px">A worker with nothing ready to build frames the next idea or feature ait offers for framing. Building always comes first.</div></div></div>
 <div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Peak hours</div><div class="sub" style="font-size:13px;margin-top:3px">No scheduled work starts inside the window. Empty means nothing is held back.</div>${field("peak_hours", d.peak_hours, "local time, for example 14:00-20:00 Mon-Fri")}</div></div>
 <div class="row">${sw(!d.paused, "paused", "New workers start")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">New workers start <span style="font-size:12px;color:${d.paused ? C.warn : C.ok};margin-left:6px">${d.paused ? "PAUSED: " + esc(d.paused) : "ON"}</span></div>
 <div class="sub" style="font-size:13px;margin-top:3px">Off pauses this project: running jobs finish and integration goes on.</div></div></div>
@@ -532,9 +530,6 @@ document.addEventListener("click", async e => {
       await act({do: "set", key: k, value: v});
       toast(ds.set ? k + " saved" : k + ": back to the config file");
       delete cache[key("measures")];
-    } else if (ds.burst) {
-      const cur = (cache[key("work")] || cache[key("settings")] || {}).burst_max || 10;
-      await act({do: "burst", value: Math.max(1, Math.min(50, cur + +ds.burst))});
     } else if (ds.switch) {
       const on = b.getAttribute("aria-checked") !== "true";
       if (ds.switch === "paused") await act({do: on ? "resume" : "pause", reason: "paused from the dashboard"});

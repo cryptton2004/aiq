@@ -126,17 +126,43 @@ pub fn standing(repo: &Repo) -> Result<Vec<(&'static str, String)>> {
         ("boot", "boot_alarm"),
         ("config", crate::tick::CONFIG_ALARM),
         ("gate", crate::redgate::ALARM),
+        ("flaky", crate::redgate::FLAKY),
     ] {
         if let Some(m) = db::kv_get(&c, &repo.project, key)?.filter(|m| !m.is_empty()) {
             out.push((kind, m));
         }
     }
+    // The possibly-flaky notice lapses after its days.
+    let until = db::kv_get(
+        &c,
+        &repo.project,
+        &format!("{}_until", crate::redgate::FLAKY),
+    )?
+    .and_then(|v| v.parse::<i64>().ok())
+    .unwrap_or(0);
+    if until < crate::events::now_i64() {
+        out.retain(|(k, _)| *k != "flaky");
+    }
     Ok(out)
 }
-/// Start-up tokens over `boot_budget` raise a Needs-you item (§16, item 3);
-/// a later job under it clears the item. Only builds that started a fresh
-/// session are measured (a resume replays its history), and reviews never
-/// are (their brief carries the diff).
+/// The brief's tokens counted at most one per two bytes: briefs heavy in
+/// paths and identifiers come to about that (prose to about four), so the
+/// brief is never undercounted. Job 236's 28 KB rebuild brief cost about
+/// 13,000 tokens where four bytes a token said 7,000.
+pub const BRIEF_BYTES_PER_TOKEN: u64 = 2;
+
+/// A first request's start-up: its tokens less its brief's, counted at
+/// most (`BRIEF_BYTES_PER_TOKEN`); and that brief count.
+pub fn start_up(first_request: u64, brief_bytes: u64) -> (u64, u64) {
+    let brief = brief_bytes / BRIEF_BYTES_PER_TOKEN;
+    (first_request.saturating_sub(brief), brief)
+}
+
+/// Start-up tokens (before the brief) over `boot_budget` raise a Needs-you
+/// item (§16, item 3); a later job under it clears the item. A long brief,
+/// such as a rebuild's, never trips it on its own. Only builds that
+/// started a fresh session are measured (a resume replays its history),
+/// and reviews never are (their brief carries the diff).
 pub fn boot_cost(repo: &Repo, cfg: &Config, job: i64, issue: &str, data: &Value) -> Result<()> {
     let Some(boot) = data["boot_tokens"].as_u64() else {
         return Ok(());
@@ -149,15 +175,15 @@ pub fn boot_cost(repo: &Repo, cfg: &Config, job: i64, issue: &str, data: &Value)
         return Ok(());
     }
     let c = db::open()?;
+    let bytes = data["brief"]
+        .as_str()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map_or(0, |m| m.len());
+    let (first, (boot, brief)) = (boot, start_up(boot, bytes));
     if boot > budget {
-        // About four characters a token: enough to tell a long brief apart.
-        let brief = data["brief"]
-            .as_str()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .map_or(0, |m| m.len() / 4);
         let msg = format!(
-            "job {} ({}) started a fresh session with {boot} tokens, over boot_budget {budget} \
-             (its brief is about {brief} of them): something the engine loads before the brief grew, \
+            "job {} ({}) started a fresh session with {boot} tokens before its brief, over boot_budget {budget} \
+             ({first} in all; its brief counts for at most {brief}): something the engine loads before the brief grew, \
              such as its built-in tools, skills, MCP servers, the rules file or the pack. \
              NEXT: run aiq boot-cost in your own terminal to see which command grew, \
              then trim its tools or raise boot_budget",
@@ -165,7 +191,7 @@ pub fn boot_cost(repo: &Repo, cfg: &Config, job: i64, issue: &str, data: &Value)
         );
         let parts = json!({
             "headline": format!("Job {} ({}) started over its start-up budget", job, issue),
-            "happened": format!("It started a fresh session with {boot} tokens; boot_budget is {budget}. Its brief is about {brief} of them."),
+            "happened": format!("It started a fresh session with {boot} tokens before its brief ({first} in all, its brief at most {brief}); boot_budget is {budget}."),
             "cause": "Something the engine loads before the brief grew: its built-in tools, skills, MCP servers, the rules file or the pack.",
             "next": "Run aiq boot-cost in your own terminal to see which command grew, then trim its tools or raise boot_budget.",
             "tokens": boot});
@@ -240,6 +266,17 @@ pub fn recheck_boot(repo: &Repo, cfg: &Config) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_brief_is_not_start_up() {
+        // Job 236: a 28 KB rebuild brief on an unchanged ~16k base.
+        let (start, brief) = start_up(29_123, 28_000);
+        assert_eq!((start, brief), (15_123, 14_000));
+        assert!(start <= 22_000);
+        // A fresh build with a 3 KB brief whose base grew still shows it.
+        assert_eq!(start_up(25_000, 3_000).0, 23_500);
+        assert_eq!(start_up(100, 1_000).0, 0);
+    }
 
     #[test]
     fn a_boot_alarm_knows_the_tokens_it_was_raised_for() {

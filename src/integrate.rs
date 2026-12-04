@@ -20,7 +20,6 @@ use crate::ait::Ait;
 use crate::batch;
 use crate::config::{Config, Repo};
 use crate::error::Result;
-use crate::glob;
 use crate::proof::{self, Submitted};
 use crate::reconcile::{self, short};
 use crate::{events, git, jobs, queue};
@@ -101,7 +100,7 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
             "its gated merge waits in the publish queue",
         )));
     }
-    if let Some(r) = missing_review(ait, repo, id)? {
+    if let Some(r) = missing_review(ait, repo, cfg, id)? {
         return Ok(Prep::Row(r));
     }
     let auth = match authority(ait, repo, cfg, id)? {
@@ -124,7 +123,7 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
         let msg = format!("{id}'s evidence cannot hold: {}", bad.join("; "));
         return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
     }
-    if let Some(msg) = protected(repo, cfg, id, &auth.tip)? {
+    if let Some(msg) = crate::protected::check(repo, cfg, id, &auth.tip)? {
         return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
     }
     Ok(Prep::Ready(Member {
@@ -136,7 +135,7 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
 
 /// An issue submitted for review with no review child (adding it failed
 /// after the move to in_review) gets its review now.
-fn missing_review(ait: &Ait, repo: &Repo, id: &str) -> Result<Option<Value>> {
+fn missing_review(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Value>> {
     if !ait.reviews(id)?.is_empty() {
         return Ok(None);
     }
@@ -144,7 +143,7 @@ fn missing_review(ait: &Ait, repo: &Repo, id: &str) -> Result<Option<Value>> {
     if proof::submitted(&show).is_none() {
         return Ok(None);
     }
-    let rev = crate::launch::add_review(ait, id, &show)?.0["issue"]["id"].clone();
+    let rev = crate::launch::add_review(ait, cfg, id, &show)?.0["issue"]["id"].clone();
     events::append(
         repo,
         Some(id),
@@ -436,40 +435,6 @@ pub fn referee_script(
     } else {
         Err(w.clone())
     })
-}
-
-/// Why the change may not ship without the owner: a path it changes matches
-/// the protected globs (design §14.4), unless the owner allowed this tip
-/// with `aiq allow <ID>`.
-fn protected(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<String>> {
-    let globs = protected_globs(cfg, &repo.root);
-    let globs: Vec<&str> = globs.iter().map(String::as_str).collect();
-    let range = format!("{}...{tip}", repo.main_ref(cfg));
-    let r = git::run(
-        &repo.root,
-        &["diff", "--name-only", "-z", "--no-renames", &range, "--"],
-    )?;
-    if !r.ok {
-        return Err(crate::error::AiqError::git(format!(
-            "git diff failed: {}",
-            r.stderr
-        )));
-    }
-    let hit: Vec<String> = git::split_z(&r.stdout)
-        .into_iter()
-        .filter(|p| globs.iter().any(|g| glob::matches(g, p)))
-        .collect();
-    if hit.is_empty() {
-        return Ok(None);
-    }
-    let c = crate::db::open()?;
-    if crate::db::kv_get(&c, &repo.project, &format!("allow:{id}"))?.as_deref() == Some(tip) {
-        return Ok(None);
-    }
-    Ok(Some(format!(
-        "protected path {} (the owner ships it with: aiq allow {id})",
-        hit.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
-    )))
 }
 
 /// Rework is needed: `ready` with the reason, or `blocked ... wake: owner`

@@ -25,7 +25,8 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let t = T::tenant("build");
     t.with_engine(
         "workers = 1\nneeds_you_max = 1\ngoal = Ship the game\nideas_per_day = 1\n\
-         impact = git show --stat --format= HEAD\npolicy = oldest\n",
+         impact = git show --stat --format= HEAD\npolicy = oldest\n\
+         review_rules = built.txt\nreview_facts = git diff --stat {base} {tip}\n",
     );
     std::fs::write(
         t.dir.join("engine.ctl"),
@@ -45,7 +46,8 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let msg = o.json["error"]["message"].as_str().unwrap();
     assert!(msg.contains("workers: 1 item needs you"), "{msg}");
     assert!(t.engine_calls().is_empty());
-    t.ait_ok(&["state", &q, "planned", "--force"]);
+    // Out of the way: a planned issue would be framed by an idle worker.
+    t.ait_ok(&["state", &q, "dropped", "--reason", "test", "--force"]);
 
     // Agents do not authorize their own work: their ideas are capped per
     // day, and agent work an agent made ready is not built.
@@ -167,6 +169,24 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     // The impact trial: the project's impact command, in the review brief.
     assert!(blind.contains("## Impact"), "{blind}");
     assert!(blind.contains("built.txt"), "{blind}");
+    // The project's rules, read from the tree under review (here a file
+    // the change adds), and its facts command's output; a rules check and
+    // a `rules` finding come with them.
+    assert!(blind.contains("## Project rules"), "{blind}");
+    assert!(
+        blind.contains("(`built.txt` as this change has it)"),
+        "{blind}"
+    );
+    assert!(blind.contains("6. Rules: the change follows"), "{blind}");
+    assert!(blind.contains("reuse|rules>"), "{blind}");
+    assert!(blind.contains("## Facts about this change"), "{blind}");
+    assert!(blind.contains("1 file changed"), "{blind}");
+    // The reviewer may look beyond the diff for reuse, never run anything.
+    assert!(
+        blind.contains("search the codebase to check reuse"),
+        "{blind}"
+    );
+    assert!(blind.contains("do not run builds or tests"), "{blind}");
 
     // Reviewed by aiq's own reviewer, A lands on main with nobody at the PC.
     // (It may land in the same tick that started B: wait on the issue.)
@@ -237,6 +257,15 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
             format!("build write more{n}.txt yes\nbuild commit\nbuild check test:More.Works\nverify verdict pass\n"),
         )
         .unwrap();
+        if n == 3 {
+            // A rules file the tree does not have and a facts command that
+            // fails: no rules, the facts missing, the review still runs.
+            let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+            let cfg = cfg
+                .replace("review_rules = built.txt", "review_rules = nope.md")
+                .replace("review_facts = git diff", "review_facts = git no-such");
+            std::fs::write(t.cfg(), cfg).unwrap();
+        }
         if n == 2 {
             // The project prints its own keys for builders (FW-101-18).
             let cfg = std::fs::read_to_string(t.cfg()).unwrap();
@@ -252,6 +281,23 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
             "exactly as `tools/test-keys` prints them for the tests you ran"
         };
         assert!(brief.contains(want), "{n}: {brief}");
+        if n == 3 {
+            let calls = t.engine_calls();
+            let rev = calls
+                .iter()
+                .rev()
+                .find_map(|c| c.split("session=aiq-verify-").nth(1))
+                .and_then(|r| r.split_whitespace().next())
+                .unwrap();
+            let blind =
+                std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.1"))).unwrap();
+            assert!(!blind.contains("## Project rules"), "{blind}");
+            assert!(!blind.contains("|rules"), "{blind}");
+            assert!(
+                blind.contains("The project's facts are missing: `review_facts` exited with"),
+                "{blind}"
+            );
+        }
     }
     assert!(samples(&t.serve(), &p).is_empty());
 
@@ -428,7 +474,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let fast = [("AIQ_TEST_MINUTE_MS", "300")];
     // boot_budget is above the fresh session's start-up (175) and below
     // the resume's first request, which replays the history (90,175).
-    t.with_engine("stall_minutes = 2\nboot_budget = 1000\n");
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
     std::fs::write(
         t.dir.join("engine.ctl"),
         "on 1 build sleep 30\non 2 build exit 3\n",
@@ -640,15 +688,19 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     )
     .unwrap();
     for k in kids["issues"].as_array().unwrap() {
-        t.ait_ok(&["state", k["id"].as_str().unwrap(), "planned", "--force"]);
+        let k = k["id"].as_str().unwrap();
+        t.ait_ok(&["state", k, "dropped", "--reason", "test", "--force"]);
     }
     let l = t.ready("Loop", "it loops");
     let o = t.tick_until(&fast, |o| state(o, &l) == "resumed");
     let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
     assert!(why.contains("the same Bash call 3 times"), "{why}");
 
-    // The owner delegates past `workers`: a ready issue is built at once,
-    // an idea is framed, and the blocked issue shows its question instead.
+    // The owner delegates (PenAndPaperPOC, 2026-12-03: a delegation of 26
+    // ids claimed them all at once and dropped the rest at ait's WIP
+    // limit). The ids are queued and nothing is claimed; the next free
+    // workers start them in order: the ready issue is built, the idea
+    // framed. The blocked issue shows its question instead.
     let d = t.ready("Delegated", "it is done");
     let idea = t.ait_ok(&["add", "CORE", "An idea", "--state", "idea"])["issue"]["id"]
         .as_str()
@@ -658,15 +710,101 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert_eq!(o.code, 0, "{}", o.stdout);
     let rows = o.json["delegated"].as_array().unwrap();
     let st = |id: &str| rows.iter().find(|r| r["issue"] == id).unwrap()["state"].clone();
-    assert_eq!(st(&d), "building", "{}", o.stdout);
-    assert_eq!(st(&idea), "framing", "{}", o.stdout);
+    assert_eq!(st(&d), "queued", "{}", o.stdout);
+    assert_eq!(st(&idea), "queued", "{}", o.stdout);
     assert_eq!(st(&a), "waits on you", "{}", o.stdout);
+    assert_eq!(o.json["queue"].as_array().unwrap().len(), 2, "{}", o.stdout);
+    assert!(
+        t.issue(&d)["claim"].is_null(),
+        "claimed before a worker started"
+    );
     let r = rows.iter().find(|r| r["issue"] == a.as_str()).unwrap();
     assert!(
         r["reason"].as_str().unwrap().contains("wake: owner"),
         "{}",
         o.stdout
     );
+    // Each starts on the tick that finds it a free worker, not always the
+    // same one.
+    let seen = std::cell::RefCell::new((false, false));
+    t.tick_until(&fast, |o| {
+        let mut s = seen.borrow_mut();
+        s.0 |= state(o, &d) == "building";
+        s.1 |= state(o, &idea) == "framing";
+        s.0 && s.1
+    });
+    assert_eq!(t.issue(&d)["claim"]["session"], format!("aiq-build-{d}"));
+    // Both stop (the build loops twice, the planner proposes nothing) and
+    // wait on the owner, which frees the workers again.
+    t.tick_until(&fast, |_| {
+        t.issue(&d)["issue"]["state"] == "blocked" && t.issue(&idea)["issue"]["state"] == "blocked"
+    });
+    // Answered by dropping them (and anything else earlier scenes left
+    // waiting on the owner), so new builds are not held for the owner.
+    let blocked = t.ait_ok(&["list", "--state", "blocked", "--limit", "100"]);
+    let mut done: Vec<String> = [&a, &l, &d, &idea].iter().map(|s| s.to_string()).collect();
+    done.extend(
+        blocked["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].as_str().unwrap().to_string()),
+    );
+    done.sort();
+    done.dedup();
+    for id in &done {
+        t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
+    }
+
+    // A worker that can finish only once another issue is done says so
+    // with a `wait:` note (KNT-9-15, 2026-12-03, asked the owner to answer
+    // once KNT-9-10 was on main). aiq gives its claim back and ait keeps it
+    // out of `next`; it never waits on the owner. Once the other issue is
+    // done, its builder resumes in the same session.
+    let x = t.ready("Merge first", "it is merged");
+    t.ait_ok(&["claim", &x, "--as", "h1"]);
+    let w = t.ready("Needs the merge", "it works with the merge");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!("on 1 build note wait: {x} must be on main first\non 2 build question\n"),
+    )
+    .unwrap();
+    let o = t.tick_until(&fast, |o| state(o, &w) == "waiting");
+    let why = worker(&o, &w).unwrap()["reason"].as_str().unwrap();
+    assert!(why.contains(&format!("waits for {x}")), "{why}");
+    let issue = t.issue(&w);
+    assert_eq!(issue["issue"]["state"], "ready", "{issue}");
+    assert_ne!(issue["claim"]["status"], "live", "{issue}");
+    let built = || {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={w} ")))
+            .count()
+    };
+    t.aiq_env(&["tick"], &fast);
+    assert_eq!(built(), 1, "built again while it waits");
+    t.ait_ok(&[
+        "done",
+        &x,
+        "--summary",
+        "merged",
+        "--gen",
+        "1",
+        "--as",
+        "h1",
+        "--force",
+    ]);
+    t.tick_until(&fast, |_| built() == 2);
+    let calls = t.engine_calls();
+    let again = calls
+        .iter()
+        .rfind(|c| c.starts_with(&format!("issue={w} ")))
+        .unwrap();
+    assert!(again.contains(&format!("session=aiq-build-{w}")), "{again}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{w}.2"))).unwrap();
+    assert!(brief.contains(&format!("{x} is done now")), "{brief}");
+    t.tick_until(&fast, |o| state(o, &w) == "released");
+    t.ait_ok(&["state", &w, "dropped", "--reason", "test", "--force"]);
 
     // The owner watches a running build on the dashboard and stops it: it
     // is not resumed, and the issue waits for them with a take-over line.
@@ -686,9 +824,31 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .to_string();
     let (code, o) = srv.act(&p, &format!(r#"{{"do":"delegate","ids":["{s}"]}}"#));
     assert_eq!(code, 200, "{o}");
-    assert_eq!(o["delegated"][0]["state"], "building", "{o}");
+    assert_eq!(o["delegated"][0]["state"], "queued", "{o}");
+    // The Bridge lists it first among the queued lanes.
+    let lanes = srv.json(&format!("/api/{p}/bridge_ait"));
+    assert_eq!(lanes["queued"][0]["issue"], s.as_str(), "{lanes}");
+    assert_eq!(lanes["queued"][0]["kind"], "delegated", "{lanes}");
+    // The tick that starts it runs with no pipes: on Windows the worker
+    // inherits its handles, so reading the tick's output would wait for
+    // the whole build.
+    let c = t.cfg().to_string_lossy().to_string();
+    let status = t
+        .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success() || status.code() == Some(6), "{status:?}");
+    let job = srv.json(&format!("/api/{p}/work"))["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["issue"] == s.as_str() && j["kind"] == "build")
+        .unwrap_or_else(|| panic!("no build job for {s}"))["job"]
+        .as_i64()
+        .unwrap();
     // Builders lists it with a Stop button, and so does its job card.
-    let job = o["delegated"][0]["job"].as_i64().unwrap();
     let builders = srv.json(&format!("/api/{p}/page/builders"));
     let running = builders["tables"]
         .as_array()
@@ -758,6 +918,236 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     );
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 
+    // The gate runs beside scheduling in `aiq run`: a ready issue starts
+    // building while a slow gate is still running (PenAndPaperPOC,
+    // 2026-12-03: builders waited out every 45-minute gate).
+    std::fs::write(t.ctl(), "sleep 12\n").unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write b.txt b\nbuild commit\nbuild check test:B.Works\nverify verdict pass\n",
+    )
+    .unwrap();
+    let gates = t.gate_calls().len();
+    let (g, _) = t.reviewed("Slow gate", &[("g.txt", "g\n")], &["test:G.Works"]);
+    let b = t.ready("Beside", "it builds");
+    let c = t.cfg().to_string_lossy().to_string();
+    let run = common::agent::Running::spawn(
+        t.aiq_cmd(&t.repo, &["run", "--interval", "1", "--config", &c], &[])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    );
+    let began = std::time::Instant::now();
+    // Either may start first; both are under way before the gate ends.
+    common::agent::wait_for(|| {
+        t.gate_calls().len() > gates
+            && t.engine_calls()
+                .iter()
+                .any(|l| l.starts_with(&format!("issue={b} ")))
+    });
+    assert_eq!(t.issue(&g)["issue"]["state"], "in_review");
+    assert!(
+        began.elapsed().as_secs() < 12,
+        "the build waited for the gate"
+    );
+    common::agent::wait_for(|| t.issue(&g)["issue"]["state"] == "done");
+    drop(run);
+
+    // aiq's own engine errors (PenAndPaperPOC, 2026-12-04: 18 of 29 failed
+    // builds died in 0 ms on "No conversation found", tripped the breaker
+    // and blocked FRM-105-20, 21 and 25). The scripted engine, like the
+    // real one, fails at once on a session it never started. One failed
+    // job opens this project's breaker, so any that counts would show.
+    let t = T::tenant("lost");
+    t.with_engine("workers = 1\nneeds_you_max = 100\nbreaker_failures = 1\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write k.txt k\non 1 build commit\non 1 build check test:K.Works\n\
+         verify verdict pass\n",
+    )
+    .unwrap();
+    // FRM-105-21's job 420: a ready issue still claimed by its builder's
+    // session with no earlier job to resume. It starts a new session, not
+    // a resume of a session id nobody made.
+    let k = t.ready("Claimed", "it builds");
+    t.ait_as(&format!("aiq-build-{k}"), &["claim", &k]);
+    t.tick_until(&[], |o| state(o, &k) == "submitted");
+    let first = t.engine_calls()[0].clone();
+    assert!(first.contains("--session-id "), "{first}");
+    assert!(!first.contains("--resume"), "{first}");
+    t.tick_until(&[], |_| t.issue(&k)["issue"]["state"] == "done");
+
+    // A full review lane is back-pressure (2026-12-04: ait's review lane at
+    // 8/8, 105 retries a minute apart): a finished build is held quietly
+    // and nothing new starts until review has room; then it is submitted
+    // with one `submitted <sha>` note.
+    let ait_cfg = t.dir.join("ait.cfg");
+    std::fs::write(&ait_cfg, "wip.in_review = 1\n").unwrap();
+    let lane = ait_cfg.to_string_lossy().to_string();
+    let lane = [("AIT_CONFIG", lane.as_str())];
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write n.txt n\non 1 build commit\non 1 build check test:N.Works\n\
+         on 1 build sleep 2\nverify verdict pass\n",
+    )
+    .unwrap();
+    let n = t.ready("Held", "it waits for review");
+    let o = t.aiq_env(&["tick"], &lane);
+    assert_eq!(state(&o, &n), "started", "{}", o.stdout);
+    // Another issue takes the one place in review, its review not done.
+    let x = t.ait_ok(&["add", "CORE", "In review", "--criteria", "criterion 1"])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wt = t.dir.join(format!("wt-task-{x}"));
+    let w = wt.to_string_lossy().to_string();
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        &format!("task/{x}"),
+        &w,
+        "main",
+    ]);
+    std::fs::write(wt.join("x.txt"), "x\n").unwrap();
+    t.git_in(&wt, &["add", "-A"]);
+    t.git_in(&wt, &["commit", "-q", "-m", "build x"]);
+    let sha = t.git_in(&wt, &["rev-parse", "HEAD"]);
+    t.submit(&x, &sha, &["test:X.Works"]);
+    let rev = t.ait_ok(&[
+        "add", "CORE", "Review x", "--type", "review", "--parent", &x,
+    ])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.ait_ok(&["claim", &rev, "--as", "r1"]);
+    let o = t.tick_until(&lane, |o| state(o, &n) == "held");
+    let why = worker(&o, &n).unwrap()["reason"].as_str().unwrap();
+    assert!(why.contains("review lane is full (1/1 in review)"), "{why}");
+    let m = t.ready("Not yet", "it waits too");
+    let o = t.aiq_env(&["tick"], &lane);
+    assert_eq!(state(&o, &n), "held", "{}", o.stdout);
+    let idle =
+        o.json["workers"].as_array().unwrap().iter().any(|r| {
+            r["state"] == "idle" && r["reason"].to_string().contains("review lane is full")
+        });
+    assert!(idle, "{}", o.stdout);
+    assert!(
+        !t.engine_calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("issue={m} "))),
+        "{:?}",
+        t.engine_calls()
+    );
+    let notes = t.issue(&n)["notes"].to_string();
+    assert!(!notes.contains("submitted "), "{notes}");
+    let builds = |id: &str| {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={id} ")) && !c.contains("Review"))
+            .count()
+    };
+    assert_eq!(builds(&n), 1, "held, not built again");
+    t.ait_ok(&["state", &x, "dropped", "--reason", "test", "--force"]);
+    t.ait_ok(&["state", &rev, "dropped", "--reason", "test", "--force"]);
+    t.tick_until(&lane, |o| state(o, &n) == "submitted");
+    // N now holds the place in review, so M still waits; it is not needed.
+    assert_eq!(t.issue(&m)["issue"]["state"], "ready");
+    t.ait_ok(&["state", &m, "dropped", "--reason", "test", "--force"]);
+    let notes: Vec<String> = t.issue(&n)["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["body"].as_str().map(str::to_string))
+        .filter(|b| b.starts_with("submitted "))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    {
+        let srv = t.serve();
+        let p = srv.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b = srv.json(&format!("/api/{p}/bridge"));
+        let held = b["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["issue"] == n.as_str() && e["to"] == "held")
+            .count();
+        assert_eq!(held, 1, "one event for the hold: {}", b["log"]);
+    }
+    t.tick_until(&lane, |_| t.issue(&n)["issue"]["state"] == "done");
+
+    // The builder's session is gone when the review sends the work back:
+    // the resume dies in 0 ms. aiq goes on at once in a fresh session on
+    // the same branch, with the review's findings and the issue's notes;
+    // the issue is not charged or blocked, and the breaker does not count
+    // it. The dashboard shows it as an aiq error.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write l.txt l\non 1 build commit\non 1 build check test:L.Works\n\
+         verify verdict fail tests l.txt:1 nothing runs it\n\
+         on 3 build write l.txt fixed\non 3 build commit\n",
+    )
+    .unwrap();
+    let l = t.ready("Lost", "it is rebuilt");
+    t.tick_until(&[], |o| state(o, &l) == "submitted");
+    std::fs::remove_file(t.dir.join("engine.ctl.sessions")).unwrap();
+    let o = t.tick_until(&[], |o| {
+        worker(o, &l).is_some_and(|r| {
+            r["reason"]
+                .as_str()
+                .is_some_and(|w| w.starts_with("aiq could not resume"))
+        })
+    });
+    assert_eq!(state(&o, &l), "resumed", "{}", o.stdout);
+    let calls: Vec<String> = t
+        .engine_calls()
+        .into_iter()
+        .filter(|c| c.starts_with(&format!("issue={l} attempt=")))
+        .collect();
+    assert!(
+        calls[1].starts_with(&format!("issue={l} attempt=2 ")),
+        "{calls:?}"
+    );
+    assert!(calls[1].contains("--resume "), "{calls:?}");
+    assert!(
+        calls[2].starts_with(&format!("issue={l} attempt=3 ")),
+        "{calls:?}"
+    );
+    assert!(!calls[2].contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{l}.3"))).unwrap();
+    assert!(brief.contains("This is a new session"), "{brief}");
+    assert!(
+        brief.contains("tests | l.txt:1 | nothing runs it"),
+        "{brief}"
+    );
+    assert!(brief.contains("## The issue's notes"), "{brief}");
+    assert_ne!(t.issue(&l)["issue"]["state"], "blocked");
+    {
+        let srv = t.serve();
+        let p = srv.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b = srv.json(&format!("/api/{p}/bridge"));
+        let tile = |label: &str| {
+            b["tiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["label"] == label)
+                .unwrap_or_else(|| panic!("no {label} tile: {b}"))
+                .clone()
+        };
+        assert_eq!(tile("Breaker")["value"], "Closed", "{b}");
+        assert_eq!(tile("aiq errors")["value"], "1 in 24 h", "{b}");
+        assert!(b["log"].to_string().contains("aiq-error"), "{b}");
+    }
+    t.tick_until(&[], |o| state(o, &l) == "submitted");
+    assert_ne!(t.issue(&l)["issue"]["state"], "blocked");
+
     // A diff larger than the brief holds (PenAndPaperPOC job 180 passed a
     // change after reading 800 of its 2,497 diff lines): whole files are
     // shown while they fit, the rest are listed with the git command that
@@ -810,7 +1200,28 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
 #[test]
 fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let t = T::tenant("rework");
-    t.with_engine("workers = 1\n");
+    // Reviews run a copy of the engine named claude, so aiq treats them as
+    // claude workers: they load only the reviewer's skill, found in the
+    // Claude folder (CLAUDE_CONFIG_DIR) among the account's synced plugins.
+    let bin = t.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let claude = bin.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(common::testengine(), &claude).unwrap();
+    let synced = t.dir.join("claude/plugins/synced/b1");
+    for s in ["code-review", "debug", "standup"] {
+        let d = synced.join("engineering/skills").join(s);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(
+            d.join("SKILL.md"),
+            format!("---\nname: {s}\ndescription: {s}\n---\n"),
+        )
+        .unwrap();
+    }
+    t.with_engine(&format!(
+        "workers = 1\nverify.claude = \"{}\" \"{}\" --model {{model}}\n",
+        claude.display(),
+        t.dir.join("engine.ctl").display()
+    ));
     std::fs::write(
         t.dir.join("engine.ctl"),
         "build write built.txt yes\nbuild commit\nbuild check test:Built.Works\n\
@@ -881,12 +1292,46 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         refute.contains("1. tests | built.txt:1 | nothing runs it"),
         "{refute}"
     );
+    // The reviewer's command loads the Skill tool, settings that hide every
+    // other skill and plugin, and only its own skill, copied into its pack;
+    // its brief names the skill and keeps the review read-only.
+    for call in &calls[1..3] {
+        assert!(
+            call.contains(" --tools Read,Edit,Write,Bash,Grep,Glob,Skill "),
+            "{call}"
+        );
+        let plugins = call.split("--plugin-dir ").nth(1).unwrap().trim();
+        let skills = std::path::Path::new(plugins).join("engineering/skills");
+        assert!(skills.join("code-review/SKILL.md").is_file(), "{call}");
+        assert!(!skills.join("debug").exists() && !skills.join("standup").exists());
+        let settings = call
+            .split("--settings ")
+            .nth(1)
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap();
+        let s: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(settings).unwrap()).unwrap();
+        assert_eq!(s["syncClaudeAiPlugins"], false, "{s}");
+        assert_eq!(s["disableBundledSkills"], true, "{s}");
+    }
+    assert!(
+        refute.contains("- `engineering:code-review`: use it as a read-only checklist"),
+        "{refute}"
+    );
+    // The builds run another engine: no skill words and no skills section.
+    assert!(!calls[0].contains("--plugin-dir"), "{calls:?}");
+    let build = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
+    assert!(!build.contains("## Skills"), "{build}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.2"))).unwrap();
     assert!(brief.contains("your work was sent back"), "{brief}");
     assert!(
         brief.contains("tests | built.txt:1 | nothing runs it"),
         "{brief}"
     );
+    // Said once: under "What the review found", not again in the reason.
+    assert_eq!(brief.matches("nothing runs it").count(), 1, "{brief}");
     // The rework changes nothing the review named (built.txt): no progress,
     // so it is not submitted; a second time, the issue waits on the owner.
     let o = t.tick_until(&[], |o| state(o, &a) == "resumed");
@@ -1045,7 +1490,9 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     );
     assert!(brief.contains("owner notes"), "{brief}");
 
-    // It started with 175 tokens, over boot_budget 100: the owner sees it.
+    // It started with 175 tokens before its brief, over boot_budget 100:
+    // the owner sees it. The engine charged the brief too (a token per two
+    // bytes), and that part is not start-up.
     let o = t.aiq_cfg(&["status"]);
     let needs = o.json["needs_you"].as_array().unwrap();
     let boot = needs
@@ -1056,7 +1503,7 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     // blaming the rules file or pack alone.
     let why = boot["reason"].as_str().unwrap();
     assert!(
-        why.contains("started a fresh session with 175 tokens"),
+        why.contains("started a fresh session with 175 tokens before its brief"),
         "{why}"
     );
     assert!(why.contains("NEXT: run aiq boot-cost"), "{why}");
@@ -1128,6 +1575,15 @@ fn a_clean_room_worker_with_a_pack_pauses_at_its_budget_and_resumes() {
     assert!(
         runs.iter()
             .any(|r| r["command"] == "clean.claude + tools.build"),
+        "{}",
+        o.stdout
+    );
+    // This engine is not claude: skills never load, so no kind is measured
+    // again for its skills alone.
+    assert!(
+        !runs
+            .iter()
+            .any(|r| r["command"].as_str().unwrap().contains("+ skills.")),
         "{}",
         o.stdout
     );

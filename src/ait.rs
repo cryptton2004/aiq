@@ -41,6 +41,11 @@ impl Ait {
         a
     }
 
+    /// The session this ait writes as.
+    pub fn session_name(&self) -> &str {
+        &self.session
+    }
+
     /// The ait command line, for a worker's environment.
     pub fn words(&self) -> &[String] {
         &self.words
@@ -170,6 +175,12 @@ impl Ait {
         let lease = format!("{}h", lease_hours.max(1));
         self.call(&["claim", id, "--lease", &lease])
     }
+}
+
+/// ait refused a claim at a WIP limit (`WIP_LIMIT`): the work waits for a
+/// free claim, nothing failed.
+pub fn is_wip_limit(e: &AiqError) -> bool {
+    e.code == "AIT" && e.message.contains("[WIP_LIMIT]")
 }
 
 /// Where the ait command comes from, for `aiq project list` and errors.

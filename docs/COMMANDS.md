@@ -55,17 +55,21 @@ reads it again for each request.
 | `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45` |
+| `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
 | `task_branch` | `task/{id}` |
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
 | `tick_seconds` | `60` |
 | `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and the gate's (and holdout's) script are always added when they are in the repository, whether the command names the script by a relative path or an absolute one |
+| `protected_land_lines` | `20`; Waits on me recommends "Land it" for a protected change only when it changes at most this many lines (added plus removed, a binary file counts as more) and leaves the referee alone |
 | `stale_tick_minutes` | `5` |
 | `batch_max` | `3` (most issues in one gate) |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
+| `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
+| `flaky_issues` / `flaky_notice_days` | `2` / `3`; a test that fails as a suspect on this many different issues is flagged possibly flaky, shown for this many days |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
 | `engine.<name>` | none: build dispatch is off until one is set |
@@ -75,11 +79,15 @@ reads it again for each request.
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
 | `timeout.build` | `150` minutes |
 | `stall_minutes` | `20` (no new engine output that long stops it) |
+| `stall_tool_minutes` | `90` (the same, while a tool call the engine started is still running, such as a long pre-gate check or test run; never shorter than `stall_minutes`) |
+| `aiq_error_pause_minutes` | `30` (after a fresh session also failed on one of aiq's own engine errors, the wait before the next fresh try) |
+| `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
 | `goal` | none; one line put at the top of every brief |
 | `prompt.build` | none; a file (in the repository) appended to every build brief |
 | `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) |
 | `subagents` | `off`; while off, aiq takes `Task`, `Agent` and `SendMessage` out of every claude worker's `--tools`, so a worker does not start subagents that its exit would cut off. `on` keeps them |
+| `skills.<kind>` | `build`: `engineering:debug`; `verify` (reviews and refutations): `engineering:code-review`; `frame`: `engineering:testing-strategy`; `refine`, `retro`, `evidence`: `none`. The Claude Code skills a claude worker of that kind loads, as `<plugin>:<skill>` (comma-separated) or `none`; see "Role skills". A name that is not `<plugin>:<skill>` or a plain skill name, or a kind not in that list, is refused (exit 2) |
 | `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file). When they name `--tools`, they replace the command's own `--tools` (a second `--tools` would add to the first) |
 | `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` |
 | `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on |
@@ -89,6 +97,8 @@ reads it again for each request.
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
 | `review_diff_lines` | `800` (diff lines a review brief shows inline; files that do not fit are listed for the reviewer to read) |
+| `review_rules` / `review_rules_lines` | none / `200`; a file in the repository with the project's rules for every change. Its text as the reviewed change has it goes into every review brief under "Project rules", at most that many lines (the brief says when it was cut), with a sixth check ("the change follows the project's rules above") and a `rules` finding kind. Unset, or no such file in the change: nothing is said |
+| `review_facts` / `review_facts_lines` / `review_facts_seconds` | none / `100` / `120`; a command run in the review's checkout before each review (`{base}` and `{tip}` filled in, `AIQ_BASE` and `AIQ_TIP` set; it should only read). Its stdout goes into the brief under "Facts about this change", at most that many lines. If it fails, prints nothing or runs too long, the brief says the facts are missing and the review runs anyway |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
@@ -96,13 +106,13 @@ reads it again for each request.
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) |
-| `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions and split approved issues into children |
+| `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions |
+| `frame_when_idle` | `on`: a worker slot left free after every buildable issue has started plans the next issue `ait next --frame` offers; `off` turns it off |
 | `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) |
 | `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) |
 | `retro_every` | `20` publishes (also weekly); `0` turns the retrospective off |
 | `timeout.retro` / `budget.retro` / `prompt.retro` / `pack.retro` | `30` / `0` / none / none (retro jobs, standard tier) |
 | `prohibition_trial` | `off`; `on` splits issues into two arms, with and without the prompt's marked prohibition block (`aiq prohibitions`) |
-| `burst_max` | `10` (jobs on the machine above which `aiq delegate` waits) |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts |
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) |
@@ -165,7 +175,27 @@ the link, so the config's `ait` (or `AIT_EXE`, or PATH) applies again.
 
 Both answer the ait each project uses and where it came from (`ait`,
 `ait_from`: `registry`, `config`, `AIT_EXE` or `PATH`). `project list` reads
-each project's default config for that.
+each project's default config for that, and says whether it is paused
+(`paused`: the reason, or null).
+
+### `aiq project remove <name>`, `aiq project pause <name> [--reason r]`, `aiq project resume <name>`
+
+`project remove` takes a project out of `projects.cfg`. A running `aiq
+run` stops serving it at its next tick, with no restart (a run whose only
+project it was ends). It is refused (4) while a job of the project is
+running: `NEXT: aiq pause --project <name>, wait for its jobs to end,
+then aiq project remove <name>`. Its history in aiq.db, its config, its
+tracker, its worktrees and its repository are left as they are; `aiq
+project add` brings it back. An unknown name is 3. Answer `{"project",
+"removed": true}`.
+
+`project pause` stops the whole project at the running `aiq run`'s next
+tick: no builds, reviews, gates or publishes, until `project resume`.
+Jobs already running end on their own and are collected after the resume.
+`aiq status` shows `paused` (`the whole project is paused (<reason>); ...`)
+and the Bridge shows it paused. It differs from `aiq pause`, which stops
+only new workers while integration goes on. Answer `{"project",
+"project_paused": reason or null}`; each change is a `setting` event.
 
 ### `aiq version`, `aiq help`
 
@@ -290,8 +320,13 @@ JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present
 
 ### `aiq allow <ID>`
 
-The owner lets the current tip of `task/<ID>` change protected paths; it
-lands on the next tick. A new tip needs a new `allow`.
+The owner lets `task/<ID>`'s change to protected paths land; it lands on
+the next tick. The allow approves the protected change itself (a
+fingerprint of the changed lines of the protected files against main, line
+numbers left out), not the tip: a rerun, a rebase or a rework with the same
+protected change needs no new allow, and a different protected change is
+held again with `it changed since you allowed it`. JSON: `{"issue", "tip",
+"paths", "print"}`.
 
 ### `aiq regate <ID>`
 
@@ -379,8 +414,14 @@ registered) every `tick_seconds` (or `--interval`) until stopped, or
 While it is stale, any other command in a registered project prints
 `WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
 their own way).
-Prints each tick as it runs (`--json`: one `{"tick", "project", "pass"}` line
-per project per tick). After `aiq update` it ends the tick it is in and
+Prints each tick as it runs (`--json`: `{"tick", "project", "pass"}` lines).
+In each project, integration (the publish queue, the gate, the canary) runs
+on a thread of its own beside the scheduling ticks, so builders keep
+starting, and finished jobs are collected, while a gate runs; a new
+integration starts on the first tick after the last one ended. Each half
+prints its own line when it ends: integration's with `main`, `results` and
+`issues`; scheduling's with `issues` (claims and worktrees it swept) and
+`workers`, only when it has rows. `aiq tick` runs the two in turn. After `aiq update` it ends the tick it is in and
 runs again on the new exe with the same options; the process that first
 started it waits for it, and a later update restarts it from that same
 process, so updates never leave a chain of waiting runs. Each project ticks on its own thread, so a long gate
@@ -433,9 +474,29 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      clears it;
    - **a known flake** (every failing test failed before on a tree that
      later passed): gated again at once, not charged; the same flake twice
-     on the same tip is charged as the branch's.
+     on the same tip is charged as the branch's;
+   - **other issues' tracker state** (the failing step is the tracker check,
+     its name contains `ait check`, and every issue id its errors name is
+     outside the gated issues, such as `DONE_NOT_MERGED CORE-102-56` for an
+     issue closed by hand): not charged, handled like the machine's
+     (`gate-environment`, gated again after 15, 30, then 60 minutes; from
+     the second in a row a `gate` item asks the owner to fix those issues);
+   - **a suspect test** (every failing test passed on one of main's last
+     `flaky_main_gates` (10) green gates, and the change touches no file the test names, by the
+     same rule as "no progress" below): gated once more at once, not
+     charged; the same red again on the same tip is the branch's. A test
+     that is a suspect on `flaky_issues` (2) different issues raises a
+     `flaky` item under `needs_you` ("possibly flaky: <test> (failed on A
+     and B)") for `flaky_notice_days` (3) days; it holds no build.
 
-   The `gate red` event carries `step`, `errors` and `class`.
+   - **a hung gate** (its processes used no CPU for `gate_hang_minutes`,
+     10; aiq stopped it and wrote `aiq: the gate hung` at the end of its
+     log): gated again at once, not charged; a second hang on the same tip
+     waits 15, 30, then 60 minutes like the machine's, with a `gate` item
+     for the owner, and is never charged.
+
+   The `gate red` event carries `step`, `errors` and `class` (`branch`,
+   `environment`, `flake`, `others`, `suspect`, `hung`).
 4. After green, everything is read again: the authority, the criteria, and
    each `test:` key must name a test in `passed-tests.txt`. A key may leave
    out the class or carry more of it than the gate wrote (`test:M`,
@@ -522,9 +583,11 @@ Builders page shows each project's worker minutes per weight.
 `aiq tick` (and so `aiq run`) builds ready issues with headless model
 workers; nobody needs to be at the PC.
 
-- **Start.** While fewer than `workers` builds run, and fewer than
+- **Start.** While fewer than `workers` jobs run: reviews first, then your
+  delegations (see `aiq delegate`), then, while fewer than
   `needs_you_max` items wait on the owner (issues `blocked ... wake: owner`,
-  a canary alarm; the start-up cost alarm is shown but not counted), the next issue `ait next` offers (per lane, in order) is
+  a canary alarm; the start-up cost alarm and the possibly-flaky notice are
+  shown but not counted), the next issue `ait next` offers (per lane, in order) is
   claimed as the session `<session_prefix>build-<ID>`, gets the worktree
   `<worktrees>/task-<ID>` on `task/<ID>` (from main; reused if it exists),
   and a job. aiq starts `aiq worker <job>` detached, which runs the engine of
@@ -535,9 +598,23 @@ workers; nobody needs to be at the PC.
 - **The brief** (written by aiq): the project's `goal`, the parent issue's
   outcome, the outcome, the criteria, how to finish (commit on the branch,
   check each criterion with `test:` evidence, a question goes in a note and
-  the issue is released), and `prompt.build` if set.
+  the issue is released, a wait on another issue goes in a `wait:` note),
+  and `prompt.build` if set.
+- **Waiting on another issue.** A worker that can finish only once another
+  issue is done (a check that needs it on main) writes `ait note <ID>
+  "wait: <OTHER-ID> <why>"` and stops. aiq gives its claim back, links
+  `<ID> needs <OTHER-ID>` in ait (so `ait next` holds it back), and moves
+  on (row `waiting`, event `build`/`waiting`). It is not blocked and never
+  shows in Waits on me. Once `<OTHER-ID>` is done, its next build resumes
+  the builder's engine session (however long the wait took) with
+  `<OTHER-ID> is done now ... Merge main into your branch, then finish the
+  rest.` A wait on an issue that was dropped or does not exist is blocked
+  for the owner instead (`... wake: owner`).
 - **The watchdog** is the worker process itself: past `timeout.build`
-  minutes, with no new engine output for `stall_minutes`, or when the
+  minutes, with no new engine output for `stall_minutes` (`stall_tool_minutes`
+  while a tool call the engine started has not answered yet, such as a
+  long pre-gate check; the reason then says `with a tool call still
+  running`), or when the
   engine makes the same tool call (same name and input) 3 times with no
   commit in the task folder in between, it stops the engine (no progress). It records the exit and the token usage of the engine's last
   stream-json `result` line in aiq.db.
@@ -549,7 +626,34 @@ workers; nobody needs to be at the PC.
   is added with `--group auto` when ait lists the `group-auto` feature;
   with an older ait that refuses the review's id because the parent's id
   group is full (`GROUP_FULL`), the review goes to the prefix's newest
-  group with room, or a new group. A collect that fails is an `error` event in the log.
+  group with room, or a new group. A collect that fails is an `error` event in the log,
+  and no second build starts on that issue until its job is collected.
+  Each submit step is done once: the `submitted <sha>` note is written
+  only when the issue has no note for that sha yet, `in_review` only when
+  it is not in review already, and a review child only when it has no
+  open one, so a collect that failed half-way never repeats a note.
+- **A full review lane holds builds.** While ait's `wip.in_review` is at
+  its limit (`ait overview`), a finished build is held: row `held` with
+  the reason, one `build`/`held` event, no note, no relaunch, and no
+  worker slot taken. It is submitted on the first tick with room. No new
+  build or rework starts meanwhile (row `idle`: `ait's review lane is
+  full (8/8 in review): gates are the bottleneck; ...`); main red's fix
+  still goes first. `review_lane_hold = off` turns this off.
+- **aiq's own engine errors.** An engine that exits non-zero before its
+  first turn (no model request), or answers `No conversation found` for a
+  session aiq told it to resume, failed on how aiq started it, not on the
+  work. The job keeps `aiq_error` (why) in its data and ends
+  `interrupted`; event `build`/`aiq-error`. It is never a stop, never
+  blocks the issue, and never counts toward the breaker or the ceremony.
+  The build goes on at once in a fresh session on the same branch (row
+  `resumed`, reason `aiq could not resume or start your earlier session,
+  so this is a fresh session on the same branch. Before that: <the reason
+  the failed job had>`), whose brief carries that reason, the review's
+  findings and the issue's notes. When the fresh session fails the same
+  way, the job is `paused` for `aiq_error_pause_minutes` and then tries a
+  fresh session again. A resume is only ever asked for a session aiq
+  recorded: an issue that comes back to ready with no earlier job starts
+  a new session.
 - **No progress after a refusal.** A rework whose changes (since the commit
   that was refused) touch none of the files the refusal named (or, after a
   red gate, none of the tests it named) is not submitted: it counts as a
@@ -574,7 +678,8 @@ workers; nobody needs to be at the PC.
   recorded) is not resumed, since every request of a resume re-reads all
   of it. The rework then starts a new session with a tight brief: the
   refusal's exact failure, the branch's diff stat against main, the
-  criteria and the handoff, and it is told not to explore again. Every
+  criteria, the handoff and the issue's last 10 notes (`submitted` notes
+  left out), and it is told not to explore again. Every
   rework brief lists a review's blocking findings in full (lens, file and
   line). The job's data says which was chosen and why (`session_choice`).
 - **Rework ceiling.** A rework job may read at most three times the
@@ -591,6 +696,28 @@ workers; nobody needs to be at the PC.
   Read,Edit,Write,Bash,Grep,Glob` when neither it nor `tools.<kind>` names
   `--tools`. Unless `subagents = on`, `Task`, `Agent` and `SendMessage`
   are taken out of its `--tools`. Other engines run exactly as written.
+- **Role skills.** A claude worker loads only the skills its kind of job
+  gets from `skills.<kind>`, never the account's other plugins and skills
+  (the owner's own sessions keep them all; aiq changes no settings file).
+  For a kind with skills, aiq copies each `<plugin>:<skill>` from the
+  Claude folder (`CLAUDE_CONFIG_DIR`, else `.claude` in the home folder:
+  a plugin synced from claude.ai, else the newest installed version) into
+  the job's pack (`.aiq-skills/plugins/<plugin>/skills/<skill>`), and adds
+  `Skill` to the command's `--tools`, `--settings
+  {pack}/.aiq-skills/settings.json` (a per-run settings file that turns
+  off the plugins and skills synced from claude.ai, the skills bundled
+  with Claude Code, Claude Code's own plugin skills and every skill in the
+  user's and the project's skills folders) and `--plugin-dir
+  {pack}/.aiq-skills/plugins`. A plain name (no plugin) is a skill in the
+  project's `.claude/skills` or the user's own skills folder, left on.
+  The brief gets a `## Skills` section naming each skill it loads, when to
+  use it and its limits; the brief wins where a skill says otherwise. A
+  named skill not found on this PC is left out of the job and its brief,
+  with a `skills missing` event. A kind with no skills gets
+  `--disable-slash-commands` and `Skill` is taken out of its `--tools`. A
+  command that already names `--settings`, `--plugin-dir`,
+  `--disable-slash-commands` or `--bare` is left as it is. Jobs handed to
+  another PC take their skills with them in the pack.
 - **Subagent cut off.** A build that exits 0 while a subagent it started
   is still working (the engine's exit stops it) is not finished: it is not
   submitted, and is resumed once in its session with the reason
@@ -635,20 +762,25 @@ workers; nobody needs to be at the PC.
   replays its earlier conversation in that request, so it is not measured
   and its `boot_tokens` is empty. Only builds are compared with
   `boot_budget`; reviews never are, since their brief carries the diff
-  (up to `review_diff_lines`). A build over it puts a `boot` item under
+  (up to `review_diff_lines`). What is compared is the start-up before the
+  brief: the first request less the brief, counted at most (a token per
+  two bytes, as dense as briefs of paths and code names get), so a long
+  brief, such as a rebuild's, never trips it on its own. A build over it puts a `boot` item under
   `needs_you` in `aiq status` until a later fresh build starts under it,
   or until a tick finds it under `boot_budget` as the config says now
   (raising the budget clears an alarm it would not have raised), or until
   `aiq boot-cost` measures the build command within `boot_budget` (its
   answer then says `alarm_cleared: true`). The item does not count toward
   `needs_you_max`, so it never stops new builds by itself.
-  The item gives the job, its tokens and roughly how many of them were its
-  brief, and says what may have grown: the engine's own tools, skills or
+  The item gives the job, its start-up before the brief, the first
+  request in all and the most its brief counted for, and says what may
+  have grown: the engine's own tools, skills or
   MCP servers, the rules file or the pack. Run `aiq boot-cost` to see
   which.
 - **Packs.** `pack.build.<PREFIX>` (else `pack.build`) names a folder in the
   repository; it is copied into the job's folder and its path is filled in
-  where the command says `{pack}`. aiq does not pick skills itself.
+  where the command says `{pack}`. The role's skills go in it too (see
+  "Role skills").
 - **Clean room.** Off by default. `aiq clean-room on` (per project, an event
   marks the change) makes builds use `clean.<name>` and
   `clean-resume.<name>`, so the worker loads only the brief, the rules file
@@ -676,15 +808,34 @@ through aiq's own paths. `--as` defaults to `AIT_SESSION`.
 
 ### `aiq delegate <ID>... [--now]`
 
-Hands issues to aiq in any state (design §15): idea or planned becomes a
-frame job (your order is the approval, whatever `frame_jobs` says); ready
-becomes a build (a refused one resumes its builder's session); in review
-waits for its review on the next tick; blocked or a decision, or ready
-with an open question or without criteria, is not started: the row says
-`waits on you` with the one question. An issue another session holds is
-`busy`. Delegations are not limited by lanes or `workers`, only by
-`burst_max` jobs running on the machine; peak hours and `aiq pause` refuse
-(5) unless `--now`. Each one is an event (`delegate`, by the owner).
+Queues issues for aiq in any state (design §15) and returns at once:
+nothing is claimed until a worker starts the job. The queue is kept in
+aiq.db and shown on the dashboard (the Bridge's lanes and the Work page).
+Each tick, after reviews, queued issues take the free worker slots first,
+in the order given: idea or planned becomes a frame job (your order is the
+approval); ready becomes a build (a refused one resumes its builder's
+session). Not queued: in review (its review runs on the next tick anyway,
+row `in review`); blocked or a decision, or ready with an open question or
+without criteria (row `waits on you` with the one question). Delegations
+use the project's `workers` like every other job; a claim ait refuses at
+its WIP limit leaves the issue queued for the next free slot, never
+dropped. Peak hours and `aiq pause` keep the queue waiting unless it was
+delegated with `--now`. An issue that leaves those states (done, dropped,
+blocked) leaves the queue. Rows: `queued` (with why), `waits on you`, `in
+review`, `nothing to do`; JSON `{"delegated": [...], "queue": [{"issue",
+"now", "at"}]}`. Each delegation is an event (`delegate`, by the owner),
+as is each start (`delegate`/`started`).
+
+### Workers and ait's WIP limits
+
+`workers` is the one number for how much runs at once: aiq claims an issue
+only when it starts a job on it, so it never holds more claims than jobs
+(a build paused at its budget keeps its claim). ait's `wip.in_progress` is
+a ceiling aiq reports, not a second throttle: when ait refuses a claim
+(`WIP_LIMIT`) the issue waits, row `queued`, and nothing else starts that
+tick. The Bridge shows a warning while `workers` is above
+`wip.in_progress`; raising `workers` is enough as long as ait's limit is at
+least as high.
 
 ### `aiq push [--remote r]`
 
@@ -695,17 +846,19 @@ inside a worker (`AIQ_JOB_TOKEN` set).
 
 ### Frame jobs
 
-Off unless `frame_jobs = on`.
-
-- **Questions.** A worker that needs an answer releases its issue with a
+- **Questions** (`frame_jobs = on`; off by default). A worker that needs an answer releases its issue with a
   `question: ...` note. The issue is not built again until a later
   `answer: ...` note. With frame jobs on, a planning job answers it (note
   `answer: <text> (frame job <n>)`, row `answered`), and the next build's
   brief lists the questions and answers. With them off, the issue is
   blocked `question: ... wake: owner` at once (it is never rebuilt in a loop).
-- **Planning.** An issue `ait next --frame` offers (idea or planned, approved
-  for framing) that no agent filed and that has no children yet gets one
-  planning job in a checkout of main. aiq files the children it proposes as
+- **Planning when idle** (`frame_when_idle`, on by default). Building
+  comes first: when a worker slot is still free after every buildable
+  issue has started (and nothing holds new builds), the next issue
+  `ait next --frame` offers (idea or planned, approved for framing in ait),
+  in its order, that no agent filed and that has no children yet gets one
+  planning job in a checkout of main (row reason `a worker was free and
+  nothing was ready to build`). aiq files the children it proposes as
   ready issues under it, with their `needs` links and the note
   `origin: agent frame job <n>`; they inherit the parent's approval, and the
   brief forbids outcomes beyond the parent's. The parent gets
@@ -769,10 +922,18 @@ is built or framed until you promote it. The job changes nothing itself.
 ### Verified-repair memory
 
 When an issue that was refused lands, aiq records each refusal cause it
-overcame with the refusal and the files the landed change touched (event
-`repair`). A rework brief for a refusal lists up to three such records of
-the same cause: most files in common with the branch first, then the most
-recent. Only landed (gate-verified) work is recorded.
+overcame with the refusal, the files the landed change touched and the
+commit it landed in (event `repair`). A rework brief for a refusal lists up
+to three such records of the same cause, most files in common with the
+branch first, then the most recent, each on one line: the issue and its
+title, why it was refused (its first 160 characters) and the commit it
+landed in, to `git show` when the worker needs more. The files are used
+for the ranking only, never listed. Only landed (gate-verified) work is
+recorded.
+
+A rework brief after a review lists the review's findings once, in full,
+under "What the review found"; the reason it gives for the resume stops
+before them.
 
 ### `aiq clean-room [on|off]`
 
@@ -789,10 +950,14 @@ of them fails (exit 7).
 
 Runs every `engine.*` and `clean.*` command once in the repository with a
 one-line brief, made lean as a worker's is (see "Lean worker commands"),
-and reports the input tokens of its first request: what
-every worker pays before it reads its task. Each `tools.<kind>` is measured
-on each of those commands too (`engine.claude + tools.build`), so the
-saving from trimming a kind's tools shows next to the plain command. Run it on the PC where the
+and reports the input tokens of its first request, less its one-line
+brief counted as a build's alarm counts a brief: what
+every worker pays before it reads its task. The plain command
+(`engine.claude`) is measured as a build runs it; then, once per distinct
+command, as each other kind of job runs it, named by what makes it differ:
+its tools (`engine.claude + tools.verify`) or its skills
+(`engine.claude + skills.verify`). Each row says which skills it loaded
+(`skills`) and which it named but this PC lacks (`skills_missing`). Run it on the PC where the
 workers run; it calls the model. Logs go under the repository's
 `.git/aiq/boot-cost/`. A command that exits non-zero (not signed in, a
 wrong path) measures nothing: aiq refuses with exit 7 (`CHECK_FAILED`),
@@ -820,7 +985,10 @@ Each tick, before new builds, an open review child nobody holds whose
 issue is in review is reviewed by a headless worker:
 
 - **A different model.** The review's tier is set at submit: the issue's
-  `reviewer`, else `deep` (or `standard` when the build was deep); then
+  `reviewer`, else `deep` (or `standard` when the build was deep). ait is
+  only ever given a tier: a `reviewer` that names an engine or a model
+  (`codex`, `opus`) becomes the tier whose `tier.<t>` uses it, else the
+  default; then
   `tier.<t>`. If that is the builder's own engine and model, the other of
   deep and standard is used. The command is `verify.<name>`, else
   `engine.<name>` (`clean.<name>` in the clean room), always a fresh
@@ -836,6 +1004,16 @@ issue is in review is reviewed by a headless worker:
   the brief says every changed file must be read before a pass or a fail. It asks for four lenses (criteria, tests,
   wired, reuse and legibility) and "does the diff do anything beyond the
   outcome?", and `prompt.verify` if set.
+- **The project's own lenses.** With `review_rules`, the project's rules
+  file (as the change has it) is in the brief, they win over the
+  reviewer's taste, a sixth check asks that the change follows them, and a
+  `rules` finding names the rule it breaks; like any finding it fails the
+  review. With `review_facts`, the output of the project's own command
+  (say, a list of the symbols the diff adds that already exist) is in the
+  brief as facts to check against. aiq's brief carries no project's
+  conventions itself. The rules add about 50 words plus at most
+  `review_rules_lines` lines; the facts about 30 words plus at most
+  `review_facts_lines` lines.
 - **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
   `summary:`, `finding: <lens> | <where> | <what>` and `scope:` lines to
   the file in `AIQ_VERDICT`, and one `read: <path>` line for each file the
@@ -851,7 +1029,9 @@ issue is in review is reviewed by a headless worker:
   change and runs every cited test after the review, so the reviewer runs
   no builds or tests (their output filled reviewers' context with
   400,000 to 1,900,000 tokens per review) and judges from the whole diff:
-  the part shown and every file listed as not shown.
+  the part shown and every file listed as not shown. It may open other
+  files and search the codebase, to check whether what the diff adds
+  already exists.
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
@@ -969,7 +1149,8 @@ most once a second, with `overview --if-head` where ait has it, else
 them. A page you open again shows its last answer at once, with a
 "refreshing" spinner, while it reloads.
 
-- **Bridge**: tiles (Needs you, Builders, Breaker, Ship train with its ETA
+- **Bridge**: tiles (Needs you, Builders, Breaker, aiq errors (aiq's own
+  engine errors in the last 24 h and the newest one's reason), Ship train with its ETA
   from the median gate time, Main, Gate, Machines, Ceremony), the link to
   ait (its version, call time, last good call, and mismatches), the plan
   usage the engine last reported (each window, 5-hour and weekly, with
@@ -1002,7 +1183,14 @@ them. A page you open again shows its last answer at once, with a
   away under **Full message**. Below that come what changes, why it is the
   owner's, its buttons and the command that does the same. Every item has a button: a held publish can
   be taken out of the queue, a sampled transcript opens in the page, an
-  alarm opens the setting it names.
+  alarm opens the setting it names. A hold on a protected path recommends
+  from the change itself, in one line under "aiq's advice": "Land it" when
+  it is small (`protected_land_lines`, 20 changed lines at most) and leaves the referee alone
+  (aiq's config, the gate and holdout scripts); no recommendation, and
+  "read the diff", when it changes the referee or more. "Send it back" is
+  never recommended for you. The Bridge's lanes list your delegated issues
+  first among the queued ones, and warn while `workers` is above ait's
+  `wip.in_progress`.
 - **Stat cards** (the Bridge's tiles and each page's cards): a value too
   long for its card (a path, the gate command) shows on one line in
   smaller type, cut with `…`; hovering the card shows its label, full
@@ -1010,8 +1198,8 @@ them. A page you open again shows its last answer at once, with a
 - **Work**: every open issue in ait's board order (backlog, ready, waiting,
   running, in review; within each, ait's own priority, rank and id), with
   chips (priority, the running job, who holds the claim), what delegating
-  it would do, a Delegate button, the burst ceiling (`burst_max`) and
-  recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
+  it would do, a Delegate button, your queue of delegated issues (with the
+  `--now` switch) and recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
   and its latest steps (what the worker said, each tool call, errors),
   refreshed every 4 s while it runs; "Open transcript" shows every step. A
   running build has a Stop button: the worker stops the engine, the issue
@@ -1044,8 +1232,8 @@ them. A page you open again shows its last answer at once, with a
   git), and main's commits the remote does not have yet (as of the last
   fetch or push) with "Push all" and "Push up to here", which run
   `aiq push`'s checks.
-- **Project settings**: clean room, pause/resume and automatic promotion as
-  switches, the burst ceiling as a stepper, and the workers, peak hours,
+- **Project settings**: clean room, pause/resume, automatic promotion and
+  frame when idle as switches, and the workers, peak hours,
   pause-at count, gate, gate timeout, protected paths and goal line as
   fields, each saved on its own, checked first (a bad value is refused
   with why), stored in aiq.db where it wins over the config file, and
@@ -1066,7 +1254,7 @@ them. A page you open again shows its last answer at once, with a
 `GET /api/<project>/job/<n>`, `GET /api/version`, `GET /api/update/latest`,
 `POST /api/update` (`{}` for the latest release, `{"rollback": true}`),
 `POST /api/update/upload` (the file as the body, up to 128 MB), `POST /api/<project>/action` with `{"do": ...}`:
-`delegate` (`ids`, `now`), `burst` (`value`), `clean_room`, `auto_promote`
+`delegate` (`ids`, `now`), `clean_room`, `auto_promote`, `frame_when_idle`
 (`on`), `pause` (`reason`), `resume`, `answer` (`id`, `text`: an `answer:`
 note as the session `owner`, and ready again if blocked), `refuse` (`id`,
 `text`: back to ready with the reason), `allow` (`id`), `promote` (`id`:
@@ -1075,7 +1263,7 @@ planned, or ready if planned with criteria), `drop` (`id`), `fix_link`
 issues by a worker that is gone, sends in-review issues whose branch is
 gone back to ready, and lists what is left), `marker` (`text`, `minutes`),
 `read` (`id`: a sampled transcript read), `set` (`key`, `value`: one of
-`auto_promote`, `burst_max`, `workers`, `peak_hours`, `needs_you_max`,
+`auto_promote`, `frame_when_idle`, `workers`, `peak_hours`, `needs_you_max`,
 `goal`, `gate`, `gate_timeout_minutes`, `protected_paths`, `baseline`; an
 empty value goes back to the file), `stop` (`id`: a running build's job),
 `unqueue` (`id`: a queued commit, or its start), `push` (`id`: a commit on
@@ -1313,6 +1501,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/canary.rs` | the gate canary |
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |
+| `src/lenses.rs` | the project's rules and facts in each review brief (`review_rules`, `review_facts`) |
 | `src/rework.rs` | rework: resume or fresh, the rework ceiling, build tokens per attempt |
 | `src/worker.rs` | `aiq worker`: the process around one headless model job |
 | `src/brief.rs` | the brief a build worker reads |
@@ -1326,14 +1515,19 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
-| `src/delegate.rs` | `aiq delegate` |
+| `src/delegate.rs` | `aiq delegate` and its queue |
+| `src/waits.rs` | a worker's `wait:` on another issue |
+| `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |
+| `src/protected.rs` | protected paths: the check, `aiq allow` by content, the advice in Waits on me |
+| `src/features.rs` | the API version and the features `aiq version` lists |
 | `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |
 | `src/breaker.rs` | the breaker |
 | `src/holds.rs` | why no job or build may start (shared by dispatch and status); the plan usage limit |
 | `src/redgate.rs` | a red gate's failing step and first errors, and whose fault it was |
 | `src/stalls.rs` | the stall checks and why slots are idle |
 | `src/digest.rs` | `aiq log`: a job's digest, and the subagents an engine's exit cut off |
-| `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents |
+| `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents, the role's skills |
+| `src/skills.rs` | role skills: each kind's skills copied into its pack, its settings file, its brief section |
 | `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |
 | `src/telemetry.rs` | samples, `aiq price`, markers |
 | `src/trials.rs` | `aiq trial` and the trial settings |

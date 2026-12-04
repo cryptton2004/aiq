@@ -281,6 +281,68 @@ fn projects_are_registered_and_reached_by_name() {
     let o = t.aiq(&["project", "add", &root, "--name", "other"]);
     assert_eq!(o.code, 4, "{}", o.stdout);
 
+    // One project is paused or removed without touching projects.cfg or
+    // restarting aiq run (petstore trial, 2026-12-04: undoing a tenant
+    // meant editing the registry by hand and restarting the run).
+    let o = t.aiq(&["project", "pause", "game", "--reason", "trial over"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(
+        t.aiq(&["project", "list"]).json["projects"][0]["paused"],
+        "trial over"
+    );
+    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    assert!(
+        o.json["paused"]
+            .as_str()
+            .unwrap()
+            .contains("whole project is paused"),
+        "{}",
+        o.stdout
+    );
+    // A paused project is not ticked at all; resumed, it is again.
+    let o = t.aiq_in(&t.dir, &["run", "--interval", "1", "--ticks", "2"]);
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(!o.stdout.contains("\"tick\":1"), "{}", o.stdout);
+    assert_eq!(t.aiq(&["project", "resume", "game"]).code, 0);
+    assert!(t.aiq(&["project", "list"]).json["projects"][0]["paused"].is_null());
+    // Removed while aiq run serves it: the run stops serving it at its next
+    // tick (here its only project, so the run ends by itself).
+    let mut run = t
+        .aiq_cmd(&t.dir, &["run", "--interval", "1", "--ticks", "60"], &[])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let o = t.aiq(&["project", "remove", "game"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let began = std::time::Instant::now();
+    let ended = loop {
+        if let Some(s) = run.try_wait().unwrap() {
+            break Some(s);
+        }
+        if began.elapsed().as_secs() > 20 {
+            let _ = run.kill();
+            let _ = run.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert!(
+        ended.is_some_and(|s| s.success()),
+        "aiq run kept serving it"
+    );
+    assert!(
+        t.aiq(&["project", "list"]).json["projects"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(t.aiq_in(&t.dir, &["status", "--project", "game"]).code, 3);
+    assert_eq!(t.aiq(&["project", "remove", "game"]).code, 3);
+    let o = t.aiq(&["project", "add", &root, "--name", "game", "--weight", "2"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+
     // Reached from another device too (2026-12-02: the dashboard would not
     // open from another PC at 192.168.1.49:7420). `--lan` needs the TLS
     // certificate first, and says how to make it.

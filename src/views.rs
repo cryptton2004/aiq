@@ -293,16 +293,20 @@ pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
     let witems = waits["items"].as_array().cloned().unwrap_or_default();
     let kinds = |k: &str| witems.iter().filter(|i| i["kind"] == k).count();
     let ov = crate::overview::get(&ait)?;
-    let queued: Vec<Value> = ov["next"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(4)
-        .map(|q| {
+    // The owner's delegations first (they start first), then ait's queue.
+    let delegated = crate::delegate::queue(repo)?;
+    let queued: Vec<Value> = delegated
+        .iter()
+        .map(|e| {
+            json!({"job": null, "kind": "delegated", "issue": e["issue"], "title": "delegated by you",
+            "state": "queued", "elapsed": "queued", "elapsed_ms": 0, "limit_ms": 1})
+        })
+        .chain(ov["next"].as_array().into_iter().flatten().take(4).map(|q| {
             json!({"job": null, "kind": "queued", "issue": q["id"], "title": q["title"],
             "state": "queued", "elapsed": "ready", "elapsed_ms": 0, "limit_ms": 1})
-        })
+        }))
         .collect();
+    let wip = wip_warning(cfg, &ov)?;
     let (train, _) = ship_train(&repo.project)?;
     let resources = cfg.get("gate_resources", "");
     let tile = |label: &str, value: String, note: String, tone: &str| json!({"label": label, "value": value, "note": note, "tone": tone});
@@ -344,8 +348,24 @@ pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
     Ok(
         json!({"project": repo.project, "tiles": tiles, "queued": queued,
         "links": [link(repo, cfg)?], "stalled": crate::stalls::lines(repo, cfg),
-        "idle": crate::stalls::idle(repo, cfg).ok().flatten(), "waits": witems.len()}),
+        "idle": crate::stalls::idle(repo, cfg).ok().flatten(), "waits": witems.len(),
+        "delegated": delegated.len(), "wip_warning": wip}),
     )
+}
+
+/// ait's `wip.in_progress` is a ceiling aiq reports, not a second throttle:
+/// a warning while this project's `workers` is above it.
+pub fn wip_warning(cfg: &Config, ov: &Value) -> Result<Option<String>> {
+    let workers = cfg.number("workers", 2)?;
+    Ok(ov["wip"]["in_progress"]["limit"]
+        .as_u64()
+        .filter(|limit| workers > *limit)
+        .map(|limit| {
+            format!(
+                "workers is {workers} but ait's wip.in_progress is {limit}: only {limit} job(s) can hold a claim. \
+                 Raise wip.in_progress in ait's config to at least {workers}."
+            )
+        }))
 }
 
 /// The Bridge's quick part: aiq.db and git only. The tiles and lists that
@@ -419,6 +439,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
             }),
             if breaker.is_some() { "bad" } else { "ok" },
         ),
+        crate::aiq_errors::tile(p, now)?,
         tile("Ship train", train, train_note, "idea"),
         tile(
             "Main",
@@ -482,7 +503,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r)?, "last24": last24, "dora": n7["dora"],
         "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "paused": paused,
         "stalled": [], "idle": null, "plan_usage": plan,
-        "breaker": breaker, "workers": workers, "burst_max": cfg.number("burst_max", 10)?}),
+        "breaker": breaker, "workers": workers}),
     )
 }
 
