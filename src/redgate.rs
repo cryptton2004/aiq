@@ -13,7 +13,7 @@
 //!   test: rework for the builder, with the step and the error in the
 //!   reason. Only the same failure again goes to the owner;
 //! - **environment**: the machine, not the change (LocalDB or SQL Server not
-//!   starting, a refused connection, a full disk, a usage limit): the issue
+//!   starting, a refused connection, a full disk): the issue
 //!   stays in review and is gated again later, never charged;
 //! - **flake**: every failing test is one that failed before on a tree that
 //!   later passed: gated again, never charged;
@@ -40,7 +40,11 @@ use std::path::Path;
 
 /// Words in a failing step's output that mean the machine failed, not the
 /// change (lower case).
-const ENVIRONMENT: [&str; 14] = [
+///
+/// No quota or rate-limit words: a gate's output is test output, and a test
+/// of a rate limiter prints them. The engine never runs inside a gate, so
+/// such words there are always the change's (2026-12-04).
+const ENVIRONMENT: [&str; 11] = [
     "localdb",
     "sql server",
     "a network-related or instance-specific error",
@@ -49,9 +53,6 @@ const ENVIRONMENT: [&str; 14] = [
     "could not connect to",
     "no space left on device",
     "there is not enough space on the disk",
-    "usage limit",
-    "rate limit",
-    "hit your",
     "being used by another process",
     "the process cannot access the file",
     "econnreset",
@@ -518,6 +519,16 @@ E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMorale
             classify(&d, &["Some.Test".into()], &[], false),
             Class::Environment(_)
         ));
+    }
+
+    #[test]
+    fn a_red_test_that_quotes_a_rate_limit_is_the_branch() {
+        let log = "  FAIL   Test (Application) (1:02, exit 1)\n\n=== Test (Application): FAIL; the last lines ===\nAssert.Equal() Failure: expected \"API Error: 429 rate limit\", got \"You've hit your usage limit reached\"\n";
+        let d = diagnose_text(log, None, WT);
+        assert_eq!(
+            classify(&d, &["Auth.Login_PastTheLimit_Gets429".into()], &[], false),
+            Class::Branch
+        );
     }
 
     #[test]

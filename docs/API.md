@@ -243,6 +243,15 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-04, api 1 (later)**: a job counts as ending on the usage limit
+  only when it failed and the engine's own result is the limit error
+  (`You've hit your ... limit`, `Claude AI usage limit reached`, or an
+  `API Error` with `429`, `rate_limit_error` or `usage_limit_reached`).
+  A job that finished, or one whose last usage report alone says
+  `rejected`, no longer pauses or opens the breaker; that report still
+  holds new launches until its reset. A red gate whose output mentions a
+  usage or rate limit is classed `branch`, no longer `environment`.
+
 - **2026-12-04, api 1**: aiq's own engine errors and a full review lane.
   A build job whose engine failed before its first turn, or could not find
   the session it was told to resume, keeps `aiq_error` in its data; `tick`

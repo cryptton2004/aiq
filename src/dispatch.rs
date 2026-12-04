@@ -291,7 +291,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": b}));
     }
-    if j.state == "exited" && crate::holds::limit_hit(&j.data) {
+    if j.state == "exited" && crate::holds::limit_hit(j.code.map(i64::from), &j.data) {
         return limit_pause(repo, j);
     }
     if j.state == "exited"

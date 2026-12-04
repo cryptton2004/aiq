@@ -20,30 +20,46 @@ use crate::error::Result;
 use crate::events::now_i64;
 use serde_json::Value;
 
-/// SQL: the job (in `jobs`, column `data`) ended on a plan usage or rate
-/// limit, by the engine's own words or its usage report.
-pub const LIMITED_SQL: &str =
-    "(lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%usage limit%'
-    OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%usage_limit_reached%'
-    OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%rate_limit_error%'
-    OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%api error: 429%'
-    OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%rate limit%'
-    OR lower(COALESCE(json_extract(data, '$.engine_result.result'), '')) LIKE '%hit your%limit%'
-    OR COALESCE(json_extract(data, '$.digest.plan_usage.status'), '') = 'rejected')";
+/// SQL: the job (in `jobs`, columns `code` and `data`) died on a plan usage
+/// or rate limit. The same rule as [`limit_hit`]: it failed, and the
+/// engine's own result is a limit error. Words in a successful result never
+/// count, nor a failure that only talks about rate limiting: a review of a
+/// rate-limiting change says "rate limit" (2026-12-04, the breaker opened
+/// twice that way). `instr` rather than `LIKE`, where `_` is a wildcard.
+pub const LIMITED_SQL: &str = "((COALESCE(code, 0) != 0
+      OR COALESCE(json_extract(data, '$.digest.result.is_error'), 0) = 1)
+    AND (instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'you''ve hit your') = 1
+      OR instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'you\u{2019}ve hit your') = 1
+      OR instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'claude ai usage limit reached') = 1
+      OR (instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'api error') = 1
+        AND (instr(lower(json_extract(data, '$.engine_result.result')), '429') > 0
+          OR instr(lower(json_extract(data, '$.engine_result.result')), 'rate_limit_error') > 0
+          OR instr(lower(json_extract(data, '$.engine_result.result')), 'usage_limit_reached') > 0))))";
 
-/// Did this job (its `data`) end on a plan usage or rate limit?
-pub fn limit_hit(data: &Value) -> bool {
+/// Did this job die on a plan usage or rate limit? Only when it failed
+/// (exit code not 0, or the engine called its result an error) and the
+/// engine's own result is a limit error: "You've hit your … limit",
+/// "Claude AI usage limit reached", or an API error that is a 429 or a
+/// rate-limit or usage-limit error. The engine's usage report says how the
+/// account stands, not how this job ended: it holds new launches through
+/// [`usage_hold`], and never marks a job.
+pub fn limit_hit(code: Option<i64>, data: &Value) -> bool {
+    let failed = code.is_some_and(|c| c != 0) || data["digest"]["result"]["is_error"] == true;
+    if !failed {
+        return false;
+    }
     let text = data["engine_result"]["result"]
         .as_str()
         .unwrap_or("")
+        .trim_start()
         .to_lowercase();
-    text.contains("usage limit")
-        || text.contains("rate limit")
-        || text.contains("usage_limit_reached")
-        || text.contains("rate_limit_error")
-        || text.contains("api error: 429")
-        || (text.contains("hit your") && text.contains("limit"))
-        || data["digest"]["plan_usage"]["status"] == "rejected"
+    text.starts_with("you've hit your")
+        || text.starts_with("you\u{2019}ve hit your")
+        || text.starts_with("claude ai usage limit reached")
+        || (text.starts_with("api error")
+            && (text.contains("429")
+                || text.contains("rate_limit_error")
+                || text.contains("usage_limit_reached")))
 }
 
 /// The latest reset (ms) of a rejected window in a plan usage report, and
@@ -151,19 +167,135 @@ mod tests {
         assert_eq!(usage_text(&allowed, at), None);
     }
 
+    /// The cases the SQL and the code must agree on: (exit code, data,
+    /// died on the limit).
+    fn cases() -> Vec<(Option<i64>, Value, bool)> {
+        let r = |text: &str, is_error: Option<bool>, plan: &str| {
+            let mut d = json!({"engine_result": {"result": text},
+                "digest": {"plan_usage": {"status": plan}}});
+            if let Some(e) = is_error {
+                d["digest"]["result"] = json!({"is_error": e});
+            }
+            d
+        };
+        vec![
+            // A real limit death: exit 1, the engine's own message.
+            (
+                Some(1),
+                r(
+                    "You've hit your 5-hour limit · resets 10:30pm",
+                    Some(true),
+                    "rejected",
+                ),
+                true,
+            ),
+            // A typographic apostrophe, and no usage report.
+            (
+                Some(1),
+                r("You\u{2019}ve hit your weekly limit", None, ""),
+                true,
+            ),
+            (
+                Some(1),
+                r(
+                    "API Error: 429 {\"error\":{\"type\":\"rate_limit_error\"}}",
+                    None,
+                    "",
+                ),
+                true,
+            ),
+            (
+                None,
+                r("Claude AI usage limit reached|1796384400", Some(true), ""),
+                true,
+            ),
+            // A passing review of a rate-limiting change.
+            (
+                Some(0),
+                r(
+                    "Verdict: pass. The call past the rate limit gets 429.",
+                    Some(false),
+                    "allowed",
+                ),
+                false,
+            ),
+            // A success with no is_error recorded.
+            (
+                Some(0),
+                r(
+                    "You've hit your limit is what the new page says.",
+                    None,
+                    "allowed",
+                ),
+                false,
+            ),
+            // A success whose last usage report was rejected: the account
+            // is out, but this job finished its work.
+            (
+                Some(0),
+                r("All criteria are checked.", Some(false), "rejected"),
+                false,
+            ),
+            // A failure that only talks about rate limits.
+            (
+                Some(1),
+                r(
+                    "The rate limit test failed: expected 429, got 200.",
+                    Some(true),
+                    "allowed",
+                ),
+                false,
+            ),
+            // `_` is no wildcard.
+            (
+                Some(1),
+                r("API Error: rateXlimitYerror", Some(true), ""),
+                false,
+            ),
+            // The message must lead the result.
+            (
+                Some(1),
+                r("Usage limit: you've hit your cap", Some(true), ""),
+                false,
+            ),
+        ]
+    }
+
     #[test]
     fn a_limit_death_is_told_apart_from_a_failure() {
-        let d = |r: &str| json!({"engine_result": {"result": r}});
-        assert!(limit_hit(&d(
-            "You've hit your 5-hour limit · resets 10:30pm (Europe/Bucharest)"
-        )));
-        assert!(limit_hit(&d("API Error: rate limit exceeded")));
-        assert!(limit_hit(&d(
-            "API Error: 429 {\"error\":{\"type\":\"usage_limit_reached\"}}"
-        )));
-        assert!(!limit_hit(&d("Both findings are fixed.")));
-        assert!(limit_hit(
-            &json!({"digest": {"plan_usage": {"status": "rejected"}}})
-        ));
+        for (n, (code, data, want)) in cases().into_iter().enumerate() {
+            assert_eq!(limit_hit(code, &data), want, "case {n}: {data}");
+        }
+    }
+
+    #[test]
+    fn the_sql_rule_matches_the_code_rule() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE jobs (id INTEGER PRIMARY KEY, code INTEGER, data TEXT)")
+            .unwrap();
+        let cases = cases();
+        for (code, data, _) in &cases {
+            c.execute(
+                "INSERT INTO jobs (code, data) VALUES (?1, ?2)",
+                rusqlite::params![code, data.to_string()],
+            )
+            .unwrap();
+        }
+        let hit: Vec<i64> = c
+            .prepare(&format!(
+                "SELECT id FROM jobs WHERE {LIMITED_SQL} ORDER BY id"
+            ))
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let want: Vec<i64> = cases
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.2)
+            .map(|(i, _)| i as i64 + 1)
+            .collect();
+        assert_eq!(hit, want);
     }
 }

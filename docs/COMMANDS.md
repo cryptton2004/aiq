@@ -466,8 +466,9 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      (`refuse_blocked_same`); `refuse_blocked_total` counts only refusals
      since the owner last answered, sent it back or had it gated again;
    - **the machine's** (the step's output names LocalDB or SQL Server
-     failing, a refused connection, a full disk, a file in use, a usage
-     limit): not charged. The issue stays in review (row `waiting`, cause
+     failing, a refused connection, a full disk, a file in use): not
+     charged. Quota or rate-limit words in a gate's output are the change's
+     (a test of a rate limiter prints them). The issue stays in review (row `waiting`, cause
      `gate-environment`) and is gated again after 15, 30, then every 60
      minutes; from the second such red in a row a `gate` item under
      `needs_you` asks the owner to fix the machine, and the next green gate
@@ -725,10 +726,12 @@ workers; nobody needs to be at the PC.
   working (<what it was doing>); ...`, which tells it to finish the work
   itself. A subagent the worker stopped on purpose does not count. A
   second stop blocks the issue for the owner, as for any stop.
-- **Usage limit.** A job that ends on the engine's plan usage or rate
-  limit (its usage report says rejected, or its result says so: a usage
-  or rate limit, `usage_limit_reached`, `rate_limit_error` or a `429`)
-  did no work: it is `paused` (not a stop, never charged, never sent
+- **Usage limit.** A job that dies on the engine's plan usage or rate
+  limit (it failed, and the engine's own result is the limit error:
+  "You've hit your ... limit", "Claude AI usage limit reached", or an
+  `API Error` that is a `429`, `rate_limit_error` or `usage_limit_reached`)
+  did no work. A job that finished, or a failure that only talks about rate
+  limits (a test of a rate limiter), never counts: it is `paused` (not a stop, never charged, never sent
   to the owner) until the reset the engine reported (30 minutes when it
   named none), then resumed. While the engine's last usage report says a
   window is used up, no job of any kind starts; `aiq status` says until
@@ -1270,7 +1273,7 @@ Settings set here (aiq.db) win over the config file.
 While the breaker is open no new build starts in the project; reviews,
 evidence, integration, publishes and the main-red fix go on. It opens on
 main red, on `breaker_failures` failed jobs within `breaker_window`
-minutes, on a plan usage or rate limit the engine reported (one whose reset
+minutes, on a job that died on a plan usage or rate limit (as above; one whose reset
 the engine named holds only until that reset), or on too much ceremony:
 more than `ceremony_max` wasted jobs per publish over 24 h, naming the
 three issues with the most. A job is wasted when its ticket was refused

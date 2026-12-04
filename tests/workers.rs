@@ -603,6 +603,24 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert_ne!(t.issue(&u)["issue"]["state"], "blocked");
     t.ait_ok(&["state", &u, "dropped", "--reason", "test", "--force"]);
 
+    // A run that finishes and only talks about rate limits did not die on
+    // one (2026-12-04: a passing review of a rate-limiter change opened the
+    // breaker for 30 minutes): the breaker stays closed and nothing pauses.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write limiter.txt yes\nbuild commit\nbuild check test:Limiter.Works\n\
+         build say Done: the call past the rate limit gets API Error: 429 in its test.\n",
+    )
+    .unwrap();
+    let r = t.ready("Rate limiter", "the limiter works");
+    let o = t.tick_until(&fast, |o| state(o, &r) == "submitted");
+    assert!(worker(&o, &r).is_some(), "{}", o.stdout);
+    let o = t.aiq_cfg(&["status"]);
+    let idle = o.json["idle"].as_str().unwrap_or("");
+    assert!(!idle.contains("breaker open"), "{}", o.stdout);
+    assert!(!idle.contains("usage limit"), "{}", o.stdout);
+    t.ait_ok(&["state", &r, "dropped", "--reason", "test", "--force"]);
+
     // A run that exits 0 while its subagent is still working (CORE-6-10's
     // job 70: "the subagent is still working", recorded as done) is not
     // finished: it is resumed and told to finish the work itself.
