@@ -28,11 +28,13 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::verdict::{Verdict, parse, refuted};
 use crate::{git, integrate, jobs, launch};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use verdict::{Verdict, parse, refuted, unread};
+
+mod verdict;
 
 /// Open review children nobody holds, whose parent is in review.
 fn open_reviews(ait: &Ait) -> Result<Vec<Value>> {
@@ -167,17 +169,17 @@ fn launch_one(
         })
         .collect();
     let verdict = logs.join("verdict.txt");
-    let text = match refute {
-        None => crate::trials::with_impact(
-            cfg,
-            &dir,
-            &logs,
-            parent,
-            &base,
-            &tip,
-            crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict, &dir)?,
-        )?,
-        Some(f) => crate::brief::refute(&show, &base, &tip, f, &verdict),
+    let (text, unshown) = match refute {
+        None => {
+            let (brief, unshown) =
+                crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict, &dir)?;
+            let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
+            (brief, unshown)
+        }
+        Some(f) => (
+            crate::brief::refute(&show, &base, &tip, f, &verdict),
+            Vec::new(),
+        ),
     };
     let text = text + &crate::skills::section("verify", &pack, &words);
     let brief_path = logs.join("brief.md");
@@ -213,6 +215,7 @@ fn launch_one(
         "mode": if refute.is_some() { "refute" } else { "review" },
         "impact": if refute.is_some() { Value::Null } else { crate::trials::arm_value(cfg, parent) },
         "findings": refute.unwrap_or_default(),
+        "unshown": unshown,
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
@@ -358,8 +361,11 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
         let read = if j.data["mode"] == "refute" {
             Ok(refuted(&text.unwrap_or_default(), &j.data["findings"]))
         } else {
+            let log =
+                std::fs::read_to_string(j.data["log"].as_str().unwrap_or("")).unwrap_or_default();
             text.map_err(|_| "it wrote no verdict".to_string())
                 .and_then(|t| parse(&t))
+                .and_then(|v| unread(v, &j.data["unshown"], &log))
         };
         match read {
             Ok(v) => return verdict_done(ait, &me, repo, cfg, j, &g, &v),

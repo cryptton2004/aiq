@@ -96,7 +96,8 @@ reads it again for each request.
 | `boot_budget` | `0` (none); a build's start-up tokens over it (fresh sessions only) raise a Needs-you item |
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
-| `review_diff_lines` | `800` (diff lines put in a review brief) |
+| `review_diff_lines` | `800` (diff lines a review brief shows, whole files only; changed files that do not fit are listed, and the reviewer must read each) |
+| `review_skip` | none; comma-separated globs (as `protected_paths`) of changed files a review leaves out and need not read, such as lockfiles. Files `.gitattributes` marks `linguist-generated` are left out too |
 | `review_rules` / `review_rules_lines` | none / `200`; a file in the repository with the project's rules for every change. Its text as the reviewed change has it goes into every review brief under "Project rules", at most that many lines (the brief says when it was cut), with a sixth check ("the change follows the project's rules above") and a `rules` finding kind. Unset, or no such file in the change: nothing is said |
 | `review_facts` / `review_facts_lines` / `review_facts_seconds` | none / `100` / `120`; a command run in the review's checkout before each review (`{base}` and `{tip}` filled in, `AIQ_BASE` and `AIQ_TIP` set; it should only read). Its stdout goes into the brief under "Facts about this change", at most that many lines. If it fails, prints nothing or runs too long, the brief says the facts are missing and the review runs anyway |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
@@ -1011,8 +1012,15 @@ issue is in review is reviewed by a headless worker:
   the submitted commit, `<worktrees>/verify-<REVIEW>`, removed afterwards.
 - **Blind by construction.** aiq writes the brief from the goal and parent,
   the outcome, the criteria with their evidence keys, the base commit, the
-  diff (up to `review_diff_lines`) and the cited tests. No note or handoff
-  of the builder's is in it. It asks for four lenses (criteria, tests,
+  diff and the cited tests. No note or handoff of the builder's is in it.
+  The diff is shown file by file, whole files only, while it fits in
+  `review_diff_lines`; a file is never cut in the middle. Every changed
+  file that does not fit is listed under "Files not shown above" with the
+  exact command that shows it (`git diff <base> <tip> -- "<path>"`), and
+  the brief says every changed file must be read before a pass or a fail.
+  Files matched by `review_skip`, or marked `linguist-generated` in the
+  change's `.gitattributes`, are not shown and not required; the brief
+  lists them under "Files left out". It asks for four lenses (criteria, tests,
   wired, reuse and legibility) and "does the diff do anything beyond the
   outcome?", and `prompt.verify` if set.
 - **The project's own lenses.** With `review_rules`, the project's rules
@@ -1034,10 +1042,20 @@ issue is in review is reviewed by a headless worker:
   gate (`refuse_blocked_same`, `refuse_blocked_total`); its rework resumes
   the builder's session with the findings. Rows: `started`, `reviewing`,
   `passed`, `changes requested`.
+- **Every listed file is read, or the verdict does not count.** aiq checks
+  the reviewer's own tool calls in its engine log: a file counts as read
+  when the session opened it, or ran `git diff`, `git show` or a file
+  printer (`cat`, `type`, `Get-Content`, ...) naming it, or ran a whole
+  `git diff` with no paths (not `--stat` or `--name-only`). A verdict
+  given without reading one of the listed files is not usable (the reason
+  names them), so the review starts again as below. An engine whose log
+  holds no tool calls is taken at its word: its verdict names each listed
+  file on a `read: <path>` line.
 - **A review reads; it does not run.** The brief says the gate builds the
   change and runs every cited test after the review, so the reviewer runs
   no builds or tests (their output filled reviewers' context with
-  400,000 to 1,900,000 tokens per review) and judges from the diff. It may
+  400,000 to 1,900,000 tokens per review) and judges from the whole diff:
+  the part shown and every file listed as not shown. It may
   open other files and search the codebase, to check whether what the diff
   adds already exists.
 - **A re-review knows its history.** From the second review of an issue
@@ -1567,7 +1585,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/review.rs` | blind review jobs |
 | `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
 | `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
-| `src/verdict.rs` | reading a reviewer's verdict file and a refutation |
+| `src/review/verdict.rs` | reading a reviewer's verdict file, a refutation, and the read check |
 | `src/review_history.rs` | what a re-review is told about earlier rounds |
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |

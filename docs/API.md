@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "recheck"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -287,6 +287,17 @@ part of the contract yet.
   holds new launches until its reset. A red gate whose output mentions a
   usage or rate limit is classed `branch`, no longer `environment`.
 
+- **2026-12-04, api 1**: a review never judges a cut diff. The review
+  brief shows whole files only, up to `review_diff_lines`, lists every
+  other changed file with `git diff <base> <tip> -- "<path>"`, and leaves
+  out files matched by the new cfg key `review_skip` or marked
+  `linguist-generated`. A verdict whose session never read a listed file
+  (checked in the engine log; `read: <path>` verdict lines when the log
+  has no tool calls) is refused like a missing verdict (tick row state
+  `resumed`, `reason` starting `it never read` or ``its verdict names no
+  `read:` line for``); a second time the review is blocked for the owner.
+  Verify job data gains `unshown` (the listed files). Feature
+  `review-read-check`.
 - **2026-12-04, api 1**: aiq's own engine errors and a full review lane.
   A build job whose engine failed before its first turn, or could not find
   the session it was told to resume, keeps `aiq_error` in its data; `tick`

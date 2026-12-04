@@ -76,7 +76,13 @@ gate, workers, and a smoke test.
 2. **Another model reviews it blind.** The review sees the outcome, the
    criteria and the diff, plus the project's own rules file and facts
    command when the config names them (`review_rules`, `review_facts`).
-   It may search the codebase for reuse but runs nothing. Findings send the issue back to its builder,
+   It may search the codebase for reuse but runs nothing. A diff too
+   large for the brief is shown whole file by whole file, and every file
+   left out is listed with the command that shows it: aiq throws away a
+   verdict from a reviewer that did not read each of them and reviews
+   again. Files you mark as generated (`review_skip`, or
+   `linguist-generated` in `.gitattributes`) are left out of the review.
+   Findings send the issue back to its builder,
    with the reasons, in the same model session. A re-review is told what
    earlier rounds found and what the rework changed, and judges whether
    those findings still hold rather than starting from scratch.

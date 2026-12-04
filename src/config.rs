@@ -47,6 +47,7 @@ const KNOWN: &[&str] = &[
     "budget_pause_minutes",
     "prompt_prohibitions_max",
     "review_diff_lines",
+    "review_skip",
     "review_rules",
     "review_rules_lines",
     "review_facts",
