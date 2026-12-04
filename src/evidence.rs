@@ -12,7 +12,7 @@
 //! them (`ait criteria --check --force`) and notes it; the next integration
 //! uses the cached gate. The gate is green and only names are wrong, so a
 //! job that leaves nothing usable, writes back the evidence the criteria
-//! already have (CORE-7-05) or keys that still name no passed test sends
+//! already have (APP-7-05) or keys that still name no passed test sends
 //! the issue back to its builder with the candidates (cause
 //! `evidence-keys`), never straight to the owner; a repeat blocks it like
 //! any repeated refusal. A second hold of the same submission after the
@@ -409,7 +409,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
         };
         if let Some(why) = failure {
             // The gate is green and only the names are wrong: never the
-            // owner's (CORE-7-05, FW-100-68/-69/-77). The builder gets the
+            // owner's (APP-7-05, OPS-100-68/-69/-77). The builder gets the
             // keys that do not hold and the gate's candidates for each; a
             // second time for the same cause goes to the owner (§14.1).
             end("failed")?;

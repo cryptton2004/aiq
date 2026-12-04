@@ -488,7 +488,7 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      on the same tip is charged as the branch's;
    - **other issues' tracker state** (the failing step is the tracker check,
      its name contains `ait check`, and every issue id its errors name is
-     outside the gated issues, such as `DONE_NOT_MERGED CORE-102-56` for an
+     outside the gated issues, such as `DONE_NOT_MERGED APP-102-56` for an
      issue closed by hand): not charged, handled like the machine's
      (`gate-environment`, gated again after 15, 30, then 60 minutes; from
      the second in a row a `gate` item asks the owner to fix those issues);
@@ -1237,7 +1237,7 @@ them. A page you open again shows its last answer at once, with a
   job transcripts a week to read (marked read from the page; the three are
   picked once per week and kept, so once they are read nothing more comes
   until the next week). Each one opens with a one-line headline in plain
-  words (for example "Review sent CORE-6-10 back: 4 findings"), then its
+  words (for example "Review sent APP-6-10 back: 4 findings"), then its
   details in labelled parts: what happened, the likely cause and the next
   step for an alarm; a review's findings one per line, each with its kind,
   its file:line (a link that opens the file at that line in VS Code) and

@@ -396,7 +396,7 @@ fn submittable(
 
 /// The service submits (design §3): the note, `in_review`, a review child.
 /// Each step is done once: a tick that failed half-way (ait refused the
-/// review child) does not write the note again (FRM-105-25 got the same
+/// review child) does not write the note again (WEB-105-25 got the same
 /// `submitted <sha>` note once a minute for 10 minutes). While ait's review
 /// lane is full the build is held (`crate::backpressure`).
 fn submit(

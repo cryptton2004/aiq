@@ -1,4 +1,4 @@
-//! A full review lane is back-pressure (PenAndPaperPOC, 2026-12-04: ait's
+//! A full review lane is back-pressure (2026-12-04: ait's
 //! `wip.in_review` sat at 8/8 while four builders kept producing; aiq
 //! retried each finished build's move to review once a minute, 105
 //! `WIP_LIMIT` errors in two hours, and relaunched builds that failed at

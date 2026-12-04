@@ -336,22 +336,22 @@ mod tests {
 
     #[test]
     fn host_paths_become_this_pcs_longest_first() {
-        let logs = json!("E:\\aiq\\logs\\game\\7");
-        let dir = json!("E:\\w\\game.worktrees\\task-CORE-1-01");
-        let root = json!("E:\\w\\game");
+        let logs = json!("E:\\aiq\\logs\\demo\\7");
+        let dir = json!("E:\\w\\demo.worktrees\\task-APP-1-01");
+        let root = json!("E:\\w\\demo");
         let p = pairs(&[
             (&logs, Path::new("C:\\a\\agent\\t1")),
-            (&dir, Path::new("C:\\c\\game.worktrees\\task-CORE-1-01")),
-            (&root, Path::new("C:\\c\\game")),
+            (&dir, Path::new("C:\\c\\demo.worktrees\\task-APP-1-01")),
+            (&root, Path::new("C:\\c\\demo")),
         ]);
         assert_eq!(
-            map("--pack E:\\aiq\\logs\\game\\7\\pack", &p),
+            map("--pack E:\\aiq\\logs\\demo\\7\\pack", &p),
             "--pack C:\\a\\agent\\t1\\pack"
         );
-        assert_eq!(map("cd E:\\w\\game\\src", &p), "cd C:\\c\\game\\src");
+        assert_eq!(map("cd E:\\w\\demo\\src", &p), "cd C:\\c\\demo\\src");
         assert_eq!(
-            map("E:\\w\\game.worktrees\\task-CORE-1-01\\x", &p),
-            "C:\\c\\game.worktrees\\task-CORE-1-01\\x"
+            map("E:\\w\\demo.worktrees\\task-APP-1-01\\x", &p),
+            "C:\\c\\demo.worktrees\\task-APP-1-01\\x"
         );
     }
 }

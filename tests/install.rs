@@ -34,7 +34,7 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
             .unwrap()
             .contains("-AtLogOn")
     );
-    let gate = t.dir.join("game.worktrees").join("gate");
+    let gate = t.dir.join("demo.worktrees").join("gate");
     assert!(gate.join("a.txt").exists());
     // Detached at main; the owner's checkout is still on main.
     assert_eq!(t.git_in(&gate, &["rev-parse", "HEAD"]), t.main_sha());
@@ -67,7 +67,7 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert!(t.dir.join("wts").join("gate").join("a.txt").exists());
     let t = T::new("occupied");
-    std::fs::create_dir_all(t.dir.join("game.worktrees").join("gate")).unwrap();
+    std::fs::create_dir_all(t.dir.join("demo.worktrees").join("gate")).unwrap();
     let o = t.aiq(&["install"]);
     assert_eq!(o.code, 4);
     assert_eq!(o.json["error"]["code"], "REFUSED");
@@ -258,18 +258,18 @@ fn bad_config_and_usage_exit_2() {
 fn projects_are_registered_and_reached_by_name() {
     let t = T::new("registry");
     let root = t.repo.to_string_lossy().to_string();
-    let o = t.aiq(&["project", "add", &root, "--name", "game", "--weight", "2"]);
+    let o = t.aiq(&["project", "add", &root, "--name", "demo", "--weight", "2"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     let o = t.aiq(&["project", "list"]);
-    assert_eq!(o.json["projects"][0]["name"], "game");
+    assert_eq!(o.json["projects"][0]["name"], "demo");
     assert_eq!(o.json["projects"][0]["weight"], 2);
     // From anywhere, by name; status names the project.
-    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    let o = t.aiq_in(&t.dir, &["status", "--project", "demo"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
-    assert_eq!(o.json["project"], "game");
+    assert_eq!(o.json["project"], "demo");
     // Silence is never success: with no aiq run ticking, other commands
     // in a registered project warn on stderr.
-    let o = t.aiq_in(&t.dir, &["marker", "list", "--project", "game"]);
+    let o = t.aiq_in(&t.dir, &["marker", "list", "--project", "demo"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert!(
         o.stderr.contains("WARNING: aiq run has never ticked"),
@@ -284,13 +284,13 @@ fn projects_are_registered_and_reached_by_name() {
     // One project is paused or removed without touching projects.cfg or
     // restarting aiq run (petstore trial, 2026-12-04: undoing a tenant
     // meant editing the registry by hand and restarting the run).
-    let o = t.aiq(&["project", "pause", "game", "--reason", "trial over"]);
+    let o = t.aiq(&["project", "pause", "demo", "--reason", "trial over"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert_eq!(
         t.aiq(&["project", "list"]).json["projects"][0]["paused"],
         "trial over"
     );
-    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    let o = t.aiq_in(&t.dir, &["status", "--project", "demo"]);
     assert!(
         o.json["paused"]
             .as_str()
@@ -303,7 +303,7 @@ fn projects_are_registered_and_reached_by_name() {
     let o = t.aiq_in(&t.dir, &["run", "--interval", "1", "--ticks", "2"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert!(!o.stdout.contains("\"tick\":1"), "{}", o.stdout);
-    assert_eq!(t.aiq(&["project", "resume", "game"]).code, 0);
+    assert_eq!(t.aiq(&["project", "resume", "demo"]).code, 0);
     assert!(t.aiq(&["project", "list"]).json["projects"][0]["paused"].is_null());
     // Removed while aiq run serves it: the run stops serving it at its next
     // tick (here its only project, so the run ends by itself).
@@ -314,7 +314,7 @@ fn projects_are_registered_and_reached_by_name() {
         .spawn()
         .unwrap();
     std::thread::sleep(std::time::Duration::from_secs(2));
-    let o = t.aiq(&["project", "remove", "game"]);
+    let o = t.aiq(&["project", "remove", "demo"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     let began = std::time::Instant::now();
     let ended = loop {
@@ -338,9 +338,9 @@ fn projects_are_registered_and_reached_by_name() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(t.aiq_in(&t.dir, &["status", "--project", "game"]).code, 3);
-    assert_eq!(t.aiq(&["project", "remove", "game"]).code, 3);
-    let o = t.aiq(&["project", "add", &root, "--name", "game", "--weight", "2"]);
+    assert_eq!(t.aiq_in(&t.dir, &["status", "--project", "demo"]).code, 3);
+    assert_eq!(t.aiq(&["project", "remove", "demo"]).code, 3);
+    let o = t.aiq(&["project", "add", &root, "--name", "demo", "--weight", "2"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
 
     // Reached from another device too (2026-12-02: the dashboard would not
@@ -395,7 +395,7 @@ fn projects_are_registered_and_reached_by_name() {
     let cookie = format!("Cookie: aiq_device={token}\r\n");
     let r = get("/api/projects", &cookie);
     assert_eq!(r.code, 200, "{}", r.body);
-    assert!(r.body.contains("\"game\""), "{}", r.body);
+    assert!(r.body.contains("\"demo\""), "{}", r.body);
     assert!(get("/", &cookie).body.contains("<html"));
     // Buttons work from the page itself, never from another site.
     let act = |origin: &str| {
@@ -403,7 +403,7 @@ fn projects_are_registered_and_reached_by_name() {
             port,
             &fp,
             "POST",
-            "/api/game/action",
+            "/api/demo/action",
             &format!("{cookie}X-Aiq: 1\r\nOrigin: {origin}\r\nContent-Type: application/json\r\n"),
             r#"{"do":"pause","reason":"from the laptop"}"#,
         )
@@ -411,7 +411,7 @@ fn projects_are_registered_and_reached_by_name() {
     assert_eq!(act("https://evil.example").code, 403);
     let r = act(&format!("https://127.0.0.1:{port}"));
     assert_eq!(r.code, 200, "{}", r.body);
-    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    let o = t.aiq_in(&t.dir, &["status", "--project", "demo"]);
     assert!(o.stdout.contains("from the laptop"), "{}", o.stdout);
     // Updating aiq stays on the host.
     let r = https(

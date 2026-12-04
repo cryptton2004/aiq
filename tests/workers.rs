@@ -24,7 +24,7 @@ fn state(o: &common::Out, id: &str) -> String {
 fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let t = T::tenant("build");
     t.with_engine(
-        "workers = 1\nneeds_you_max = 1\ngoal = Ship the game\nideas_per_day = 1\n\
+        "workers = 1\nneeds_you_max = 1\ngoal = Ship the demo\nideas_per_day = 1\n\
          impact = git show --stat --format= HEAD\npolicy = oldest\n\
          review_rules = built.txt\nreview_facts = git diff --stat {base} {tip}\n",
     );
@@ -54,14 +54,14 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let filed = |title: &str, state: &str| {
         t.ait_ok(&[
             "add",
-            "CORE",
+            "APP",
             title,
             "--criteria",
             "x",
             "--state",
             state,
             "--as",
-            "aiq-build-CORE-9-99",
+            "aiq-build-APP-9-99",
         ])["issue"]["id"]
             .as_str()
             .unwrap()
@@ -132,7 +132,7 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
         "{calls:?}"
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
-    assert!(brief.contains("Project goal: Ship the game"), "{brief}");
+    assert!(brief.contains("Project goal: Ship the demo"), "{brief}");
     assert!(brief.contains("1. A is built"), "{brief}");
     // No green gate yet and no `test_keys`: keys as the gate names them.
     assert!(
@@ -267,7 +267,7 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
             std::fs::write(t.cfg(), cfg).unwrap();
         }
         if n == 2 {
-            // The project prints its own keys for builders (FW-101-18).
+            // The project prints its own keys for builders (OPS-101-18).
             let cfg = std::fs::read_to_string(t.cfg()).unwrap();
             std::fs::write(t.cfg(), format!("{cfg}test_keys = tools/test-keys\n")).unwrap();
         }
@@ -389,7 +389,7 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let c = t.ready("Build C on the laptop", "C is built");
     t.tick_until(&[], |_| t.issue(&c)["issue"]["state"] == "done");
     assert_eq!(t.read("laptop.txt"), "yes\n");
-    let wts = laptop.clone_dir().parent().unwrap().join("game.worktrees");
+    let wts = laptop.clone_dir().parent().unwrap().join("demo.worktrees");
     assert!(
         wts.join(format!("task-{c}")).is_dir(),
         "built on the laptop"
@@ -598,7 +598,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         "{calls:?}"
     );
     // Its session had grown to 200,000 tokens of context, more than a
-    // resume should replay on every request (CORE-7-05 read 430,000 per
+    // resume should replay on every request (APP-7-05 read 430,000 per
     // request): it carries on in a new session, told so by its brief.
     assert!(!last.contains("--resume"), "{calls:?}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{u}.2"))).unwrap();
@@ -625,7 +625,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(!idle.contains("usage limit"), "{}", o.stdout);
     t.ait_ok(&["state", &r, "dropped", "--reason", "test", "--force"]);
 
-    // A run that exits 0 while its subagent is still working (CORE-6-10's
+    // A run that exits 0 while its subagent is still working (APP-6-10's
     // job 70: "the subagent is still working", recorded as done) is not
     // finished: it is resumed and told to finish the work itself.
     std::fs::write(
@@ -666,7 +666,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     let q = t.ready("Colour", "the colour is set");
     t.ait_ok(&["note", &q, "question: which colour?"]);
-    let p = t.ait_ok(&["add", "CORE", "Big feature", "--state", "planned"])["issue"]["id"]
+    let p = t.ait_ok(&["add", "APP", "Big feature", "--state", "planned"])["issue"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -714,13 +714,13 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
     assert!(why.contains("the same Bash call 3 times"), "{why}");
 
-    // The owner delegates (PenAndPaperPOC, 2026-12-03: a delegation of 26
+    // The owner delegates (2026-12-03: a delegation of 26
     // ids claimed them all at once and dropped the rest at ait's WIP
     // limit). The ids are queued and nothing is claimed; the next free
     // workers start them in order: the ready issue is built, the idea
     // framed. The blocked issue shows its question instead.
     let d = t.ready("Delegated", "it is done");
-    let idea = t.ait_ok(&["add", "CORE", "An idea", "--state", "idea"])["issue"]["id"]
+    let idea = t.ait_ok(&["add", "APP", "An idea", "--state", "idea"])["issue"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -775,8 +775,8 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     }
 
     // A worker that can finish only once another issue is done says so
-    // with a `wait:` note (KNT-9-15, 2026-12-03, asked the owner to answer
-    // once KNT-9-10 was on main). aiq gives its claim back and ait keeps it
+    // with a `wait:` note (DOC-9-15, 2026-12-03, asked the owner to answer
+    // once DOC-9-10 was on main). aiq gives its claim back and ait keeps it
     // out of `next`; it never waits on the owner. Once the other issue is
     // done, its builder resumes in the same session.
     let x = t.ready("Merge first", "it is merged");
@@ -907,7 +907,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(view["dir"].is_string(), "{view}");
     assert!(view["steps"].to_string().contains("Bash ls"), "{view}");
 
-    // A `test:` key with spaces is criterion text, not a test (FW-100-76:
+    // A `test:` key with spaces is criterion text, not a test (OPS-100-76:
     // aiq read it as `test:a`). It goes straight back to the builder at
     // submit: no review, no gate.
     let t = T::tenant("spaced");
@@ -937,7 +937,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 
     // The gate runs beside scheduling in `aiq run`: a ready issue starts
-    // building while a slow gate is still running (PenAndPaperPOC,
+    // building while a slow gate is still running (seen
     // 2026-12-03: builders waited out every 45-minute gate).
     std::fs::write(t.ctl(), "sleep 12\n").unwrap();
     std::fs::write(
@@ -970,9 +970,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     common::agent::wait_for(|| t.issue(&g)["issue"]["state"] == "done");
     drop(run);
 
-    // aiq's own engine errors (PenAndPaperPOC, 2026-12-04: 18 of 29 failed
+    // aiq's own engine errors (2026-12-04: 18 of 29 failed
     // builds died in 0 ms on "No conversation found", tripped the breaker
-    // and blocked FRM-105-20, 21 and 25). The scripted engine, like the
+    // and blocked WEB-105-20, 21 and 25). The scripted engine, like the
     // real one, fails at once on a session it never started. One failed
     // job opens this project's breaker, so any that counts would show.
     let t = T::tenant("lost");
@@ -983,7 +983,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
          verify verdict pass\n",
     )
     .unwrap();
-    // FRM-105-21's job 420: a ready issue still claimed by its builder's
+    // WEB-105-21's job 420: a ready issue still claimed by its builder's
     // session with no earlier job to resume. It starts a new session, not
     // a resume of a session id nobody made.
     let k = t.ready("Claimed", "it builds");
@@ -1012,7 +1012,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let o = t.aiq_env(&["tick"], &lane);
     assert_eq!(state(&o, &n), "started", "{}", o.stdout);
     // Another issue takes the one place in review, its review not done.
-    let x = t.ait_ok(&["add", "CORE", "In review", "--criteria", "criterion 1"])["issue"]["id"]
+    let x = t.ait_ok(&["add", "APP", "In review", "--criteria", "criterion 1"])["issue"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1032,12 +1032,11 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.git_in(&wt, &["commit", "-q", "-m", "build x"]);
     let sha = t.git_in(&wt, &["rev-parse", "HEAD"]);
     t.submit(&x, &sha, &["test:X.Works"]);
-    let rev = t.ait_ok(&[
-        "add", "CORE", "Review x", "--type", "review", "--parent", &x,
-    ])["issue"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let rev =
+        t.ait_ok(&["add", "APP", "Review x", "--type", "review", "--parent", &x])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
     t.ait_ok(&["claim", &rev, "--as", "r1"]);
     let o = t.tick_until(&lane, |o| state(o, &n) == "held");
     let why = worker(&o, &n).unwrap()["reason"].as_str().unwrap();

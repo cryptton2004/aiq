@@ -24,8 +24,8 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<Run> {
         .arg("-c")
         .arg("core.quotepath=off")
         // Git for Windows stops at 260 characters without this: a task
-        // worktree deep in a game's assets was kept, "Filename too long"
-        // (CORE-7-05). Other gits ignore it.
+        // worktree deep in a large project's assets was kept, "Filename too long"
+        // (APP-7-05). Other gits ignore it.
         .arg("-c")
         .arg("core.longpaths=true")
         .args(args)
@@ -198,7 +198,7 @@ mod tests {
         let wt = dir.join("wt");
         let w = wt.to_string_lossy().to_string();
         g(&["worktree", "add", "-q", "--detach", &w]);
-        // A build leaves deep output in the worktree (a game's assets).
+        // A build leaves deep output in the worktree (a large project's assets).
         let mut deep = wt.clone();
         for i in 0..12 {
             deep.push(format!("a-rather-long-folder-name-{i:02}"));

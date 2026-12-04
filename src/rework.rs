@@ -132,7 +132,7 @@ pub const REWORK_CEILING_DEFAULT: i64 = 5_000_000;
 
 /// A rework job's ceiling: three times the median first build's input
 /// (at least a million tokens), so a rework that reads far more than a
-/// whole first build is stopped. CORE-6-10's last rework read 29.7M where
+/// whole first build is stopped. APP-6-10's last rework read 29.7M where
 /// a first build reads about 1.1M.
 pub fn ceiling_from(first_builds: Vec<i64>) -> i64 {
     if first_builds.len() < 3 {
@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn a_large_session_is_not_resumed() {
-        // FW-100-66's job 86 resumed a 443k session: 3.6M tokens to run
+        // OPS-100-66's job 86 resumed a 443k session: 3.6M tokens to run
         // seven test commands.
         let (resume, why) = choose_session(Some(443_257), false);
         assert!(!resume);
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn the_ceiling_is_three_first_builds() {
-        // PenAndPaperPOC's first builds, 2026-12-01/02 (tokens in).
+        // A tenant's first builds, 2026-12-01/02 (tokens in).
         let firsts = vec![
             286_105, 11_280_690, 6_844_094, 7_294_462, 1_549_335, 461_861, 580_364, 6_849_097,
             513_284, 589_650,

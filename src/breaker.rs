@@ -455,7 +455,7 @@ mod tests {
         )
         .unwrap();
         job(&c, "build", "E-1", 5 * MINUTE, "ok", 0, "{}");
-        // aiq's own error (FRM-105-21's resumes, 2026-12-04), even one
+        // aiq's own error (WEB-105-21's resumes, 2026-12-04), even one
         // that ran past a minute.
         let lost = r#"{"aiq_error":"the engine could not find the session"}"#;
         job(&c, "build", "E-1", 6 * MINUTE, "interrupted", 1, lost);

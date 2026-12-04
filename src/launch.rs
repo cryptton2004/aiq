@@ -102,7 +102,7 @@ pub fn launch(
     let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
     let clean = clean_room(repo)?;
     // Resume or start fresh, by what a resume would cost: every request of
-    // a resume re-reads the whole earlier context (CORE-7-05's rework read
+    // a resume re-reads the whole earlier context (APP-7-05's rework read
     // 430k tokens per request, 12.6M in one job). A fresh session gets the
     // same brief, with the handoff, the exact failure and the branch's diff.
     let choice = match resume.and_then(|r| r.from) {
@@ -578,13 +578,13 @@ mod tests {
 
     #[test]
     fn a_full_group_sends_the_review_to_the_newest_group_with_room() {
-        let full: Vec<String> = (0..100).map(|n| format!("FW-100-{n:02}")).collect();
+        let full: Vec<String> = (0..100).map(|n| format!("OPS-100-{n:02}")).collect();
         let mut ids: Vec<&str> = full.iter().map(String::as_str).collect();
-        ids.extend(["FW-008-01", "FW-009-01"]);
+        ids.extend(["OPS-008-01", "OPS-009-01"]);
         assert_eq!(group_with_room(&ids), 101);
-        ids.push("FW-101-00");
+        ids.push("OPS-101-00");
         assert_eq!(group_with_room(&ids), 101);
-        assert_eq!(group_with_room(&["FW-003-07"]), 3);
+        assert_eq!(group_with_room(&["OPS-003-07"]), 3);
         assert_eq!(group_with_room(&[]), 1);
     }
 }

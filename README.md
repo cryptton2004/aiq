@@ -54,14 +54,14 @@ aiq is one program per PC, not a copy per project. Download the latest
 register each repository that already uses ait, with its ait:
 
 ```
-aiq project add D:\code\game --ait D:\code\game\tools\ait\ait.exe
-aiq install --project game  # adds the gate worktree beside the repository
+aiq project add D:\code\demo --ait D:\code\demo\tools\ait\ait.exe
+aiq install --project demo  # adds the gate worktree beside the repository
 aiq run                     # every registered project, a tick a minute until stopped
 aiq serve                   # the dashboard on http://127.0.0.1:7420/
 aiq serve --lan             # ...and on https://<this PC>:7421/ for your other devices
 aiq agent --host <host>:7421 --token <t> --fingerprint <f>   # on a second PC: take some of the work
-aiq status --project game   # what is held, and why
-aiq land task/FW-12         # (from inside a repository) queue a commit and publish it
+aiq status --project demo   # what is held, and why
+aiq land task/OPS-12         # (from inside a repository) queue a commit and publish it
 ```
 
 [INSTALL.md](INSTALL.md) walks through it step by step: the config, the

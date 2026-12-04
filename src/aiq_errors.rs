@@ -1,7 +1,7 @@
 //! aiq's own engine errors: a job whose engine failed before its first
 //! turn, because of how aiq started it, not because of the work.
 //!
-//! The night of 2026-12-04 (PenAndPaperPOC) is the incident: a build that
+//! The night of 2026-12-04 is the incident: a build that
 //! came back to ready was started with the resume command and a new
 //! session id, so the engine answered "No conversation found with session
 //! ID" in 0 ms, 0 turns. 18 of 29 failed builds were this; each counted
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn a_lost_session_and_a_zero_turn_exit_are_aiq_errors() {
-        // FRM-105-21's job 420, as the engine logged it (shortened).
+        // WEB-105-21's job 420, as the engine logged it (shortened).
         let lost = log(
             "lost",
             &[

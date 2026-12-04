@@ -422,7 +422,7 @@ fn finish(
     let wider = outside(&dir, d["marked"].as_str().unwrap_or(""), &merged, &paths)?;
     if let Some(said) = says_broken(d["engine_result"]["result"].as_str().unwrap_or("")) {
         // The refine job saw the merged result fail to build: no gate run
-        // is needed to learn that (CORE-6-10, 2026-12-01). The merge stays
+        // is needed to learn that (APP-6-10, 2026-12-01). The merge stays
         // on the branch, and the builder gets the job's own words.
         events::append(
             repo,
@@ -515,7 +515,7 @@ mod tests {
 
     #[test]
     fn a_refine_job_that_saw_a_broken_build_is_heard() {
-        // Job 68's words for CORE-6-10 (2026-12-01).
+        // Job 68's words for APP-6-10 (2026-12-01).
         let said = "Three of the five files are resolved. The other two are not, and the build fails on a file outside the conflict regions. Details follow.";
         assert_eq!(
             says_broken(said).as_deref(),

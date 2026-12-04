@@ -310,33 +310,33 @@ mod tests {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    // The names below are the shapes PenAndPaperPOC's gate wrote on
-    // 2026-12-02 (FW-100-68, -69, -76, -77); the rules know none of them.
+    // The names below are the shapes a tenant's gate wrote on
+    // 2026-12-02 (OPS-100-68, -69, -76, -77); the rules know none of them.
     fn gate() -> Vec<String> {
         names(&[
-            "LobbyComponent-resume-flow.badges-the-active-server",
-            "LobbyComponent-resume-flow.backToBrowse-clears-the-selection",
+            "CheckoutComponent-resume-flow.badges-the-active-server",
+            "CheckoutComponent-resume-flow.backToBrowse-clears-the-selection",
             "AgentSelfTest.a-green-gate-in-a-worktree-copies-the-checkout-s-files",
             "AgentSelfTest.AGENTS-md-ladder-four-lanes-in-order",
-            "WorldInfluenceDoorTests.TheEnvoysSway",
-            "WorldInfluenceDoorTests.TheOwnerRules",
+            "PriceRulesDoorTests.TheDiscountApplies",
+            "PriceRulesDoorTests.TheOwnerSetsPrices",
             "A.Twin",
             "B.Twin",
-            "Rolls.Crit(1,\"a\")",
+            "Totals.Sum(1,\"a\")",
         ])
     }
 
     #[test]
     fn a_key_with_other_separators_is_the_one_passed_test_it_spells() {
-        // FW-100-69: `-` where the gate wrote `.`.
+        // OPS-100-69: `-` where the gate wrote `.`.
         assert_eq!(
             close(
-                "LobbyComponent-resume-flow-badges-the-active-server",
+                "CheckoutComponent-resume-flow-badges-the-active-server",
                 &gate()
             ),
-            names(&["LobbyComponent-resume-flow.badges-the-active-server"])
+            names(&["CheckoutComponent-resume-flow.badges-the-active-server"])
         );
-        // FW-100-76: the self-test's text with spaces, under its class.
+        // OPS-100-76: the self-test's text with spaces, under its class.
         assert_eq!(
             close(
                 "a green gate in a worktree copies the checkout's files",
@@ -344,22 +344,22 @@ mod tests {
             ),
             names(&["AgentSelfTest.a-green-gate-in-a-worktree-copies-the-checkout-s-files"])
         );
-        assert_eq!(close("Ns.Rolls.Crit", &gate()), names(&["Rolls.Crit"]));
+        assert_eq!(close("Ns.Totals.Sum", &gate()), names(&["Totals.Sum"]));
         // Only whole parts after a `.` count, and a fragment is not a name.
         assert!(close("the-active-server", &gate()).is_empty());
-        assert!(close("WorldInfluence", &gate()).is_empty());
+        assert!(close("PriceRules", &gate()).is_empty());
         assert_eq!(close("Twin", &gate()), names(&["A.Twin", "B.Twin"]));
         assert!(close("", &gate()).is_empty());
     }
 
     #[test]
     fn near_names_a_class_a_moved_test_and_a_renamed_one() {
-        // FW-100-68: a class fragment.
+        // OPS-100-68: a class fragment.
         assert_eq!(
-            near("WorldInfluence", &gate(), 5),
-            names(&["WorldInfluenceDoorTests"])
+            near("PriceRules", &gate(), 5),
+            names(&["PriceRulesDoorTests"])
         );
-        // FW-100-77: a retired class and a reworded test.
+        // OPS-100-77: a retired class and a reworded test.
         assert_eq!(
             near(
                 "TaskSelfTest.AGENTS-md-ladder-six-lanes-in-order",
@@ -394,12 +394,12 @@ mod tests {
     fn resolve_repoints_one_close_name_and_lists_candidates_otherwise() {
         let r = resolve(
             "1",
-            "test:LobbyComponent-resume-flow-badges-the-active-server, test:Rolls.Crit",
+            "test:CheckoutComponent-resume-flow-badges-the-active-server, test:Totals.Sum",
             &gate(),
         );
         assert_eq!(
             r.evidence,
-            "test:LobbyComponent-resume-flow.badges-the-active-server, test:Rolls.Crit"
+            "test:CheckoutComponent-resume-flow.badges-the-active-server, test:Totals.Sum"
         );
         assert_eq!(r.repointed.len(), 1);
         assert!(r.unheld.is_empty());
@@ -421,11 +421,11 @@ mod tests {
                 .text()
                 .starts_with("criterion 3: test Twin is ambiguous")
         );
-        let r = resolve("4", "test:WorldInfluence", &gate());
+        let r = resolve("4", "test:PriceRules", &gate());
         assert!(
             r.unheld[0]
                 .why
-                .contains("named like it: WorldInfluenceDoorTests"),
+                .contains("named like it: PriceRulesDoorTests"),
             "{:?}",
             r.unheld
         );

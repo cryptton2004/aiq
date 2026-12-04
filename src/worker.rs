@@ -414,7 +414,7 @@ pub const CEILING: &str = "stopped at the rework ceiling: ";
 /// The context a job's session had at its last request: as recorded, else
 /// read from its log, else (a job that died before its first request,
 /// such as a usage-limit death) the job it resumed. Jobs from before
-/// aiq recorded it (CORE-7-05's job 6, FW-100-66's job 59) were resumed
+/// aiq recorded it (APP-7-05's job 6, OPS-100-66's job 59) were resumed
 /// at 370k to 455k tokens because this was unknown.
 pub fn context_of(job: i64) -> Result<Option<i64>> {
     let c = db::open()?;
@@ -480,7 +480,7 @@ fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     let n = |k: &str| u[k].as_i64().unwrap_or(0);
     let tin = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
     // The engine's result counts its own requests only, not those of the
-    // subagents it started (CORE-6-10's job 63: 0.44M recorded, 20.8M
+    // subagents it started (APP-6-10's job 63: 0.44M recorded, 20.8M
     // read). Each subagent request is counted once, by its message id.
     let (sub_in, sub_out) = subagents(&text);
     let keep = json!({
@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn a_running_tool_call_gets_the_longer_quiet_time() {
-        // FRM-105-11 (2026-12-04) was stopped as "no progress" while its
+        // WEB-105-11 (2026-12-04) was stopped as "no progress" while its
         // pre-gate check ran: the engine writes nothing until it ends.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target/tmp")
