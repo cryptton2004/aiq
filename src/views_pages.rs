@@ -1,6 +1,6 @@
 //! The dashboard's other pages (design §13): Builders (with where the
 //! time went), Ship, Gate,
-//! Machines, Agents, Cost, Code health and DORA. Each page is cards,
+//! Machines, Agents, Cost and DORA. Each page is cards,
 //! series and tables, so the page renders them all the same way.
 
 use crate::config::{Config, Repo};
@@ -213,7 +213,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 ],
             )
         }
-        "gate" | "health" => {
+        "gate" => {
             let g = measures::gates(p, from)?;
             let runs = g["runs"].as_array().cloned().unwrap_or_default();
             let durations: Vec<f64> = runs
@@ -241,11 +241,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 })
                 .collect();
             (
-                if name == "gate" {
-                    "Gate"
-                } else {
-                    "Code health"
-                },
+                "Gate",
                 vec![
                     card("Gate runs", g["count"].clone(), "in the window"),
                     card(

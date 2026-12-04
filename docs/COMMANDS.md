@@ -1327,7 +1327,7 @@ them. A page you open again shows its last answer at once, with a
   work ready and with nothing ready, counted only outside pauses and peak
   hours, and their share of the scheduled slot-hours; the old Time page's
   address shows this page), Ship (publish queue, published, refused),
-  Gate and Code health (gate runs, median, flaky tests: failed, then green
+  Gate (gate runs, median, flaky tests: failed, then green
   on the same tree), Machines (CPU, memory, free disk, worktree size,
   worker processes and tick time from the samples `aiq run` takes each
   minute), Agents (per engine, model and job kind: runs, exit 0, tokens,
@@ -1367,7 +1367,7 @@ them. A page you open again shows its last answer at once, with a
 
 `GET /api/projects`, `GET /api/machines`, `POST /api/machines/migrate`, `GET /api/<project>/{bridge,waits,work,settings,measures}`,
 `GET /api/*/bridge` (every project), `GET /api/<project>/page/<name>`
-(`time`, `builders`, `ship`, `gate`, `health`, `machines`, `agents`,
+(`builders`, `time` (shows Builders), `ship`, `gate`, `machines`, `agents`,
 `cost`, `dora`), each taking `?range=24h|7d|30d`,
 `GET /api/<project>/job/<n>`, `GET /api/version`, `GET /api/update/latest`,
 `POST /api/update` (`{}` for the latest release, `{"rollback": true}`),

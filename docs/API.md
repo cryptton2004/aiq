@@ -187,7 +187,7 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
 | `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`, `for_hours` (the lengths a value may be set for), and `all`: one object per key, `{"key", "group", "kind", "choices", "help", "default", "file", "dashboard", "until_ms", "value", "edit", "timed", "lan"}`, where a missing layer is null, `value` is the value in force, `edit` is `live`, `local` (a command or path), `identity` (names branches, folders or sessions) or `restart`, `timed` says whether it may be set for a while and `lan` whether the LAN dashboard may change it). `bridge` and `bridge_core` gain `settings_changed`: `[{"key", "value", "until_ms"}]`, the keys the dashboard has changed now |
 | `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
-| `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `builders` (`time` answers with it), `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
+| `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `builders` (`time` answers with it), `ship`, `gate`, `machines`, `agents`, `cost`, `dora` |
 | `/api/version` | `{"version", "api", "schema", "exe", "pid", "previous"}` (`previous`: the version a rollback brings back, or null) |
 | `/api/update/latest` | `{"tag", "newer": bool, "zip", "sha256"}` |
 | `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree), `stoppable`, `cost_usd` (as its engine reported: the running total of its engine session), `run_cost_usd` (this run alone, by your prices else the engine's figure, as every page counts it) and `subagent_tokens_in` |
@@ -263,7 +263,7 @@ part of the contract yet.
   figure. `bridge_core` gains `measures_days`; its goal measures compare
   with the window before, not with a window that includes the current one.
   The page `time` answers with the Builders page, which gains the time
-  split and idle slot hours.
+  split and idle slot hours. The page `health` (a copy of `gate`) is gone.
 - **2026-12-04, api 1**: criteria evidence may use `file:<path>`
   and `review:` (or `review:<words>`) beside `test:` and `commit:`. The
   `held` reason "no acceptance criterion names a test" is gone; new `held`
