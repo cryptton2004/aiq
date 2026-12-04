@@ -127,8 +127,8 @@ mod tests {
             main_branch: "main".into(),
             worktrees: "w".into(),
         };
-        assert!(is_agent(&cfg, "aiq-build-CORE-1"));
-        assert!(is_agent(&cfg, "aiq-verify-CORE-2"));
+        assert!(is_agent(&cfg, "aiq-build-APP-1"));
+        assert!(is_agent(&cfg, "aiq-verify-APP-2"));
         assert!(!is_agent(&cfg, "aiq-integrator"));
         assert!(!is_agent(&cfg, "owner"));
     }

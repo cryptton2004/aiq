@@ -282,7 +282,7 @@ mod tests {
     fn a_boot_alarm_knows_the_tokens_it_was_raised_for() {
         // The stale alarm of 2026-12-02: raised at budget 35000, the
         // config now says 40000.
-        let msg = "job 45 (FW-100-64) started a fresh session with 38062 tokens, over boot_budget 35000 (its brief is about 2486 of them)";
+        let msg = "job 45 (OPS-100-64) started a fresh session with 38062 tokens, over boot_budget 35000 (its brief is about 2486 of them)";
         assert_eq!(alarm_tokens(msg, None), Some(38062));
         assert_eq!(
             alarm_tokens(msg, Some(&json!({"tokens": 41000}))),

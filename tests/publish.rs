@@ -139,7 +139,7 @@ fn overlapping_edit_holds_names_the_path_and_lands_once_gone() {
         .as_str()
         .unwrap()
         .replace('\\', "/");
-    assert!(gate.ends_with("game.wt/gate"), "{}", s.stdout);
+    assert!(gate.ends_with("demo.wt/gate"), "{}", s.stdout);
     t.git(&[
         "checkout",
         "--",

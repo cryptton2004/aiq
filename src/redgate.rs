@@ -1,5 +1,5 @@
 //! What a red gate says, and whose fault it was (the 2026-12-02 incidents:
-//! FW-100-68's size gate and CORE-6-10's compile error after a clean merge
+//! OPS-100-68's size gate and APP-6-10's compile error after a clean merge
 //! went to the owner as "gate red (exit 1)").
 //!
 //! The diagnosis is read from the gate's own output, which already names
@@ -18,14 +18,14 @@
 //! - **flake**: every failing test is one that failed before on a tree that
 //!   later passed: gated again, never charged;
 //! - **others**: the tracker check (`ait check`) failed on other issues
-//!   only, none of the ones in the gate (KNT-9-10, 2026-12-03: `ait check:
-//!   DONE_NOT_MERGED CORE-102-56`, an issue closed by hand): not charged,
+//!   only, none of the ones in the gate (DOC-9-10, 2026-12-03: `ait check:
+//!   DONE_NOT_MERGED APP-102-56`, an issue closed by hand): not charged,
 //!   gated again later, like the environment;
 //! - **suspect**: every failing test passed on main's recent green gates
 //!   and the change touches no file named after its test class: gated once
 //!   more at once, not charged; the same red again is the branch's. A test
 //!   that is a suspect on two different issues raises a "possibly flaky"
-//!   notice (the door test that failed on KNT-9-10 and CORE-9-03);
+//!   notice (the door test that failed on DOC-9-10 and APP-9-03);
 //! - **hung**: the gate used no CPU for `gate_hang_minutes` and aiq stopped
 //!   it: gated again at once, never charged; a second hang on the same tip
 //!   waits like the environment and asks the owner.
@@ -449,17 +449,17 @@ pub fn env_clear(repo: &Repo) -> Result<()> {
 mod tests {
     use super::*;
 
-    const WT: &str = r"E:\W\PenAndPaperPOC.worktrees\gate";
+    const WT: &str = r"E:\W\Shop.worktrees\gate";
 
-    // The game's gate log of FW-100-68 (2026-12-01), shortened.
+    // A tenant's gate log of OPS-100-68 (2026-12-01), shortened.
     const SIZE: &str = "Database: LocalDB (USE_LOCALDB_FOR_TESTS=1)
   ok     ait check (0:00)
   start  Build (Release)
   FAIL   Size gate (0:26, exit 1)
-  cancel Lore checks (a step failed)
+  cancel Docs checks (a step failed)
 
 === Size gate: FAIL; the last 80 lines of E:\\W\\logs\\Size-gate.log ===
-SIZE GATE: grew: src/Web/ClientApp/src/app/game-terminal/game-terminal.component.spec.ts 2469 lines (allowed 2459)
+SIZE GATE: grew: src/Web/ClientApp/src/app/cart-panel/cart-panel.component.spec.ts 2469 lines (allowed 2459)
 SIZE GATE: FAIL (1 violation(s); limit 600 lines)
 
   Step                                         Result      Time
@@ -469,15 +469,15 @@ GATE: FAIL (8 steps, 1 skipped)
 aiq: 0 passed and 0 failed tests read from 1 result folder(s)
 ";
 
-    // CORE-6-10's: a compile error after a merge git saw as clean.
+    // APP-6-10's: a compile error after a merge git saw as clean.
     const BUILD: &str = "  ok     Size gate (0:16)
   FAIL   Build (Release) (0:26, exit 1)
 
 === Build (Release): FAIL; the last 80 lines of E:\\W\\logs\\Build-Release-.log ===
-  Domain -> E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Domain\\bin\\Release\\net9.0\\PenAndPaperPOC.Domain.dll
-E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMoraleChecks.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Character?' [E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Application.csproj]
+  Domain -> E:\\W\\Shop.worktrees\\gate\\src\\Domain\\bin\\Release\\net9.0\\Shop.Domain.dll
+E:\\W\\Shop.worktrees\\gate\\src\\Application\\Orders\\Pricing\\DiscountRules.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Order?' [E:\\W\\Shop.worktrees\\gate\\src\\Application\\Application.csproj]
 Build FAILED.
-E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMoraleChecks.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Character?' [E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Application.csproj]
+E:\\W\\Shop.worktrees\\gate\\src\\Application\\Orders\\Pricing\\DiscountRules.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Order?' [E:\\W\\Shop.worktrees\\gate\\src\\Application\\Application.csproj]
     0 Warning(s)
 ";
 
@@ -506,7 +506,7 @@ E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMorale
         assert_eq!(d.errors.len(), 1, "duplicates are dropped: {:?}", d.errors);
         assert_eq!(
             d.errors[0],
-            "src/Application/Game/Combat/FoeMoraleChecks.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Character?'"
+            "src/Application/Orders/Pricing/DiscountRules.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Order?'"
         );
         assert_eq!(classify(&d, &[], &[], false), Class::Branch);
     }
@@ -535,15 +535,15 @@ E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMorale
     fn a_known_flake_is_not_the_branch() {
         let log = "  FAIL   Test (Web) (2:10, exit 1)\n";
         let d = diagnose_text(log, None, WT);
-        let flaky = vec!["Fight.Door_Roll".to_string()];
+        let flaky = vec!["Checkout.Door_Pay".to_string()];
         assert_eq!(
-            classify(&d, &["Fight.Door_Roll".into()], &flaky, false),
+            classify(&d, &["Checkout.Door_Pay".into()], &flaky, false),
             Class::Flake
         );
         assert_eq!(
             classify(
                 &d,
-                &["Fight.Door_Roll".into(), "Other.T".into()],
+                &["Checkout.Door_Pay".into(), "Other.T".into()],
                 &flaky,
                 false
             ),
@@ -562,17 +562,17 @@ E:\\W\\PenAndPaperPOC.worktrees\\gate\\src\\Application\\Game\\Combat\\FoeMorale
 
     #[test]
     fn a_tracker_check_on_other_issues_is_not_the_branchs() {
-        // KNT-9-10's red on 2026-12-03, as the game's gate prints it.
+        // DOC-9-10's red on 2026-12-03, as a tenant's gate prints it.
         let log = "  FAIL   ait check (0:01, exit 1)\n=== ait check: FAIL ===\n\
-                   DONE_NOT_MERGED CORE-102-56 is done but not merged\n";
+                   DONE_NOT_MERGED APP-102-56 is done but not merged\n";
         let d = diagnose_text(log, None, WT);
-        let own = vec!["KNT-9-10".to_string()];
+        let own = vec!["DOC-9-10".to_string()];
         let why = others(&d, &own).unwrap();
-        assert!(why.contains("CORE-102-56 only"), "{why}");
+        assert!(why.contains("APP-102-56 only"), "{why}");
         // Naming an issue in the gate, it is the branch's after all.
-        assert_eq!(others(&d, &["CORE-102-56".to_string()]), None);
+        assert_eq!(others(&d, &["APP-102-56".to_string()]), None);
         // Another step naming an issue is not the tracker check.
-        let d = diagnose_text("  FAIL   Build (0:20, exit 1)\nerror CORE-1-01\n", None, WT);
+        let d = diagnose_text("  FAIL   Build (0:20, exit 1)\nerror APP-1-01\n", None, WT);
         assert_eq!(others(&d, &own), None);
         assert!(suspect(&["A.B".into()], &["A.B".into()], false));
         assert!(!suspect(

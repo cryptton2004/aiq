@@ -5,7 +5,7 @@
 //!   protected paths' diff as it is now: a fingerprint of the changed lines
 //!   of those paths against main (line numbers left out). A rerun, a
 //!   rebase or a rework that leaves that diff as it was needs no new allow;
-//!   a different protected diff asks again (the 2026-12-03 KNT-9-10 case:
+//!   a different protected diff asks again (the 2026-12-03 DOC-9-10 case:
 //!   one line of a protected script, allowed, then held again after an
 //!   unrelated red moved its tip).
 //! - **An honest recommendation.** The Waits view recommends from the

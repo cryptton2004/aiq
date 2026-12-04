@@ -207,19 +207,19 @@ mod tests {
     #[test]
     fn parses_names_paths_and_weights() {
         let p = parse(
-            "# x\ngame = E:\\a b\\game\ngame.weight = 3\ngame.ait = E:\\t\\ait.exe\nweb = /w\n",
+            "# x\ndemo = E:\\a b\\demo\ndemo.weight = 3\ndemo.ait = E:\\t\\ait.exe\nweb = /w\n",
             Path::new("p"),
         )
         .unwrap();
         assert_eq!(p.len(), 2);
-        assert_eq!(p[0].name, "game");
-        assert_eq!(p[0].path, PathBuf::from("E:\\a b\\game"));
+        assert_eq!(p[0].name, "demo");
+        assert_eq!(p[0].path, PathBuf::from("E:\\a b\\demo"));
         assert_eq!(p[0].weight, 3);
         assert_eq!(p[1].weight, 1);
         assert_eq!(p[0].ait, Some(PathBuf::from("E:\\t\\ait.exe")));
         assert_eq!(p[1].ait, None);
-        assert!(parse("game.ait =", Path::new("p")).is_err());
+        assert!(parse("demo.ait =", Path::new("p")).is_err());
         assert!(parse("bad name = x", Path::new("p")).is_err());
-        assert!(parse("game.weight = x", Path::new("p")).is_err());
+        assert!(parse("demo.weight = x", Path::new("p")).is_err());
     }
 }

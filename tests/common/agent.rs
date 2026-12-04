@@ -60,7 +60,7 @@ impl<'a> Laptop<'a> {
         let lan = &srv.first["lan"];
         let home = t.dir.join("laptophome");
         std::fs::create_dir_all(&home).unwrap();
-        let clone = t.dir.join("laptop").join("game");
+        let clone = t.dir.join("laptop").join("demo");
         std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
         let (from, to) = (
             t.repo.to_string_lossy().to_string(),

@@ -215,19 +215,19 @@ mod tests {
         // As job 236's brief had them: thousands of changed paths and a long
         // refusal. The brief keeps the title, the reason and the commit.
         let files: Vec<String> = (0..400)
-            .map(|i| format!("src/Game/Systems/Feature{i}/Handler{i}.cs"))
+            .map(|i| format!("src/App/Systems/Feature{i}/Handler{i}.cs"))
             .collect();
-        let v = json!({"title": "Add the lore index", "files": files,
+        let v = json!({"title": "Add the docs index", "files": files,
             "refusal": format!("finish refused [review]: tests do not run the index; findings:\n{}", "x".repeat(250)),
             "merge": "0123456789abcdef0123456789abcdef01234567"});
-        let l = line("LOR-3", &v);
+        let l = line("DOC-3", &v);
         assert_eq!(
             l,
-            "- LOR-3 (Add the lore index): refused for tests do not run the index; findings:; \
+            "- DOC-3 (Add the docs index): refused for tests do not run the index; findings:; \
              it landed in 0123456789 (`git show --stat 0123456789`)"
         );
         // Three precedents stay well under a kilobyte together.
-        assert!(3 * line("LOR-3", &v).len() < 1000, "{l}");
+        assert!(3 * line("DOC-3", &v).len() < 1000, "{l}");
         let long = json!({"title": "t", "refusal": "y".repeat(400), "merge": ""});
         let l = line("A-1", &long);
         assert!(l.ends_with("...; it later landed") && l.len() < 220, "{l}");

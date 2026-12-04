@@ -1,6 +1,6 @@
 # AGENTS.md — rules for every agent working in this repository
 
-This repository is **`aiq`**: one Rust binary that owns the merge queue (and, in later slices, the dispatch of headless workers) for a repository whose issues live in `ait`. It is built standalone, like `ait`, and the game repository does not change until aiq is done.
+This repository is **`aiq`**: one Rust binary that owns the merge queue (and, in later slices, the dispatch of headless workers) for a repository whose issues live in `ait`. It is built standalone, like `ait`. It serves any number of projects, each through its own config.
 
 **The owner does not read or review Rust.** Agents write and maintain all of the code. That means the tests, the quality gate and these rules are the only safety net. Treat them as non-negotiable.
 
@@ -9,7 +9,7 @@ This repository is **`aiq`**: one Rust binary that owns the merge queue (and, in
 1. Read `docs/COMMANDS.md` (what is built) and, if present, the owner's local design notes in `design/` (`design/aiq-design.md`; they are not in git). Its slice list (§9) says what to build next.
 2. Do not start implementation work that depends on an **open** owner decision in those notes (§10). If a task needs one, stop and ask the owner.
 3. Run `git status`. If the tree has changes you did not make, do not touch, stage, stash or discard them; ask.
-4. Other repositories the design cites (the game repository, `issue-tracker`) are reference only. Never write to them.
+4. Other repositories the design cites (`issue-tracker`, any project aiq serves) are reference only. Never write to them.
 
 ## 1. Stay inside this folder
 
@@ -82,3 +82,13 @@ End every task with a short plain-English summary for a non-Rust owner:
 3. What is not done, known risks, and anything that needs the owner's decision.
 
 If you changed behaviour, update README.md, INSTALL.md and docs/COMMANDS.md in the same commit; if the local design notes exist, update them as well (they are never committed). Any change a program could notice (a command, option, JSON field, error code, HTTP route) also updates docs/API.md and adds a dated line to its changelog; a new optional ability also adds a name to `features` in `aiq version`. Docs describe behaviour in plain English; slice names and plans stay in the design notes. Decisions that change the goal, the stack or the dependency list belong to the owner: ask, don't decide.
+
+## 9. aiq names no project that uses it
+
+aiq is a generic factory for any project. Nothing in this repository (code, comments, tests, test data, examples, docs, screenshots, commit messages, pull request text, release notes) and nothing published about it (the wiki, issues) names or describes a project that uses aiq. That means no project names, issue ids, lane prefixes, paths, test or class names, domain words, and no news about how a project is doing on aiq.
+
+- Cite an incident generically, by what happened and when: "a project's gate wrote class-qualified test names (2026-12-02)", never its name or issue ids.
+- Test data and examples use neutral made-up names (`demo`, `shop`, `APP-1-01`, `CartTotalsTests.AddsTax`).
+- A project shapes aiq only through options (cfg keys, rules files, fact commands). When an option is missing, the project proposes a feature, and it is built so that any project can use it. No code path, default or special case exists for one project.
+- Which projects run on aiq, their trials and the slice plan stay in the owner's local design notes, never in the repository or the wiki.
+- Before every commit and pull request, search the diff for the names and issue-id prefixes of the projects you know about. A match blocks the commit.

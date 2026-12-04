@@ -84,7 +84,7 @@ fn git_env(c: &mut Command, home: &Path) {
         .env_remove("AIQ_CONFIG");
 }
 
-/// A temporary repository: `<dir>/game` is the main worktree (the owner's
+/// A temporary repository: `<dir>/demo` is the main worktree (the owner's
 /// checkout, on main), with one commit holding `a.txt` and `src/b.txt`.
 pub struct T {
     pub dir: PathBuf,
@@ -102,7 +102,7 @@ impl T {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("gitconfig"), "").unwrap();
-        let repo = dir.join("game");
+        let repo = dir.join("demo");
         std::fs::create_dir_all(&repo).unwrap();
         let t = T { dir, repo };
         t.git(&["init", "-q", "-b", "main"]);
@@ -293,7 +293,7 @@ fn example(name: &str) -> PathBuf {
 impl T {
     /// A ready issue with one criterion per line of `criteria`.
     pub fn ready(&self, title: &str, criteria: &str) -> String {
-        let id = self.ait_ok(&["add", "CORE", title, "--criteria", criteria])["issue"]["id"]
+        let id = self.ait_ok(&["add", "APP", title, "--criteria", criteria])["issue"]["id"]
             .as_str()
             .unwrap()
             .to_string();
@@ -440,11 +440,10 @@ impl T {
         let crit: Vec<String> = (1..=evidence.len())
             .map(|n| format!("criterion {n}"))
             .collect();
-        let id =
-            self.ait_ok(&["add", "CORE", title, "--criteria", &crit.join("\n")])["issue"]["id"]
-                .as_str()
-                .unwrap()
-                .to_string();
+        let id = self.ait_ok(&["add", "APP", title, "--criteria", &crit.join("\n")])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let wt = self.dir.join(format!("wt-task-{id}"));
         let w = wt.to_string_lossy().to_string();
         let branch = format!("task/{id}");
@@ -460,7 +459,7 @@ impl T {
         self.submit(&id, &sha, evidence);
         let rev = self.ait_ok(&[
             "add",
-            "CORE",
+            "APP",
             &format!("Review {id}"),
             "--type",
             "review",

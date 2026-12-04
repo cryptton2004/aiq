@@ -65,7 +65,7 @@ Every new optional ability adds a name here and a changelog line.
 
 ## 2. Common shapes
 
-**Issue ids** are ait's (`CORE-1-00`). **Commits** are full 40-character
+**Issue ids** are ait's (`APP-1-00`). **Commits** are full 40-character
 hex SHAs. **Times** in `*_ms` fields are milliseconds since 1970 (UTC);
 ISO strings come from ait unchanged.
 
@@ -102,7 +102,7 @@ what to run.
 Every failure prints one object on stdout with `--json`:
 
 ```json
-{"error": {"code": "REFUSED", "message": "...", "retryable": false, "next": "aiq allow CORE-1-00"}}
+{"error": {"code": "REFUSED", "message": "...", "retryable": false, "next": "aiq allow APP-1-00"}}
 ```
 
 `next` (what to run next) and `details` are optional. Without `--json` the

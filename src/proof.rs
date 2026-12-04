@@ -382,12 +382,12 @@ mod tests {
 
     #[test]
     fn a_cited_test_matches_its_passed_name() {
-        // CORE-7-05: the gate writes class-qualified names, the criteria
+        // APP-7-05: the gate writes class-qualified names, the criteria
         // cite the bare method.
         let passed: Vec<String> = [
-            "LastingInjuriesTests.ADreamingHero_WakesWell",
-            "Rolls.Crit(1,\"a, b\",Fail)",
-            "Rolls.Crit(2,\"c\",Pass)",
+            "CartTotalsTests.AnEmptyCart_CostsNothing",
+            "Totals.Sum(1,\"a, b\",Fail)",
+            "Totals.Sum(2,\"c\",Pass)",
             "A.Twin",
             "B.Twin",
             "Short",
@@ -403,29 +403,29 @@ mod tests {
             assert_eq!(test_refusal(k, &passed), None, "{k}");
         };
         ok(
-            "ADreamingHero_WakesWell",
-            "LastingInjuriesTests.ADreamingHero_WakesWell",
+            "AnEmptyCart_CostsNothing",
+            "CartTotalsTests.AnEmptyCart_CostsNothing",
         );
         ok(
-            "LastingInjuriesTests.ADreamingHero_WakesWell",
-            "LastingInjuriesTests.ADreamingHero_WakesWell",
+            "CartTotalsTests.AnEmptyCart_CostsNothing",
+            "CartTotalsTests.AnEmptyCart_CostsNothing",
         );
         ok(
-            "Game.Tests.LastingInjuriesTests.ADreamingHero_WakesWell",
-            "LastingInjuriesTests.ADreamingHero_WakesWell",
+            "Demo.Tests.CartTotalsTests.AnEmptyCart_CostsNothing",
+            "CartTotalsTests.AnEmptyCart_CostsNothing",
         );
         // Every row of a parameterised test is that test.
-        ok("Crit", "Rolls.Crit");
-        ok("Rolls.Crit", "Rolls.Crit");
-        ok("Rolls.Crit(2,\"c\",Pass)", "Rolls.Crit(2,\"c\",Pass)");
+        ok("Sum", "Totals.Sum");
+        ok("Totals.Sum", "Totals.Sum");
+        ok("Totals.Sum(2,\"c\",Pass)", "Totals.Sum(2,\"c\",Pass)");
         ok("Ns.Short", "Short");
-        // A whole class holds as a class (FW-100-68); a fragment does not.
-        ok("LastingInjuriesTests", "LastingInjuriesTests");
-        ok("Rolls", "Rolls");
-        assert_eq!(test_match("LastingInjuries", &passed), TestMatch::Missing);
+        // A whole class holds as a class (OPS-100-68); a fragment does not.
+        ok("CartTotalsTests", "CartTotalsTests");
+        ok("Totals", "Totals");
+        assert_eq!(test_match("CartTotals", &passed), TestMatch::Missing);
         // Only whole name parts count.
-        assert_eq!(test_match("WakesWell", &passed), TestMatch::Missing);
-        assert_eq!(test_match("Other.Crit", &passed), TestMatch::Missing);
+        assert_eq!(test_match("CostsNothing", &passed), TestMatch::Missing);
+        assert_eq!(test_match("Other.Sum", &passed), TestMatch::Missing);
         assert!(
             test_refusal("Never.Ran", &passed)
                 .unwrap()
@@ -534,7 +534,7 @@ mod tests {
         let n = |b: &str| json!({"kind": "note", "body": b});
         let size = "finish refused [gate-red]: gate red at Size gate: SIZE GATE: grew: a.spec.ts 2469 lines (allowed 2459) (exit 1); main is unchanged; the gate's log is x";
         let build = "gate red at Build (Release): src/F.cs(62,21): error CS1503: Argument 5 (exit 1); main is unchanged";
-        // FW-100-68: an old red with no step (the gate's own ait check),
+        // OPS-100-68: an old red with no step (the gate's own ait check),
         // then a size gate: two different things, so rework.
         let old = [n(
             "finish refused [gate-red]: gate red (exit 1); main is unchanged",
@@ -562,7 +562,7 @@ mod tests {
             ),
             ("blocked", true)
         );
-        // CORE-6-10: three review refusals, the owner answered, then a
+        // APP-6-10: three review refusals, the owner answered, then a
         // compile error: rework, not the owner.
         let core = [
             n("finish refused [review]: a"),

@@ -61,7 +61,7 @@ fn main() {
     }
     // As the real engine: a session exists once `--session-id` started it
     // (in `<control-file>.sessions`); resuming any other one fails at once,
-    // before a turn ("No conversation found", PenAndPaperPOC 2026-12-04).
+    // before a turn ("No conversation found", 2026-12-04).
     let after = |flag: &str| {
         args.iter()
             .position(|a| a == flag)

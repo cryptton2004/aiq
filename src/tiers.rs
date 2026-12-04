@@ -1,7 +1,7 @@
 //! Agent tiers as ait knows them (`light`, `standard`, `deep`, and any
 //! `tier.<name>` the config adds). An issue's `reviewer` may name an engine
 //! (`codex`) or a model instead of a tier; ait refuses those on `ait add
-//! --agent` ("unknown agent tier 'codex'", PenAndPaperPOC 2026-12-04: three
+//! --agent` ("unknown agent tier 'codex'", 2026-12-04: three
 //! finished builds could not be submitted). aiq passes ait a tier only.
 
 use crate::config::Config;
@@ -87,7 +87,7 @@ mod tests {
         assert_eq!(tier(&cfg(""), "codex", "deep"), "deep");
         assert_eq!(tier(&cfg(""), "frame", "deep"), "deep");
         assert_eq!(tier(&cfg(""), "opus", "standard"), "deep");
-        // FRM-105-17's reviewer was `codex`: ait is never handed it.
+        // WEB-105-17's reviewer was `codex`: ait is never handed it.
         let issue = serde_json::json!({"reviewer": "codex", "agent": "deep"});
         assert_eq!(review(&cfg(""), &issue), "standard");
         assert_eq!(review(&c, &issue), "deep");

@@ -114,9 +114,9 @@ fn reviewed_issue_merges_with_no_session_open() {
     // Nothing left to do.
     assert_eq!(t.aiq_cfg(&["tick"]).code, 6);
 
-    // A task worktree an earlier publish could not remove (CORE-7-05:
+    // A task worktree an earlier publish could not remove (APP-7-05:
     // "Filename too long"), with build output in it, goes on the next tick.
-    let left = t.dir.join("game.worktrees").join(format!("task-{id}"));
+    let left = t.dir.join("demo.worktrees").join(format!("task-{id}"));
     let l = left.to_string_lossy().to_string();
     t.git(&[
         "worktree",
@@ -185,7 +185,7 @@ fn open_review_waits_and_writes_nothing() {
     let (id, _) = t.reviewed("One", &[("one.txt", "1\n")], &["test:One"]);
     t.ait_ok(&[
         "add",
-        "CORE",
+        "APP",
         "Second review",
         "--type",
         "review",
@@ -209,10 +209,10 @@ fn open_review_waits_and_writes_nothing() {
     // S9 dry run: an issue submitted while its id group was full got no
     // review (ait numbers a child in its parent's group) and sat in review.
     // aiq adds the missing review in the newest group with room.
-    let full = "CORE-005-00";
+    let full = "APP-005-00";
     t.ait_ok(&["add", full, "Full group", "--criteria", "criterion 1"]);
     for n in 1..=99 {
-        t.ait_ok(&["add", &format!("CORE-005-{n:02}"), "Filler"]);
+        t.ait_ok(&["add", &format!("APP-005-{n:02}"), "Filler"]);
     }
     let sha = t.branch_commit(&format!("task/{full}"), &[("full.txt", "1\n")]);
     t.submit(full, &sha, &["test:Full"]);
@@ -221,7 +221,7 @@ fn open_review_waits_and_writes_nothing() {
     let r = row(&o, full);
     assert_eq!(r["state"], "waiting", "{}", o.stdout);
     let rev = r["review"].as_str().unwrap().to_string();
-    assert!(!rev.starts_with("CORE-005-"), "{rev}");
+    assert!(!rev.starts_with("APP-005-"), "{rev}");
     assert_eq!(t.issue(&rev)["issue"]["parent"], full);
     let o = t.aiq_cfg(&["tick"]);
     assert!(
@@ -307,12 +307,12 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
     assert_eq!(t.issue(&bug)["issue"]["state"], "dropped");
 
-    // Incident 2026-12-01 (FW-100-66 and FW-100-67): a gate step ran an
+    // Incident 2026-12-01 (OPS-100-66 and OPS-100-67): a gate step ran an
     // ait.exe without the project's ait config, so every old done issue
     // looked unmerged and two good changes were blocked. The owner gates it
     // again on the branch it has, with no rebuild; the gate is handed the
     // configured ait as AIT_EXE, whatever AIT_EXE the shell had.
-    let o = t.aiq_cfg(&["regate", "CORE-99-99"]);
+    let o = t.aiq_cfg(&["regate", "APP-99-99"]);
     assert_ne!(o.code, 0, "{}", o.stdout);
     let gates = t.gate_calls().len();
     let o = t.aiq_cfg(&["regate", &id]);
@@ -365,12 +365,12 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
         "add",
         &root,
         "--name",
-        "game",
+        "demo",
         "--ait",
         "tools/none.exe",
     ]);
     assert_eq!(o.code, 3, "a missing --ait is refused: {}", o.stdout);
-    let o = away(&["project", "add", &root, "--name", "game", "--ait", &rel]);
+    let o = away(&["project", "add", &root, "--name", "demo", "--ait", &rel]);
     assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
     assert_eq!(o.json["ait_from"], "registry", "{}", o.stdout);
     assert_eq!(
@@ -380,7 +380,7 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
         o.stdout
     );
     let (s, _) = t.reviewed("Standalone", &[("s.txt", "s\n")], &["test:S.Works"]);
-    let o = away(&["tick", "--project", "game", "--config", &cfg]);
+    let o = away(&["tick", "--project", "demo", "--config", &cfg]);
     assert_eq!(
         row(&o, &s)["state"],
         "published",
@@ -400,7 +400,7 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert_eq!(o.code, 0, "{}", o.stdout);
     std::fs::write(t.cfg(), format!("{no_ait}ait = ../{rel}\n")).unwrap();
     let (c, _) = t.reviewed("Config ait", &[("c.txt", "c\n")], &["test:C.Works"]);
-    let o = away(&["tick", "--project", "game", "--config", &cfg]);
+    let o = away(&["tick", "--project", "demo", "--config", &cfg]);
     assert_eq!(
         row(&o, &c)["state"],
         "published",
@@ -416,7 +416,7 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert!(std::path::Path::new(&handed()).is_file(), "{}", handed());
     std::fs::write(t.cfg(), &full).unwrap();
 
-    // Incident 2026-12-01 (FW-100-68): a size gate the branch failed went
+    // Incident 2026-12-01 (OPS-100-68): a size gate the branch failed went
     // to the owner as "gate red (exit 1)". The reason now names the step
     // and its first error, the builder gets it as rework, and the gate job's
     // digest says red with that step.
@@ -471,20 +471,20 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert_eq!(row(&o, &e)["state"], "waiting", "{}", o.stdout);
     assert_eq!(t.gate_calls().len(), gates, "not gated again at once");
 
-    // KNT-9-10 (2026-12-03): the gate's tracker check failed on another
+    // DOC-9-10 (2026-12-03): the gate's tracker check failed on another
     // issue, closed by hand outside the batch. Not this branch's fault: not
     // charged, gated again later.
     ctl(
         &t,
         "exit 1\nsay   FAIL   ait check (0:01, exit 1)\nsay === ait check: FAIL ===\n\
-         say DONE_NOT_MERGED CORE-102-56 is done but not merged\n",
+         say DONE_NOT_MERGED APP-102-56 is done but not merged\n",
     );
     let (k, _) = t.reviewed("Tracker", &[("k.txt", "k\n")], &["test:K.Works"]);
     let o = t.aiq_cfg(&["tick"]);
     let r = row(&o, &k);
     assert_eq!(r["state"], "waiting", "{}", o.stdout);
     let why = r["reason"].as_str().unwrap();
-    assert!(why.contains("failed on CORE-102-56 only"), "{why}");
+    assert!(why.contains("failed on APP-102-56 only"), "{why}");
     assert!(
         !notes(&t, &k)
             .iter()
@@ -492,7 +492,7 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     );
 
     // A test that passed on main's recent gates fails on a branch that
-    // does not touch it (StealthDoorTests on KNT-9-10 and CORE-9-03): gated
+    // does not touch it (a door test on DOC-9-10 and APP-9-03): gated
     // once more before it is charged; the same red again is the branch's.
     ctl(&t, "exit 1\nfail C.Works\n");
     let (g1, _) = t.reviewed("Door one", &[("g1.txt", "g\n")], &["test:G1.Works"]);
@@ -583,8 +583,8 @@ fn conflict_with_main_is_sent_back_for_rework() {
 #[test]
 fn evidence_that_did_not_pass_holds_it_in_review() {
     let t = T::tenant("evidence");
-    // The gate writes class-qualified names (CORE-7-05).
-    ctl(&t, "nopass\npasskey LastingInjuriesTests.Works\n");
+    // The gate writes class-qualified names (APP-7-05).
+    ctl(&t, "nopass\npasskey CartTotalsTests.Works\n");
     let (id, _) = t.reviewed("Proof", &[("p.txt", "p\n")], &["test:Never.Ran"]);
     let main = t.main_sha();
     let o = t.aiq_cfg(&["tick"]);
@@ -631,22 +631,19 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     );
     std::fs::write(t.cfg(), cfg).unwrap();
 
-    // Only the spelling is off (FW-100-69: `-` where the gate wrote `.`),
+    // Only the spelling is off (OPS-100-69: `-` where the gate wrote `.`),
     // and one passed test reads the same: aiq re-points it itself, with no
-    // model and no hold. A whole class is a key too (FW-100-68).
+    // model and no hold. A whole class is a key too (OPS-100-68).
     let (id3, _) = t.reviewed(
         "Proof spelled",
         &[("s.txt", "s\n")],
-        &[
-            "test:LastingInjuriesTests-Works",
-            "test:LastingInjuriesTests",
-        ],
+        &["test:CartTotalsTests-Works", "test:CartTotalsTests"],
     );
     t.tick_until(&[], |_| t.issue(&id3)["issue"]["state"] == "done");
     assert!(
         notes(&t, &id3).iter().any(|n| n
             == "evidence re-pointed by aiq to the gate's names: \
-                1: test:LastingInjuriesTests-Works -> test:LastingInjuriesTests.Works"),
+                1: test:CartTotalsTests-Works -> test:CartTotalsTests.Works"),
         "{:?}",
         notes(&t, &id3)
     );
@@ -658,7 +655,7 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
 
     // With workers on, a light-tier evidence job re-points the keys: here
     // to the bare method name, which the gate passed as
-    // LastingInjuriesTests.Works. No new review, no new gate, it lands.
+    // CartTotalsTests.Works. No new review, no new gate, it lands.
     t.with_engine("");
     std::fs::write(t.dir.join("engine.ctl"), "evidence repoint 1 test:Works\n").unwrap();
     t.tick_until(&[], |_| t.issue(&id)["issue"]["state"] == "done");
@@ -679,7 +676,7 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     assert!(calls[0].contains("--model haiku"), "{calls:?}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{id2}.1"))).unwrap();
     assert!(
-        brief.contains("LastingInjuriesTests.Works")
+        brief.contains("CartTotalsTests.Works")
             && brief.contains("exactly as the gate wrote it")
             && brief.contains("its failed list is empty")
             && brief.contains("A test is red only when that failed list names it"),
@@ -695,16 +692,16 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
 
     // A job that writes back the keys it already had changes nothing. The
     // gate is green and only names are wrong, so it is never the owner's
-    // (CORE-7-05): the work goes back to its builder with the candidates.
+    // (APP-7-05): the work goes back to its builder with the candidates.
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "evidence repoint 1 test:LastingInjuries.Works\n",
+        "evidence repoint 1 test:CartTotals.Works\n",
     )
     .unwrap();
     let (id4, _) = t.reviewed(
         "Proof four",
         &[("r.txt", "r\n")],
-        &["test:LastingInjuries.Works"],
+        &["test:CartTotals.Works"],
     );
     let sent = |id: &str| {
         notes(&t, id)
@@ -715,8 +712,7 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     let why = sent(&id4).unwrap();
     assert!(
         why.contains("the gate is green but test keys name no passed test")
-            && why
-                .contains("`test:LastingInjuries.Works` (candidates: LastingInjuriesTests.Works)")
+            && why.contains("`test:CartTotals.Works` (candidates: CartTotalsTests.Works)")
             && why.contains("wrote back the evidence it already had")
             && !why.contains("wake: owner"),
         "{why}"
@@ -1048,7 +1044,7 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
             .clone();
         assert_eq!(mine["kind"], "owner", "{marks}");
     }
-    // An allow approves the protected change, not the tip (KNT-9-10,
+    // An allow approves the protected change, not the tip (DOC-9-10,
     // 2026-12-03). The owner allows it; the builder then submits a new tip
     // with a different protected change: aiq asks again.
     assert_eq!(t.aiq_cfg(&["allow", &id]).code, 0);

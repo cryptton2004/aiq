@@ -219,15 +219,15 @@ mod tests {
     #[test]
     fn a_repeat_red_is_one_that_fails_a_test_that_failed_before() {
         let n = |b: &str| json!({"kind": "note", "body": b});
-        // FW-102-01 (2026-12-04): the same test red seven times, each with
+        // OPS-102-01 (2026-12-04): the same test red seven times, each with
         // a different count and first line; the step text alone never
         // matched, so the owner never heard.
-        let first = "gate red at Tests: Assert.Equal() Failure; 3 failed: Game.Fog.Reveals, Game.Ui.Opens, Game.Map.Loads (exit 1); main is unchanged; the gate's log is a";
-        let again = "gate red at Tests: Expected 2 but was 3; 1 failed: Game.Fog.Reveals (exit 1); main is unchanged; the gate's log is b";
-        let other = "gate red at Tests: Expected 2 but was 3; 1 failed: Game.Ui.Closes (exit 1); main is unchanged; the gate's log is c";
+        let first = "gate red at Tests: Assert.Equal() Failure; 3 failed: Demo.Cart.Adds, Demo.Ui.Opens, Demo.Page.Loads (exit 1); main is unchanged; the gate's log is a";
+        let again = "gate red at Tests: Expected 2 but was 3; 1 failed: Demo.Cart.Adds (exit 1); main is unchanged; the gate's log is b";
+        let other = "gate red at Tests: Expected 2 but was 3; 1 failed: Demo.Ui.Closes (exit 1); main is unchanged; the gate's log is c";
         assert_eq!(
             red_tests(first),
-            ["Game.Fog.Reveals", "Game.Ui.Opens", "Game.Map.Loads"]
+            ["Demo.Cart.Adds", "Demo.Ui.Opens", "Demo.Page.Loads"]
         );
         assert_eq!(
             red_tests("gate red: 7 failed: A, B, C, D, E and 2 more (exit 1)"),
@@ -253,7 +253,7 @@ mod tests {
         // text could hold.
         let full = |m: &str| {
             if m.ends_with("log is a") {
-                vec!["X".to_string(), "Game.Ui.Closes".to_string()]
+                vec!["X".to_string(), "Demo.Ui.Closes".to_string()]
             } else {
                 red_tests(m)
             }

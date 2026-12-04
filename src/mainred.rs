@@ -245,9 +245,9 @@ mod tests {
 
     #[test]
     fn a_test_touches_the_file_it_names() {
-        let p = vec!["src/Combat/Dice.cs".to_string()];
-        assert!(touches("Game.Tests.Dice.Rolls", &p));
-        assert!(!touches("Game.Tests.Map.Loads", &p));
+        let p = vec!["src/Shop/Cart.cs".to_string()];
+        assert!(touches("Demo.Tests.Cart.Adds", &p));
+        assert!(!touches("Demo.Tests.Page.Loads", &p));
         let gate = ["scripts/agent/Agent.SelfTest.Gate.ps1".to_string()];
         assert!(touches("AgentSelfTest.RunsTheGate", &gate));
         assert!(touches("agent_self_test.case", &gate));

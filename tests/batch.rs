@@ -30,17 +30,17 @@ fn add_cfg(t: &T, line: &str) {
 fn three_reviewed_issues_land_in_one_gate() {
     let t = T::tenant("batch3");
     // The gate writes class-qualified names, one per parameterised row; A's
-    // criteria cite the bare method and the class (CORE-7-05).
+    // criteria cite the bare method and the class (APP-7-05).
     std::fs::write(
         t.ctl(),
-        "nopass\npasskey Lasting.Heals(1,\"a\",Fail)\npasskey Lasting.Heals(2,\"b\",Pass)\n\
+        "nopass\npasskey Cart.Adds(1,\"a\",Fail)\npasskey Cart.Adds(2,\"b\",Pass)\n\
          passkey C.Ok\npasskey D.Ok\n",
     )
     .unwrap();
     let (a, sa) = t.reviewed(
         "A",
         &[("s.txt", "from a\n")],
-        &["test:Heals", "test:Lasting.Heals"],
+        &["test:Heals", "test:Cart.Adds"],
     );
     // B conflicts only with A: it waits for the next round, untouched.
     let (b, _) = t.reviewed("B", &[("s.txt", "from b\n")], &["test:B.Ok"]);
@@ -64,7 +64,7 @@ fn three_reviewed_issues_land_in_one_gate() {
     let main = t.main_sha();
     assert_eq!(
         t.gate_calls(),
-        vec![format!("head={main} cited=Heals Lasting.Heals C.Ok D.Ok")]
+        vec![format!("head={main} cited=Heals Cart.Adds C.Ok D.Ok")]
     );
     // main is a chain of one proof merge per issue, in order.
     assert_eq!(t.git(&["rev-parse", "main^2"]), sd);
@@ -148,7 +148,7 @@ fn a_red_batch_is_split_and_only_the_red_issue_is_charged() {
     t.submit(&b, &sb2, &["test:B.Ok"]);
     let rev = t.ait_ok(&[
         "add",
-        "CORE",
+        "APP",
         &format!("Review {b} again"),
         "--type",
         "review",

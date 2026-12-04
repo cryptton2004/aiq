@@ -101,7 +101,7 @@ good values and `aiq status` says so until you fix it.
 From any folder:
 
 ```
-aiq project add D:\code\my-game --name game --ait D:\code\my-game\tools\ait\ait.exe
+aiq project add D:\code\my-demo --name demo --ait D:\code\my-demo\tools\ait\ait.exe
 aiq project list
 ```
 
@@ -114,18 +114,18 @@ change either later, run `aiq project add` on the same folder again;
 `--ait off` removes the link.
 
 To stop a project for a while (no builds, reviews, gates or publishes),
-`aiq project pause game --reason "trial over"`, and `aiq project resume
-game` later. To stop serving it altogether, `aiq project remove game`: its
+`aiq project pause demo --reason "trial over"`, and `aiq project resume
+demo` later. To stop serving it altogether, `aiq project remove demo`: its
 history and files are kept, and `aiq project add` brings it back. A
 running `aiq run` picks up both at its next tick, with no restart.
 
-From now on `--project game` reaches the project from any folder.
+From now on `--project demo` reaches the project from any folder.
 
 ## 4. Install
 
 ```
-aiq install --project game
-aiq status --project game
+aiq install --project demo
+aiq status --project demo
 ```
 
 `install` adds the gate worktree beside the repository
@@ -302,7 +302,7 @@ On the laptop:
 2. Point the laptop's ait at the host's ait in remote mode (see ait's own
    install notes), so both PCs share one backlog.
 3. Clone each project and register it under the same name as on the host:
-   `aiq project add C:\src\game --name game`.
+   `aiq project add C:\src\demo --name demo`.
 4. Check, then start:
 
    ```

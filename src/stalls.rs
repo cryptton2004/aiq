@@ -1,4 +1,4 @@
-//! The stall checks (design §9 S8, the game's Show-Stalls checks 1, 2, 4
+//! The stall checks (design §9 S8, a tenant's former stall checks 1, 2, 4
 //! and 8) as `aiq status` lines, why each idle worker slot is idle, and the
 //! one-line summary for a SessionStart hook (`aiq status --line`). They only
 //! read; nothing stuck is fixed here.
@@ -78,7 +78,7 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
         if let Some(t) = revs.iter().filter_map(|r| at(&r["done_at"])).max()
             && now - t > cfg.number("gate_wait_minutes", 120)? as i64 * 60_000
         {
-            // CORE-7-05: a held issue says why, and what releases it.
+            // APP-7-05: a held issue says why, and what releases it.
             let held = crate::integrate::held_reason(repo, &ait.show(id)?)?;
             hits.push(match held {
                 Some(why) => format!(
