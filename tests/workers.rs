@@ -1395,7 +1395,8 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
          on 3 build commit\nverify verdict pass\n",
     )
     .unwrap();
-    let red = "fail Built.Works\nexit 1\n";
+    // Built.Works fails until the rework adds b3.txt (its third build).
+    let red = "redunless b3.txt Built.Works\n";
     std::fs::write(t.ctl(), red).unwrap();
     std::fs::write(&rc, red).unwrap();
     let b = t.ready("Build B", "B is built");
@@ -1412,10 +1413,8 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let recheck = std::fs::read_to_string(t.dir.join("recheck.ctl.calls")).unwrap();
     assert!(recheck.contains("cited=Built.Works"), "{recheck}");
     assert_eq!(t.gate_calls().len(), gates, "no gate for a reproduced red");
-    // Now green: on to review and the full gate, though the rework touched
-    // nothing named Built.Works ("no progress" would have refused it).
-    std::fs::write(t.ctl(), "").unwrap();
-    std::fs::write(&rc, "").unwrap();
+    // The next rework fixes it: on to review and the full gate, though it
+    // touched nothing named Built.Works ("no progress" would have refused it).
     t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
     assert_eq!(t.gate_calls().len(), gates + 1);
 }
