@@ -27,14 +27,14 @@ const SERIES: &[(&str, &str, &str, &str, &str)] = &[
     (
         "tokens_m",
         "Cheaper",
-        "Million tokens per publish, failed runs and reviews included",
+        "Million new tokens per publish (cache reads not counted), failed runs and reviews included",
         "M",
         "lower",
     ),
     (
         "money",
         "Cheaper",
-        "Money per publish, by your prices",
+        "Money per publish: your prices, else the engine's own figure",
         "$",
         "lower",
     ),
@@ -79,7 +79,9 @@ const SERIES: &[(&str, &str, &str, &str, &str)] = &[
 fn unmeasured(key: &str) -> Option<&'static str> {
     match key {
         "risk" => Some("not measured: aiq does not record a risk level for a change yet"),
-        "money" => Some("not measured: no prices set (aiq price)"),
+        "money" => {
+            Some("not measured: no prices set (aiq price) and no cost reported by the engine")
+        }
         _ => None,
     }
 }
@@ -224,9 +226,9 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
 
     let pubs = publishes(p, first)?;
     let builds = first_builds(p)?;
-    let refused: Vec<String> = measures::events(p, "integrate", "refused", 0)?
+    let refused: Vec<(i64, String)> = measures::events(p, "integrate", "refused", 0)?
         .into_iter()
-        .map(|(_, i, _)| i)
+        .map(|(at, i, _)| (at, i))
         .collect();
     let mut count_pub = vec![0i64; n];
     let mut leads: Vec<Vec<i64>> = vec![Vec::new(); n];
@@ -237,20 +239,22 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
         if let Some(b) = builds.get(issue).filter(|b| **b <= *at) {
             leads[i].push(at - b);
         }
-        if !refused.contains(issue) {
+        // Never sent back before it was published: the same redo the
+        // Bridge and `aiq stats` count.
+        if measures::redone(&[(*at, issue.clone())], &refused) == 0 {
             clean[i] += 1;
         }
     }
     let mut tokens = vec![0i64; n];
     let mut money = vec![0f64; n];
-    let mut priced = false;
+    let mut priced = vec![false; n];
     let prices = crate::telemetry::prices()?;
     for j in measures::jobs(p, first)? {
         let Some(i) = idx(j.started) else { continue };
-        tokens[i] += j.tokens;
-        if let Some(m) = measures::money(&prices, &j) {
+        tokens[i] += j.new_tokens();
+        if let Some(m) = crate::costs::money(&prices, &j) {
             money[i] += m;
-            priced = true;
+            priced[i] = true;
         }
     }
     let mut bad = vec![0i64; n];
@@ -265,16 +269,7 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
         }
     }
     let mut owner = vec![0i64; n];
-    let c = db::open()?;
-    let mut st = c
-        .prepare("SELECT at_ms FROM events WHERE project = ?1 AND at_ms >= ?2 AND kind IN ('owner', 'allow')")
-        .db()?;
-    for at in st
-        .query_map(params![p, first], |r| r.get::<_, i64>(0))
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?
-    {
+    for at in measures::owner_answers(p, first, i64::MAX)? {
         if let Some(i) = idx(at) {
             owner[i] += 1;
         }
@@ -290,7 +285,8 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
                 .flatten()
                 .map(|m| round(m as f64 / HOUR as f64)),
             "tokens_m" => per_pub(i, tokens[i] as f64 / 1e6),
-            "money" => per_pub(i, money[i]).filter(|_| priced),
+            // A week with no job priced is not measured, never $0.
+            "money" => per_pub(i, money[i]).filter(|_| priced[i]),
             "first_pass" => per_pub(i, clean[i] as f64 * 100.0),
             "escape" => per_pub(i, bad[i].min(count_pub[i]) as f64 * 100.0),
             "owner" => per_pub(i, owner[i] as f64 * 10.0),

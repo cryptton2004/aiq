@@ -1256,8 +1256,12 @@ them. A page you open again shows its last answer at once, with a
   ait (its version, call time, last good call, and mismatches), the plan
   usage the engine last reported (each window, 5-hour and weekly, with
   the share left, the reset's day and time and a countdown such as
-  `in 49 h 12 min`), goal measures now and over
-  the window before ("was"), lanes (running jobs, then queued ready issues,
+  `in 49 h 12 min`), goal measures over the last 7 days (30 with the
+  30-day range) and the same length of time just before ("was"): first
+  build to main (median and slowest 10%), your answers per 10 publishes,
+  new tokens per publish against 30% under the `baseline` week, money per
+  publish, escape, redo and reviewer reject rates, and idle slots with
+  work ready as a share of the scheduled slot-hours; lanes (running jobs, then queued ready issues,
   dimmed), charts over 24 h, 7 days or 30 days (builders, waiting for you,
   shipped, breaker open, paused) with the owner's markers and automatic
   ones (setting changes, delegations, breaker), the last 24 h (with what
@@ -1310,21 +1314,26 @@ them. A page you open again shows its last answer at once, with a
   input, so Stop and take over is how you step in.
 - **Measures**: the goal measures week by week (Monday to Sunday, UTC), one
   chart per question: faster (median hours from first build to publish),
-  cheaper (tokens and money per publish), quality (publishes never sent
-  back; publishes followed by main red or a revert), your time (your
+  cheaper (new tokens per publish, cache reads not counted, as the weeks
+  before aiq were measured; money per publish by your prices, else the
+  engine's figure), quality (publishes never sent back before they were
+  published; publishes followed by main red or a revert), your time (your
   answers per 10 publishes) and comparable (publishes per week; risk share,
   not measured yet). The weeks before aiq come from the `baseline` setting
   (typed in on the page), markers such as "switch to aiq" are drawn, and a
   week aiq has no record for shows "n/m" (not measured), never a zero.
-- **Pages**: Time (where the time went, idle slot hours, counted only
-  outside pauses and peak hours), Builders (slots,
-  builds, why slots are idle), Ship (publish queue, published, refused),
-  Gate and Code health (gate runs, median, flaky tests: failed, then green
+- **Pages**: Builders (slots, builds, why slots are idle now, where the
+  time went for the items published in the window, idle slot hours with
+  work ready and with nothing ready, counted only outside pauses and peak
+  hours, and their share of the scheduled slot-hours; the old Time page's
+  address shows this page), Ship (publish queue, published, refused),
+  Gate (gate runs, median, flaky tests: failed, then green
   on the same tree), Machines (CPU, memory, free disk, worktree size,
   worker processes and tick time from the samples `aiq run` takes each
   minute), Agents (per engine, model and job kind: runs, exit 0, tokens,
   money; review reject rate and findings per lens; shown only, aiq does not
-  re-route by it), Cost (tokens per day, costliest jobs, costliest issues
+  re-route by it), Cost (tokens, new tokens and cache reads, money and money per publish,
+  tokens per day in UTC days, costliest jobs, costliest issues
   with their reviews and gate minutes charged to them, prices) and DORA
   (7 and 30 days, graded Elite to Low; a change failure is a publish
   followed by main red, or a `Revert ...` commit on main). Builders lists
@@ -1358,7 +1367,7 @@ them. A page you open again shows its last answer at once, with a
 
 `GET /api/projects`, `GET /api/machines`, `POST /api/machines/migrate`, `GET /api/<project>/{bridge,waits,work,settings,measures}`,
 `GET /api/*/bridge` (every project), `GET /api/<project>/page/<name>`
-(`time`, `builders`, `ship`, `gate`, `health`, `machines`, `agents`,
+(`builders`, `time` (shows Builders), `ship`, `gate`, `machines`, `agents`,
 `cost`, `dora`), each taking `?range=24h|7d|30d`,
 `GET /api/<project>/job/<n>`, `GET /api/version`, `GET /api/update/latest`,
 `POST /api/update` (`{}` for the latest release, `{"rollback": true}`),
@@ -1426,16 +1435,26 @@ build attempt (`1` is the first build, then `2`, `3`, `"4+"`), `jobs`,
 `tokens`, `median`, `resumed` (how many resumed the earlier session) and
 `at_ceiling` (how many the rework ceiling stopped), so you can see whether
 rework got cheaper; `cache_read_pct` is the share of tokens
-read from the engine's prompt cache (a tenth of the price of fresh input).
+read from the engine's prompt cache (a tenth of the price of fresh input);
+`new_tokens` (and `new_tokens_per_publish`) are the rest: fresh input,
+cache writes and output, the main session's and its subagents'. `redone`
+counts the publishes whose issue was refused at integration before it was
+published, and `redo_rate` is its share of publishes: the Bridge's Last
+24 h, its goal measures and the Measures page count it the same way.
 The text output prints both. A job's tokens include those of the
 subagents its engine started (the engine's own result leaves them out). `--since` takes `30m`, `24h` or `7d`.
 
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists
 the prices. A price applies to every model whose name contains it. A job no price
-matches is counted at the cost its engine reported (claude's
-`total_cost_usd`, in US dollars); money shows `-` only when neither is
-known. The dashboard's Last 24 h panel shows what was spent and the cost
+matches is counted at the cost its engine reported for that run (claude's
+`total_cost_usd`, in US dollars, is the running total of its session, so a
+resumed session's earlier runs are taken off); money shows `-` only when
+neither is known. A price covers the subagents' tokens too (at the job's
+model); a job recorded before aiq kept its subagents' split falls back to
+the engine's figure. `aiq run` reads that split from older jobs' logs, a
+few each tick; a job whose log is gone counts all its subagents' tokens as
+new tokens. The dashboard's Last 24 h panel shows what was spent and the cost
 per publish, and a job's card shows its cost and its subagents' input
 tokens.
 

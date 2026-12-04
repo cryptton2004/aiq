@@ -900,7 +900,7 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         assert_eq!(set["frame_when_idle"], false, "{set}");
         // Every page answers, over each range; the owner's marker lands.
         for page in [
-            "time", "builders", "ship", "gate", "machines", "agents", "cost", "health", "dora",
+            "time", "builders", "ship", "gate", "machines", "agents", "cost", "dora",
         ] {
             let v = s.json(&format!("/api/{p}/page/{page}?range=7d"));
             assert!(v["cards"].is_array(), "{page}: {v}");

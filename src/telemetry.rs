@@ -363,7 +363,8 @@ pub fn prices() -> Result<Vec<Value>> {
 /// model name counts, so `sonnet` prices `claude-sonnet-...`); `None`
 /// without a price.
 pub fn job_cost(prices: &[Value], model: &str, usage: &Value) -> Option<f64> {
-    if model.is_empty() {
+    // No usage recorded is unknown, not free.
+    if model.is_empty() || !usage.is_object() {
         return None;
     }
     let p = prices.iter().find(|p| {
