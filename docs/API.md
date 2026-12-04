@@ -244,6 +244,10 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-04, api 1 (later)**: an issue whose own gate went red and was
+  charged is gated alone until it goes green; the rest of a batch lands
+  without it (gate rows and `pass` lines show it as a batch of one).
+
 - **2026-12-04, api 1 (later)**: new error code `AIT_TIMEOUT` (an ait
   call past its time limit: 120 s for routine calls, none for `backup`,
   `check` or a list with `--all`). Samples gain `took_ms` (per stage),

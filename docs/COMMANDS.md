@@ -539,6 +539,9 @@ in ait's order, up to `batch_max`:
   again; red, it alone is refused, then the rest go on. An issue is charged
   only for a red gate of itself alone. A batch tree already gated red is
   split from the cache without a gate.
+- An issue whose own gate (of itself alone) went red and was charged is
+  gated alone, in its turn, until a gate of it goes green (a cached green
+  counts); the other members batch without it. A batch red marks nobody.
 
 ### Main red
 
