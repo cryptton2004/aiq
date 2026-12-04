@@ -319,6 +319,17 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert!(n["published"].as_i64().unwrap_or(0) >= 1, "{}", s.stdout);
     assert!(n["tokens"].as_i64().unwrap_or(0) > 0, "{}", s.stdout);
     assert!(n["money"].as_f64().unwrap_or(0.0) > 0.0, "{}", s.stdout);
+    // New tokens leave the cache reads out, and the parts add up.
+    let (all, new, cached) = (
+        n["tokens"].as_i64().unwrap_or(0),
+        n["new_tokens"].as_i64().unwrap_or(-1),
+        n["cache_read_tokens"].as_i64().unwrap_or(-1),
+    );
+    assert!(
+        new >= 0 && cached >= 0 && new + cached == all,
+        "{}",
+        s.stdout
+    );
     // Each trial reports its measures; every pick can be replayed.
     let tr = t.aiq_cfg(&["trial"]);
     assert!(
@@ -881,6 +892,21 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .find(|r| r[0]["job"] == job)
         .unwrap_or_else(|| panic!("{running}"));
     assert_eq!(row[4]["do"], "stop", "{running}");
+    // The old Time page's address shows Builders, which holds the time
+    // split too (the two pages showed the same charts).
+    let time = srv.json(&format!("/api/{p}/page/time"));
+    assert_eq!(time["title"], "Builders", "{time}");
+    assert!(
+        builders["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["title"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Where the time went")),
+        "{builders}"
+    );
     let view = srv.json(&format!("/api/{p}/job/{job}"));
     assert_eq!(view["stoppable"], true, "{view}");
     assert!(view["steps"].is_array(), "{view}");

@@ -1,4 +1,5 @@
-//! The dashboard's other pages (design §13): Time, Builders, Ship, Gate,
+//! The dashboard's other pages (design §13): Builders (with where the
+//! time went), Ship, Gate,
 //! Machines, Agents, Cost, Code health and DORA. Each page is cards,
 //! series and tables, so the page renders them all the same way.
 
@@ -60,42 +61,9 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
     let now = now_i64();
     let from = now - window;
     let (title, cards, series, tables): (&str, Vec<Value>, Value, Vec<Value>) = match name {
-        "time" => {
-            let split = measures::time_split(p, from)?;
-            let (ready, none) = measures::idle_hours(p, from)?;
-            let cards = vec![
-                card("Items", split["items"].clone(), "published in the window"),
-                card("Idle slot hours", format!("{ready:.1}"), "with work ready"),
-                card(
-                    "Idle slot hours",
-                    format!("{none:.1}"),
-                    "with nothing ready",
-                ),
-            ];
-            let rows = split["parts"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|x| {
-                    vec![
-                        x["name"].clone(),
-                        json!(mins(x["ms"].as_i64().unwrap_or(0))),
-                        json!(format!("{}%", x["pct"])),
-                    ]
-                })
-                .collect();
-            (
-                "Time",
-                cards,
-                crate::views_charts::charts(repo, cfg, range)?,
-                vec![table(
-                    "Where the time went",
-                    &["Phase", "Total", "Share"],
-                    rows,
-                )],
-            )
-        }
-        "builders" => {
+        // Builders and where their time went: one page (the Time page
+        // showed the same charts; its old address answers with this one).
+        "builders" | "time" => {
             let jobs = measures::jobs(p, from)?;
             let builds: Vec<&measures::Job> = jobs.iter().filter(|j| j.kind == "build").collect();
             let ok = builds.iter().filter(|j| j.code == Some(0)).count();
@@ -119,17 +87,47 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 })
                 .collect();
             let idle = crate::stalls::idle(repo, cfg)?;
+            let split = measures::time_split(p, from)?;
+            let slots = measures::idle_hours(p, from)?;
+            let parts = split["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|x| {
+                    vec![
+                        x["name"].clone(),
+                        json!(mins(x["ms"].as_i64().unwrap_or(0))),
+                        json!(format!("{}%", x["pct"])),
+                    ]
+                })
+                .collect();
             (
                 "Builders",
                 vec![
                     card("Slots", cfg.num("workers")?, "workers in this project"),
-                    card("Builds", builds.len(), "in the window"),
+                    card("Builds", builds.len(), "started in the window"),
                     card("Exited cleanly", ok, "exit 0"),
                     card(
-                        "Idle",
+                        "Idle now",
                         idle.clone().unwrap_or_else(|| "none".into()),
                         "why slots are idle now",
                     ),
+                    card(
+                        "Idle slot hours",
+                        format!("{:.1}", slots.idle_ready),
+                        format!(
+                            "with work ready; {} of scheduled slot-hours",
+                            slots
+                                .idle_ready_pct()
+                                .map_or("-".into(), |v| format!("{v:.0}%"))
+                        ),
+                    ),
+                    card(
+                        "Idle slot hours",
+                        format!("{:.1}", slots.idle_none),
+                        "with nothing ready",
+                    ),
+                    card("Items", split["items"].clone(), "published in the window"),
                     card(
                         "Fair share",
                         format!("{:.0} min", crate::share::share(p)? / 60_000.0),
@@ -142,6 +140,11 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         "Running now",
                         &["Job", "Issue", "Model", "Running for", ""],
                         crate::controls::running_builds(repo)?,
+                    ),
+                    table(
+                        "Where the time went (items published in the window)",
+                        &["Phase", "Total", "Share"],
+                        parts,
                     ),
                     table(
                         "Builds",
@@ -387,36 +390,64 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
             )
         }
         "cost" => {
-            let c = measures::cost(p, from)?;
+            let c = crate::costs::cost(p, from)?;
             let n = measures::numbers(repo, cfg, from)?;
             let days = c["days"].as_array().cloned().unwrap_or_default();
+            let m = |v: &Value| {
+                v.as_i64()
+                    .map_or("-".to_string(), |t| format!("{:.2}M", t as f64 / 1e6))
+            };
             (
                 "Cost",
                 vec![
-                    card("Tokens", n["tokens"].clone(), "in the window"),
+                    card(
+                        "Tokens",
+                        m(&n["tokens"]),
+                        "every token of the jobs started in the window, cache reads included",
+                    ),
+                    card(
+                        "New tokens",
+                        m(&n["new_tokens"]),
+                        format!(
+                            "fresh input, cache writes and output; {} cache reads",
+                            m(&n["cache_read_tokens"])
+                        ),
+                    ),
                     card(
                         "Money",
                         money(&n["money"]),
                         if c["prices"].as_array().is_some_and(|p| !p.is_empty()) {
-                            "by your prices, else as the engine reported"
+                            "by your prices, else as the engine reported for each run"
                         } else {
-                            "US dollars as the engine reported; aiq price <model> <in> <out> sets your own"
+                            "US dollars as the engine reported for each run; aiq price <model> <in> <out> sets your own"
                         },
                     ),
                     card(
                         "Per publish",
                         money(&n["money_per_publish"]),
-                        format!("{} tokens", n["tokens_per_publish"]),
+                        format!(
+                            "{} new tokens, {} in all, over {} publish(es)",
+                            m(&n["new_tokens_per_publish"]),
+                            m(&n["tokens_per_publish"]),
+                            n["published"]
+                        ),
                     ),
                 ],
                 json!({"series": [
-                    {"name": "tokens per day", "values": days.iter().map(|d| d["tokens"].clone()).collect::<Vec<_>>()},
+                    {"name": "tokens per day (UTC days)", "values": days.iter().map(|d| d["tokens"].clone()).collect::<Vec<_>>()},
                 ]}),
                 vec![
                     table(
                         "Costliest jobs",
                         &[
-                            "Job", "Kind", "Issue", "Model", "Tokens", "Start-up", "Money",
+                            "Job",
+                            "Kind",
+                            "Issue",
+                            "Model",
+                            "Tokens",
+                            "New tokens",
+                            "Start-up",
+                            "Money",
                         ],
                         c["top"]
                             .as_array()
@@ -429,6 +460,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                                     j["issue"].clone(),
                                     j["model"].clone(),
                                     j["tokens"].clone(),
+                                    j["new_tokens"].clone(),
                                     j["boot"].clone(),
                                     json!(money(&j["money"])),
                                 ]
