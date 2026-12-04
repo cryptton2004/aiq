@@ -57,6 +57,7 @@ mod proc;
 mod project;
 mod prompts;
 mod proof;
+mod proofkinds;
 mod protected;
 mod publish;
 mod queue;
@@ -74,6 +75,7 @@ mod review;
 mod review_history;
 mod reviewdiff;
 mod rework;
+mod run_projects;
 mod serve;
 mod settings;
 mod settings_view;
@@ -303,12 +305,20 @@ fn run(raw: &[String]) -> Result<Output> {
             let cfg = Config::load(&repo, None)?;
             list.push((repo, cfg));
         }
+        let registry = !list.is_empty();
         if list.is_empty() {
             let repo = Repo::discover(&std::env::current_dir()?)?;
             let cfg = Config::load(&repo, None)?;
             list.push((repo, cfg));
         }
-        return tick::cmd_run(&list, None, a.opt("interval"), a.opt("ticks"), json_mode);
+        return tick::cmd_run(
+            &list,
+            None,
+            a.opt("interval"),
+            a.opt("ticks"),
+            json_mode,
+            registry,
+        );
     }
     let start = match (a.opt("project"), a.opt("repo")) {
         (Some(name), _) => project::root_of(name)?,
@@ -353,6 +363,7 @@ fn run(raw: &[String]) -> Result<Output> {
                 a.opt("interval"),
                 a.opt("ticks"),
                 json_mode,
+                false,
             )
         }
         "lint-prompts" => {

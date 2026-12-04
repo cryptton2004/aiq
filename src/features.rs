@@ -39,4 +39,6 @@ pub const FEATURES: &[&str] = &[
     "recheck",
     "review-read-check",
     "all-settings",
+    "proof-kinds",
+    "late-projects",
 ];

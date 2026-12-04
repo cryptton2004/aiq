@@ -200,7 +200,7 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
 /// One half of a pass of one project in `aiq run`: printed as it ends
 /// (scheduling only when it has workers' rows), an event when it fails,
 /// and, for scheduling, the project's `last_tick`.
-fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) {
+pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) {
     if crate::migrate::handed_over().unwrap_or(false) {
         return;
     }
@@ -268,6 +268,7 @@ pub fn cmd_run(
     interval: Option<&str>,
     ticks: Option<&str>,
     json_mode: bool,
+    registry: bool,
 ) -> Result<Output> {
     let fixed = match interval {
         Some(v) => Some(v.parse::<u64>().map_err(|_| {
@@ -315,111 +316,59 @@ pub fn cmd_run(
     let ticks = std::sync::atomic::AtomicU64::new(0);
     // Set once every project's thread has ended: the sampler ends too.
     let done = std::sync::atomic::AtomicBool::new(false);
-    // Each project's config as its last tick read it (the samples use it).
-    let live: Vec<std::sync::Mutex<Config>> = projects
-        .iter()
-        .map(|(_, c)| std::sync::Mutex::new(c.clone()))
-        .collect();
     // --config names one project's file; a run over the registry reads
     // each project's own.
     let explicit = if projects.len() == 1 { explicit } else { None };
     let registered: Vec<String> = crate::home::projects()
         .map(|l| l.into_iter().map(|p| p.name).collect())
         .unwrap_or_default();
-    let registered = &registered;
+    let sh = crate::run_projects::Shared {
+        explicit,
+        json_mode,
+        fixed,
+        secs,
+        max,
+        longest: &longest,
+        ticks: &ticks,
+        stop: &stop,
+        removed: std::sync::Mutex::new(Vec::new()),
+        served: std::sync::Mutex::new(Vec::new()),
+        threads: std::sync::Mutex::new(Vec::new()),
+    };
     std::thread::scope(|s| {
-        let mut threads = Vec::new();
-        for ((repo, first), mine) in projects.iter().zip(&live) {
-            let (longest, ticks, stop, every) = (&longest, &ticks, &stop, &every);
+        let (sh, done) = (&sh, &done);
+        for (repo, first) in projects {
             // Only a project registered when the run began follows the
             // registry (`aiq project remove`, `aiq project pause`).
             let watched = registered.contains(&repo.project);
-            threads.push(s.spawn(move || {
-                std::thread::scope(|inner| {
-                    let mut n = 0u64;
-                    let mut cfg = first.clone();
-                    let mut gate: Option<std::thread::ScopedJoinHandle<'_, ()>> = None;
-                    loop {
-                        n += 1;
-                        if n > 1 {
-                            refresh(repo, &mut cfg, explicit);
-                            if let Ok(mut m) = mine.lock() {
-                                *m = cfg.clone();
-                            }
-                        }
-                        let began = crate::events::now_i64();
-                        // A project removed from the registry is no longer
-                        // served; a paused one skips its ticks.
-                        let standing = if watched {
-                            crate::project::standing(&repo.project)
-                                .unwrap_or(crate::project::Standing::Active)
-                        } else {
-                            crate::project::Standing::Active
-                        };
-                        if standing == crate::project::Standing::Removed {
-                            break;
-                        }
-                        let skip = standing != crate::project::Standing::Active;
-                        // A new integration starts once the last one ended.
-                        if !skip && gate.as_ref().is_none_or(|g| g.is_finished()) {
-                            if let Some(g) = gate.take() {
-                                let _ = g.join();
-                            }
-                            let c = cfg.clone();
-                            gate = Some(inner.spawn(move || one(repo, &c, n, json_mode, true)));
-                        }
-                        if !skip {
-                            one(repo, &cfg, n, json_mode, false);
-                        }
-                        longest.fetch_max(
-                            crate::events::now_i64() - began,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
-                        ticks.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
-                        if max.is_some_and(|m| n >= m) {
-                            break;
-                        }
-                        // Sleep in slices, so an update's restart waits only
-                        // for the tick that is running, not for the next one.
-                        let secs = every(&cfg).unwrap_or(secs);
-                        let wake = std::time::Instant::now() + Duration::from_secs(secs.max(1));
-                        while std::time::Instant::now() < wake
-                            && !stop.load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            std::thread::sleep(Duration::from_millis(100));
-                        }
-                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                            break;
-                        }
-                    }
-                })
-            }));
+            crate::run_projects::start(s, sh, repo.clone(), first.clone(), watched);
+        }
+        // A run over the registry also serves projects registered later.
+        if registry {
+            s.spawn(move || crate::run_projects::discover(s, sh, done));
         }
         // The samples, and the check whether the host role moved (it reads
         // aiq.db), on a thread of their own: on a busy PC a sample once
         // took up to 26 minutes, and the heartbeat behind it went stale
         // (2026-12-04). Each sample is bounded and stops at `stop`.
-        let (done, stop, longest, live) = (&done, &stop, &longest, &live);
         s.spawn(move || {
             let relaxed = std::sync::atomic::Ordering::Relaxed;
             loop {
                 if crate::migrate::moved().ok().flatten().is_some() {
-                    stop.store(true, relaxed);
+                    sh.stop.store(true, relaxed);
                 }
-                let now_cfg: Vec<(&Repo, Config)> = projects
-                    .iter()
-                    .zip(live)
-                    .map(|((r, c), m)| (r, m.lock().map_or_else(|_| c.clone(), |m| m.clone())))
-                    .collect();
-                let ms = longest.load(relaxed);
-                if let Ok(true) = crate::telemetry::sample(&now_cfg, ms, stop) {
+                let owned = sh.now_cfg();
+                let now_cfg: Vec<(&Repo, Config)> =
+                    owned.iter().map(|(r, c)| (r, c.clone())).collect();
+                let ms = sh.longest.load(relaxed);
+                if let Ok(true) = crate::telemetry::sample(&now_cfg, ms, sh.stop) {
                     // Only a written sample starts a new longest tick (unless
                     // a longer one ended meanwhile).
-                    let _ = longest.compare_exchange(ms, 0, relaxed, relaxed);
+                    let _ = sh.longest.compare_exchange(ms, 0, relaxed, relaxed);
                 }
                 let wake = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
                 while std::time::Instant::now() < wake {
-                    if done.load(relaxed) || stop.load(relaxed) {
+                    if done.load(relaxed) || sh.stop.load(relaxed) {
                         return;
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -438,7 +387,7 @@ pub fn cmd_run(
             if restart.exists() {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
-            if threads.iter().all(|t| t.is_finished()) {
+            if !sh.any_alive() {
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
                 break;
             }
@@ -471,7 +420,7 @@ pub fn cmd_run(
 /// file (or a dashboard setting) applies without restarting `aiq run`.
 /// Changed keys are an event; a file that no longer reads keeps the last
 /// good values and raises a standing alarm until it reads again.
-fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
+pub fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
     let alarm = |msg: &str| {
         if let Ok(c) = crate::db::open() {
             let was = crate::db::kv_get(&c, &repo.project, CONFIG_ALARM)

@@ -250,6 +250,19 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-04, api 1 (latest)**: criteria evidence may use `file:<path>`
+  and `review:` (or `review:<words>`) beside `test:` and `commit:`. The
+  `held` reason "no acceptance criterion names a test" is gone; new `held`
+  reasons: `criterion <n> names no proof (test:, file:, commit: or
+  review:)`, `criterion <n>: file <path> is not added or edited by <ID>'s
+  branch` and `criterion <n>'s review proof changed after its review; NEXT:
+  resubmit it for review`. A `risk-low` issue whose criteria rely on
+  `review:` keeps its review. `aiq run` over the registry starts serving
+  projects registered while it runs, with a new event `run` `added`
+  (`reason`). A rework that only re-points a cited test the gate could
+  not find is no longer "no progress". New features `proof-kinds` and
+  `late-projects`.
+
 - **2026-12-04, api 1 (later)**: every config key can be set on the
   dashboard. `/settings` gains `all` and `for_hours`; `bridge` and
   `bridge_core` gain `settings_changed`; the `set` action takes any key aiq

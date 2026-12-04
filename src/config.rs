@@ -37,7 +37,7 @@ pub struct Config {
 
 /// The repository: its common git dir and the main worktree's folder (the
 /// folder that holds `.git`, which is the owner's checkout).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Repo {
     pub common_dir: PathBuf,
     pub root: PathBuf,

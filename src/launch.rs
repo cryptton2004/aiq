@@ -475,7 +475,9 @@ pub fn add_review(ait: &Ait, cfg: &Config, id: &str, show: &Value) -> Result<(Va
         }
         r => r?,
     };
-    let low = crate::dispatch::risk_low(show);
+    // A criterion only the reviewer can prove keeps its review.
+    let low = crate::dispatch::risk_low(show)
+        && !crate::proofkinds::needs_review(&crate::integrate::criteria(show));
     if low && let Some(r) = rev["issue"]["id"].as_str() {
         let g = ait.claim(r, 1)?["claim"]["generation"].to_string();
         ait.call(&[

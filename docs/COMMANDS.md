@@ -410,7 +410,9 @@ Issue states:
   second refusal for the same cause or the third in all. Same note text as
   today's scripts: `finish refused [<cause>]: ...`.
 - `held`: the proof does not hold (criteria not checked or without evidence,
-  no `test:` key, a `commit:` key not on the branch, the evidence check
+  a criterion that names no proof when none cites a test, a `commit:` key
+  not on the branch, a `file:` key the branch does not add or edit, a
+  `review:` proof changed after its review, the evidence check
   failed, a cited test did not pass in this gate or names more than one
   passed test), or the change touches a protected path. It stays in review with one `finish held: ...` note per
   distinct reason; not counted as a refusal. A second, different hold of the
@@ -449,7 +451,13 @@ started it waits for it, and a later update restarts it from that same
 process, so updates never leave a chain of waiting runs. Each project ticks on its own thread, so a long gate
 in one project does not hold up another; gates whose `gate_resources` share
 a name wait for each other (a lock per name in `AIQ_HOME`), and projects
-take turns to dispatch so the machine cap holds.
+take turns to dispatch so the machine cap holds. A run over the registry
+(not one named by `--repo`, `--project` or `--config`) also looks for
+projects registered after it started, every `tick_seconds` (at most every
+minute), and starts serving each one it finds, with a `run` `added` event in
+that project; a project removed and registered again is served again, and
+one that ended its `--ticks` is not started twice. A project whose folder or
+config does not load yet is tried again later and named once on stderr.
 
 ### Integration
 
@@ -458,8 +466,17 @@ each time: a `submitted <sha>` note from its claim generation; every review
 done, by a session other than the submitter's; `task/<ID>` still at that
 commit (or with only clean merges of main on top); no ait blocker. Then:
 
-1. Its criteria must prove it: all checked, all with evidence, at least one
-   `test:<name>`; every `commit:<sha>` must be on the branch.
+1. Its criteria must prove it: all checked, all with evidence; every
+   `commit:<sha>` must be on the branch. When a criterion cites a test, the
+   rest is as before. When none does (a document, a setting, something that
+   already holds), every criterion must name a proof: `commit:<sha>`,
+   `file:<path>` (the branch's own change adds or edits that file, counted
+   from where it left main; a deleted file does not count; no spaces in
+   the path) or `review:` (optionally `review:<words>`: the blind reviewer
+   checks it). Such an issue always gets its review, even when labelled
+   `risk-low`, and its review brief lists those criteria under "Proved by
+   your review". If a `review:` or `file:` proof changes after the review
+   read it, the issue is held until it is resubmitted for review.
 2. `git merge-tree` merges the tip with main (a conflict is a rework
    refusal; no gate is spent). `git commit-tree` makes `Merge <ID>: <title>`
    with main as first parent; the body is the proof (criteria with evidence,
@@ -693,9 +710,13 @@ workers; nobody needs to be at the PC.
   of its key (split at `.`, `:`, `/`, `\`, `#`) equals the file's name
   without its extension, or two or more of that name's dotted pieces
   written together, ignoring case, `_` and `-` (`AgentSelfTest.Case` names
-  `Agent.SelfTest.Gate.ps1`). The rule is skipped when the owner answered
-  after the refusal (an `answer:` or `owner:` note): the rework follows
-  the answer.
+  `Agent.SelfTest.Gate.ps1`). A named folder counts as touched by any
+  change under it (by whole path parts: `tests/unit/a.rs` is under
+  `tests`, `tests-old/a.rs` is not). A named test that the gate was given
+  as cited (`GATE_CITED_TESTS`) and that no criterion cites any more counts
+  as progress: the rework fixed the evidence, not the code. The rule is
+  skipped when the owner answered after the refusal (an `answer:` or
+  `owner:` note): the rework follows the answer.
 - **One resume.** Anything else (no commit, criteria not proven, stopped by
   the watchdog, a worker that died) resumes the same ait session, and the
   same engine session through `resume.<name>` if set, with the reason in

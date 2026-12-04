@@ -53,6 +53,16 @@ gate = pwsh -NoProfile -File tools/aiq/gate.ps1
 protected_paths = tools/aiq/, scripts/gate/
 ```
 
+The gate runs with `GATE_RESULTS_DIR` (a fresh folder where it writes
+`passed-tests.txt` and, if it can, `failed-tests.txt`, one test key per
+line) and `GATE_CITED_TESTS` (the keys the issue's criteria cite,
+space-separated), and must always run the cited tests. A cited key may name
+a group: a class or any name before a `.`, standing for every test under
+it, so `CartTotalsTests` is satisfied by `CartTotalsTests.AddsTax`. A gate
+that checks cited keys itself should accept such a key when a test named
+`<key>.<rest>` ran. Keys hold no spaces; a gate whose test names have
+spaces writes them with `_` (or another fixed rule) in their place.
+
 Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.
@@ -133,7 +143,8 @@ aiq status --project demo
 prints the PowerShell line that starts `aiq run` at log-on through Task
 Scheduler, pointing at the aiq.exe you installed in step 1. Run that line
 once per PC, not once per project: the one `aiq run` serves every
-registered project, so a project registered later needs nothing more.
+registered project, so a project registered later needs nothing more: a
+running `aiq run` starts serving it within a minute, with no restart.
 
 ## 5. Workers (optional)
 
