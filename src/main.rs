@@ -22,6 +22,7 @@ mod claims;
 mod client;
 mod config;
 mod controls;
+mod costs;
 mod db;
 mod delegate;
 mod digest;

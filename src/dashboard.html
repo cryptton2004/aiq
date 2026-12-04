@@ -77,14 +77,12 @@ textarea,input[type=text]{font:inherit;background:var(--inner);color:var(--text)
 <a class="navlink" href="#waits" data-v="waits">Waits on me <span class="badge" id="nwait" hidden></span></a>
 <a class="navlink" href="#work" data-v="work">Work</a>
 <a class="navlink" href="#measures" data-v="measures">Measures</a>
-<a class="navlink" href="#page/time" data-v="page/time">Time</a>
 <a class="navlink" href="#page/builders" data-v="page/builders">Builders</a>
 <a class="navlink" href="#page/ship" data-v="page/ship">Ship</a>
 <a class="navlink" href="#page/gate" data-v="page/gate">Gate</a>
 <a class="navlink" href="#page/machines" data-v="page/machines">Machines</a>
 <a class="navlink" href="#page/agents" data-v="page/agents">Agents</a>
 <a class="navlink" href="#page/cost" data-v="page/cost">Cost</a>
-<a class="navlink" href="#page/health" data-v="page/health">Code health</a>
 <a class="navlink" href="#page/dora" data-v="page/dora">DORA</a>
 <div class="sep"></div>
 <a class="navlink" href="#settings" data-v="settings">Project settings</a>
@@ -265,7 +263,7 @@ ${changedLine(d)}
 ${tiles(d)}
 ${machinesPanel()}
 ${linkPanel(d)}
-<section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures</h2><span class="sub">now against the window before ("was"); targets from the goal page</span></div>
+<section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures</h2><span class="sub">last ${d.measures_days} days against the ${d.measures_days} days before ("was"); targets from the goal page</span></div>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
 <div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>
 <div style="margin-top:8px;font-size:12px;font-weight:600;color:${tone(m.tone)}">${esc(m.status)}</div><div class="sub" style="font-size:11px;margin-top:2px">was ${esc(m.was)}</div></div>`).join("")}</div></section>
@@ -278,7 +276,7 @@ ${lanesPanel(d)}
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(110px,1fr))">
 <div><div class="sub">Shipped</div><div style="font-size:26px;font-weight:700">${l24.shipped}</div></div>
 <div><div class="sub">Median time</div><div style="font-size:26px;font-weight:700">${esc(l24.median || "-")}</div><div class="sub">build to publish</div></div>
-<div><div class="sub">Redone at ship</div><div style="font-size:26px;font-weight:700">${l24.redone} / ${l24.shipped}</div></div>
+<div><div class="sub">Redone</div><div style="font-size:26px;font-weight:700">${l24.redone} / ${l24.shipped}</div><div class="sub">shipped after a send-back</div></div>
 <div><div class="sub">Idle slots</div><div style="font-size:26px;font-weight:700">${l24.idle_ready_h + l24.idle_none_h} h</div><div class="sub">${l24.idle_ready_h} h with work ready</div></div><div><div class="sub">Spent</div><div style="font-size:26px;font-weight:700">${l24.money != null ? "$" + l24.money.toFixed(2) : "-"}</div><div class="sub">${l24.money_per_publish != null ? "$" + l24.money_per_publish.toFixed(2) + " per publish" : "no costs reported"}</div></div></div>
 <div style="margin-top:18px"><div class="sub" style="margin-bottom:8px">Where the time went, last ${l24.split.items} item(s)</div>
 <div style="display:flex;height:16px;border-radius:4px;overflow:hidden;background:#222934" role="img" aria-label="${esc(split.map(s => s.name + " " + s.pct + "%").join(", "))}">${split.map((s, i) => `<div style="width:${s.pct}%;background:${pc[i]}"></div>`).join("")}</div>
@@ -399,7 +397,7 @@ function jobCard(j) {
 <span style="font-size:12px;font-weight:600;color:${C.warn}">${esc(j.state)} ${esc(j.elapsed)}</span></div>
 <div class="sub" style="margin-top:6px">${esc([j.engine, j.model, j.session, "attempt " + j.attempt].filter(Boolean).join(" · "))}</div>
 <div class="grid" style="margin-top:12px;grid-template-columns:repeat(2,minmax(0,1fr))"><div><div class="sub">Tokens in/out</div><div style="font-weight:600">${j.tokens_in ?? "-"} / ${j.tokens_out ?? "-"}</div></div>
-<div><div class="sub">Exit code</div><div style="font-weight:600">${j.code ?? "-"}</div></div><div><div class="sub">Cost (USD)</div><div style="font-weight:600">${j.cost_usd != null ? j.cost_usd.toFixed(2) : "-"}</div></div><div><div class="sub">Subagent tokens in</div><div style="font-weight:600">${j.subagent_tokens_in ?? 0}</div></div></div>
+<div><div class="sub">Exit code</div><div style="font-weight:600">${j.code ?? "-"}</div></div><div><div class="sub">Cost (USD), this run</div><div style="font-weight:600">${j.run_cost_usd != null ? j.run_cost_usd.toFixed(2) : "-"}</div>${j.cost_usd != null && j.run_cost_usd != null && Math.abs(j.cost_usd - j.run_cost_usd) > 0.005 ? `<div class="sub">engine's session total ${j.cost_usd.toFixed(2)}</div>` : ""}</div><div><div class="sub">Subagent tokens in</div><div style="font-weight:600">${j.subagent_tokens_in ?? 0}</div></div></div>
 <div class="sub" style="margin-top:14px;font-weight:600">Digest</div>
 <ul style="margin:6px 0 0;padding-left:18px;color:#C9D1D9;line-height:1.6;font-size:13px"><li>Tools: ${esc(tools)}</li><li>Log lines: ${j.digest.lines}</li>
 ${j.reason ? `<li>Why it ended: ${esc(j.reason)}</li>` : ""}<li>Last: ${esc(j.digest.last || "-")}</li></ul>
