@@ -159,6 +159,10 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     );
     assert!(blind.contains("+yes"), "{blind}");
     assert!(blind.contains("beyond the outcome"), "{blind}");
+    // A diff that fits is shown whole: no list of files to read, no `read:`.
+    assert!(blind.contains("Judge from the diff above"), "{blind}");
+    assert!(!blind.contains("not shown"), "{blind}");
+    assert!(!blind.contains("read: <path"), "{blind}");
     assert!(!blind.contains("trust me"), "{blind}");
     // The impact trial: the project's impact command, in the review brief.
     assert!(blind.contains("## Impact"), "{blind}");
@@ -753,6 +757,54 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             .is_empty()
     );
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
+
+    // A diff larger than the brief holds (PenAndPaperPOC job 180 passed a
+    // change after reading 800 of its 2,497 diff lines): whole files are
+    // shown while they fit, the rest are listed with the git command that
+    // shows each, and a verdict that does not name each of them as read is
+    // refused and the review runs again.
+    let t = T::tenant("unread");
+    t.with_engine("workers = 1\nreview_diff_lines = 10\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write a.txt alpha-inline\nbuild write b.txt beta-unshown\nbuild commit\n\
+         build check test:Read.Works\nverify verdict pass\non 2 verify read b.txt\n",
+    )
+    .unwrap();
+    let a = t.ready("Large", "it is large");
+    let o = t.tick_until(&[], |o| {
+        o.json["workers"].as_array().is_some_and(|w| {
+            w.iter()
+                .any(|r| r["kind"] == "verify" && r["state"] == "resumed")
+        })
+    });
+    let row = o.json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["state"] == "resumed")
+        .unwrap()
+        .clone();
+    let why = row["reason"].as_str().unwrap();
+    assert!(
+        why.contains("no `read:` line") && why.contains("b.txt"),
+        "{why}"
+    );
+    let rev = row["issue"].as_str().unwrap().to_string();
+    let blind = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.1"))).unwrap();
+    assert!(blind.contains("+alpha-inline"), "{blind}");
+    assert!(!blind.contains("+beta-unshown"), "{blind}");
+    assert!(blind.contains("## Files not shown above"), "{blind}");
+    assert!(blind.contains("-- \"b.txt\"`"), "{blind}");
+    assert!(!blind.contains("- `a.txt`"), "{blind}");
+    assert!(
+        blind.contains("Every changed file must be read before a pass or a fail"),
+        "{blind}"
+    );
+    assert!(!blind.contains("Judge from the diff above"), "{blind}");
+    // The second review names b.txt as read: the change lands.
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
+    assert_eq!(t.issue(&rev)["issue"]["state"], "done");
 }
 
 #[test]

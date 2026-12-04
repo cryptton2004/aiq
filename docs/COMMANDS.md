@@ -88,7 +88,7 @@ reads it again for each request.
 | `boot_budget` | `0` (none); a build's start-up tokens over it (fresh sessions only) raise a Needs-you item |
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
-| `review_diff_lines` | `800` (diff lines put in a review brief) |
+| `review_diff_lines` | `800` (diff lines a review brief shows inline; files that do not fit are listed for the reviewer to read) |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
@@ -828,13 +828,19 @@ issue is in review is reviewed by a headless worker:
   the submitted commit, `<worktrees>/verify-<REVIEW>`, removed afterwards.
 - **Blind by construction.** aiq writes the brief from the goal and parent,
   the outcome, the criteria with their evidence keys, the base commit, the
-  diff (up to `review_diff_lines`) and the cited tests. No note or handoff
-  of the builder's is in it. It asks for four lenses (criteria, tests,
+  diff and the cited tests. No note or handoff of the builder's is in it.
+  The diff is shown file by file, whole files only, while it fits in
+  `review_diff_lines`; a file is never cut in the middle. Every changed
+  file that does not fit is listed under "Files not shown above" with the
+  exact command that shows it (`git diff <base> <tip> -- "<path>"`), and
+  the brief says every changed file must be read before a pass or a fail. It asks for four lenses (criteria, tests,
   wired, reuse and legibility) and "does the diff do anything beyond the
   outcome?", and `prompt.verify` if set.
 - **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
   `summary:`, `finding: <lens> | <where> | <what>` and `scope:` lines to
-  the file in `AIQ_VERDICT`. Pass: aiq closes the review as the reviewer
+  the file in `AIQ_VERDICT`, and one `read: <path>` line for each file the
+  brief listed as not shown. A verdict that leaves out one of those files
+  is not usable (the reason names them): the review is started again. Pass: aiq closes the review as the reviewer
   (`ait done --ran <model>`; findings are noted). Fail (at least one
   finding): the review is dropped and the issue goes back to ready with
   `finish refused [review]: <summary>; findings: ...`, counted like a red
@@ -844,7 +850,8 @@ issue is in review is reviewed by a headless worker:
 - **A review reads; it does not run.** The brief says the gate builds the
   change and runs every cited test after the review, so the reviewer runs
   no builds or tests (their output filled reviewers' context with
-  400,000 to 1,900,000 tokens per review) and judges from the diff.
+  400,000 to 1,900,000 tokens per review) and judges from the whole diff:
+  the part shown and every file listed as not shown.
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
 - **Risk-high: a refutation pass.** When the review of an issue labelled

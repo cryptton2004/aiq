@@ -239,7 +239,8 @@ fn first_line(s: &str) -> &str {
 
 /// The blind review brief (S6): built from the outcome, the criteria and
 /// their evidence keys, the intent chain and the diff; no note, handoff or
-/// summary of the builder's.
+/// summary of the builder's. Also returns the changed files the brief could
+/// not show inline: the verdict must name each as read.
 pub fn review(
     repo: &Repo,
     cfg: &Config,
@@ -248,7 +249,7 @@ pub fn review(
     base: &str,
     tip: &str,
     verdict: &Path,
-) -> Result<String> {
+) -> Result<(String, Vec<String>)> {
     let issue = &show["issue"];
     let id = issue["id"].as_str().unwrap_or("");
     let title = issue["title"].as_str().unwrap_or("");
@@ -281,20 +282,49 @@ pub fn review(
     }
     let stat = git::ok(&repo.root, &["diff", "--stat", base, tip])?;
     let diff = git::ok(&repo.root, &["diff", base, tip])?;
+    let names: Vec<String> = git::ok(
+        &repo.root,
+        &[
+            "-c",
+            "core.quotepath=off",
+            "diff",
+            "--name-only",
+            "-z",
+            base,
+            tip,
+        ],
+    )?
+    .split('\0')
+    .filter(|n| !n.trim().is_empty())
+    .map(str::to_string)
+    .collect();
     let max = cfg.number("review_diff_lines", 800)? as usize;
-    let lines: Vec<&str> = diff.lines().collect();
+    let (shown, unshown) = split_diff(&diff, &names, max);
     t.push_str(&format!(
         "\n## The change\n\n\
          This folder is a checkout of the change at `{tip}`. Its base on main is `{base}`; \
          `git diff {base} {tip}` shows it in full.\n\n```\n{}\n```\n\n```diff\n{}\n```\n",
         stat.trim_end(),
-        lines[..lines.len().min(max)].join("\n")
+        shown.join("\n")
     ));
-    if lines.len() > max {
+    if !unshown.is_empty() {
         t.push_str(&format!(
-            "(The diff is {} lines; the first {max} are shown. Read the rest with git.)\n",
-            lines.len()
+            "\n## Files not shown above\n\n\
+             The diff is {} lines, more than this brief holds, so {} of its {} changed files \
+             are not shown above. You have not seen the change until you have read each of \
+             them. Read every one with the command beside it before you reach a verdict:\n\n",
+            diff.lines().count(),
+            unshown.len(),
+            names.len().max(unshown.len())
         ));
+        for f in &unshown {
+            t.push_str(&format!("- `{f}`: `git diff {base} {tip} -- \"{f}\"`\n"));
+        }
+        t.push_str(
+            "\nEvery changed file must be read before a pass or a fail. Name each file of this \
+             list on its own `read: <path>` line in your verdict; aiq refuses a verdict that \
+             leaves one out and runs the review again.\n",
+        );
     }
     let tests = proof::cited_tests(&crit);
     if !tests.is_empty() {
@@ -303,6 +333,14 @@ pub fn review(
             tests.join(", ")
         ));
     }
+    let (judge, read) = if unshown.is_empty() {
+        ("Judge from the diff above", "")
+    } else {
+        (
+            "Judge from the whole diff: the part above and every file listed as not shown",
+            "read: <path of each file not shown above, one per line>\n",
+        )
+    };
     t.push_str(&format!(
         "\n## What to check\n\n\
          1. Criteria: each criterion holds in this change, and its cited test proves it.\n\
@@ -312,11 +350,11 @@ pub fn review(
          5. Scope: does the diff do anything beyond the outcome? Name it.\n\
          \nA review reads; it does not run. After you, the gate builds the change and runs every \
          cited test, so do not run builds or tests here: their output fills your context and \
-         proves nothing the gate does not. Judge from the diff above, and open a file only where \
-         the diff is not enough.\n\
+         proves nothing the gate does not. {judge}, and open other files only where the diff is \
+         not enough.\n\
          \n## How to finish\n\n\
          Write your verdict to `{}`, one item per line:\n\n\
-         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse> | <file:line> | <what is wrong>\nscope: none\n```\n\n\
+         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse> | <file:line> | <what is wrong>\nscope: none\n{read}```\n\n\
          Use `verdict: fail` when the change must be reworked; a fail names at least one finding. \
          `scope:` says what the diff does beyond the outcome, or `none`. \
          Changes you make in this folder are discarded. Then stop.\n",
@@ -329,7 +367,41 @@ pub fn review(
         t.push_str(text.trim_end());
         t.push('\n');
     }
-    Ok(t)
+    Ok((t, unshown))
+}
+
+/// Splits a diff into the lines a review brief shows and the files it
+/// leaves out: whole files, in diff order, while they fit in `max` lines;
+/// a file is never cut in the middle. `names` are the changed paths in the
+/// same order (`git diff --name-only`). If the two do not line up, the
+/// first `max` lines are shown and, when that is not the whole diff, every
+/// file is listed as one to read.
+fn split_diff<'a>(diff: &'a str, names: &[String], max: usize) -> (Vec<&'a str>, Vec<String>) {
+    let mut chunks: Vec<Vec<&str>> = Vec::new();
+    for l in diff.lines() {
+        match chunks.last_mut() {
+            Some(c) if !l.starts_with("diff --git ") => c.push(l),
+            _ => chunks.push(vec![l]),
+        }
+    }
+    if chunks.len() != names.len() {
+        let lines: Vec<&str> = diff.lines().collect();
+        let cut = lines.len() > max;
+        return (
+            lines.into_iter().take(max).collect(),
+            if cut { names.to_vec() } else { Vec::new() },
+        );
+    }
+    let mut shown = Vec::new();
+    let mut unshown = Vec::new();
+    for (c, name) in chunks.into_iter().zip(names) {
+        if shown.len() + c.len() <= max {
+            shown.extend(c);
+        } else {
+            unshown.push(name.clone());
+        }
+    }
+    (shown, unshown)
 }
 
 /// The refutation brief: the change and the findings, one by one.
@@ -453,4 +525,46 @@ fn handoff(repo: &Repo, main: &str, h: &Value) -> Result<String> {
         }
     }
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_diff;
+
+    const DIFF: &str = concat!(
+        "diff --git a/a.txt b/a.txt\n+a1\n+a2\n",
+        "diff --git a/b.txt b/b.txt\n+b1\n+b2\n+b3\n+b4\n",
+        "diff --git a/c.txt b/c.txt\n+c1\n",
+    );
+
+    fn names() -> Vec<String> {
+        ["a.txt", "b.txt", "c.txt"].map(String::from).to_vec()
+    }
+
+    #[test]
+    fn a_small_diff_is_shown_whole() {
+        let (shown, unshown) = split_diff(DIFF, &names(), 800);
+        assert_eq!(shown.len(), 10);
+        assert!(unshown.is_empty());
+    }
+
+    #[test]
+    fn a_large_diff_shows_whole_files_and_lists_the_rest() {
+        // a (3 lines) fits, b (5) does not, c (2) still fits after a.
+        let (shown, unshown) = split_diff(DIFF, &names(), 6);
+        assert_eq!(
+            shown.join("\n"),
+            "diff --git a/a.txt b/a.txt\n+a1\n+a2\ndiff --git a/c.txt b/c.txt\n+c1"
+        );
+        assert_eq!(unshown, ["b.txt"]);
+    }
+
+    #[test]
+    fn a_diff_that_does_not_match_its_names_lists_every_file_when_cut() {
+        let (shown, unshown) = split_diff(DIFF, &names()[..2], 4);
+        assert_eq!(shown.len(), 4);
+        assert_eq!(unshown, ["a.txt", "b.txt"]);
+        let (_, unshown) = split_diff(DIFF, &names()[..2], 800);
+        assert!(unshown.is_empty());
+    }
 }

@@ -13,7 +13,7 @@
 //! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
 //! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call),
 //! `note <text>` (an ait note), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass` or `verdict fail <lens> <where>
-//! <text>` (written to `AIQ_VERDICT`).
+//! <text>` (written to `AIQ_VERDICT`), `read <path>` (a `read:` line added to that verdict).
 
 #![forbid(unsafe_code)]
 
@@ -173,6 +173,12 @@ fn main() {
             ["verdict", "pass"] => {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
                 let _ = std::fs::write(to, "verdict: pass\nsummary: looks right\nscope: none\n");
+            }
+            ["read", p] => {
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(to) {
+                    let _ = writeln!(f, "read: {p}");
+                }
             }
             ["verdict", "fail", lens, at, text @ ..] => {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();

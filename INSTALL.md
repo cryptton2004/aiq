@@ -139,7 +139,9 @@ signed-in terminal. It tells you how many tokens a worker pays before
 reading its task. Set `boot_budget` a little above that, so the dashboard
 tells you if it grows. Only a build that starts a fresh session is
 compared: a resumed session replays its earlier conversation, and a
-review's brief carries the diff, so neither counts as start-up. Reviews run on the same engine with another model
+review's brief carries the diff (up to `review_diff_lines`, 800 lines;
+the reviewer reads the files beyond that with git and must list them as
+read), so neither counts as start-up. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
 model.
 

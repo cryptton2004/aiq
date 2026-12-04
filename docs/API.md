@@ -235,6 +235,14 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-04, api 1**: a review never judges a cut diff. The review
+  brief shows whole files only, up to `review_diff_lines`, and lists every
+  other changed file with `git diff <base> <tip> -- "<path>"`. The
+  verdict file gains `read: <path>` lines; a verdict that does not name
+  every listed file is refused like a missing verdict (tick row state
+  `resumed`, `reason` starting ``its verdict names no `read:` line for``),
+  and a second time the review is blocked for the owner. Verify job data
+  gains `unshown` (the listed files).
 - **2026-12-02, api 1**: lean workers and costs. Every claude worker
   command gains `--strict-mcp-config` and, when it names no `--tools`,
   `--tools Read,Edit,Write,Bash,Grep,Glob`; `Task`, `Agent` and
