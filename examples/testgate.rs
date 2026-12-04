@@ -7,7 +7,8 @@
 //! failed-tests.txt), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
 //! and fail `<path>` when that file is in the tree it runs on), `redunless
 //! <path> <key>` (exit 1 and fail `<key>` unless that file is in the tree),
-//! `sleep N`
+//! `nocite <key>` (exit 1 as a gate that finds no such test, when the
+//! criteria cite that key), `sleep N`
 //! (seconds, at most 30, before it ends), `say <text>` (a line of the
 //! gate's output, as a real gate names its failing step). By default every cited test is
 //! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
@@ -65,6 +66,11 @@ fn main() {
             (Some("redif"), Some(p)) if std::path::Path::new(p).exists() => {
                 code = 1;
                 failed.push(p.to_string());
+            }
+            (Some("nocite"), Some(k)) if cited.split_whitespace().any(|c| c == k) => {
+                code = 1;
+                pass = false;
+                println!("FAIL Cited tests (exit 1)\n=== Cited tests: FAIL\nno such test: {k}");
             }
             (Some("redunless"), Some(p)) if !std::path::Path::new(p).exists() => {
                 code = 1;

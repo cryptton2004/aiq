@@ -434,5 +434,5 @@ fn become_host(lan_port: u16) -> Result<Output> {
         let _ = crate::install::cmd_install(&repo, &cfg);
         projects.push((repo, cfg));
     }
-    crate::tick::cmd_run(&projects, None, None, None, false)
+    crate::tick::cmd_run(&projects, None, None, None, false, true)
 }

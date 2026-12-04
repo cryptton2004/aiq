@@ -194,8 +194,19 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
         .lines()
         .map(str::to_string)
         .collect();
-    let touched = paths.iter().any(|p| changed.contains(p))
-        || tests.iter().any(|t| crate::mainred::touches(t, &changed));
+    // A test the gate was told was cited, and that no criterion cites now,
+    // was fixed in the evidence: the rework re-pointed it.
+    let id = show["issue"]["id"].as_str().unwrap_or("");
+    let c = crate::db::open()?;
+    let gated =
+        crate::db::kv_get(&c, &repo.project, &format!("gated-cites:{id}"))?.unwrap_or_default();
+    let cited_now = proof::cited_tests(&crate::integrate::criteria(show));
+    let repointed =
+        |t: &String| gated.split_whitespace().any(|g| g == t) && !cited_now.iter().any(|k| k == t);
+    let touched = paths.iter().any(|p| touches_path(p, &changed))
+        || tests
+            .iter()
+            .any(|t| repointed(t) || crate::mainred::touches(t, &changed));
     if touched {
         return Ok(None);
     }
@@ -206,8 +217,35 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
     )))
 }
 
+/// Is `p` (a file or a folder) among the changed paths? A folder counts
+/// when a changed path lies under it, by whole path parts: `tests/unit/a.rs`
+/// is under `tests`, `tests-old/a.rs` is not.
+fn touches_path(p: &str, changed: &[String]) -> bool {
+    let p = p.trim_end_matches('/');
+    changed
+        .iter()
+        .any(|c| c == p || c.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_folder_is_touched_by_a_change_under_it_by_whole_parts() {
+        let changed = vec!["tests/unit/a.rs".to_string(), "src/b.rs".to_string()];
+        assert!(super::touches_path("tests", &changed));
+        assert!(super::touches_path("tests/", &changed));
+        assert!(super::touches_path("src/b.rs", &changed));
+        assert!(!super::touches_path("test", &changed));
+        assert!(!super::touches_path(
+            "tests-old",
+            &["tests-old2/a.rs".to_string()]
+        ));
+        assert!(!super::touches_path(
+            "tests",
+            &["tests-old/a.rs".to_string()]
+        ));
+    }
+
     use super::*;
 
     #[test]

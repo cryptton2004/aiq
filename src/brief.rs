@@ -63,6 +63,10 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
          - When a criterion holds, check it with its proof: \
          `ait criteria {id} --check <n> --evidence \"test:<key>\" --gen {g}` \
          (a test that proves it; `commit:<sha>` names a commit).\n\
+         - When no test can prove a criterion (a document, a setting, something that already \
+         holds), use `file:<path>` for a file your change adds or edits, or `review:` for what only \
+         reading the change can show; the reviewer checks those. Prefer a test whenever one can \
+         prove it. If nothing needs to change, an empty commit is fine.\n\
          {keys}\
          - Your ait session is already set, so every ait call is recorded as yours.\n\
          - If you need an answer to go on, record it with `ait note {id} \"question: ...\"`, \
@@ -312,6 +316,14 @@ pub fn review(
             tests.join(", ")
         ));
     }
+    let by_review = crate::proofkinds::reviewed(&crit);
+    if !by_review.is_empty() {
+        t.push_str("\n## Proved by your review\n\nNo test proves these: check that each holds in this change. One that does not hold is a `criteria` finding and fails the review.\n\n");
+        for (n, text, ev) in &by_review {
+            t.push_str(&format!("{n}. {text} (proof: {ev})\n"));
+        }
+    }
+    crate::proofkinds::remember(repo, id, &crit)?;
     let rules = crate::lenses::rules(repo, cfg, tip)?;
     t.push_str(rules.as_deref().unwrap_or(""));
     if let Some(logs) = verdict.parent() {

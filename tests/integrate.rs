@@ -725,6 +725,33 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
         notes(&t, &id4)
     );
     assert_ne!(t.issue(&id4)["issue"]["state"], "blocked");
+
+    // Proof that is not a test (2026-12-04: a docs change and a check that
+    // already held could never finish, as no criterion named a test). A
+    // file the branch writes and the reviewer's check are proof; words
+    // that name no kind of proof are not, nor a file the branch left alone.
+    let (docs, _) = t.reviewed(
+        "Guide",
+        &[("docs/guide.md", "how\n")],
+        &["file:docs/guide.md", "review:"],
+    );
+    t.tick_until(&[], |_| t.issue(&docs)["issue"]["state"] == "done");
+    let (other, _) = t.reviewed("Guide two", &[("docs/two.md", "x\n")], &["file:a.txt"]);
+    let (words, _) = t.reviewed("Words", &[("w.txt", "w\n")], &["looked at it"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let why = |id: &str| row(&o, id)["reason"].as_str().unwrap_or("").to_string();
+    assert_eq!(row(&o, &other)["state"], "held", "{}", o.stdout);
+    assert!(
+        why(&other).contains("file a.txt is not added or edited by"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(row(&o, &words)["state"], "held", "{}", o.stdout);
+    assert!(
+        why(&words).contains("criterion 1 names no proof (test:, file:, commit: or review:)"),
+        "{}",
+        o.stdout
+    );
 }
 
 #[test]

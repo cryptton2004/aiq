@@ -182,10 +182,7 @@ pub fn criteria_refusal(criteria: &[Value]) -> Option<String> {
             bare.join(", ")
         ));
     }
-    if cited_tests(criteria).is_empty() {
-        return Some("no acceptance criterion names a test (evidence test:<name>)".to_string());
-    }
-    None
+    crate::proofkinds::refusal(criteria)
 }
 
 /// The merge body and the `ait done` summary: each criterion with its
@@ -372,10 +369,13 @@ mod tests {
                 .unwrap()
                 .contains("without evidence")
         );
+        // Proof that is not a test now holds (commit:, file:, review:);
+        // words that name no kind of proof still do not.
+        assert_eq!(criteria_refusal(&[c(true, "commit:abc")]), None);
         assert!(
-            criteria_refusal(&[c(true, "commit:abc")])
+            criteria_refusal(&[c(true, "looked at it")])
                 .unwrap()
-                .contains("names a test")
+                .contains("names no proof")
         );
         assert_eq!(criteria_refusal(&[c(true, "test:x")]), None);
     }

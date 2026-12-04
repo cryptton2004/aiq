@@ -282,8 +282,8 @@ fn projects_are_registered_and_reached_by_name() {
     assert_eq!(o.code, 4, "{}", o.stdout);
 
     // One project is paused or removed without touching projects.cfg or
-    // restarting aiq run (petstore trial, 2026-12-04: undoing a tenant
-    // meant editing the registry by hand and restarting the run).
+    // restarting aiq run (2026-12-04: undoing a project's trial meant
+    // editing the registry by hand and restarting the run).
     let o = t.aiq(&["project", "pause", "demo", "--reason", "trial over"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert_eq!(
@@ -340,6 +340,60 @@ fn projects_are_registered_and_reached_by_name() {
     );
     assert_eq!(t.aiq_in(&t.dir, &["status", "--project", "demo"]).code, 3);
     assert_eq!(t.aiq(&["project", "remove", "demo"]).code, 3);
+    let o = t.aiq(&["project", "add", &root, "--name", "demo", "--weight", "2"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+
+    // Registered while aiq run serves another project: the run starts
+    // serving it too, with no restart (2026-12-04: a project added while a
+    // run was going was never ticked until the run restarted).
+    let shop = t.dir.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    t.git_in(&shop, &["init", "-q", "-b", "main"]);
+    t.git_in(&shop, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let out = t.dir.join("run.out");
+    let mut run = t
+        .aiq_cmd(&t.dir, &["run", "--interval", "1", "--ticks", "60"], &[])
+        .stdout(std::fs::File::create(&out).unwrap())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let ticked = |name: &str| {
+        std::fs::read_to_string(&out)
+            .unwrap_or_default()
+            .contains(&format!("\"project\":\"{name}\""))
+    };
+    let wait_for = |what: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !what() && began.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        what()
+    };
+    assert!(wait_for(&|| ticked("demo")), "the run never ticked demo");
+    assert!(!ticked("shop"));
+    let o = t.aiq(&["project", "add", &shop.to_string_lossy(), "--name", "shop"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let served = wait_for(&|| ticked("shop"));
+    // Removing both ends the run by itself.
+    assert_eq!(t.aiq(&["project", "remove", "shop"]).code, 0);
+    assert_eq!(t.aiq(&["project", "remove", "demo"]).code, 0);
+    let began = std::time::Instant::now();
+    let ended = loop {
+        if let Some(s) = run.try_wait().unwrap() {
+            break Some(s);
+        }
+        if began.elapsed().as_secs() > 20 {
+            let _ = run.kill();
+            let _ = run.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert!(
+        served,
+        "a project registered while aiq run was going was never ticked"
+    );
+    assert!(ended.is_some_and(|s| s.success()), "aiq run kept going");
     let o = t.aiq(&["project", "add", &root, "--name", "demo", "--weight", "2"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
 

@@ -123,12 +123,31 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
         let msg = format!("{id}'s evidence cannot hold: {}", bad.join("; "));
         return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
     }
+    let bad = crate::proofkinds::bad_file_keys(repo, id, &repo.main_ref(cfg), &auth.tip, &crit)?;
+    if !bad.is_empty() {
+        let msg = format!("{id}'s evidence cannot hold: {}", bad.join("; "));
+        return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
+    }
+    if let Some(why) = crate::proofkinds::changed_since_review(repo, id, &crit)? {
+        let msg = format!("{id} is not proven: {why}");
+        return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
+    }
     if let Some(msg) = crate::protected::check(repo, cfg, id, &auth.tip)? {
         return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
     }
+    let cited = proof::cited_tests(&crit);
+    // What the gate is told it must run: a red that names one of these,
+    // re-pointed later, was fixed in the evidence (repairs::no_progress).
+    let c = crate::db::open()?;
+    crate::db::kv_set(
+        &c,
+        &repo.project,
+        &format!("gated-cites:{id}"),
+        &cited.join(" "),
+    )?;
     Ok(Prep::Ready(Member {
         id: id.to_string(),
-        cited: proof::cited_tests(&crit),
+        cited,
         auth,
     }))
 }

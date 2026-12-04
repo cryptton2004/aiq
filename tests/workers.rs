@@ -1473,6 +1473,52 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     // touched nothing named Built.Works ("no progress" would have refused it).
     t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
     assert_eq!(t.gate_calls().len(), gates + 1);
+
+    // Proof only a reviewer can give (2026-12-04: a check that already held
+    // could not finish, as no test proves it). Even at risk-low its review
+    // runs, and the blind brief asks the reviewer to check it.
+    std::fs::write(t.ctl(), "").unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write d.txt d\nbuild commit\nbuild check review:\nverify verdict pass\n",
+    )
+    .unwrap();
+    let d = t.ready("Build D", "D already holds");
+    t.ait_ok(&["edit", &d, "--labels", "risk-low"]);
+    t.tick_until(&[], |_| t.issue(&d)["issue"]["state"] == "done");
+    let revs = t.ait_ok(&["list", "--parent", &d, "--type", "review", "--all"]);
+    let rev = revs["issues"][0]["id"].as_str().unwrap().to_string();
+    assert!(
+        t.engine_calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("issue={rev} "))),
+        "a review only a reviewer can prove was skipped"
+    );
+    let blind = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.1"))).unwrap();
+    assert!(
+        blind.contains("## Proved by your review")
+            && blind.contains("1. D already holds (proof: review:)"),
+        "{blind}"
+    );
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{d}.1"))).unwrap();
+    assert!(brief.contains("`review:` for what only"), "{brief}");
+
+    // A red that only the evidence caused is fixed in the evidence
+    // (2026-12-04: the gate found no test by a cited name, the builder
+    // re-pointed its evidence, and aiq blocked that as "no progress").
+    std::fs::write(t.ctl(), "nocite Cart.Group\n").unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write e.txt e\non 1 build commit\non 1 build check test:Cart.Group\n\
+         on 2 build write e2.txt e\non 2 build commit\non 2 build check test:Cart.Works\n\
+         verify verdict pass\n",
+    )
+    .unwrap();
+    let e = t.ready("Build E", "E is built");
+    t.tick_until(&[], |_| t.issue(&e)["issue"]["state"] == "done");
+    let notes = t.issue(&e)["notes"].to_string();
+    assert!(notes.contains("no such test: Cart.Group"), "{notes}");
+    assert!(!notes.contains("no progress"), "{notes}");
 }
 
 #[test]
