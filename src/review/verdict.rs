@@ -1,8 +1,9 @@
 //! A reviewer's verdict file, read back (`verdict:`, `summary:`,
 //! `finding:`, `scope:` and `read:` lines, or a refutation's `upheld:` and
-//! `refuted:` lines), and the check that the reviewer read every changed
-//! file its brief could not show.
+//! `refuted:` lines and a re-review's `earlier:` lines), and whether a
+//! fail names a concrete finding.
 
+use super::read::path;
 use serde_json::Value;
 
 /// A reviewer's verdict.
@@ -13,6 +14,9 @@ pub(super) struct Verdict {
     pub(super) findings: Vec<String>,
     /// The files named on `read:` lines.
     pub(super) read: Vec<String>,
+    /// A re-review's word on each earlier finding (`earlier: R1.2 |
+    /// holds`): its id and `holds`, `fixed` or `withdrawn`.
+    pub(super) earlier: Vec<(String, String)>,
 }
 
 pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
@@ -20,19 +24,31 @@ pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
     let mut summary = String::new();
     let mut findings = Vec::new();
     let mut read = Vec::new();
+    let mut earlier = Vec::new();
     for l in text.lines() {
         let Some((k, v)) = l.split_once(':') else {
             continue;
         };
         let v = v.trim();
         match k.trim().to_lowercase().as_str() {
-            "verdict" => pass = Some(v.eq_ignore_ascii_case("pass")),
+            "verdict" => {
+                pass = match v.to_lowercase().as_str() {
+                    "pass" => Some(true),
+                    "fail" => Some(false),
+                    _ => return Err(format!("its verdict is `{v}`, not pass or fail")),
+                }
+            }
             "summary" => summary = v.to_string(),
             "finding" if !v.is_empty() => findings.push(v.to_string()),
             "scope" if !v.is_empty() && !v.eq_ignore_ascii_case("none") => {
                 findings.push(format!("scope | | {v}"))
             }
             "read" if !v.is_empty() => read.push(path(v)),
+            "earlier" => {
+                if let Some((id, d)) = v.split_once('|') {
+                    earlier.push((id.trim().to_uppercase(), d.trim().to_lowercase()));
+                }
+            }
             _ => {}
         }
     }
@@ -47,141 +63,39 @@ pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
         summary,
         findings,
         read,
+        earlier,
     })
 }
 
-/// A path as a reviewer or a tool call may write it: quoted or in
-/// backticks, with `\` or a leading `./`.
-fn path(p: &str) -> String {
-    let p = p.trim().trim_matches(|c| c == '`' || c == '"' || c == '\'');
-    p.replace('\\', "/").trim_start_matches("./").to_string()
-}
-
-/// Refuses a verdict given without reading every file the brief did not
-/// show (`unshown`, from the job's data). The proof is the reviewer's own
-/// tool calls in its engine log (`log`, stream-json): a read of the file,
-/// or a command that shows it. Only an engine whose log holds no tool
-/// calls at all is taken at its word, from the verdict's `read:` lines.
-pub(super) fn unread(v: Verdict, unshown: &Value, log: &str) -> Result<Verdict, String> {
-    let files: Vec<&str> = unshown
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    if files.is_empty() {
-        return Ok(v);
-    }
-    let calls = tool_calls(log);
-    let missing: Vec<&str> = files
-        .into_iter()
-        .filter(|f| {
-            let f = path(f);
-            if calls.is_empty() {
-                !v.read.contains(&f)
-            } else {
-                !calls.iter().any(|c| shows(c, &f))
-            }
-        })
-        .collect();
-    if missing.is_empty() {
-        return Ok(v);
-    }
-    let more = match missing.len() {
-        n if n > 5 => format!(" and {} more", n - 5),
-        _ => String::new(),
-    };
-    let what = if calls.is_empty() {
-        "its verdict names no `read:` line for"
-    } else {
-        "it never read"
-    };
-    Err(format!(
-        "{what} {} of the files the brief did not show: {}{more}",
-        missing.len(),
-        missing[..missing.len().min(5)].join(", ")
-    ))
-}
-
-/// One tool call: its name and its file or command, `\` made `/`.
-struct Call {
-    name: String,
-    file: String,
-    command: String,
-}
-
-/// The tool calls in a stream-json engine log.
-fn tool_calls(log: &str) -> Vec<Call> {
-    let mut out = Vec::new();
-    for l in log.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(l.trim()) else {
-            continue;
-        };
-        for t in v["message"]["content"].as_array().into_iter().flatten() {
-            if t["type"] != "tool_use" {
-                continue;
-            }
-            let i = &t["input"];
-            let s = |k: &str| i[k].as_str().unwrap_or("").replace('\\', "/");
-            out.push(Call {
-                name: t["name"].as_str().unwrap_or("").to_string(),
-                file: s("file_path"),
-                command: s("command"),
-            });
+/// Whether a failing verdict names at least one concrete, checkable
+/// blocking finding: a `<lens> | <file>:<line> | <what>` finding (not a
+/// `scope:` line) whose file exists in the change (`exists`) and is not one
+/// the reviewer left unread. Such a fail goes back to the builder even when
+/// the reviewer did not read every file (a real defect was held back four
+/// hours while five fails naming it were refused, 2026-12-04).
+pub(super) fn concrete(
+    findings: &[String],
+    unread: &[String],
+    exists: impl Fn(&str) -> bool,
+) -> bool {
+    findings.iter().any(|f| {
+        let mut parts = f.split('|').map(str::trim);
+        let lens = parts.next().unwrap_or("").to_lowercase();
+        let at = parts.next().unwrap_or("");
+        let what = parts.next().unwrap_or("");
+        if lens.is_empty() || lens == "scope" || what.is_empty() {
+            return false;
         }
-    }
-    out
-}
-
-/// Whether `c` shows the changed file `f`: a Read of it, a command that
-/// prints it (git diff or show, or a file printer) naming it, or a whole
-/// `git diff` or `git show` with no paths.
-fn shows(c: &Call, f: &str) -> bool {
-    if c.name == "Read" && (c.file == f || c.file.ends_with(&format!("/{f}"))) {
-        return true;
-    }
-    let cmd = c.command.to_lowercase();
-    let git = cmd.contains("git diff") || cmd.contains("git show") || cmd.contains("git log -p");
-    if git && names(&c.command, f) {
-        return true;
-    }
-    let printer = [
-        "cat ",
-        "type ",
-        "get-content ",
-        "head ",
-        "tail ",
-        "sed ",
-        "more ",
-        "less ",
-    ]
-    .iter()
-    .any(|p| {
-        cmd.starts_with(p) || cmd.contains(&format!(" {p}")) || cmd.contains(&format!("|{p}"))
-    });
-    if printer && names(&c.command, f) {
-        return true;
-    }
-    let summary = [
-        "--stat",
-        "--name-only",
-        "--name-status",
-        "--numstat",
-        "--shortstat",
-    ]
-    .iter()
-    .any(|s| cmd.contains(s));
-    git && !cmd.contains(" -- ") && !summary
-}
-
-/// Whether `text` names the path `f` as a whole path: not as the end of
-/// a longer file name, nor the start of one.
-fn names(text: &str, f: &str) -> bool {
-    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
-    text.match_indices(f).any(|(i, _)| {
-        let before = text[..i].chars().next_back();
-        let after = text[i + f.len()..].chars().next();
-        !before.is_some_and(part) && !after.is_some_and(|c| part(c) || c == '/')
+        let Some((file, line)) = at.rsplit_once(':') else {
+            return false;
+        };
+        let file = path(file);
+        let line = line.split(['-', ',']).next().unwrap_or("");
+        !file.is_empty()
+            && !line.is_empty()
+            && line.bytes().all(|b| b.is_ascii_digit())
+            && !unread.iter().any(|u| u == &file)
+            && exists(&file)
     })
 }
 
@@ -222,6 +136,7 @@ pub(super) fn refuted(text: &str, findings: &Value) -> Verdict {
         },
         findings: kept,
         read: Vec::new(),
+        earlier: Vec::new(),
     }
 }
 
@@ -245,55 +160,33 @@ mod tests {
         assert_eq!(refuted("", &f).findings, ["a", "b"]);
         let v = parse("verdict: pass\nscope: also renames the API\n").unwrap();
         assert_eq!(v.findings, ["scope | | also renames the API"]);
-    }
-
-    fn call(name: &str, key: &str, value: &str) -> String {
-        json!({"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": name, "input": {key: value}}]}})
-        .to_string()
-    }
-
-    #[test]
-    fn with_no_tool_log_the_read_lines_are_the_proof() {
-        let unshown = json!(["src/b.rs", "c d.txt"]);
-        let v = parse("verdict: pass\nread: `src\\b.rs`\n").unwrap();
-        let e = unread(v, &unshown, "").unwrap_err();
-        assert!(
-            e.contains("no `read:` line for 1") && e.contains("c d.txt"),
-            "{e}"
+        // A misspelt verdict is no verdict, never a fail.
+        let e = parse("verdict: passed\nfinding: tests | a.rs:3 | x\n").unwrap_err();
+        assert!(e.contains("not pass or fail"), "{e}");
+        let v = parse("verdict: fail\nfinding: tests | a.rs:3 | x\nearlier: r1.2 | Holds\nearlier: R1.1 | fixed\n")
+            .unwrap();
+        assert_eq!(
+            v.earlier,
+            [
+                ("R1.2".into(), "holds".into()),
+                ("R1.1".into(), "fixed".into())
+            ]
         );
-        let v = parse("verdict: pass\nread: ./src/b.rs\nread: \"c d.txt\"\n").unwrap();
-        assert!(unread(v, &unshown, "").is_ok());
-        let v = parse("verdict: pass\n").unwrap();
-        assert!(unread(v, &json!(null), "").is_ok());
     }
 
     #[test]
-    fn with_a_tool_log_only_the_reads_it_shows_count() {
-        let unshown = json!(["src/b.rs", "data.txt"]);
-        // `read:` lines alone prove nothing when the log has tool calls.
-        let log = call("Bash", "command", "git status");
-        let v = parse("verdict: pass\nread: src/b.rs\nread: data.txt\n").unwrap();
-        let e = unread(v, &unshown, &log).unwrap_err();
-        assert!(e.starts_with("it never read 2 of"), "{e}");
-        // A Read of the file, a git diff naming it: both count.
-        let log = [
-            call("Read", "file_path", "C:\\w\\verify-X\\src\\b.rs"),
-            call("Bash", "command", "git diff a1 b2 -- \"data.txt\""),
-        ]
-        .join("\n");
-        assert!(unread(parse("verdict: pass\n").unwrap(), &unshown, &log).is_ok());
-        // A longer name that ends in the path, or a summary, does not.
-        let log = [
-            call("Bash", "command", "git diff a1 b2 -- old-data.txt"),
-            call("Bash", "command", "git diff --stat a1 b2"),
-            call("Read", "file_path", "/w/src/b.rs.orig"),
-        ]
-        .join("\n");
-        let e = unread(parse("verdict: pass\n").unwrap(), &unshown, &log).unwrap_err();
-        assert!(e.contains("src/b.rs, data.txt"), "{e}");
-        // The whole diff, unfiltered, shows every file.
-        let log = call("Bash", "command", "git diff a1 b2");
-        assert!(unread(parse("verdict: pass\n").unwrap(), &unshown, &log).is_ok());
+    fn only_a_file_and_line_in_the_change_make_a_fail_concrete() {
+        let exists = |f: &str| f == "src/a.rs" || f == "b.txt";
+        let c = |f: &str| concrete(&[f.to_string()], &["b.txt".to_string()], exists);
+        assert!(c("tests | src/a.rs:12 | asserts nothing"));
+        assert!(c("wired | `src\\a.rs:3-9` | unreachable"));
+        // No line, no file, a file that is not there, a scope line, no text,
+        // or a file the reviewer left unread: not concrete.
+        assert!(!c("tests | src/a.rs | asserts nothing"));
+        assert!(!c("tests | | asserts nothing"));
+        assert!(!c("tests | src/zz.rs:4 | asserts nothing"));
+        assert!(!c("scope | src/a.rs:1 | also renames"));
+        assert!(!c("tests | src/a.rs:1 |"));
+        assert!(!c("tests | b.txt:2 | wrong"));
     }
 }

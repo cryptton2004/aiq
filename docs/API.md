@@ -250,7 +250,21 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-04, api 1 (latest)**: the dashboard's numbers agree. Money
+- **2026-12-05, api 1 (latest)**: a review's verdict file may carry
+  `earlier: <id> | holds|fixed|withdrawn` lines; a `verdict:` that is
+  neither `pass` nor `fail` is refused as no verdict. A fail naming a
+  `<file>:<line>` finding is acted on even when the reviewer left listed
+  files unread; a pass still needs every listed file read, now proven by
+  the tool results in the engine log (a `diff --git` header with its
+  change, or a read of the file). The `verify` `failed` event gains `held`
+  (earlier finding ids that still hold) and `unread` (files the fail left
+  unread). A review refusal is a repeat only when it upholds an earlier
+  finding (its reason then ends `; earlier findings still hold: <ids>`);
+  new optional config key `review_rounds` (default 3) bounds failed
+  reviews. The review brief gains "The owner's rulings on this issue" and
+  batched read commands. Feature `review-findings`.
+
+- **2026-12-04, api 1 (later)**: the dashboard's numbers agree. Money
   counts each run once: the engine reports its session's running total, so
   a resumed session's earlier runs are taken off. `stats` gains
   `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone`
@@ -264,7 +278,8 @@ part of the contract yet.
   with the window before, not with a window that includes the current one.
   The page `time` answers with the Builders page, which gains the time
   split and idle slot hours. The page `health` (a copy of `gate`) is gone.
-- **2026-12-04, api 1**: criteria evidence may use `file:<path>`
+
+- **2026-12-04, api 1 (later)**: criteria evidence may use `file:<path>`
   and `review:` (or `review:<words>`) beside `test:` and `commit:`. The
   `held` reason "no acceptance criterion names a test" is gone; new `held`
   reasons: `criterion <n> names no proof (test:, file:, commit: or
