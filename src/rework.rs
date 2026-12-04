@@ -207,6 +207,7 @@ mod tests {
             tokens,
             attempt,
             data,
+            own_cost: None,
         }
     }
 

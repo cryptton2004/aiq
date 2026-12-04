@@ -1,3 +1,6 @@
+# Every text file is stored and checked out with LF endings, on Windows
+# too, so git never rewrites them to CRLF.
+* text=auto eol=lf
 # A local vendor/ cache (git-ignored) is checksummed byte for byte: never
 # convert its line endings if it is ever added.
 vendor/** -text

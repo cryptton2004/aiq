@@ -367,41 +367,22 @@ fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     // The engine's result counts its own requests only, not those of the
     // subagents it started (APP-6-10's job 63: 0.44M recorded, 20.8M
     // read). Each subagent request is counted once, by its message id.
-    let (sub_in, sub_out) = subagents(&text);
+    let sub = crate::costs::subagents(&text);
     let keep = json!({
         "session_id": r["session_id"],
         "subtype": r["subtype"],
         "usage": r["usage"],
-        "subagent_tokens": {"in": sub_in, "out": sub_out},
+        "subagent_tokens": sub.json(),
         "result": r["result"].as_str().map(|s| s.chars().take(2000).collect::<String>()),
     });
     if u.is_null() {
         return (None, None, keep);
     }
-    (Some(tin + sub_in), Some(n("output_tokens") + sub_out), keep)
-}
-
-/// Input and output tokens of the subagents' requests in a log.
-fn subagents(text: &str) -> (i64, i64) {
-    let mut seen = std::collections::HashSet::new();
-    let (mut tin, mut tout) = (0, 0);
-    for v in text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-    {
-        if v["type"] != "assistant" || !v["parent_tool_use_id"].is_string() {
-            continue;
-        }
-        let u = &v["message"]["usage"];
-        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
-        if !u.is_object() || (!id.is_empty() && !seen.insert(id)) {
-            continue;
-        }
-        let n = |k: &str| u[k].as_i64().unwrap_or(0);
-        tin += n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
-        tout += n("output_tokens");
-    }
-    (tin, tout)
+    (
+        Some(tin + sub.tokens_in()),
+        Some(n("output_tokens") + sub.out),
+        keep,
+    )
 }
 
 #[cfg(test)]
