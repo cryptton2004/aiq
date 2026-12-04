@@ -13,7 +13,7 @@
 //! `question` (a question note and a release), `sleep <seconds>`,
 //! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
 //! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call),
-//! `note <text>` (an ait note), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass` or `verdict fail <lens> <where>
+//! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass` or `verdict fail <lens> <where>
 //! <text>` (written to `AIQ_VERDICT`).
 
 #![forbid(unsafe_code)]
@@ -181,6 +181,7 @@ fn main() {
             ["note", text @ ..] => {
                 ait(&["note", &issue, &text.join(" ")]);
             }
+            ["say", text @ ..] => said = text.join(" "),
             ["plan", text @ ..] => {
                 let to = std::env::var("AIQ_PLAN")
                     .or_else(|_| std::env::var("AIQ_RETRO"))

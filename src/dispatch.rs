@@ -291,7 +291,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": b}));
     }
-    if j.state == "exited" && crate::holds::limit_hit(&j.data) {
+    if j.state == "exited" && crate::holds::limit_hit(j.code.map(i64::from), &j.data) {
         return limit_pause(repo, j);
     }
     if j.state == "exited"
@@ -386,8 +386,12 @@ fn submittable(
     if j.code != Some(0) || code.starts_with(worker::SUBAGENT_CUT) {
         return Ok(Err(code));
     }
+    if let Some(why) = crate::recheck::reproduced(&j.data) {
+        return Ok(Err(why));
+    }
     let dir = PathBuf::from(j.data["dir"].as_str().unwrap_or("."));
-    crate::launch::submit_checks(repo, cfg, id, show, &dir)
+    let green = crate::recheck::green(&j.data);
+    crate::launch::submit_checks(repo, cfg, id, show, &dir, green)
 }
 
 /// The service submits (design §3): the note, `in_review`, a review child.
@@ -409,12 +413,16 @@ fn submit(
     if !moved && let Some(why) = crate::backpressure::review_lane_full(ait, cfg)? {
         return crate::backpressure::hold(repo, j.id, id, sha, &j.data, &why);
     }
+    // Once per sha under this claim: integration reads the note of the
+    // current claim, so a rework that submits the same sha again (nothing
+    // changed after the owner's answer) still needs its own.
     let note = format!("submitted {sha}");
-    let noted = show["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|n| n["body"].as_str() == Some(note.as_str()));
+    let generation = show["claim"]["generation"].as_i64();
+    let noted = show["notes"].as_array().into_iter().flatten().any(|n| {
+        n["body"].as_str() == Some(note.as_str())
+            && generation.is_some()
+            && n["generation"].as_i64() == generation
+    });
     if !noted {
         me.note(id, &note)?;
     }
@@ -443,7 +451,8 @@ fn submit(
         Some(id),
         "build",
         "submitted",
-        json!({"job": j.id, "sha": sha, "review": rev["issue"]["id"]}),
+        json!({"job": j.id, "sha": sha, "review": rev["issue"]["id"],
+            "recheck": j.data["recheck_result"]["outcome"]}),
     )?;
     Ok(
         json!({"issue": id, "job": j.id, "state": "submitted", "sha": sha,

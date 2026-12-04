@@ -304,6 +304,7 @@ pub fn review(
         split.shown
     ));
     t.push_str(&crate::reviewdiff::section(&split, base, tip));
+    t.push_str(&crate::review_history::section(repo, cfg, id, tip)?);
     let tests = proof::cited_tests(&crit);
     if !tests.is_empty() {
         t.push_str(&format!(

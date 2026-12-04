@@ -34,7 +34,7 @@ pub const NOT_AIQ_ERROR: &str = "json_extract(data, '$.aiq_error') IS NULL";
 /// worker writes it (`engine_result`, `digest`).
 pub fn classify(code: Option<i32>, log: &Path, data: &Value) -> Option<String> {
     let c = code.filter(|c| *c != 0)?;
-    if crate::holds::limit_hit(data) {
+    if crate::holds::limit_hit(Some(i64::from(c)), data) {
         return None;
     }
     let text = std::fs::read_to_string(log).unwrap_or_default();

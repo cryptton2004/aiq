@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -115,6 +115,7 @@ message goes to stderr, ending in `NEXT: <command>` when there is one.
 | `IO_ERROR` | 1 | 500 | a file could not be read or written |
 | `DB_ERROR` | 1 | 500 | aiq.db failed |
 | `AIT` | 1 | 500 | an ait call failed (`details` carries ait's own error) |
+| `AIT_TIMEOUT` | 1 | 500 | an ait call ran past its time limit and was stopped (retryable; it may or may not have taken effect) |
 | `UNAVAILABLE` | 1 | 500 | a download (`aiq update`) could not be made; `retryable` is true |
 | `USAGE` | 2 | 500 | a wrong command, option or value |
 | `CONFIG` | 2 | 500 | the config, or a tool it names, is wrong or missing |
@@ -242,6 +243,49 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-04, api 1 (later)**: new optional config key `recheck` and
+  feature `recheck`. A build job's data gains `recheck` (what to run) and
+  `recheck_result` (`outcome`: `reproduced`, `green`, `not run` or
+  `error`, with `tests`, `still_failing`, `code`, `seconds`, `tip`, `log`,
+  `tail`); the `build` `submitted` event gains `recheck` (the outcome or
+  null). A reproduced recheck shows as a `resumed` (or `blocked`) row
+  whose reason starts `the recheck on the rework merged with main still
+  fails`.
+
+- **2026-12-04, api 1 (later)**: a charged red gate is "the same failure"
+  (`refuse_blocked_same`) when it fails a test an earlier red failed, or,
+  when neither named a test, the same step and first error. The
+  `integrate` `refused` event of a red keeps `failed` (every failing test)
+  and `tip`. The blocked reason of a repeat adds `the same failure again:
+  <tests> failed again; commits gated: <shas>` and, as context, main's
+  commits since the branch base.
+
+- **2026-12-04, api 1 (later)**: the brief of a second or later review of
+  an issue has the sections "Earlier review rounds", "What the rework
+  changed" and "How to judge a re-review". A rework that submits the same
+  commit again after the owner's answer gets its own `submitted <sha>`
+  note under its new claim, so integration no longer waits on it.
+
+- **2026-12-04, api 1 (later)**: an issue whose own gate went red and was
+  charged is gated alone until it goes green; the rest of a batch lands
+  without it (gate rows and `pass` lines show it as a batch of one).
+
+- **2026-12-04, api 1 (later)**: new error code `AIT_TIMEOUT` (an ait
+  call past its time limit: 120 s for routine calls, none for `backup`,
+  `check` or a list with `--all`). Samples gain `took_ms` (per stage),
+  `skipped` (stages left out when the sample's 30-second budget ran out)
+  and `error`; the machine sample's `worktrees_mb` is measured at most
+  every 30 minutes per project.
+
+- **2026-12-04, api 1 (later)**: a job counts as ending on the usage limit
+  only when it failed and the engine's own result is the limit error
+  (`You've hit your ... limit`, `Claude AI usage limit reached`, or an
+  `API Error` with `429`, `rate_limit_error` or `usage_limit_reached`).
+  A job that finished, or one whose last usage report alone says
+  `rejected`, no longer pauses or opens the breaker; that report still
+  holds new launches until its reset. A red gate whose output mentions a
+  usage or rate limit is classed `branch`, no longer `environment`.
 
 - **2026-12-04, api 1**: a review never judges a cut diff. The review
   brief shows whole files only, up to `review_diff_lines`, lists every

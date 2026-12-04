@@ -11,6 +11,7 @@ use crate::error::{AiqError, Result};
 use crate::proc;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct Ait {
@@ -18,6 +19,8 @@ pub struct Ait {
     dir: PathBuf,
     /// The session aiq writes as (`<session_prefix>integrator`).
     pub session: String,
+    /// A time limit for every call, in place of [`limit_for`]'s.
+    limit: Option<Duration>,
 }
 
 impl Ait {
@@ -31,7 +34,16 @@ impl Ait {
             words: resolve(repo, cfg)?.0,
             dir: repo.root.clone(),
             session: format!("{prefix}integrator"),
+            limit: None,
         })
+    }
+
+    /// The same ait, every call of which may take at most `limit`: for
+    /// the samples, which are never worth waiting for.
+    pub fn within(&self, limit: Duration) -> Ait {
+        let mut a = self.clone();
+        a.limit = Some(limit);
+        a
     }
 
     /// The same ait, writing as `session`.
@@ -80,20 +92,38 @@ impl Ait {
     }
 
     fn run(&self, args: &[&str]) -> Result<Value> {
+        self.run_for(args, self.limit.or_else(|| limit_for(args)))
+    }
+
+    fn run_for(&self, args: &[&str], limit: Option<Duration>) -> Result<Value> {
         let mut c = proc::command(&self.words, &self.dir)?;
         // The session goes in AIT_SESSION, not --as: an ait in remote mode
         // (on a PC that is not ait's host) refuses --as.
         c.args(args).arg("--json").env("AIT_SESSION", &self.session);
-        let out = c.output().map_err(|e| {
-            AiqError::config(format!("could not run ait ({}): {e}", self.words.join(" ")))
+        let scratch = crate::home::dir()?.join("tmp");
+        let what = args.first().copied().unwrap_or("");
+        let out = proc::output_within(c, limit, &scratch).map_err(|e| {
+            AiqError::config(format!("could not run ait ({}): {}", self.words.join(" "), e.message))
                 .next("aiq project add <repo> --ait <path to ait>, or set `ait = <command>` in tools/aiq/default.cfg")
         })?;
+        let Some(out) = out else {
+            // It may still have done what it was asked: a caller that
+            // retries a write reads the tracker first.
+            return Err(AiqError::new(
+                "AIT_TIMEOUT",
+                format!(
+                    "ait {what} did not answer within {} s and was stopped; \
+                     what it was asked may or may not have happened",
+                    limit.map_or(0, |l| l.as_secs())
+                ),
+            )
+            .retryable());
+        };
         let text = String::from_utf8_lossy(&out.stdout);
         let v: Value = serde_json::from_str(text.trim()).unwrap_or(Value::Null);
         if out.status.success() && !v.is_null() {
             return Ok(v);
         }
-        let what = args.first().copied().unwrap_or("");
         let msg = v["error"]["message"]
             .as_str()
             .map(str::to_string)
@@ -227,6 +257,22 @@ pub fn program(repo: &Repo, cfg: &Config) -> Option<PathBuf> {
     };
     let p = PathBuf::from(one);
     p.is_file().then_some(p)
+}
+
+/// How long aiq waits for a routine ait call (claims, notes, state,
+/// show, list, next): ait answers these in well under a second, so one
+/// that takes this long is stuck, and stopping it keeps a tick from
+/// hanging behind it.
+pub const ROUTINE: Duration = Duration::from_secs(120);
+
+/// How long one ait call may take: maintenance (`backup`, `check`, and a
+/// list of every issue) as long as it takes, everything else [`ROUTINE`].
+pub fn limit_for(args: &[&str]) -> Option<Duration> {
+    match args.first() {
+        Some(&("backup" | "check")) => None,
+        _ if args.contains(&"--all") => None,
+        _ => Some(ROUTINE),
+    }
 }
 
 pub fn finished(issue: &Value) -> bool {

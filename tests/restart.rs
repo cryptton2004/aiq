@@ -204,4 +204,36 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
     wait_for("the alarm to clear", || !alarm());
     let _ = run.kill();
     let _ = run.wait();
+
+    // A tracker call that hangs (2026-12-04: the samples, and the heartbeat
+    // written on the same thread, stopped for up to 26 minutes): the
+    // heartbeat goes on, so aiq never looks dead while a sample waits.
+    let flag = t.dir.join("ait.slow");
+    std::fs::write(&flag, "").unwrap();
+    let real = common::ait_exe();
+    let slow = common::slowait();
+    std::fs::write(
+        &live,
+        format!("tick_seconds = 1\nait = \"{}\"\n", slow.display()),
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(&beat);
+    let f = flag.to_string_lossy().to_string();
+    let mut run = t
+        .aiq_cmd(
+            &t.repo,
+            &["run", "--config", &l, "--ticks", "600"],
+            &[("SLOWAIT_REAL", &real), ("SLOWAIT_FLAG", &f)],
+        )
+        .spawn()
+        .unwrap();
+    wait_for("the run to start", || beat.exists());
+    let read = || std::fs::read_to_string(&beat).unwrap_or_default();
+    let first = read();
+    wait_for("the heartbeat to move on while ait hangs", || {
+        let now = read();
+        !now.is_empty() && now != first
+    });
+    let _ = run.kill();
+    let _ = run.wait();
 }

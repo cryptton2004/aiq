@@ -246,6 +246,11 @@ pub fn testgate() -> PathBuf {
     example("testgate")
 }
 
+/// A stand-in ait that can hang (examples/slowait.rs).
+pub fn slowait() -> PathBuf {
+    example("slowait")
+}
+
 /// The scripted engine (examples/testengine.rs).
 pub fn testengine() -> PathBuf {
     example("testengine")

@@ -64,6 +64,13 @@ the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
 protect.
 
+Optionally, set `recheck` to a command that runs only the tests named in
+`GATE_CITED_TESTS` and writes `passed-tests.txt` / `failed-tests.txt` to
+`GATE_RESULTS_DIR`, as the gate does. aiq then runs it on the rework of an
+issue whose own gate went red, before the review, so a rework that still
+fails goes straight back to its builder instead of costing a review and a
+full gate (docs/COMMANDS.md, "Recheck").
+
 Under `aiq run` the gate runs beside the scheduling loop, so workers keep
 starting while it runs. A gate whose processes all sit at zero CPU for
 `gate_hang_minutes` (10) is taken as hung: aiq stops it and gates the

@@ -393,7 +393,7 @@ pub fn protected_globs(cfg: &Config, root: &std::path::Path) -> Vec<String> {
             out.push(p);
         }
     };
-    for key in ["gate", "holdout"] {
+    for key in ["gate", "holdout", "recheck"] {
         if let Some(Ok(p)) = referee_script(cfg, key, root) {
             add(p);
         }
@@ -450,11 +450,55 @@ pub fn rework(
     msg: &str,
     was_gated: bool,
 ) -> Result<Value> {
+    refuse(ait, repo, cfg, id, cause, msg, was_gated, None)
+}
+
+/// [`rework`] for a charged red gate: the refusal keeps the full list of
+/// failing tests and the commit gated, a repeat is one that fails a test
+/// that failed before, and the owner reads which (`repeat`).
+pub fn rework_red(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    id: &str,
+    msg: &str,
+    red: &crate::repeat::Red,
+) -> Result<Value> {
+    refuse(ait, repo, cfg, id, "gate-red", msg, true, Some(red))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refuse(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    id: &str,
+    cause: &str,
+    msg: &str,
+    was_gated: bool,
+    red: Option<&crate::repeat::Red>,
+) -> Result<Value> {
     let show = ait.show(id)?;
     let notes = show["notes"].as_array().cloned().unwrap_or_default();
     let same = cfg.number("refuse_blocked_same", 2)? as usize;
     let total = cfg.number("refuse_blocked_total", 3)? as usize;
-    let (state, _) = proof::rework_state(&notes, cause, msg, same, total);
+    let known = match red {
+        Some(_) => crate::repeat::earlier(repo, id)?,
+        None => Default::default(),
+    };
+    let tests = |m: &str| match (red, known.get(m)) {
+        (Some(r), _) if m == msg => r.failed.to_vec(),
+        (_, Some((f, _))) => f.clone(),
+        _ => crate::repeat::red_tests(m),
+    };
+    let (state, is_same) = proof::rework_state(&notes, cause, msg, &tests, same, total);
+    let mut full = msg.to_string();
+    if let Some(r) = red
+        && is_same
+    {
+        full.push_str(&crate::repeat::block_text(repo, &notes, msg, r, &known)?);
+    }
+    let msg = full.as_str();
     let wake = if state == "blocked" {
         " wake: owner"
     } else {
@@ -468,7 +512,11 @@ pub fn rework(
         Some(id),
         "integrate",
         "refused",
-        json!({"cause": cause, "to": state, "reason": msg}),
+        match red {
+            Some(r) => json!({"cause": cause, "to": state, "reason": msg,
+                "failed": r.failed, "tip": r.tip}),
+            None => json!({"cause": cause, "to": state, "reason": msg}),
+        },
     )?;
     Ok(json!({
         "issue": id,

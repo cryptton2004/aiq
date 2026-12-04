@@ -32,6 +32,8 @@ pub enum Outcome {
         /// The failing step and its first errors, and whose fault it was.
         diag: crate::redgate::Diagnosis,
         class: crate::redgate::Class,
+        /// Every test the gate reported failing.
+        failed: Vec<String>,
     },
     /// The project's evidence check failed before the gate.
     EvidenceFailed(String),
@@ -302,7 +304,12 @@ fn red(
         "{head}; main is unchanged; the gate's log is {}",
         log.display()
     );
-    Ok(Outcome::Red { msg, diag, class })
+    Ok(Outcome::Red {
+        msg,
+        diag,
+        class,
+        failed: failed.to_vec(),
+    })
 }
 
 /// Of the `failed` tests, those that passed on one of main's last

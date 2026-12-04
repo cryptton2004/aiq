@@ -102,6 +102,7 @@ reads it again for each request.
 | `review_facts` / `review_facts_lines` / `review_facts_seconds` | none / `100` / `120`; a command run in the review's checkout before each review (`{base}` and `{tip}` filled in, `AIQ_BASE` and `AIQ_TIP` set; it should only read). Its stdout goes into the brief under "Facts about this change", at most that many lines. If it fails, prints nothing or runs too long, the brief says the facts are missing and the review runs anyway |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
+| `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
 | `test_keys` | none; a command, run by builders, that prints the keys of the tests they ran exactly as the gate's `passed-tests.txt` writes them. The build and rework briefs say to cite `test:` keys as it prints them; without it they say "as the gate's passed list names them" and show one line of the project's last green gate |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
@@ -411,7 +412,9 @@ A tick of every registered project (or only the one named by `--repo`,
 `--project` or `--config`; or the current repository when none is
 registered) every `tick_seconds` (or `--interval`) until stopped, or
 `--ticks` times. One `aiq run` per machine (an OS lock on
-`<AIQ_HOME>/run.lock`; a second one exits 5). Each tick writes the heartbeat.
+`<AIQ_HOME>/run.lock`; a second one exits 5). The heartbeat is written
+every `tick_seconds` (at most every minute) by a thread that does nothing
+slow, so it stays fresh while a tick, a gate or a sample takes long.
 While it is stale, any other command in a registered project prints
 `WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
 their own way).
@@ -462,13 +465,20 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    (exit n); main is unchanged; the gate's log is <path>`. Then:
    - **the branch's** (a build or compile error, a size or lint check, a
      failing test): rework, `ready`, with that reason in the note and the
-     builder's brief. Only the *same* failure again (same step and error,
-     line numbers aside) goes to `blocked ... wake: owner`
-     (`refuse_blocked_same`); `refuse_blocked_total` counts only refusals
-     since the owner last answered, sent it back or had it gated again;
+     builder's brief. Only the *same* failure again goes to
+     `blocked ... wake: owner` (`refuse_blocked_same`): a red that fails a
+     test an earlier red failed (aiq keeps every failing test of each
+     charged red, not only the five its text names), or, when neither
+     named a test, the same step and error, line numbers aside. The
+     owner's reason then adds `the same failure again: <tests> failed
+     again; commits gated: <shas>` and main's commits since the branch
+     base, labelled as context. `refuse_blocked_total` counts only
+     refusals since the owner last answered, sent it back or had it gated
+     again;
    - **the machine's** (the step's output names LocalDB or SQL Server
-     failing, a refused connection, a full disk, a file in use, a usage
-     limit): not charged. The issue stays in review (row `waiting`, cause
+     failing, a refused connection, a full disk, a file in use): not
+     charged. Quota or rate-limit words in a gate's output are the change's
+     (a test of a rate limiter prints them). The issue stays in review (row `waiting`, cause
      `gate-environment`) and is gated again after 15, 30, then every 60
      minutes; from the second such red in a row a `gate` item under
      `needs_you` asks the owner to fix the machine, and the next green gate
@@ -537,6 +547,9 @@ in ait's order, up to `batch_max`:
   again; red, it alone is refused, then the rest go on. An issue is charged
   only for a red gate of itself alone. A batch tree already gated red is
   split from the cache without a gate.
+- An issue whose own gate (of itself alone) went red and was charged is
+  gated alone, in its turn, until a gate of it goes green (a cached green
+  counts); the other members batch without it. A batch red marks nobody.
 
 ### Main red
 
@@ -726,10 +739,12 @@ workers; nobody needs to be at the PC.
   working (<what it was doing>); ...`, which tells it to finish the work
   itself. A subagent the worker stopped on purpose does not count. A
   second stop blocks the issue for the owner, as for any stop.
-- **Usage limit.** A job that ends on the engine's plan usage or rate
-  limit (its usage report says rejected, or its result says so: a usage
-  or rate limit, `usage_limit_reached`, `rate_limit_error` or a `429`)
-  did no work: it is `paused` (not a stop, never charged, never sent
+- **Usage limit.** A job that dies on the engine's plan usage or rate
+  limit (it failed, and the engine's own result is the limit error:
+  "You've hit your ... limit", "Claude AI usage limit reached", or an
+  `API Error` that is a `429`, `rate_limit_error` or `usage_limit_reached`)
+  did no work. A job that finished, or a failure that only talks about rate
+  limits (a test of a rate limiter), never counts: it is `paused` (not a stop, never charged, never sent
   to the owner) until the reset the engine reported (30 minutes when it
   named none), then resumed. While the engine's last usage report says a
   window is used up, no job of any kind starts; `aiq status` says until
@@ -1043,6 +1058,15 @@ issue is in review is reviewed by a headless worker:
   the part shown and every file listed as not shown. It may
   open other files and search the codebase, to check whether what the diff
   adds already exists.
+- **A re-review knows its history.** From the second review of an issue
+  on, the brief adds "Earlier review rounds" (the findings each earlier
+  failed review upheld), "What the rework changed" (the diff from the last
+  reviewed commit to this one, up to `review_diff_lines`) and "How to judge
+  a re-review": an earlier finding that still holds fails the change, and
+  so does anything the rework broke (a failing criterion, a weakened test,
+  unwired code, a broken rule); a new point about code the rework did not
+  touch is a `finding:` line on a `verdict: pass`, so each round no longer
+  starts from scratch (one issue took eight builds of fresh findings).
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
@@ -1053,6 +1077,33 @@ issue is in review is reviewed by a headless worker:
   ("every finding was refuted"). Row `refuting`.
 - **Risk-low.** An issue labelled `risk-low` gets no review beyond the gate:
   aiq closes its review at once (`risk-low: no review beyond the gate`).
+
+### Recheck
+
+With `recheck` set, the rework of an issue whose own gate went red is
+checked on the tests that failed before it is reviewed or gated again.
+The build's worker runs it after the engine ends, so no tick waits on it:
+on the rework's tip merged with current main (as the gate builds it), in a
+detached worktree `<worktrees>/recheck-<ID>` that is removed afterwards,
+with `GATE_CITED_TESTS` (the failing tests, never a holdout check's),
+`AIQ_BASE`, `AIQ_TIP` and `GATE_RESULTS_DIR`, within
+`gate_timeout_minutes`. The command writes `passed-tests.txt` and
+`failed-tests.txt` as the gate does. The result is kept in the build job
+(`recheck_result`) and on its `build submitted` event (`recheck`):
+
+- **reproduced** (a named test in `failed-tests.txt`): the build goes back
+  to its builder with `the recheck on the rework merged with main still
+  fails <tests> ...` and the log's last lines, as a stop (a second stop
+  goes to the owner). No review or gate is spent;
+- **green** (exit 0, every named test passed): on to review; the full gate
+  still runs. A rework that touched none of the named tests' files is not
+  refused as "no progress";
+- **not run** (exit 0 without the named tests, a conflict with main, or a
+  build that ran on another PC) and **error** (it failed naming no test,
+  or ran out of time): on to review as without a recheck.
+
+A relative script path for `recheck` is protected, like the gate's. The
+project writes the script; aiq only runs it.
 
 ### Holdout checks and evidence jobs
 
@@ -1288,7 +1339,7 @@ Settings set here (aiq.db) win over the config file.
 While the breaker is open no new build starts in the project; reviews,
 evidence, integration, publishes and the main-red fix go on. It opens on
 main red, on `breaker_failures` failed jobs within `breaker_window`
-minutes, on a plan usage or rate limit the engine reported (one whose reset
+minutes, on a job that died on a plan usage or rate limit (as above; one whose reset
 the engine named holds only until that reset), or on too much ceremony:
 more than `ceremony_max` wasted jobs per publish over 24 h, naming the
 three issues with the most. A job is wasted when its ticket was refused
@@ -1363,7 +1414,21 @@ impact list shows a gain, so it is not built.
 A marker on the dashboard's charts (a new prompt, a model change), with an
 optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
-paused, breaker) once a minute for the charts and the Machines page.
+paused, breaker) once a minute for the charts and the Machines page, on a
+thread of its own. A sample takes at most about 30 seconds: aiq.db first,
+then ait (each call at most 20 s), the OS, and the worktrees' size
+(measured again at most every 30 minutes). A stage that would start later
+is skipped and listed in the sample's `skipped`; each sample records how
+long its stages took (`took_ms`) and a stage's error (`error`).
+
+Every ait call aiq makes has a time limit: 120 seconds for routine calls
+(claims, notes, state changes, show, list, next), none for maintenance
+(`ait backup`, `ait check`, and a list of every issue with `--all`). A
+call that runs past its limit is stopped and fails with `AIT_TIMEOUT`
+(retryable); what it was asked may or may not have happened. A review's verdict is
+recorded as collected only after the tracker took it: a failed or
+stopped tracker call leaves it to be collected again on the next tick,
+which picks up where the tracker stands.
 
 ## Several PCs
 
@@ -1518,6 +1583,10 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
 | `src/review.rs` | blind review jobs |
+| `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
+| `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
+| `src/review/verdict.rs` | reading a reviewer's verdict file, a refutation, and the read check |
+| `src/review_history.rs` | what a re-review is told about earlier rounds |
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |
 | `src/refine.rs` | the refinery for small conflicts |

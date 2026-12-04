@@ -136,6 +136,51 @@ fn a_red_batch_is_split_and_only_the_red_issue_is_charged() {
     assert_eq!(t.git(&["rev-parse", "main^1^2"]), sa);
     assert!(!t.path("bad.txt").exists());
     assert_eq!(t.git(&["rev-parse", &format!("task/{b}")]), sb);
+
+    // B's own gate went red and was charged: after its rework it is gated
+    // alone until it goes green, and the healthy D and E batch without it
+    // (one issue rode in four red batches in one morning, 2026-12-04).
+    let wt = t.dir.join(format!("wt-task-{b}"));
+    std::fs::write(wt.join("more.txt"), "still not fixed\n").unwrap();
+    t.git_in(&wt, &["add", "-A"]);
+    t.git_in(&wt, &["commit", "-q", "-m", "rework"]);
+    let sb2 = t.git_in(&wt, &["rev-parse", "HEAD"]);
+    t.submit(&b, &sb2, &["test:B.Ok"]);
+    let rev = t.ait_ok(&[
+        "add",
+        "CORE",
+        &format!("Review {b} again"),
+        "--type",
+        "review",
+        "--parent",
+        &b,
+    ])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.ait_ok(&["claim", &rev, "--as", "r1"]);
+    t.ait_ok(&[
+        "done",
+        &rev,
+        "--summary",
+        "ok",
+        "--gen",
+        "1",
+        "--ran",
+        "opus, high",
+        "--as",
+        "r1",
+    ]);
+    let (d, _) = t.reviewed("D", &[("d.txt", "d\n")], &["test:D.Ok"]);
+    let (e, _) = t.reviewed("E", &[("e.txt", "e\n")], &["test:E.Ok"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let calls = t.gate_calls();
+    assert_eq!(calls.len(), 6, "{calls:?}");
+    assert!(calls[4].ends_with("cited=B.Ok"), "{calls:?}");
+    assert!(calls[5].ends_with("cited=D.Ok E.Ok"), "{calls:?}");
+    assert_eq!(row(&o, &b)["state"], "refused", "{}", o.stdout);
+    assert_eq!(row(&o, &d)["state"], "published", "{}", o.stdout);
+    assert_eq!(row(&o, &e)["state"], "published", "{}", o.stdout);
 }
 
 #[test]

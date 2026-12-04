@@ -607,6 +607,24 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert_ne!(t.issue(&u)["issue"]["state"], "blocked");
     t.ait_ok(&["state", &u, "dropped", "--reason", "test", "--force"]);
 
+    // A run that finishes and only talks about rate limits did not die on
+    // one (2026-12-04: a passing review of a rate-limiter change opened the
+    // breaker for 30 minutes): the breaker stays closed and nothing pauses.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write limiter.txt yes\nbuild commit\nbuild check test:Limiter.Works\n\
+         build say Done: the call past the rate limit gets API Error: 429 in its test.\n",
+    )
+    .unwrap();
+    let r = t.ready("Rate limiter", "the limiter works");
+    let o = t.tick_until(&fast, |o| state(o, &r) == "submitted");
+    assert!(worker(&o, &r).is_some(), "{}", o.stdout);
+    let o = t.aiq_cfg(&["status"]);
+    let idle = o.json["idle"].as_str().unwrap_or("");
+    assert!(!idle.contains("breaker open"), "{}", o.stdout);
+    assert!(!idle.contains("usage limit"), "{}", o.stdout);
+    t.ait_ok(&["state", &r, "dropped", "--reason", "test", "--force"]);
+
     // A run that exits 0 while its subagent is still working (CORE-6-10's
     // job 70: "the subagent is still working", recorded as done) is not
     // finished: it is resumed and told to finish the work itself.
@@ -1375,8 +1393,85 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     // The owner brings it back with an answer: the rework follows the
     // answer, so changing nothing the refusal named is not "no progress".
     t.ait_ok(&["note", &a, "answer: built.txt is right as it is"]);
+    // Normal risk from here: no refutation pass, whose brief would take the
+    // review brief's file name in the scripted engine.
+    t.ait_ok(&["edit", &a, "--labels", "plain", "--force"]);
     t.ait_ok(&["state", &a, "ready", "--reason", "answered", "--force"]);
     t.tick_until(&[], |o| state(o, &a) == "submitted");
+
+    // Its second review is told what the first upheld, and judges whether
+    // that still holds instead of reviewing from scratch (one issue took
+    // eight builds of fresh findings, 2026-12-03).
+    let second = || {
+        std::fs::read_dir(&t.dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("engine.ctl.brief.")
+            })
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .find(|b| b.contains("## Earlier review rounds"))
+    };
+    t.tick_until(&[], |_| second().is_some());
+    let brief = second().unwrap();
+    assert!(brief.contains("This is review round 2"), "{brief}");
+    assert!(
+        brief.contains("- round 1: tests | built.txt:1 | nothing runs it"),
+        "{brief}"
+    );
+    assert!(brief.contains("## How to judge a re-review"), "{brief}");
+
+    // With `recheck`, the rework of a red gate runs the tests that failed
+    // again before its review (one issue went red on the same test seven
+    // times, a full gate each, 2026-12-04). Still red: straight back to
+    // the builder with the output, no review and no gate spent.
+    t.ait_ok(&[
+        "state",
+        &a,
+        "dropped",
+        "--reason",
+        "done with it",
+        "--force",
+    ]);
+    let rc = t.dir.join("recheck.ctl");
+    let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    cfg.push_str(&format!(
+        "recheck = \"{}\" \"{}\"\n",
+        common::testgate().display(),
+        rc.display()
+    ));
+    std::fs::write(t.cfg(), cfg).unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write b.txt one\non 1 build commit\non 1 build check test:Built.Works\n\
+         on 2 build write b2.txt two\non 2 build commit\non 3 build write b3.txt three\n\
+         on 3 build commit\nverify verdict pass\n",
+    )
+    .unwrap();
+    // Built.Works fails until the rework adds b3.txt (its third build).
+    let red = "redunless b3.txt Built.Works\n";
+    std::fs::write(t.ctl(), red).unwrap();
+    std::fs::write(&rc, red).unwrap();
+    let b = t.ready("Build B", "B is built");
+    t.tick_until(&[], |_| {
+        t.issue(&b)["issue"]["state"] == "ready" && t.gate_calls().len() == 1
+    });
+    let gates = t.gate_calls().len();
+    let o = t.tick_until(&[], |o| state(o, &b) == "resumed");
+    let why = worker(&o, &b).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.contains("the recheck on the rework merged with main still fails Built.Works"),
+        "{why}"
+    );
+    let recheck = std::fs::read_to_string(t.dir.join("recheck.ctl.calls")).unwrap();
+    assert!(recheck.contains("cited=Built.Works"), "{recheck}");
+    assert_eq!(t.gate_calls().len(), gates, "no gate for a reproduced red");
+    // The next rework fixes it: on to review and the full gate, though it
+    // touched nothing named Built.Works ("no progress" would have refused it).
+    t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
+    assert_eq!(t.gate_calls().len(), gates + 1);
 }
 
 #[test]

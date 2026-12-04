@@ -55,6 +55,7 @@ const KNOWN: &[&str] = &[
     "review_facts_seconds",
     "bug_prefix",
     "holdout",
+    "recheck",
     "pregate",
     "test_keys",
     "auto_promote",

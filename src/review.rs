@@ -444,21 +444,30 @@ fn verdict_done(
         .iter()
         .map(|f| format!("\n- {f}"))
         .collect::<String>();
-    set_state(j.id, "ok")?;
+    // The job is marked collected only once the tracker took the verdict:
+    // a tracker call that fails or times out leaves it to be collected
+    // again, and the review's live state says what already happened.
+    let was = me.fresh(&["show", rid])?["issue"]["state"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     if v.pass {
-        if !findings.is_empty() {
-            me.note(rid, &format!("findings (not blocking):{findings}"))?;
+        if was != "done" {
+            if !findings.is_empty() {
+                me.note(rid, &format!("findings (not blocking):{findings}"))?;
+            }
+            me.call(&[
+                "done",
+                rid,
+                "--summary",
+                &summary,
+                "--gen",
+                g,
+                "--ran",
+                model,
+            ])?;
         }
-        me.call(&[
-            "done",
-            rid,
-            "--summary",
-            &summary,
-            "--gen",
-            g,
-            "--ran",
-            model,
-        ])?;
+        set_state(j.id, "ok")?;
         events::append(
             repo,
             Some(rid),
@@ -473,20 +482,30 @@ fn verdict_done(
     }
     // High risk (§16, item 5): a second blind pass tries to disprove each
     // finding before a fail can stand.
-    if j.data["mode"] != "refute" && risk_high(&ait.show(parent)?) {
+    if j.data["mode"] != "refute" && was != "dropped" && risk_high(&ait.show(parent)?) {
+        set_state(j.id, "ok")?;
         let rev = ait.show(rid)?;
         let mut r = launch_one(ait, repo, cfg, &rev["issue"], 1, 0, Some(&v.findings))?;
         r["state"] = json!("refuting");
         return Ok(r);
     }
-    me.note(rid, &format!("changes requested: {summary}{findings}"))?;
-    me.state(rid, "dropped", &format!("changes requested: {summary}"))?;
+    if was != "dropped" {
+        me.note(rid, &format!("changes requested: {summary}{findings}"))?;
+        me.state(rid, "dropped", &format!("changes requested: {summary}"))?;
+    }
     crate::claims::release_dropped(ait, repo, cfg, rid)?;
     let msg: String = format!("{summary}; findings:{findings}")
         .chars()
         .take(1500)
         .collect();
-    let row = integrate::rework(ait, repo, cfg, parent, "review", &msg, false)?;
+    // Sent back once only: a collect that is repeated after the parent
+    // already left review does not refuse it again.
+    let row = if ait.fresh(&["show", parent])?["issue"]["state"] == "in_review" {
+        integrate::rework(ait, repo, cfg, parent, "review", &msg, false)?
+    } else {
+        json!({"issue": parent, "to": ait.show(parent)?["issue"]["state"]})
+    };
+    set_state(j.id, "ok")?;
     events::append(
         repo,
         Some(rid),

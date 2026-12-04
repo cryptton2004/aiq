@@ -12,16 +12,52 @@
 //!   and the rest is batched again; red, it is refused and the rest goes on.
 //!   An issue is charged only for a red gate of itself alone, never for a
 //!   batch's result.
+//! - **Alone after its own red:** an issue whose own gate went red and was
+//!   charged is gated alone until it goes green; the rest batch without it.
 //! - **Publishing:** all or nothing, as one move of main onto the chain.
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
+use crate::db::{self, Db};
 use crate::error::Result;
 use crate::gate::{self, Candidate};
 use crate::integrate::{self, Member, waiting};
 use crate::reconcile;
 use crate::{events, git, jobs, proof, queue};
+use rusqlite::params;
 use serde_json::{Value, json};
+
+/// Whether `id`'s last gate of itself alone went red and was charged to
+/// it, with no green gate (or cached green) of it since. Such an issue is
+/// gated alone until it goes green: a batch red says nothing about any one
+/// member, but a charged solo red does, and batching it again only takes
+/// healthy members down with it (one issue rode in four red batches in one
+/// morning, 2026-12-04).
+pub fn red_alone(repo: &Repo, id: &str) -> Result<bool> {
+    let c = db::open()?;
+    let solo = json!([id]).to_string();
+    let red: Option<i64> = c
+        .query_row(
+            "SELECT MAX(finished) FROM gates
+             WHERE project = ?1 AND members = ?2 AND result = 'red' AND charged = 1",
+            params![repo.project, solo],
+            |r| r.get(0),
+        )
+        .db()?;
+    let Some(at) = red else {
+        return Ok(false);
+    };
+    let green: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = 'gate'
+             AND to_state IN ('green', 'cached') AND at_ms > ?2
+             AND EXISTS (SELECT 1 FROM json_each(events.data, '$.members') WHERE value = ?3)",
+            params![repo.project, at, id],
+            |r| r.get(0),
+        )
+        .db()?;
+    Ok(green == 0)
+}
 
 /// One member's merge in the chain.
 struct Link<'a> {
@@ -43,11 +79,25 @@ pub fn land(
     let mut seen = Vec::new();
     let mut moved = 0;
     let mut solo = false;
+    // Members whose own gate went red and was charged, with no green since:
+    // each is gated alone, in its turn, and the rest batch without it.
+    let mut alone: Vec<String> = Vec::new();
+    for m in members {
+        if red_alone(repo, &m.id)? {
+            alone.push(m.id.clone());
+        }
+    }
     while !todo.is_empty() {
         let main = reconcile::read_main(repo, cfg, &mut seen)?;
-        let take = if solo { 1 } else { todo.len() };
-        let cap = if solo { 1 } else { max };
-        let round: Vec<&Member> = todo.drain(..take).collect();
+        let first_alone = todo.first().is_some_and(|m| alone.contains(&m.id));
+        let (round, cap): (Vec<&Member>, usize) = if solo || first_alone {
+            (todo.drain(..1).collect(), 1)
+        } else {
+            let (batch, rest): (Vec<&Member>, Vec<&Member>) =
+                todo.drain(..).partition(|m| !alone.contains(&m.id));
+            todo = rest;
+            (batch, max)
+        };
         let links = build(ait, repo, cfg, &main, &round, cap, &mut rows)?;
         if links.is_empty() {
             solo = false;
@@ -100,7 +150,9 @@ pub fn land(
             jobs::Outcome::EvidenceFailed(msg) => {
                 rows.push(integrate::hold(ait, repo, &last.m.id, &msg, true)?);
             }
-            jobs::Outcome::Red { msg, class, .. } => {
+            jobs::Outcome::Red {
+                msg, class, failed, ..
+            } => {
                 let m = last.m;
                 if let Some(why) = crate::mainred::after_red(
                     ait,
@@ -131,7 +183,12 @@ pub fn land(
                     rows.push(row);
                     continue;
                 }
-                let row = integrate::rework(ait, repo, cfg, &m.id, "gate-red", &msg, true)?;
+                let red = crate::repeat::Red {
+                    failed: &failed,
+                    tip: &m.auth.tip,
+                    main: &main,
+                };
+                let row = integrate::rework_red(ait, repo, cfg, &m.id, &msg, &red)?;
                 jobs::charged(repo, &last.tree)?;
                 rows.push(row);
             }

@@ -15,6 +15,8 @@ use std::path::Path;
 use std::time::Duration;
 
 const MINUTE: i64 = 60_000;
+/// How often a project's worktrees' size is measured again (ms).
+const WORKTREES_EVERY: i64 = 30 * MINUTE;
 
 /// CPU load (%), memory in use (%) and free disk (MB) where `dir` lives,
 /// from the OS's own tools; any of them `null` when it cannot be read.
@@ -99,21 +101,38 @@ fn size_mb(dir: &Path, cap: usize) -> Option<u64> {
     dir.exists().then_some(bytes / 1_048_576)
 }
 
+/// How long one sample may take in all. A stage that would start after
+/// it is skipped and named in the sample, so a slow PC shows as gaps in
+/// the numbers, never as a stalled `aiq run` (2026-12-04: samples went
+/// missing for up to 26 minutes).
+const BUDGET: Duration = Duration::from_secs(30);
+/// How long one ait call of a sample may take.
+const AIT_LIMIT: Duration = Duration::from_secs(20);
+
 /// One sample a minute, at most: the machine, then each project's own
 /// numbers (builders, waits on the owner, paused, breaker). `tick_ms` is
-/// how long the last tick took.
-pub fn sample(projects: &[(&Repo, Config)], tick_ms: i64) -> Result<()> {
+/// how long the longest tick since the last sample took. Cheap stages run
+/// first (aiq.db), then ait, the OS and the worktrees' size, each only
+/// while the budget lasts and `stop` is not set. Each row says how long
+/// its stages took, which were skipped, and any stage's error. `Ok(false)`
+/// when no sample was due.
+pub fn sample(
+    projects: &[(&Repo, Config)],
+    tick_ms: i64,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<bool> {
     let c = db::open()?;
     let now = now_i64();
     let last = db::kv_get(&c, "*", "sample_last")?
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
     if now - last < MINUTE {
-        return Ok(());
+        return Ok(false);
     }
-    db::kv_set(&c, "*", "sample_last", &now.to_string())?;
+    let start = std::time::Instant::now();
+    let left = || !stop.load(std::sync::atomic::Ordering::Relaxed) && start.elapsed() < BUDGET;
     let home = crate::home::dir()?;
-    let mut m = machine(&home);
+    let ms = |t: std::time::Instant| t.elapsed().as_millis() as i64;
     let children: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM jobs WHERE state IN ('starting', 'running')",
@@ -121,53 +140,136 @@ pub fn sample(projects: &[(&Repo, Config)], tick_ms: i64) -> Result<()> {
             |r| r.get(0),
         )
         .db()?;
-    let wt: u64 = projects
-        .iter()
-        .filter_map(|(r, cfg)| size_mb(&r.worktrees_dir(cfg), 200_000))
-        .sum();
-    m["children"] = json!(children);
-    m["tick_ms"] = json!(tick_ms);
-    m["worktrees_mb"] = json!(wt);
-    m["host"] = json!(host());
-    m["aiq"] = json!(env!("CARGO_PKG_VERSION"));
-    if let Some((r, cfg)) = projects.first()
-        && let Ok(v) = crate::ait::Ait::new(r, cfg).and_then(|a| a.call(&["version"]))
-    {
-        m["ait"] = v["version"].clone();
+    let mut m = json!({"children": children, "tick_ms": tick_ms, "host": host(),
+        "aiq": env!("CARGO_PKG_VERSION")});
+    let mut took = serde_json::Map::new();
+    let mut skipped: Vec<&str> = Vec::new();
+    // Each project: its numbers from aiq.db first.
+    let mut rows: Vec<Value> = Vec::new();
+    for (repo, cfg) in projects {
+        let t = std::time::Instant::now();
+        let mut d = json!({});
+        let db_part = (|| -> Result<Value> {
+            let builds: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'build'
+                     AND state IN ('starting', 'running')",
+                    params![repo.project],
+                    |r| r.get(0),
+                )
+                .db()?;
+            Ok(json!({"builds": builds, "cap": cfg.number("workers", 2)?,
+                "paused": crate::peak::paused(repo)?.is_some(),
+                "peak": crate::peak::hold(repo, cfg, 0)?.is_some(),
+                "breaker": crate::breaker::open(repo, cfg)?.is_some()}))
+        })();
+        match db_part {
+            Ok(v) => d = v,
+            Err(e) => d["error"] = json!(e.message),
+        }
+        d["took_ms"] = json!({"db": ms(t)});
+        rows.push(d);
     }
+    // Then ait: waits on the owner and ready work, each call bounded.
+    for ((repo, cfg), d) in projects.iter().zip(rows.iter_mut()) {
+        if !left() {
+            d["skipped"] = json!(["ait"]);
+            continue;
+        }
+        let t = std::time::Instant::now();
+        match crate::ait::Ait::new(repo, cfg).map(|a| a.within(AIT_LIMIT)) {
+            Ok(ait) => {
+                d["waits"] = json!(crate::dispatch::needs_you(&ait, repo).ok());
+                let ready = ait
+                    .next(None)
+                    .ok()
+                    .map(|v| v.iter().filter(|i| i["type"] != "review").count());
+                d["ready"] = json!(ready);
+                let paused = d["paused"] == true;
+                let _ = crate::share::set_demand(&repo.project, !paused && ready.unwrap_or(0) > 0);
+            }
+            Err(e) => d["error"] = json!(e.message),
+        }
+        d["took_ms"]["ait"] = json!(ms(t));
+    }
+    if left() {
+        let t = std::time::Instant::now();
+        if let Some((r, cfg)) = projects.first()
+            && let Ok(v) =
+                crate::ait::Ait::new(r, cfg).and_then(|a| a.within(AIT_LIMIT).call(&["version"]))
+        {
+            m["ait"] = v["version"].clone();
+        }
+        took.insert("ait".into(), json!(ms(t)));
+    } else {
+        skipped.push("ait");
+    }
+    if left() {
+        let t = std::time::Instant::now();
+        let mm = machine(&home);
+        for k in ["cpu", "mem", "disk_free_mb"] {
+            m[k] = mm[k].clone();
+        }
+        took.insert("machine".into(), json!(ms(t)));
+    } else {
+        skipped.push("machine");
+    }
+    if left() {
+        let t = std::time::Instant::now();
+        m["worktrees_mb"] = json!(worktrees_mb(&c, projects, now)?);
+        took.insert("worktrees".into(), json!(ms(t)));
+    } else {
+        skipped.push("worktrees");
+    }
+    m["took_ms"] = Value::Object(took);
+    if !skipped.is_empty() {
+        m["skipped"] = json!(skipped);
+    }
+    db::kv_set(&c, "*", "sample_last", &now.to_string())?;
     c.execute(
         "INSERT INTO samples (at_ms, project, data) VALUES (?1, '*', ?2)",
         params![now, m.to_string()],
     )
     .db()?;
-    for (repo, cfg) in projects {
-        let builds: i64 = c
-            .query_row(
-                "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'build'
-                 AND state IN ('starting', 'running')",
-                params![repo.project],
-                |r| r.get(0),
-            )
-            .db()?;
-        let ait = crate::ait::Ait::new(repo, cfg)?;
-        let waits = crate::dispatch::needs_you(&ait, repo).ok();
-        let ready = ait
-            .next(None)
-            .ok()
-            .map(|v| v.iter().filter(|i| i["type"] != "review").count());
-        let paused = crate::peak::paused(repo)?.is_some();
-        let _ = crate::share::set_demand(&repo.project, !paused && ready.unwrap_or(0) > 0);
-        let d = json!({"builds": builds, "cap": cfg.number("workers", 2)?,
-            "waits": waits, "ready": ready, "paused": paused,
-            "peak": crate::peak::hold(repo, cfg, 0)?.is_some(),
-            "breaker": crate::breaker::open(repo, cfg)?.is_some()});
+    for ((repo, _), d) in projects.iter().zip(&rows) {
         c.execute(
             "INSERT INTO samples (at_ms, project, data) VALUES (?1, ?2, ?3)",
             params![now, repo.project, d.to_string()],
         )
         .db()?;
     }
-    Ok(())
+    Ok(true)
+}
+
+/// The worktrees' size, in MB, over `projects`. Measuring means walking
+/// every file in them, which took minutes on a disk the builders and the
+/// gate kept busy, so each project's is measured at most every 30 minutes
+/// (kv `worktrees_mb`, per project) and reused between.
+fn worktrees_mb(c: &rusqlite::Connection, projects: &[(&Repo, Config)], now: i64) -> Result<u64> {
+    let mut total = 0;
+    for (r, cfg) in projects {
+        let kept = db::kv_get(c, &r.project, "worktrees_mb")?
+            .and_then(|v| serde_json::from_str::<Value>(&v).ok());
+        let fresh = kept
+            .as_ref()
+            .and_then(|k| k["at"].as_i64())
+            .is_some_and(|at| now - at < WORKTREES_EVERY);
+        let mb = match kept.as_ref().and_then(|k| k["mb"].as_u64()) {
+            Some(mb) if fresh => mb,
+            _ => {
+                let mb = size_mb(&r.worktrees_dir(cfg), 200_000).unwrap_or(0);
+                db::kv_set(
+                    c,
+                    &r.project,
+                    "worktrees_mb",
+                    &json!({"mb": mb, "at": now}).to_string(),
+                )?;
+                mb
+            }
+        };
+        total += mb;
+    }
+    Ok(total)
 }
 
 /// This PC's name.
