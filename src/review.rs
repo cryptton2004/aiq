@@ -28,6 +28,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::verdict::{Verdict, parse, refuted};
 use crate::{git, integrate, jobs, launch};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -250,89 +251,10 @@ pub fn remove_worktree(repo: &Repo, dir: &Path) {
     let _ = git::run(&repo.root, &["worktree", "prune"]);
 }
 
-/// A reviewer's verdict.
-#[derive(Debug, PartialEq)]
-struct Verdict {
-    pass: bool,
-    summary: String,
-    findings: Vec<String>,
-}
-
-fn parse(text: &str) -> std::result::Result<Verdict, String> {
-    let mut pass = None;
-    let mut summary = String::new();
-    let mut findings = Vec::new();
-    for l in text.lines() {
-        let Some((k, v)) = l.split_once(':') else {
-            continue;
-        };
-        let v = v.trim();
-        match k.trim().to_lowercase().as_str() {
-            "verdict" => pass = Some(v.eq_ignore_ascii_case("pass")),
-            "summary" => summary = v.to_string(),
-            "finding" if !v.is_empty() => findings.push(v.to_string()),
-            "scope" if !v.is_empty() && !v.eq_ignore_ascii_case("none") => {
-                findings.push(format!("scope | | {v}"))
-            }
-            _ => {}
-        }
-    }
-    let Some(pass) = pass else {
-        return Err("it wrote no `verdict:` line".to_string());
-    };
-    if !pass && findings.is_empty() {
-        return Err("it failed the change without naming a finding".to_string());
-    }
-    Ok(Verdict {
-        pass,
-        summary,
-        findings,
-    })
-}
-
 fn risk_high(show: &Value) -> bool {
     show["issue"]["labels"]
         .as_array()
         .is_some_and(|l| l.iter().any(|x| x == "risk-high"))
-}
-
-/// The verdict after a refutation pass: the findings it upheld (all of
-/// them when it wrote nothing usable) fail the change; none, it passes.
-fn refuted(text: &str, findings: &Value) -> Verdict {
-    let all: Vec<String> = findings
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f.as_str().map(str::to_string))
-        .collect();
-    let mut upheld = Vec::new();
-    let mut refuted = Vec::new();
-    for l in text.lines() {
-        let Some((k, v)) = l.split_once(':') else {
-            continue;
-        };
-        let n: Option<usize> = v.split('|').next().and_then(|n| n.trim().parse().ok());
-        match (k.trim().to_lowercase().as_str(), n) {
-            ("upheld", Some(n)) => upheld.push(n),
-            ("refuted", Some(n)) => refuted.push(n),
-            _ => {}
-        }
-    }
-    let kept: Vec<String> = all
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| upheld.contains(&(i + 1)) || !refuted.contains(&(i + 1)))
-        .map(|(_, f)| f.clone())
-        .collect();
-    Verdict {
-        pass: kept.is_empty(),
-        summary: if kept.is_empty() {
-            "every finding was refuted".to_string()
-        } else {
-            format!("{} of {} findings upheld", kept.len(), all.len())
-        },
-        findings: kept,
-    }
 }
 
 /// A verify job not yet collected.
@@ -516,21 +438,30 @@ fn verdict_done(
         .iter()
         .map(|f| format!("\n- {f}"))
         .collect::<String>();
-    set_state(j.id, "ok")?;
+    // The job is marked collected only once the tracker took the verdict:
+    // a tracker call that fails or times out leaves it to be collected
+    // again, and the review's live state says what already happened.
+    let was = me.fresh(&["show", rid])?["issue"]["state"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
     if v.pass {
-        if !findings.is_empty() {
-            me.note(rid, &format!("findings (not blocking):{findings}"))?;
+        if was != "done" {
+            if !findings.is_empty() {
+                me.note(rid, &format!("findings (not blocking):{findings}"))?;
+            }
+            me.call(&[
+                "done",
+                rid,
+                "--summary",
+                &summary,
+                "--gen",
+                g,
+                "--ran",
+                model,
+            ])?;
         }
-        me.call(&[
-            "done",
-            rid,
-            "--summary",
-            &summary,
-            "--gen",
-            g,
-            "--ran",
-            model,
-        ])?;
+        set_state(j.id, "ok")?;
         events::append(
             repo,
             Some(rid),
@@ -545,20 +476,30 @@ fn verdict_done(
     }
     // High risk (§16, item 5): a second blind pass tries to disprove each
     // finding before a fail can stand.
-    if j.data["mode"] != "refute" && risk_high(&ait.show(parent)?) {
+    if j.data["mode"] != "refute" && was != "dropped" && risk_high(&ait.show(parent)?) {
+        set_state(j.id, "ok")?;
         let rev = ait.show(rid)?;
         let mut r = launch_one(ait, repo, cfg, &rev["issue"], 1, 0, Some(&v.findings))?;
         r["state"] = json!("refuting");
         return Ok(r);
     }
-    me.note(rid, &format!("changes requested: {summary}{findings}"))?;
-    me.state(rid, "dropped", &format!("changes requested: {summary}"))?;
+    if was != "dropped" {
+        me.note(rid, &format!("changes requested: {summary}{findings}"))?;
+        me.state(rid, "dropped", &format!("changes requested: {summary}"))?;
+    }
     crate::claims::release_dropped(ait, repo, cfg, rid)?;
     let msg: String = format!("{summary}; findings:{findings}")
         .chars()
         .take(1500)
         .collect();
-    let row = integrate::rework(ait, repo, cfg, parent, "review", &msg, false)?;
+    // Sent back once only: a collect that is repeated after the parent
+    // already left review does not refuse it again.
+    let row = if ait.fresh(&["show", parent])?["issue"]["state"] == "in_review" {
+        integrate::rework(ait, repo, cfg, parent, "review", &msg, false)?
+    } else {
+        json!({"issue": parent, "to": ait.show(parent)?["issue"]["state"]})
+    };
+    set_state(j.id, "ok")?;
     events::append(
         repo,
         Some(rid),
@@ -571,26 +512,4 @@ fn verdict_done(
         "state": "changes requested", "summary": summary, "findings": v.findings,
         "to": row["to"]}),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn verdicts() {
-        let v = parse("verdict: pass\nsummary: fine\nscope: none\n").unwrap();
-        assert!(v.pass && v.findings.is_empty());
-        let v = parse("Verdict: fail\nfinding: tests | a.rs:3 | asserts nothing\n").unwrap();
-        assert!(!v.pass);
-        assert_eq!(v.findings, ["tests | a.rs:3 | asserts nothing"]);
-        assert!(parse("verdict: fail\nscope: none\n").is_err());
-        assert!(parse("looks good to me").is_err());
-        let f = json!(["a", "b"]);
-        assert!(refuted("refuted: 1 | no\nrefuted: 2 | no\n", &f).pass);
-        assert_eq!(refuted("refuted: 1 | no\n", &f).findings, ["b"]);
-        assert_eq!(refuted("", &f).findings, ["a", "b"]);
-        let v = parse("verdict: pass\nscope: also renames the API\n").unwrap();
-        assert_eq!(v.findings, ["scope | | also renames the API"]);
-    }
 }

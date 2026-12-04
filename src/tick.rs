@@ -310,6 +310,8 @@ pub fn cmd_run(
     // scheduling ticks, so a gate never holds up new builds either.
     let longest = std::sync::atomic::AtomicI64::new(0);
     let ticks = std::sync::atomic::AtomicU64::new(0);
+    // Set once every project's thread has ended: the sampler ends too.
+    let done = std::sync::atomic::AtomicBool::new(false);
     // Each project's config as its last tick read it (the samples use it).
     let live: Vec<std::sync::Mutex<Config>> = projects
         .iter()
@@ -390,25 +392,51 @@ pub fn cmd_run(
                 })
             }));
         }
-        // The heartbeat and the samples, from this thread.
+        // The samples, and the check whether the host role moved (it reads
+        // aiq.db), on a thread of their own: on a busy PC a sample once
+        // took up to 26 minutes, and the heartbeat behind it went stale
+        // (2026-12-04). Each sample is bounded and stops at `stop`.
+        let (done, stop, longest, live) = (&done, &stop, &longest, &live);
+        s.spawn(move || {
+            let relaxed = std::sync::atomic::Ordering::Relaxed;
+            loop {
+                if crate::migrate::moved().ok().flatten().is_some() {
+                    stop.store(true, relaxed);
+                }
+                let now_cfg: Vec<(&Repo, Config)> = projects
+                    .iter()
+                    .zip(live)
+                    .map(|((r, c), m)| (r, m.lock().map_or_else(|_| c.clone(), |m| m.clone())))
+                    .collect();
+                let ms = longest.load(relaxed);
+                if let Ok(true) = crate::telemetry::sample(&now_cfg, ms, stop) {
+                    // Only a written sample starts a new longest tick (unless
+                    // a longer one ended meanwhile).
+                    let _ = longest.compare_exchange(ms, 0, relaxed, relaxed);
+                }
+                let wake = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
+                while std::time::Instant::now() < wake {
+                    if done.load(relaxed) || stop.load(relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        // The heartbeat, from this thread, which does nothing slow: it
+        // writes one small file and looks for the restart file.
         let mut next_beat = std::time::Instant::now();
         loop {
             if std::time::Instant::now() >= next_beat {
                 let now = crate::events::now_i64().to_string();
                 let _ = std::fs::write(home.join("heartbeat"), &now);
-                let ms = longest.swap(0, std::sync::atomic::Ordering::Relaxed);
-                let now_cfg: Vec<(&Repo, Config)> = projects
-                    .iter()
-                    .zip(&live)
-                    .map(|((r, c), m)| (r, m.lock().map_or_else(|_| c.clone(), |m| m.clone())))
-                    .collect();
-                let _ = crate::telemetry::sample(&now_cfg, ms);
                 next_beat = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
             }
-            if restart.exists() || crate::migrate::moved().ok().flatten().is_some() {
+            if restart.exists() {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             if threads.iter().all(|t| t.is_finished()) {
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));

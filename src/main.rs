@@ -85,6 +85,7 @@ mod tiers;
 mod tls;
 mod trials;
 mod update;
+mod verdict;
 mod views;
 mod views_charts;
 mod views_pages;

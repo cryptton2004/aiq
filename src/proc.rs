@@ -182,6 +182,68 @@ pub fn run_stdout(mut c: Command, out: &Path, timeout: Duration) -> Result<Optio
     wait(child, timeout)
 }
 
+/// Runs `c` with its stdout and stderr written to two fresh files in
+/// `scratch`, and reads them back: `None` when it was stopped at `timeout`
+/// (`None` waits as long as it takes). Files, not pipes: a process the
+/// command started and left running keeps a pipe open, and reading it
+/// would wait for that process too.
+pub fn output_within(
+    mut c: Command,
+    timeout: Option<Duration>,
+    scratch: &Path,
+) -> Result<Option<std::process::Output>> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(scratch)?;
+    let stem = format!(
+        "out-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    );
+    let (out, err) = (
+        scratch.join(format!("{stem}.stdout")),
+        scratch.join(format!("{stem}.stderr")),
+    );
+    c.stdin(Stdio::null())
+        .stdout(Stdio::from(File::create(&out)?))
+        .stderr(Stdio::from(File::create(&err)?));
+    let prog = c.get_program().to_string_lossy().to_string();
+    let spawned = c
+        .spawn()
+        .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")));
+    let read = |p: &Path| {
+        let b = std::fs::read(p).unwrap_or_default();
+        let _ = std::fs::remove_file(p);
+        b
+    };
+    let child = match spawned {
+        Ok(ch) => ch,
+        Err(e) => {
+            read(&out);
+            read(&err);
+            return Err(e);
+        }
+    };
+    let mut child = child;
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break Some(st);
+        }
+        if timeout.is_some_and(|t| start.elapsed() > t) {
+            kill_tree(&mut child);
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let (stdout, stderr) = (read(&out), read(&err));
+    Ok(status.map(|status| std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
+
 fn wait(child: Child, timeout: Duration) -> Result<Option<i32>> {
     Ok(wait_idle(child, timeout, None, Path::new(""))?.0)
 }
@@ -290,13 +352,21 @@ fn tree_sum(rows: &[(u32, u32, u64)], root: u32) -> Option<u64> {
 }
 
 fn kill_tree(child: &mut Child) {
-    if cfg!(windows) {
-        let _ = Command::new("taskkill")
+    if cfg!(windows)
+        && let Ok(mut tk) = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &child.id().to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .spawn()
+    {
+        // taskkill itself gets 30 seconds: a stop must never hang.
+        let start = Instant::now();
+        while matches!(tk.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = tk.kill();
+        let _ = tk.wait();
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -313,6 +383,48 @@ pub fn tail(log: &Path, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("unit-tmp")
+            .join(name)
+    }
+
+    #[test]
+    fn output_within_stops_a_command_at_its_timeout() {
+        let mut c = if cfg!(windows) {
+            let mut c = Command::new("ping");
+            c.args(["-n", "30", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        };
+        c.current_dir(env!("CARGO_MANIFEST_DIR"));
+        let start = Instant::now();
+        let out = output_within(c, Some(Duration::from_secs(1)), &scratch("timeout")).unwrap();
+        assert!(out.is_none());
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn output_within_does_not_wait_for_a_child_left_running() {
+        // A command that starts a process holding its output open and
+        // exits at once (a pipe would wait the 30 s for it).
+        if cfg!(windows) {
+            return;
+        }
+        let mut c = Command::new("sh");
+        c.args(["-c", "sleep 30 & echo answered"]);
+        let start = Instant::now();
+        let out = output_within(c, Some(Duration::from_secs(20)), &scratch("left"))
+            .unwrap()
+            .unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "answered");
+    }
 
     #[test]
     fn a_process_trees_cpu_is_its_own_and_its_childrens() {

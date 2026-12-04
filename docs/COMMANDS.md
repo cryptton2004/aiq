@@ -410,7 +410,9 @@ A tick of every registered project (or only the one named by `--repo`,
 `--project` or `--config`; or the current repository when none is
 registered) every `tick_seconds` (or `--interval`) until stopped, or
 `--ticks` times. One `aiq run` per machine (an OS lock on
-`<AIQ_HOME>/run.lock`; a second one exits 5). Each tick writes the heartbeat.
+`<AIQ_HOME>/run.lock`; a second one exits 5). The heartbeat is written
+every `tick_seconds` (at most every minute) by a thread that does nothing
+slow, so it stays fresh while a tick, a gate or a sample takes long.
 While it is stale, any other command in a registered project prints
 `WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
 their own way).
@@ -1348,7 +1350,21 @@ impact list shows a gain, so it is not built.
 A marker on the dashboard's charts (a new prompt, a model change), with an
 optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
-paused, breaker) once a minute for the charts and the Machines page.
+paused, breaker) once a minute for the charts and the Machines page, on a
+thread of its own. A sample takes at most about 30 seconds: aiq.db first,
+then ait (each call at most 20 s), the OS, and the worktrees' size
+(measured again at most every 30 minutes). A stage that would start later
+is skipped and listed in the sample's `skipped`; each sample records how
+long its stages took (`took_ms`) and a stage's error (`error`).
+
+Every ait call aiq makes has a time limit: 120 seconds for routine calls
+(claims, notes, state changes, show, list, next), none for maintenance
+(`ait backup`, `ait check`, and a list of every issue with `--all`). A
+call that runs past its limit is stopped and fails with `AIT_TIMEOUT`
+(retryable); what it was asked may or may not have happened. A review's verdict is
+recorded as collected only after the tracker took it: a failed or
+stopped tracker call leaves it to be collected again on the next tick,
+which picks up where the tracker stands.
 
 ## Several PCs
 

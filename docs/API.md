@@ -115,6 +115,7 @@ message goes to stderr, ending in `NEXT: <command>` when there is one.
 | `IO_ERROR` | 1 | 500 | a file could not be read or written |
 | `DB_ERROR` | 1 | 500 | aiq.db failed |
 | `AIT` | 1 | 500 | an ait call failed (`details` carries ait's own error) |
+| `AIT_TIMEOUT` | 1 | 500 | an ait call ran past its time limit and was stopped (retryable; it may or may not have taken effect) |
 | `UNAVAILABLE` | 1 | 500 | a download (`aiq update`) could not be made; `retryable` is true |
 | `USAGE` | 2 | 500 | a wrong command, option or value |
 | `CONFIG` | 2 | 500 | the config, or a tool it names, is wrong or missing |
@@ -242,6 +243,13 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-04, api 1 (later)**: new error code `AIT_TIMEOUT` (an ait
+  call past its time limit: 120 s for routine calls, none for `backup`,
+  `check` or a list with `--all`). Samples gain `took_ms` (per stage),
+  `skipped` (stages left out when the sample's 30-second budget ran out)
+  and `error`; the machine sample's `worktrees_mb` is measured at most
+  every 30 minutes per project.
 
 - **2026-12-04, api 1 (later)**: a job counts as ending on the usage limit
   only when it failed and the engine's own result is the limit error
