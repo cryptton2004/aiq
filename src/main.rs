@@ -260,25 +260,7 @@ fn run(raw: &[String]) -> Result<Output> {
         );
     }
     if a.command == "project" {
-        let sub = a.exactly_at_least(1, "add <path> | list")?;
-        return match sub[0].as_str() {
-            "add" => {
-                a.allow(&["name", "weight", "ait"])?;
-                let p = a.exactly(2, "add <path>")?[1].clone();
-                project::cmd_add(
-                    &PathBuf::from(p),
-                    a.opt("name"),
-                    a.opt("weight"),
-                    a.opt("ait"),
-                )
-            }
-            "list" => {
-                a.allow(&[])?;
-                a.exactly(1, "list")?;
-                project::cmd_list()
-            }
-            other => Err(AiqError::usage(format!("unknown 'project {other}'"))),
-        };
+        return project::cmd(&a);
     }
     if a.command == "worker" {
         // Started by aiq itself for one job (design §3); not for people.

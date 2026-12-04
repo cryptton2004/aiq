@@ -9,6 +9,130 @@ use crate::output::Output;
 use serde_json::json;
 use std::path::Path;
 
+/// `aiq project add|list|remove|pause|resume`.
+pub fn cmd(a: &crate::args::Args) -> Result<Output> {
+    let what = "add <path> | list | remove <name> | pause <name> [--reason r] | resume <name>";
+    let sub = a.exactly_at_least(1, what)?;
+    match sub[0].as_str() {
+        "add" => {
+            a.allow(&["name", "weight", "ait"])?;
+            let p = a.exactly(2, "add <path>")?[1].clone();
+            cmd_add(
+                &std::path::PathBuf::from(p),
+                a.opt("name"),
+                a.opt("weight"),
+                a.opt("ait"),
+            )
+        }
+        "list" => {
+            a.allow(&[])?;
+            a.exactly(1, "list")?;
+            cmd_list()
+        }
+        "remove" => {
+            a.allow(&[])?;
+            cmd_remove(&a.exactly(2, "remove <name>")?[1])
+        }
+        "pause" => {
+            a.allow(&["reason"])?;
+            cmd_hold(
+                &a.exactly(2, "pause <name>")?[1],
+                Some(a.opt("reason").unwrap_or("by the owner")),
+            )
+        }
+        "resume" => {
+            a.allow(&[])?;
+            cmd_hold(&a.exactly(2, "resume <name>")?[1], None)
+        }
+        other => Err(AiqError::usage(format!("unknown 'project {other}'"))),
+    }
+}
+
+/// Whether `aiq run` serves a project this tick: it stops serving one
+/// that was removed, and skips the ticks of one that is paused.
+#[derive(Debug, PartialEq)]
+pub enum Standing {
+    Active,
+    Paused(String),
+    Removed,
+}
+
+pub fn standing(name: &str) -> Result<Standing> {
+    if !home::projects()?.iter().any(|p| p.name == name) {
+        return Ok(Standing::Removed);
+    }
+    let c = db::open()?;
+    Ok(
+        match db::kv_get(&c, name, "project_paused")?.filter(|r| !r.is_empty()) {
+            Some(r) => Standing::Paused(r),
+            None => Standing::Active,
+        },
+    )
+}
+
+/// `aiq project remove <name>`: out of the registry, so the running `aiq
+/// run` stops serving it at its next tick (no restart). Refused while a
+/// job of it is running. Its history in aiq.db, its config, its ait and
+/// its repository are left as they are; `aiq project add` brings it back.
+fn cmd_remove(name: &str) -> Result<Output> {
+    root_of(name)?;
+    let c = db::open()?;
+    let running: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND state IN ('starting', 'running')",
+            rusqlite::params![name],
+            |r| r.get(0),
+        )
+        .db()?;
+    if running > 0 {
+        return Err(AiqError::new(
+            "REFUSED",
+            format!("{name} has {running} job(s) running; removing it now would orphan them"),
+        )
+        .next(format!(
+            "aiq pause --project {name}, wait for its jobs to end, then aiq project remove {name}"
+        )));
+    }
+    home::unregister(name)?;
+    db::kv_set(&c, name, "project_paused", "")?;
+    Ok(Output::new(
+        json!({"project": name, "removed": true}),
+        format!("removed {name}: aiq run stops serving it at its next tick (its history is kept)"),
+    ))
+}
+
+/// `aiq project pause <name> [--reason r]` / `aiq project resume <name>`:
+/// the whole project stops (no builds, reviews, gates or publishes) or
+/// starts again, at the running `aiq run`'s next tick. Running jobs end on
+/// their own and are collected after the resume. `aiq pause` stops only
+/// new workers.
+fn cmd_hold(name: &str, reason: Option<&str>) -> Result<Output> {
+    let root = root_of(name)?;
+    let c = db::open()?;
+    db::kv_set(&c, name, "project_paused", reason.unwrap_or(""))?;
+    let repo = Repo::discover(&root)?;
+    crate::events::append(
+        &repo,
+        None,
+        "setting",
+        if reason.is_some() {
+            "paused"
+        } else {
+            "resumed"
+        },
+        json!({"setting": "project_paused", "reason": reason.unwrap_or("")}),
+    )?;
+    Ok(Output::new(
+        json!({"project": name, "project_paused": reason}),
+        match reason {
+            Some(r) => {
+                format!("{name} is paused ({r}): aiq run skips it until aiq project resume {name}")
+            }
+            None => format!("{name} is served again"),
+        },
+    ))
+}
+
 /// `aiq project add <path> [--name n] [--weight w] [--ait <program>|off]`.
 /// Adding a registered folder again updates it; what is not given is kept.
 pub fn cmd_add(
@@ -101,8 +225,13 @@ pub fn cmd_list() -> Result<Output> {
                 ait.as_str().unwrap_or("?"),
                 from.as_str().unwrap_or("")
             ));
+            let held = db::open()
+                .and_then(|c| db::kv_get(&c, &p.name, "project_paused"))
+                .ok()
+                .flatten()
+                .filter(|r| !r.is_empty());
             json!({"name": p.name, "path": p.path, "weight": p.weight,
-                   "ait": ait, "ait_from": from})
+                   "ait": ait, "ait_from": from, "paused": held})
         })
         .collect();
     if rows.is_empty() {

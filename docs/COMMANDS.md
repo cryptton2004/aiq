@@ -175,7 +175,27 @@ the link, so the config's `ait` (or `AIT_EXE`, or PATH) applies again.
 
 Both answer the ait each project uses and where it came from (`ait`,
 `ait_from`: `registry`, `config`, `AIT_EXE` or `PATH`). `project list` reads
-each project's default config for that.
+each project's default config for that, and says whether it is paused
+(`paused`: the reason, or null).
+
+### `aiq project remove <name>`, `aiq project pause <name> [--reason r]`, `aiq project resume <name>`
+
+`project remove` takes a project out of `projects.cfg`. A running `aiq
+run` stops serving it at its next tick, with no restart (a run whose only
+project it was ends). It is refused (4) while a job of the project is
+running: `NEXT: aiq pause --project <name>, wait for its jobs to end,
+then aiq project remove <name>`. Its history in aiq.db, its config, its
+tracker, its worktrees and its repository are left as they are; `aiq
+project add` brings it back. An unknown name is 3. Answer `{"project",
+"removed": true}`.
+
+`project pause` stops the whole project at the running `aiq run`'s next
+tick: no builds, reviews, gates or publishes, until `project resume`.
+Jobs already running end on their own and are collected after the resume.
+`aiq status` shows `paused` (`the whole project is paused (<reason>); ...`)
+and the Bridge shows it paused. It differs from `aiq pause`, which stops
+only new workers while integration goes on. Answer `{"project",
+"project_paused": reason or null}`; each change is a `setting` event.
 
 ### `aiq version`, `aiq help`
 

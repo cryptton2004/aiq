@@ -106,6 +106,12 @@ out to use the config's `ait`, else `AIT_EXE`, else `ait` on PATH.
 change either later, run `aiq project add` on the same folder again;
 `--ait off` removes the link.
 
+To stop a project for a while (no builds, reviews, gates or publishes),
+`aiq project pause game --reason "trial over"`, and `aiq project resume
+game` later. To stop serving it altogether, `aiq project remove game`: its
+history and files are kept, and `aiq project add` brings it back. A
+running `aiq run` picks up both at its next tick, with no restart.
+
 From now on `--project game` reaches the project from any folder.
 
 ## 4. Install
@@ -380,6 +386,7 @@ not the one `build.ps1` leaves in this repository.
 |---|---|
 | `aiq install` | adds the gate worktree |
 | `aiq project add <path> [--weight n] [--ait <ait.exe>\|off]` / `aiq project list` | registers a repository for `aiq run`, with the ait it uses |
+| `aiq project pause <name>` / `resume <name>` / `remove <name>` | stops one project entirely, serves it again, or takes it out of the registry; `aiq run` follows at its next tick |
 | `aiq land <rev>` | queues a commit and publishes it to main if it can go now |
 | `aiq status [--line]` | what is held and why, stalls, why slots are idle (the same reason dispatch has) |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |

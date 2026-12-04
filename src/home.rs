@@ -153,10 +153,26 @@ pub fn register(name: &str, path: &Path, weight: Option<u64>, ait: AitChange) ->
             },
         }),
     }
+    write(&list)
+}
+
+/// Takes a project out of the registry; `false` when none had that name.
+pub fn unregister(name: &str) -> Result<bool> {
+    let mut list = projects()?;
+    let before = list.len();
+    list.retain(|p| p.name != name);
+    if list.len() == before {
+        return Ok(false);
+    }
+    write(&list)?;
+    Ok(true)
+}
+
+fn write(list: &[Project]) -> Result<()> {
     let mut text = String::from(
         "# aiq projects: name = repository path; name.weight = n; name.ait = ait program\n",
     );
-    for p in &list {
+    for p in list {
         text.push_str(&format!("{} = {}\n", p.name, p.path.display()));
         if p.weight != 1 {
             text.push_str(&format!("{}.weight = {}\n", p.name, p.weight));

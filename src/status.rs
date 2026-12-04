@@ -67,9 +67,11 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
         t.push_str(&format!("WARNING: {w}\n"));
     }
     if let Some(p) = &paused {
-        t.push_str(&format!(
-            "PAUSED: no new worker starts ({p}); aiq resume restarts them\n"
-        ));
+        t.push_str(&if p.starts_with("the whole project") {
+            format!("PAUSED: {p}\n")
+        } else {
+            format!("PAUSED: no new worker starts ({p}); aiq resume restarts them\n")
+        });
     }
     for (_, m) in &alarms {
         t.push_str(&format!("NEEDS YOU: {m}\n"));
