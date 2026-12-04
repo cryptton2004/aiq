@@ -251,7 +251,8 @@ fn first_line(s: &str) -> &str {
 
 /// The blind review brief (S6): built from the outcome, the criteria and
 /// their evidence keys, the intent chain and the diff; no note, handoff or
-/// summary of the builder's.
+/// summary of the builder's. Also returns the changed files the brief
+/// could not show: the reviewer must read each before its verdict counts.
 #[allow(clippy::too_many_arguments)]
 pub fn review(
     repo: &Repo,
@@ -262,7 +263,7 @@ pub fn review(
     tip: &str,
     verdict: &Path,
     dir: &Path,
-) -> Result<String> {
+) -> Result<(String, Vec<String>)> {
     let issue = &show["issue"];
     let id = issue["id"].as_str().unwrap_or("");
     let title = issue["title"].as_str().unwrap_or("");
@@ -294,22 +295,15 @@ pub fn review(
         ));
     }
     let stat = git::ok(&repo.root, &["diff", "--stat", base, tip])?;
-    let diff = git::ok(&repo.root, &["diff", base, tip])?;
-    let max = cfg.number("review_diff_lines", 800)? as usize;
-    let lines: Vec<&str> = diff.lines().collect();
+    let split = crate::reviewdiff::split(&repo.root, dir, cfg, base, tip)?;
     t.push_str(&format!(
         "\n## The change\n\n\
          This folder is a checkout of the change at `{tip}`. Its base on main is `{base}`; \
          `git diff {base} {tip}` shows it in full.\n\n```\n{}\n```\n\n```diff\n{}\n```\n",
         stat.trim_end(),
-        lines[..lines.len().min(max)].join("\n")
+        split.shown
     ));
-    if lines.len() > max {
-        t.push_str(&format!(
-            "(The diff is {} lines; the first {max} are shown. Read the rest with git.)\n",
-            lines.len()
-        ));
-    }
+    t.push_str(&crate::reviewdiff::section(&split, base, tip));
     let tests = proof::cited_tests(&crit);
     if !tests.is_empty() {
         t.push_str(&format!(
@@ -329,6 +323,14 @@ pub fn review(
         ),
         None => ("", ""),
     };
+    let (judge, read) = if split.unshown.is_empty() {
+        ("Judge from the diff above", "")
+    } else {
+        (
+            "Judge from the whole diff: the part above and every file listed as not shown",
+            "read: <path of each file not shown above, one per line>\n",
+        )
+    };
     t.push_str(&format!(
         "\n## What to check\n\n\
          1. Criteria: each criterion holds in this change, and its cited test proves it.\n\
@@ -338,12 +340,12 @@ pub fn review(
          5. Scope: does the diff do anything beyond the outcome? Name it.\n\
          {rule}\nA review reads; it does not run. After you, the gate builds the change and runs every \
          cited test, so do not run builds or tests here: their output fills your context and \
-         proves nothing the gate does not. Judge from the diff above. Open other files where the \
+         proves nothing the gate does not. {judge}. Open other files where the \
          diff is not enough, and search the codebase to check reuse: whether what the diff adds \
          already exists.\n\
          \n## How to finish\n\n\
          Write your verdict to `{}`, one item per line:\n\n\
-         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse{kind}> | <file:line> | <what is wrong>\nscope: none\n```\n\n\
+         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse{kind}> | <file:line> | <what is wrong>\nscope: none\n{read}```\n\n\
          Use `verdict: fail` when the change must be reworked; a fail names at least one finding. \
          `scope:` says what the diff does beyond the outcome, or `none`. \
          Changes you make in this folder are discarded. Then stop.\n",
@@ -356,7 +358,7 @@ pub fn review(
         t.push_str(text.trim_end());
         t.push('\n');
     }
-    Ok(t)
+    Ok((t, split.unshown))
 }
 
 /// The refutation brief: the change and the findings, one by one.
