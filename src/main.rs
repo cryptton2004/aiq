@@ -10,8 +10,10 @@
 mod agent;
 mod agent_host;
 mod agent_run;
+mod aiq_errors;
 mod ait;
 mod args;
+mod backpressure;
 mod batch;
 mod breaker;
 mod brief;
@@ -79,6 +81,7 @@ mod sync;
 mod telemetry;
 mod testkeys;
 mod tick;
+mod tiers;
 mod tls;
 mod trials;
 mod update;

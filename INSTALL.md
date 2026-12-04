@@ -141,6 +141,16 @@ refuses to let aiq claim just waits for the next slot. When nothing is ready
 to build, a free worker frames the next idea or feature ait offers with
 `ait next --frame` (set `frame_when_idle = off` to stop that).
 
+aiq resumes only sessions it started. If the engine still cannot find one
+(`No conversation found`), or fails before its first turn, aiq starts a
+fresh session on the same branch at once, with the reason and the issue's
+notes in its brief; it is not charged to the work, does not open the
+breaker, and shows as an aiq error on the Bridge. If ait has a
+`wip.in_review` limit, aiq starts no new build while review is full and
+holds finished builds until there is room (`review_lane_hold = off` turns
+this off). A worker waiting on a long tool call (a pre-gate check) gets
+`stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).
+
 `--tools` loads only the built-in tools a worker needs and
 `--strict-mcp-config` loads no MCP servers, so the other tool definitions
 are not paid for in every request. aiq adds both to a claude command that

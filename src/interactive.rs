@@ -116,7 +116,7 @@ pub fn cmd_submit(repo: &Repo, cfg: &Config, id: &str, as_: Option<&str>) -> Res
     })?;
     me.note(id, &format!("submitted {sha}"))?;
     me.state(id, "in_review", &format!("submitted by {s} through aiq"))?;
-    let (rev, low) = launch::add_review(&ait, id, &show)?;
+    let (rev, low) = launch::add_review(&ait, cfg, id, &show)?;
     events::append(
         repo,
         Some(id),

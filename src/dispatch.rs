@@ -70,7 +70,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             Ok(r) => {
                 if r["state"] == "building" || r["state"] == "resumed" {
                     running.push((id, j.data["lane"].as_i64().unwrap_or(0)));
-                } else if r["state"] == "paused" {
+                } else if r["state"] == "paused" || r["state"] == "held" {
                     // Still its builder's; it takes no worker while it waits.
                     paused.push(id);
                 }
@@ -85,7 +85,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
                     "error",
                     json!({"job": j.id, "reason": e.message, "code": e.code}),
                 )?;
-                rows.push(json!({"issue": id, "job": j.id, "state": "error", "reason": e.message}))
+                rows.push(json!({"issue": id, "job": j.id, "state": "error", "reason": e.message}));
+                // Its job is not collected yet: no second build starts on it.
+                paused.push(id);
             }
         }
     }
@@ -175,9 +177,16 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
                 None if limit => {
                     "it stopped on the engine's usage limit; it resumes after the reset".to_string()
                 }
+                None if j.data["paused_for"] == "aiq_error" => format!(
+                    "aiq could not start the engine; it tries a fresh session at {}",
+                    crate::holds::clock(due)
+                ),
                 None => "over its token budget; it resumes later".to_string(),
             };
             return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": reason}));
+        }
+        if j.data["paused_for"] == "aiq_error" {
+            return crate::aiq_errors::fresh(ait, repo, cfg, &failed(j, stops));
         }
         set_state(j.id, "interrupted")?;
         let why = if limit {
@@ -247,7 +256,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     let why = match why {
         Some(w) => w,
         None => match submittable(repo, cfg, j, &show)? {
-            Ok(sha) => return submit(ait, &me, repo, j, &show, &sha),
+            Ok(sha) => return submit(ait, &me, repo, cfg, j, &show, &sha),
             Err(w) => w,
         },
     };
@@ -285,6 +294,12 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     if j.state == "exited" && crate::holds::limit_hit(&j.data) {
         return limit_pause(repo, j);
     }
+    if j.state == "exited"
+        && let Some(e) = j.data["aiq_error"].as_str()
+    {
+        // aiq's own error, not the work's: no stop charged, never blocked.
+        return crate::aiq_errors::after(ait, repo, cfg, &failed(j, stops), e);
+    }
     if stops >= 1 {
         set_state(j.id, "failed")?;
         let reason = format!("build stopped twice: {why} wake: owner");
@@ -317,6 +332,17 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
+}
+
+fn failed(j: &Open, stops: i64) -> crate::aiq_errors::Failed<'_> {
+    crate::aiq_errors::Failed {
+        job: j.id,
+        issue: &j.issue,
+        attempt: j.attempt,
+        stops,
+        lane: j.data["lane"].as_i64().unwrap_or(0),
+        data: &j.data,
+    }
 }
 
 /// A job that died on the engine's usage limit did no work: it is paused,
@@ -365,11 +391,52 @@ fn submittable(
 }
 
 /// The service submits (design §3): the note, `in_review`, a review child.
-fn submit(ait: &Ait, me: &Ait, repo: &Repo, j: &Open, show: &Value, sha: &str) -> Result<Value> {
+/// Each step is done once: a tick that failed half-way (ait refused the
+/// review child) does not write the note again (FRM-105-25 got the same
+/// `submitted <sha>` note once a minute for 10 minutes). While ait's review
+/// lane is full the build is held (`crate::backpressure`).
+fn submit(
+    ait: &Ait,
+    me: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    j: &Open,
+    show: &Value,
+    sha: &str,
+) -> Result<Value> {
     let id = j.issue.as_str();
-    me.note(id, &format!("submitted {sha}"))?;
-    me.state(id, "in_review", "submitted by aiq after a build")?;
-    let (rev, low) = crate::launch::add_review(ait, id, show)?;
+    let moved = show["issue"]["state"] == "in_review";
+    if !moved && let Some(why) = crate::backpressure::review_lane_full(ait, cfg)? {
+        return crate::backpressure::hold(repo, j.id, id, sha, &j.data, &why);
+    }
+    let note = format!("submitted {sha}");
+    let noted = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|n| n["body"].as_str() == Some(note.as_str()));
+    if !noted {
+        me.note(id, &note)?;
+    }
+    if !moved {
+        match me.state(id, "in_review", "submitted by aiq after a build") {
+            Err(e) if crate::ait::is_wip_limit(&e) => {
+                return crate::backpressure::hold(repo, j.id, id, sha, &j.data, &e.message);
+            }
+            r => r?,
+        };
+    }
+    let open = if moved {
+        ait.reviews(id)?
+            .into_iter()
+            .find(|r| !matches!(r["state"].as_str(), Some("done" | "dropped")))
+    } else {
+        None
+    };
+    let (rev, low) = match open {
+        Some(r) => (json!({"issue": r}), risk_low(show)),
+        None => crate::launch::add_review(ait, cfg, id, show)?,
+    };
     set_state(j.id, "ok")?;
     events::append(
         repo,

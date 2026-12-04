@@ -113,7 +113,10 @@ pub fn launch(
         None => None,
     };
     let heavy = choice.as_ref().is_some_and(|c| !c.0);
-    let (template, resumed) = template(cfg, engine, tier, clean, resume.is_some() && !heavy)?;
+    // Only a known session is resumed: the resume command with a new id
+    // fails at once ("No conversation found", src/aiq_errors.rs).
+    let known = resume.is_some_and(|r| !r.engine_session.is_empty());
+    let (template, resumed) = template(cfg, engine, tier, clean, known && !heavy)?;
     // Without a resume command the engine starts a new session.
     let reused = resume.filter(|r| resumed && !r.engine_session.is_empty());
     let engine_session = reused.map_or_else(uuid, |r| r.engine_session.clone());
@@ -189,6 +192,7 @@ pub fn launch(
         "log": logs.join("engine.log").to_string_lossy(),
         "timeout_min": timeout,
         "stall_min": cfg.number("stall_minutes", 20)?,
+        "tool_stall_min": cfg.number("stall_tool_minutes", 90)?,
         "budget": budget,
         "engine": engine,
         "model": model,
@@ -202,6 +206,7 @@ pub fn launch(
         "lane": lane,
         "arm": crate::prompts::arm(cfg, id),
         "stops": resume.map_or(0, |r| r.stops),
+        "resume_why": resume.map(|r| r.why.as_str()),
         "resumes": resume.and_then(|r| r.from),
         "session_choice": choice.map(|(resume, why)| json!({"resume": resume && reused.is_some(), "why": why})),
         "ceiling": (ceiling > 0).then_some(ceiling),
@@ -432,11 +437,11 @@ pub fn budget_handoff(
 
 /// A review child for `id` (design §3); a risk-low issue's review is closed
 /// at once by aiq (no review beyond the gate, §16 item 4).
-pub fn add_review(ait: &Ait, id: &str, show: &Value) -> Result<(Value, bool)> {
+pub fn add_review(ait: &Ait, cfg: &Config, id: &str, show: &Value) -> Result<(Value, bool)> {
     let prefix = id.split('-').next().unwrap_or(id);
     let title = show["issue"]["title"].as_str().unwrap_or("");
     let title = format!("Review {id}: {title}");
-    let tier = crate::review::review_tier(&show["issue"]);
+    let tier = crate::review::review_tier(cfg, &show["issue"]);
     // An ait with `group-auto` places the review itself when the parent's
     // group is full; an older one refuses and aiq picks the group below.
     let auto = crate::overview::has(ait, "group-auto");

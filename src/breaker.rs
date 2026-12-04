@@ -7,7 +7,8 @@
 //! ticket was refused again for the same cause after it; a ticket that is
 //! reworked once and lands is not churn. Jobs aiq or the engine caused
 //! (a usage-limit death, a job under a minute, an evidence job, a job a
-//! restart interrupted) never count. It closes by itself when the cause
+//! restart interrupted, aiq's own engine errors: `crate::aiq_errors`)
+//! never count, toward the failures nor the ceremony. It closes by itself when the cause
 //! clears, or on `aiq resume`, which starts every window afresh; the reason
 //! says what would close it.
 
@@ -50,10 +51,11 @@ pub fn open(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let failures = cfg.number("breaker_failures", 3)? as i64;
     let from = (now - window).max(since);
     let ends: Vec<i64> = c
-        .prepare(
+        .prepare(&format!(
             "SELECT ended FROM jobs WHERE project = ?1 AND ended >= ?2
-             AND code IS NOT NULL AND code != 0 ORDER BY ended",
-        )
+                 AND code IS NOT NULL AND code != 0 AND {} ORDER BY ended",
+            crate::aiq_errors::NOT_AIQ_ERROR
+        ))
         .db()?
         .query_map(params![repo.project, from], |r| r.get(0))
         .db()?
@@ -147,10 +149,11 @@ pub struct Wasted {
 /// restart or the owner's Stop).
 fn counted() -> String {
     format!(
-        "kind NOT IN ('gate', 'evidence')
+        "kind NOT IN ('gate', 'evidence') AND {}
          AND NOT (state = 'interrupted' AND code IS NULL)
          AND NOT (code IS NOT NULL AND code != 0
            AND ({} OR (ended IS NOT NULL AND ended - started < 60000)))",
+        crate::aiq_errors::NOT_AIQ_ERROR,
         crate::holds::LIMITED_SQL
     )
 }
@@ -432,8 +435,8 @@ mod tests {
     #[test]
     fn jobs_aiq_or_the_engine_caused_are_not_counted() {
         // Between two same-cause refusals of E-1: a limit death, a job
-        // that died at once, an evidence job and a job a restart
-        // interrupted. Only the one real rework counts.
+        // that died at once, an evidence job, a job a restart interrupted
+        // and an aiq error. Only the one real rework counts.
         let c = db();
         refused(&c, "E-1", 0, "review", "x");
         let limit =
@@ -452,6 +455,10 @@ mod tests {
         )
         .unwrap();
         job(&c, "build", "E-1", 5 * MINUTE, "ok", 0, "{}");
+        // aiq's own error (FRM-105-21's resumes, 2026-12-04), even one
+        // that ran past a minute.
+        let lost = r#"{"aiq_error":"the engine could not find the session"}"#;
+        job(&c, "build", "E-1", 6 * MINUTE, "interrupted", 1, lost);
         refused(&c, "E-1", 30 * MINUTE, "review", "x again");
         let w = wasted(&c, "p", 0).unwrap();
         assert_eq!(w.len(), 1);

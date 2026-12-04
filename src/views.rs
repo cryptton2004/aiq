@@ -439,6 +439,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
             }),
             if breaker.is_some() { "bad" } else { "ok" },
         ),
+        crate::aiq_errors::tile(p, now)?,
         tile("Ship train", train, train_note, "idea"),
         tile(
             "Main",

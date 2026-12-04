@@ -5,7 +5,8 @@
 //! (`issue= attempt= session= args=`), saves the brief as
 //! `<control-file>.brief.<issue>.<attempt>`, and prints stream-json lines as a real
 //! engine does (a `--resume` run's first request replays 90,000 tokens of
-//! history). Then it follows the control file, line by line; a line
+//! history; resuming a session no `--session-id` run started fails at once
+//! with "No conversation found", 0 turns, exit 1). Then it follows the control file, line by line; a line
 //! `on <n> <step>` runs only on attempt n, and a step after `build` or
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
@@ -57,6 +58,33 @@ fn main() {
             "issue={issue} attempt={attempt} session={session} args={}",
             args[1..].join(" ")
         );
+    }
+    // As the real engine: a session exists once `--session-id` started it
+    // (in `<control-file>.sessions`); resuming any other one fails at once,
+    // before a turn ("No conversation found", PenAndPaperPOC 2026-12-04).
+    let after = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let known = std::fs::read_to_string(path(".sessions")).unwrap_or_default();
+    if let Some(s) = after("--session-id")
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path(".sessions"))
+    {
+        let _ = writeln!(f, "{s}");
+    }
+    if let Some(s) = after("--resume")
+        && !known.lines().any(|l| l == s)
+    {
+        println!("No conversation found with session ID: {s}");
+        println!(
+            "{{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"duration_ms\":0,\"is_error\":true,\"num_turns\":0,\"session_id\":\"{s}\",\"errors\":[\"No conversation found with session ID: {s}\"]}}"
+        );
+        std::process::exit(1);
     }
     println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
     // The first request: what the engine loaded before the brief (175). A

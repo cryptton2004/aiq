@@ -242,6 +242,19 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-04, api 1**: aiq's own engine errors and a full review lane.
+  A build job whose engine failed before its first turn, or could not find
+  the session it was told to resume, keeps `aiq_error` in its data; `tick`
+  rows for it are `resumed` (a fresh session at once) or `paused` (after
+  a second one, for `aiq_error_pause_minutes`), with event
+  `build`/`aiq-error`; such jobs never count toward the breaker. New
+  `tick` row state `held` (a finished build waiting for room in review,
+  event `build`/`held` once). The Bridge gains the tile `aiq errors`. New
+  config keys `stall_tool_minutes` (90), `aiq_error_pause_minutes` (30)
+  and `review_lane_hold` (`on`). A worker stopped for no output while a
+  tool call runs says `(no progress, with a tool call still running)`.
+  Features `aiq-errors`, `review-lane-hold`.
+
 - **2026-12-03, api 1**: workers stay busy without the owner.
   `aiq delegate` queues instead of starting: its rows are `queued` (with
   why), `waits on you`, `in review` (was `queued`) or `nothing to do`, and

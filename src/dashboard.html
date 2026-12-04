@@ -122,7 +122,7 @@ const hhmm = ms => { const d = new Date(ms); return String(d.getHours()).padStar
 const when = ms => { const d = new Date(ms), n = new Date(); return d.toDateString() === n.toDateString() ? "today " + hhmm(ms) : d.toLocaleDateString(undefined, {day: "numeric", month: "short"}) + " " + hhmm(ms); };
 const ago = iso => { if (!iso) return ""; const m = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)); return m >= 60 ? Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " m" : m + " m"; };
 const tone = t => ({ok: C.ok, warn: C.warn, bad: C.bad, idea: C.idea})[t] || C.plain;
-const logColor = e => /refused|red|failed|alarm/.test(e.to) ? C.bad : e.to === "published" ? C.ok : /held|blocked|paused|waits/.test(e.to + e.text) ? C.warn : "#C9D1D9";
+const logColor = e => /refused|red|failed|alarm|aiq-error/.test(e.to) ? C.bad : e.to === "published" ? C.ok : /held|blocked|paused|waits/.test(e.to + e.text) ? C.warn : "#C9D1D9";
 
 function pills() {
   const all = projects.length > 1 ? [{name: "*", label: "All projects"}] : [];

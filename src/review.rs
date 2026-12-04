@@ -82,13 +82,9 @@ fn builder(repo: &Repo, id: &str) -> Result<(String, String)> {
     Ok((s("engine"), s("model")))
 }
 
-/// The tier of `issue`'s review: its `reviewer`, else deep (standard when the build was deep).
-pub fn review_tier(issue: &Value) -> String {
-    match issue["reviewer"].as_str() {
-        Some(r) if !r.is_empty() => r.to_string(),
-        _ if issue["agent"] == "deep" => "standard".to_string(),
-        _ => "deep".to_string(),
-    }
+/// The tier of `issue`'s review (`crate::tiers::review`).
+pub fn review_tier(cfg: &Config, issue: &Value) -> String {
+    crate::tiers::review(cfg, issue)
 }
 
 pub fn pick(cfg: &Config, tier: &str) -> (String, String) {
@@ -125,7 +121,7 @@ fn launch_one(
         .to_string();
     let mut tier = rev["agent"]
         .as_str()
-        .map_or_else(|| review_tier(&show["issue"]), str::to_string);
+        .map_or_else(|| review_tier(cfg, &show["issue"]), str::to_string);
     let (mut engine, mut model) = pick(cfg, &tier);
     if (engine.clone(), model.clone()) == builder(repo, parent)? {
         tier = if tier == "deep" { "standard" } else { "deep" }.to_string();

@@ -100,7 +100,7 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
             "its gated merge waits in the publish queue",
         )));
     }
-    if let Some(r) = missing_review(ait, repo, id)? {
+    if let Some(r) = missing_review(ait, repo, cfg, id)? {
         return Ok(Prep::Row(r));
     }
     let auth = match authority(ait, repo, cfg, id)? {
@@ -135,7 +135,7 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
 
 /// An issue submitted for review with no review child (adding it failed
 /// after the move to in_review) gets its review now.
-fn missing_review(ait: &Ait, repo: &Repo, id: &str) -> Result<Option<Value>> {
+fn missing_review(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Value>> {
     if !ait.reviews(id)?.is_empty() {
         return Ok(None);
     }
@@ -143,7 +143,7 @@ fn missing_review(ait: &Ait, repo: &Repo, id: &str) -> Result<Option<Value>> {
     if proof::submitted(&show).is_none() {
         return Ok(None);
     }
-    let rev = crate::launch::add_review(ait, id, &show)?.0["issue"]["id"].clone();
+    let rev = crate::launch::add_review(ait, cfg, id, &show)?.0["issue"]["id"].clone();
     events::append(
         repo,
         Some(id),

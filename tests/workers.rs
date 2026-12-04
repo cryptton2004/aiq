@@ -947,6 +947,202 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     );
     common::agent::wait_for(|| t.issue(&g)["issue"]["state"] == "done");
     drop(run);
+
+    // aiq's own engine errors (PenAndPaperPOC, 2026-12-04: 18 of 29 failed
+    // builds died in 0 ms on "No conversation found", tripped the breaker
+    // and blocked FRM-105-20, 21 and 25). The scripted engine, like the
+    // real one, fails at once on a session it never started. One failed
+    // job opens this project's breaker, so any that counts would show.
+    let t = T::tenant("lost");
+    t.with_engine("workers = 1\nneeds_you_max = 100\nbreaker_failures = 1\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write k.txt k\non 1 build commit\non 1 build check test:K.Works\n\
+         verify verdict pass\n",
+    )
+    .unwrap();
+    // FRM-105-21's job 420: a ready issue still claimed by its builder's
+    // session with no earlier job to resume. It starts a new session, not
+    // a resume of a session id nobody made.
+    let k = t.ready("Claimed", "it builds");
+    t.ait_as(&format!("aiq-build-{k}"), &["claim", &k]);
+    t.tick_until(&[], |o| state(o, &k) == "submitted");
+    let first = t.engine_calls()[0].clone();
+    assert!(first.contains("--session-id "), "{first}");
+    assert!(!first.contains("--resume"), "{first}");
+    t.tick_until(&[], |_| t.issue(&k)["issue"]["state"] == "done");
+
+    // A full review lane is back-pressure (2026-12-04: ait's review lane at
+    // 8/8, 105 retries a minute apart): a finished build is held quietly
+    // and nothing new starts until review has room; then it is submitted
+    // with one `submitted <sha>` note.
+    let ait_cfg = t.dir.join("ait.cfg");
+    std::fs::write(&ait_cfg, "wip.in_review = 1\n").unwrap();
+    let lane = ait_cfg.to_string_lossy().to_string();
+    let lane = [("AIT_CONFIG", lane.as_str())];
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write n.txt n\non 1 build commit\non 1 build check test:N.Works\n\
+         on 1 build sleep 2\nverify verdict pass\n",
+    )
+    .unwrap();
+    let n = t.ready("Held", "it waits for review");
+    let o = t.aiq_env(&["tick"], &lane);
+    assert_eq!(state(&o, &n), "started", "{}", o.stdout);
+    // Another issue takes the one place in review, its review not done.
+    let x = t.ait_ok(&["add", "CORE", "In review", "--criteria", "criterion 1"])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let wt = t.dir.join(format!("wt-task-{x}"));
+    let w = wt.to_string_lossy().to_string();
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        &format!("task/{x}"),
+        &w,
+        "main",
+    ]);
+    std::fs::write(wt.join("x.txt"), "x\n").unwrap();
+    t.git_in(&wt, &["add", "-A"]);
+    t.git_in(&wt, &["commit", "-q", "-m", "build x"]);
+    let sha = t.git_in(&wt, &["rev-parse", "HEAD"]);
+    t.submit(&x, &sha, &["test:X.Works"]);
+    let rev = t.ait_ok(&[
+        "add", "CORE", "Review x", "--type", "review", "--parent", &x,
+    ])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.ait_ok(&["claim", &rev, "--as", "r1"]);
+    let o = t.tick_until(&lane, |o| state(o, &n) == "held");
+    let why = worker(&o, &n).unwrap()["reason"].as_str().unwrap();
+    assert!(why.contains("review lane is full (1/1 in review)"), "{why}");
+    let m = t.ready("Not yet", "it waits too");
+    let o = t.aiq_env(&["tick"], &lane);
+    assert_eq!(state(&o, &n), "held", "{}", o.stdout);
+    let idle =
+        o.json["workers"].as_array().unwrap().iter().any(|r| {
+            r["state"] == "idle" && r["reason"].to_string().contains("review lane is full")
+        });
+    assert!(idle, "{}", o.stdout);
+    assert!(
+        !t.engine_calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("issue={m} "))),
+        "{:?}",
+        t.engine_calls()
+    );
+    let notes = t.issue(&n)["notes"].to_string();
+    assert!(!notes.contains("submitted "), "{notes}");
+    let builds = |id: &str| {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={id} ")) && !c.contains("Review"))
+            .count()
+    };
+    assert_eq!(builds(&n), 1, "held, not built again");
+    t.ait_ok(&["state", &x, "dropped", "--reason", "test", "--force"]);
+    t.ait_ok(&["state", &rev, "dropped", "--reason", "test", "--force"]);
+    t.tick_until(&lane, |o| state(o, &n) == "submitted");
+    // N now holds the place in review, so M still waits; it is not needed.
+    assert_eq!(t.issue(&m)["issue"]["state"], "ready");
+    t.ait_ok(&["state", &m, "dropped", "--reason", "test", "--force"]);
+    let notes: Vec<String> = t.issue(&n)["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["body"].as_str().map(str::to_string))
+        .filter(|b| b.starts_with("submitted "))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    {
+        let srv = t.serve();
+        let p = srv.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b = srv.json(&format!("/api/{p}/bridge"));
+        let held = b["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["issue"] == n.as_str() && e["to"] == "held")
+            .count();
+        assert_eq!(held, 1, "one event for the hold: {}", b["log"]);
+    }
+    t.tick_until(&lane, |_| t.issue(&n)["issue"]["state"] == "done");
+
+    // The builder's session is gone when the review sends the work back:
+    // the resume dies in 0 ms. aiq goes on at once in a fresh session on
+    // the same branch, with the review's findings and the issue's notes;
+    // the issue is not charged or blocked, and the breaker does not count
+    // it. The dashboard shows it as an aiq error.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write l.txt l\non 1 build commit\non 1 build check test:L.Works\n\
+         verify verdict fail tests l.txt:1 nothing runs it\n\
+         on 3 build write l.txt fixed\non 3 build commit\n",
+    )
+    .unwrap();
+    let l = t.ready("Lost", "it is rebuilt");
+    t.tick_until(&[], |o| state(o, &l) == "submitted");
+    std::fs::remove_file(t.dir.join("engine.ctl.sessions")).unwrap();
+    let o = t.tick_until(&[], |o| {
+        worker(o, &l).is_some_and(|r| {
+            r["reason"]
+                .as_str()
+                .is_some_and(|w| w.starts_with("aiq could not resume"))
+        })
+    });
+    assert_eq!(state(&o, &l), "resumed", "{}", o.stdout);
+    let calls: Vec<String> = t
+        .engine_calls()
+        .into_iter()
+        .filter(|c| c.starts_with(&format!("issue={l} attempt=")))
+        .collect();
+    assert!(
+        calls[1].starts_with(&format!("issue={l} attempt=2 ")),
+        "{calls:?}"
+    );
+    assert!(calls[1].contains("--resume "), "{calls:?}");
+    assert!(
+        calls[2].starts_with(&format!("issue={l} attempt=3 ")),
+        "{calls:?}"
+    );
+    assert!(!calls[2].contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{l}.3"))).unwrap();
+    assert!(brief.contains("This is a new session"), "{brief}");
+    assert!(
+        brief.contains("tests | l.txt:1 | nothing runs it"),
+        "{brief}"
+    );
+    assert!(brief.contains("## The issue's notes"), "{brief}");
+    assert_ne!(t.issue(&l)["issue"]["state"], "blocked");
+    {
+        let srv = t.serve();
+        let p = srv.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b = srv.json(&format!("/api/{p}/bridge"));
+        let tile = |label: &str| {
+            b["tiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["label"] == label)
+                .unwrap_or_else(|| panic!("no {label} tile: {b}"))
+                .clone()
+        };
+        assert_eq!(tile("Breaker")["value"], "Closed", "{b}");
+        assert_eq!(tile("aiq errors")["value"], "1 in 24 h", "{b}");
+        assert!(b["log"].to_string().contains("aiq-error"), "{b}");
+    }
+    t.tick_until(&[], |o| state(o, &l) == "submitted");
+    assert_ne!(t.issue(&l)["issue"]["state"], "blocked");
 }
 
 #[test]
