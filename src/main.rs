@@ -60,6 +60,7 @@ mod proof;
 mod protected;
 mod publish;
 mod queue;
+mod recheck;
 mod reconcile;
 mod redgate;
 mod refine;

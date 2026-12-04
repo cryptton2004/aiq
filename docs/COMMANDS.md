@@ -101,6 +101,7 @@ reads it again for each request.
 | `review_facts` / `review_facts_lines` / `review_facts_seconds` | none / `100` / `120`; a command run in the review's checkout before each review (`{base}` and `{tip}` filled in, `AIQ_BASE` and `AIQ_TIP` set; it should only read). Its stdout goes into the brief under "Facts about this change", at most that many lines. If it fails, prints nothing or runs too long, the brief says the facts are missing and the review runs anyway |
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
+| `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
 | `test_keys` | none; a command, run by builders, that prints the keys of the tests they ran exactly as the gate's `passed-tests.txt` writes them. The build and rework briefs say to cite `test:` keys as it prints them; without it they say "as the gate's passed list names them" and show one line of the project's last green gate |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
@@ -1059,6 +1060,33 @@ issue is in review is reviewed by a headless worker:
 - **Risk-low.** An issue labelled `risk-low` gets no review beyond the gate:
   aiq closes its review at once (`risk-low: no review beyond the gate`).
 
+### Recheck
+
+With `recheck` set, the rework of an issue whose own gate went red is
+checked on the tests that failed before it is reviewed or gated again.
+The build's worker runs it after the engine ends, so no tick waits on it:
+on the rework's tip merged with current main (as the gate builds it), in a
+detached worktree `<worktrees>/recheck-<ID>` that is removed afterwards,
+with `GATE_CITED_TESTS` (the failing tests, never a holdout check's),
+`AIQ_BASE`, `AIQ_TIP` and `GATE_RESULTS_DIR`, within
+`gate_timeout_minutes`. The command writes `passed-tests.txt` and
+`failed-tests.txt` as the gate does. The result is kept in the build job
+(`recheck_result`) and on its `build submitted` event (`recheck`):
+
+- **reproduced** (a named test in `failed-tests.txt`): the build goes back
+  to its builder with `the recheck on the rework merged with main still
+  fails <tests> ...` and the log's last lines, as a stop (a second stop
+  goes to the owner). No review or gate is spent;
+- **green** (exit 0, every named test passed): on to review; the full gate
+  still runs. A rework that touched none of the named tests' files is not
+  refused as "no progress";
+- **not run** (exit 0 without the named tests, a conflict with main, or a
+  build that ran on another PC) and **error** (it failed naming no test,
+  or ran out of time): on to review as without a recheck.
+
+A relative script path for `recheck` is protected, like the gate's. The
+project writes the script; aiq only runs it.
+
 ### Holdout checks and evidence jobs
 
 - **Holdout.** With `holdout` set, it runs after every green gate, in the
@@ -1537,6 +1565,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
 | `src/review.rs` | blind review jobs |
+| `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
 | `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
 | `src/verdict.rs` | reading a reviewer's verdict file and a refutation |
 | `src/review_history.rs` | what a re-review is told about earlier rounds |

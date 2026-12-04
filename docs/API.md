@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "recheck"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -243,6 +243,15 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-04, api 1 (later)**: new optional config key `recheck` and
+  feature `recheck`. A build job's data gains `recheck` (what to run) and
+  `recheck_result` (`outcome`: `reproduced`, `green`, `not run` or
+  `error`, with `tests`, `still_failing`, `code`, `seconds`, `tip`, `log`,
+  `tail`); the `build` `submitted` event gains `recheck` (the outcome or
+  null). A reproduced recheck shows as a `resumed` (or `blocked`) row
+  whose reason starts `the recheck on the rework merged with main still
+  fails`.
 
 - **2026-12-04, api 1 (later)**: a charged red gate is "the same failure"
   (`refuse_blocked_same`) when it fails a test an earlier red failed, or,

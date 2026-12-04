@@ -1367,6 +1367,57 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         "{brief}"
     );
     assert!(brief.contains("## How to judge a re-review"), "{brief}");
+
+    // With `recheck`, the rework of a red gate runs the tests that failed
+    // again before its review (one issue went red on the same test seven
+    // times, a full gate each, 2026-12-04). Still red: straight back to
+    // the builder with the output, no review and no gate spent.
+    t.ait_ok(&[
+        "state",
+        &a,
+        "dropped",
+        "--reason",
+        "done with it",
+        "--force",
+    ]);
+    let rc = t.dir.join("recheck.ctl");
+    let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    cfg.push_str(&format!(
+        "recheck = \"{}\" \"{}\"\n",
+        common::testgate().display(),
+        rc.display()
+    ));
+    std::fs::write(t.cfg(), cfg).unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write b.txt one\non 1 build commit\non 1 build check test:Built.Works\n\
+         on 2 build write b2.txt two\non 2 build commit\non 3 build write b3.txt three\n\
+         on 3 build commit\nverify verdict pass\n",
+    )
+    .unwrap();
+    let red = "fail Built.Works\nexit 1\n";
+    std::fs::write(t.ctl(), red).unwrap();
+    std::fs::write(&rc, red).unwrap();
+    let b = t.ready("Build B", "B is built");
+    t.tick_until(&[], |_| {
+        t.issue(&b)["issue"]["state"] == "ready" && t.gate_calls().len() == 1
+    });
+    let gates = t.gate_calls().len();
+    let o = t.tick_until(&[], |o| state(o, &b) == "resumed");
+    let why = worker(&o, &b).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.contains("the recheck on the rework merged with main still fails Built.Works"),
+        "{why}"
+    );
+    let recheck = std::fs::read_to_string(t.dir.join("recheck.ctl.calls")).unwrap();
+    assert!(recheck.contains("cited=Built.Works"), "{recheck}");
+    assert_eq!(t.gate_calls().len(), gates, "no gate for a reproduced red");
+    // Now green: on to review and the full gate, though the rework touched
+    // nothing named Built.Works ("no progress" would have refused it).
+    std::fs::write(t.ctl(), "").unwrap();
+    std::fs::write(&rc, "").unwrap();
+    t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
+    assert_eq!(t.gate_calls().len(), gates + 1);
 }
 
 #[test]

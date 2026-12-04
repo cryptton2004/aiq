@@ -77,6 +77,11 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     };
     let seen = json!({"engine_result": usage.2, "digest": digest});
     let aiq_error = crate::aiq_errors::classify(code, &log, &seen);
+    // A rework of a red gate: its failing tests again, before the review.
+    let recheck = match code {
+        Some(0) => crate::recheck::run(&d),
+        _ => Value::Null,
+    };
     if !digest["plan_usage"].is_null() {
         let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"]});
         let _ = db::kv_set(&c, "*", "plan_usage", &at.to_string());
@@ -86,7 +91,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
             "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
                     '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10,
-                    '$.aiq_error', ?11)
+                    '$.aiq_error', ?11, '$.recheck_result', json(?12))
              WHERE id = ?7",
             params![
                 code,
@@ -99,7 +104,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 boot,
                 digest.to_string(),
                 last_context(&log),
-                aiq_error
+                aiq_error,
+                recheck.to_string()
             ],
         )
         .db()?;

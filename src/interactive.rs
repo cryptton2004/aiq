@@ -110,7 +110,7 @@ pub fn cmd_submit(repo: &Repo, cfg: &Config, id: &str, as_: Option<&str>) -> Res
             ),
         ));
     }
-    let sha = launch::submit_checks(repo, cfg, id, &show, &dir)?.map_err(|why| {
+    let sha = launch::submit_checks(repo, cfg, id, &show, &dir, false)?.map_err(|why| {
         let why = why.replacen("it ", "the branch ", 1);
         AiqError::new("REFUSED", format!("cannot submit {id}: {why}"))
     })?;

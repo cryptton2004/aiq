@@ -210,6 +210,7 @@ pub fn launch(
         "resumes": resume.and_then(|r| r.from),
         "session_choice": choice.map(|(resume, why)| json!({"resume": resume && reused.is_some(), "why": why})),
         "ceiling": (ceiling > 0).then_some(ceiling),
+        "recheck": crate::recheck::spec(repo, cfg, id, &show)?,
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
@@ -520,6 +521,7 @@ pub fn submit_checks(
     id: &str,
     show: &Value,
     dir: &Path,
+    rechecked: bool,
 ) -> Result<std::result::Result<String, String>> {
     let branch = reconcile::task_branch(cfg, id);
     let Some(tip) = git::commit(&repo.root, &format!("refs/heads/{branch}"))? else {
@@ -541,7 +543,7 @@ pub fn submit_checks(
             "it stopped before its criteria were proven: {why}"
         )));
     }
-    if let Some(why) = crate::repairs::no_progress(repo, show, &tip)? {
+    if !rechecked && let Some(why) = crate::repairs::no_progress(repo, show, &tip)? {
         return Ok(Err(why));
     }
     if cfg.values.contains_key("evidence_check") {

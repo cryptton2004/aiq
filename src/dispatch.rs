@@ -386,8 +386,12 @@ fn submittable(
     if j.code != Some(0) || code.starts_with(worker::SUBAGENT_CUT) {
         return Ok(Err(code));
     }
+    if let Some(why) = crate::recheck::reproduced(&j.data) {
+        return Ok(Err(why));
+    }
     let dir = PathBuf::from(j.data["dir"].as_str().unwrap_or("."));
-    crate::launch::submit_checks(repo, cfg, id, show, &dir)
+    let green = crate::recheck::green(&j.data);
+    crate::launch::submit_checks(repo, cfg, id, show, &dir, green)
 }
 
 /// The service submits (design §3): the note, `in_review`, a review child.
@@ -447,7 +451,8 @@ fn submit(
         Some(id),
         "build",
         "submitted",
-        json!({"job": j.id, "sha": sha, "review": rev["issue"]["id"]}),
+        json!({"job": j.id, "sha": sha, "review": rev["issue"]["id"],
+            "recheck": j.data["recheck_result"]["outcome"]}),
     )?;
     Ok(
         json!({"issue": id, "job": j.id, "state": "submitted", "sha": sha,

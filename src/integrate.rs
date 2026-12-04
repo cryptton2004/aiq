@@ -393,7 +393,7 @@ pub fn protected_globs(cfg: &Config, root: &std::path::Path) -> Vec<String> {
             out.push(p);
         }
     };
-    for key in ["gate", "holdout"] {
+    for key in ["gate", "holdout", "recheck"] {
         if let Some(Ok(p)) = referee_script(cfg, key, root) {
             add(p);
         }
