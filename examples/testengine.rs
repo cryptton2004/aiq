@@ -116,7 +116,7 @@ fn main() {
         }
         if let Some(k) = w.first().copied().filter(|k| {
             [
-                "build", "verify", "evidence", "refute", "frame", "refine", "retro",
+                "build", "verify", "evidence", "refute", "frame", "refine", "retro", "triage",
             ]
             .contains(k)
         }) {

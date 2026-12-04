@@ -355,8 +355,23 @@ ${it.options.some(o => o.do === "answer" || o.do === "refuse") ? `<textarea rows
 ${pills()}<div style="margin-left:auto;display:flex;gap:18px"><div><div class="sub">Open</div><div style="font-size:22px;font-weight:700;color:${C.warn}">${d.items.length}</div></div>
 <div><div class="sub">Answered, 24 h</div><div style="font-size:22px;font-weight:700">${d.answered.length}</div></div></div></header>
 ${items || '<div class="panel sub">Nothing waits on you.</div>'}
+${decided(d)}
 <section class="panel" aria-label="Answered"><div class="ph"><h2>Answered, last 24 h</h2><span class="sub">each answer is an event</span></div>
 ${d.answered.map(e => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(e.at_ms))}</span><span style="color:#C9D1D9">${esc(e.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
+}
+
+// Triage's rulings (not counted as open), and decisions-file lines from
+// the owner's answers to stops triage left with them.
+function decided(d) {
+  if (!d.triage && !(d.decided || []).length && !(d.suggest || []).length) return "";
+  const rows = (d.decided || []).map(it => `<article class="card" style="display:grid;gap:8px">
+<div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span class="tag" style="color:${C.ok}">Decided for you</span><span class="mono" style="color:${C.blue}">${esc(it.id)}</span><span class="sub" style="margin-left:auto">${esc(when(it.at_ms))}</span></div>
+<div style="font-weight:600">${esc(it.headline)}</div>${waitDetails(it)}<div class="sub">${esc(it.change)}</div>
+<div style="display:flex;gap:8px;align-items:center"><button class="opt" data-do="overrule" data-id="${+it.job}" data-label="Overrule">Overrule</button><span class="sub mono" style="margin-left:auto">${esc(it.cmd)}</span></div></article>`).join("");
+  const lines = (d.suggest || []).map((s, n) => `<div style="display:grid;gap:6px"><div class="sub">From ${esc(s.from)}</div>
+<textarea rows="2" id="sg${n}" aria-label="Suggested decisions-file line">${esc(s.line)}</textarea><div><button class="pill" data-copy="sg${n}">Copy</button> <span class="sub">Edit it, then add it to your decisions file yourself; aiq never writes it.</span></div></div>`).join("");
+  return `<section class="panel" aria-label="Decided for you" style="display:grid;gap:12px"><div class="ph"><h2>Decided for you, last 3 days</h2><span class="sub">triage's rulings; not counted as open, never pause builds</span></div>
+${rows || '<div class="sub">None.</div>'}${lines ? `<h2 style="margin-top:8px">Lines for your decisions file</h2>${lines}` : ""}</section>`;
 }
 
 // ---- Work ----
@@ -517,6 +532,7 @@ document.addEventListener("click", async e => {
   if (ds.filter) { workFilter = ds.filter; return render(); }
   if (ds.range) { range = ds.range; return render(); }
   if (ds.upd) return update(b);
+  if (ds.copy) { const t = $("#" + ds.copy); navigator.clipboard?.writeText(t.value).then(() => toast("Copied: add it to your decisions file"), () => { t.select(); toast("Select and copy it", true); }); return; }
   if (ds.migrate !== undefined) return migrate(b);
   if (ds.job !== undefined) {
     e.preventDefault();
@@ -552,7 +568,7 @@ document.addEventListener("click", async e => {
     } else if (ds.do) {
       const t = ds.text && $("#" + ds.text) ? $("#" + ds.text).value.trim() : "";
       if ((ds.do === "answer" || ds.do === "refuse") && !t) { toast("Write the answer first.", true); $("#" + ds.text).focus(); return; }
-      if (["drop", "stop", "push", "unqueue"].includes(ds.do) && !confirmDrop(b)) return;
+      if (["drop", "stop", "push", "unqueue", "overrule"].includes(ds.do) && !confirmDrop(b)) return;
       const r = await act({do: ds.do, id: ds.id, text: t || undefined});
       toast((ds.label || ds.do) + (ds.id ? " " + ds.id : "") + ": done" + (r && r.reason ? " (" + r.reason + ")" : ""));
       if (picked && ds.do === "stop") picked = await get("/api/" + encodeURIComponent(project) + "/job/" + picked.job).catch(() => picked);

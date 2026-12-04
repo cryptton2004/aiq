@@ -91,7 +91,15 @@ gate, workers, and a smoke test.
    while new findings go back to the builder (up to `review_rounds`).
    A worker lost to a crash, a reboot or an aiq update is restarted
    without charging the work, and parked as an aiq fault after
-   `fault_retries`.
+   `fault_retries`. With `triage_jobs = on` (off by default), a stop
+   that would wait on you (a build or review stopped twice, a finish
+   refused twice, an aiq fault, a question while planning jobs are off)
+   first goes to a triage worker on another model. It may only propose
+   one action aiq allows for that stop: start again, review or gate
+   again, a ruling taken from a line of your `decisions` file, a split
+   for you to decide, or "this is yours". aiq applies it once, as its
+   own answer; Waits on me lists it under "Decided for you", where you
+   can overrule it.
 3. **Reviewed work is gated and published.** aiq merges it with main,
    runs your gate (once per tree), and publishes it to `main` with its
    proof. A red gate or a conflict sends it back to its builder with the

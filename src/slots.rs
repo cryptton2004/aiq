@@ -67,6 +67,14 @@ pub fn start(
             let f = crate::frame::questions(ait, repo, cfg, workers - running.len() - others)?;
             others += f.iter().filter(|r| r["state"] == "started").count();
             rows.extend(f);
+            let t = crate::triage::start(
+                ait,
+                repo,
+                cfg,
+                workers.saturating_sub(running.len() + others),
+            )?;
+            others += t.iter().filter(|r| r["state"] == "started").count();
+            rows.extend(t);
             let r = crate::retro::start(
                 ait,
                 repo,

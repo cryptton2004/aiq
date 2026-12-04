@@ -193,6 +193,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "why": "The referee itself looks wrong, and only you change the referee.",
             "options": [{"label": "Open the referee settings", "link": "#settings"}], "cmd": "aiq status"}), shape));
     }
+    crate::triage_view::annotate(repo, &mut items)?;
     let answered = log(
         &repo.project,
         now_i64() - 24 * 3_600_000,
@@ -201,6 +202,9 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     )?;
     Ok(
         json!({"project": repo.project, "items": items, "answered": answered,
+        "decided": crate::triage_view::decided(repo)?,
+        "suggest": crate::triage_view::suggest(repo)?,
+        "triage": crate::triage::enabled(cfg),
         "pause_at": cfg.num("needs_you_max")?}),
     )
 }

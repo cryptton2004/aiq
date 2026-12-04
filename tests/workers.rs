@@ -788,6 +788,111 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
     }
 
+    // Triage (triage_jobs = on): with planning jobs off, a builder's
+    // question would wait on the owner. A triage worker on another model
+    // settles it from a line of the decisions file on main; aiq applies it
+    // as its own answer, lists it under "Decided for you" (not counted as
+    // open), and the owner can overrule it, which gives the stop back.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        cfg.replace("frame_jobs = on\n", "frame_jobs = off\n") + "triage_jobs = on\n",
+    )
+    .unwrap();
+    t.git(&["add", "DECISIONS.md"]);
+    t.git(&["commit", "-q", "-m", "owner decisions"]);
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "triage plan action: decided\ntriage plan why: the palette rule settles it\n\
+         triage plan rule: Colours come from the palette file.\ntriage plan answer: Use the palette's red.\n",
+    )
+    .unwrap();
+    let q = t.ready("Shade", "the shade is set");
+    t.ait_ok(&["note", &q, "question: which shade?"]);
+    let triage = |o: &common::Out| {
+        o.json["workers"].as_array().and_then(|a| {
+            a.iter()
+                .find(|r| r["issue"] == q.as_str() && r["kind"] == "triage")
+                .cloned()
+        })
+    };
+    let o = t.tick_until(&fast, |o| {
+        triage(o).is_some_and(|r| r["state"] == "started")
+    });
+    assert_eq!(triage(&o).unwrap()["model"], "opus", "{}", o.stdout);
+    // Paused, so nothing builds it once triage has answered.
+    t.aiq_cfg(&["pause", "--reason", "triage scene"]);
+    let o = t.tick_until(&fast, |o| {
+        triage(o).is_some_and(|r| r["state"] == "applied")
+    });
+    let notes = t.issue(&q)["notes"].to_string();
+    assert!(
+        notes.contains("answer: Use the palette's red. (triage job")
+            && notes.contains("from the decisions file"),
+        "{notes}"
+    );
+    assert_eq!(t.issue(&q)["issue"]["state"], "ready", "{}", o.stdout);
+    let job = triage(&o).unwrap()["job"].as_i64().unwrap();
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{q}.1"))).unwrap();
+    assert!(
+        brief.starts_with("# Triage") && brief.contains("palette file"),
+        "{brief}"
+    );
+    {
+        let s = t.serve();
+        let p = s.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let w = s.json(&format!("/api/{p}/waits"));
+        let d = w["decided"].as_array().unwrap();
+        assert!(
+            d.iter().any(|i| i["id"] == q.as_str() && i["job"] == job),
+            "{w}"
+        );
+        assert!(
+            !w["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["id"] == q.as_str()),
+            "{w}"
+        );
+        let (code, r) = s.act(&p, &format!(r#"{{"do":"overrule","id":"{job}"}}"#));
+        assert_eq!(code, 200, "{r}");
+        let w = s.json(&format!("/api/{p}/waits"));
+        assert!(w["decided"].as_array().unwrap().is_empty(), "{w}");
+        assert!(
+            w["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["id"] == q.as_str()),
+            "{w}"
+        );
+    }
+    let issue = t.issue(&q);
+    assert_eq!(issue["issue"]["state"], "blocked", "{issue}");
+    assert!(
+        issue["issue"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("overruled triage job"),
+        "{issue}"
+    );
+    // Once overruled, it stays the owner's: no triage takes it again.
+    t.aiq_cfg(&["resume"]);
+    let o = t.aiq_env(&["tick"], &fast);
+    assert!(triage(&o).is_none(), "{}", o.stdout);
+    t.ait_ok(&["state", &q, "dropped", "--reason", "test", "--force"]);
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        cfg.replace("triage_jobs = on\n", "")
+            .replace("frame_jobs = off\n", "frame_jobs = on\n"),
+    )
+    .unwrap();
+
     // A worker that can finish only once another issue is done says so
     // with a `wait:` note (DOC-9-15, 2026-12-03, asked the owner to answer
     // once DOC-9-10 was on main). aiq gives its claim back and ait keeps it
