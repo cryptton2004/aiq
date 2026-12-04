@@ -31,7 +31,15 @@ pub struct Split {
 
 /// The split of `git diff base tip`. `dir` is a checkout of `tip`, where
 /// the `.gitattributes` that mark generated files are read.
-pub fn split(root: &Path, dir: &Path, cfg: &Config, base: &str, tip: &str) -> Result<Split> {
+/// Files in `supply` (a first review left them unread) are always shown,
+/// ahead of the rest.
+pub fn split(
+    root: &Path,
+    dir: &Path,
+    cfg: &Config,
+    (base, tip): (&str, &str),
+    supply: &[String],
+) -> Result<Split> {
     let diff = git::ok(root, &["diff", base, tip])?;
     let r = git::run(root, &["diff", "--name-only", "-z", base, tip])?;
     if !r.ok {
@@ -41,7 +49,7 @@ pub fn split(root: &Path, dir: &Path, cfg: &Config, base: &str, tip: &str) -> Re
     let globs = skip_globs(cfg);
     let generated = generated(dir, &names);
     let max = cfg.num("review_diff_lines")? as usize;
-    Ok(fit(&diff, &names, max, |n| {
+    Ok(fit(&diff, &names, max, supply, |n| {
         generated.iter().any(|g| g == n) || globs.iter().any(|g| glob::matches(g, n))
     }))
 }
@@ -87,7 +95,13 @@ fn generated(dir: &Path, names: &[String]) -> Vec<String> {
 /// diff's order (`git diff --name-only`). If the two do not line up, the
 /// first `max` lines are shown and, when that is not the whole diff,
 /// every file not skipped is listed to read.
-pub fn fit(diff: &str, names: &[String], max: usize, skip: impl Fn(&str) -> bool) -> Split {
+pub fn fit(
+    diff: &str,
+    names: &[String],
+    max: usize,
+    supply: &[String],
+    skip: impl Fn(&str) -> bool,
+) -> Split {
     let mut chunks: Vec<Vec<&str>> = Vec::new();
     for l in diff.lines() {
         match chunks.last_mut() {
@@ -117,11 +131,20 @@ pub fn fit(diff: &str, names: &[String], max: usize, skip: impl Fn(&str) -> bool
     let mut shown: Vec<&str> = Vec::new();
     let mut unshown = Vec::new();
     let mut sizes = Vec::new();
-    for (c, name) in chunks.into_iter().zip(names) {
+    let mut used = 0;
+    let (first, rest): (Vec<_>, Vec<_>) = chunks
+        .into_iter()
+        .zip(names)
+        .partition(|(_, n)| supply.contains(n));
+    for (c, name) in first.into_iter().chain(rest) {
         if skipped.contains(name) {
             continue;
         }
-        if shown.len() + c.len() <= max {
+        // Supplied files do not use up the brief's lines.
+        if supply.contains(name) {
+            shown.extend(c);
+        } else if used + c.len() <= max {
+            used += c.len();
             shown.extend(c);
         } else {
             unshown.push(name.clone());
@@ -243,7 +266,7 @@ mod tests {
 
     #[test]
     fn a_small_diff_is_shown_whole() {
-        let s = fit(DIFF, &names(), 800, |_| false);
+        let s = fit(DIFF, &names(), 800, &[], |_| false);
         assert_eq!(s.shown, DIFF.trim_end());
         assert!(s.unshown.is_empty() && s.skipped.is_empty());
         assert_eq!((s.lines, s.files), (10, 3));
@@ -252,7 +275,7 @@ mod tests {
     #[test]
     fn a_large_diff_shows_whole_files_and_lists_the_rest() {
         // a (3 lines) fits, b (5) does not, c (2) still fits after a.
-        let s = fit(DIFF, &names(), 6, |_| false);
+        let s = fit(DIFF, &names(), 6, &[], |_| false);
         assert_eq!(
             s.shown,
             "diff --git a/a.txt b/a.txt\n+a1\n+a2\ndiff --git a/c.txt b/c.txt\n+c1"
@@ -261,8 +284,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_a_first_review_left_unread_is_shown_first_whatever_its_size() {
+        // b (5 lines) is shown first and whole; a (3) and c (2) still get
+        // the brief's own lines.
+        let s = fit(DIFF, &names(), 5, &["b.txt".to_string()], |_| false);
+        assert!(
+            s.shown.starts_with("diff --git a/b.txt b/b.txt\n+b1"),
+            "{}",
+            s.shown
+        );
+        assert!(s.unshown.is_empty(), "{:?}", s.unshown);
+        let s = fit(DIFF, &names(), 3, &["b.txt".to_string()], |_| false);
+        assert_eq!(s.unshown, ["c.txt"]);
+    }
+
+    #[test]
     fn a_skipped_file_is_neither_shown_nor_to_read() {
-        let s = fit(DIFF, &names(), 6, |n| n == "b.txt");
+        let s = fit(DIFF, &names(), 6, &[], |n| n == "b.txt");
         assert!(!s.shown.contains("+b1"));
         assert!(s.unshown.is_empty());
         assert_eq!(s.skipped, ["b.txt"]);
@@ -296,9 +334,13 @@ mod tests {
 
     #[test]
     fn a_diff_that_does_not_match_its_names_lists_every_file_when_cut() {
-        let s = fit(DIFF, &names()[..2], 4, |_| false);
+        let s = fit(DIFF, &names()[..2], 4, &[], |_| false);
         assert_eq!(s.shown.lines().count(), 4);
         assert_eq!(s.unshown, ["a.txt", "b.txt"]);
-        assert!(fit(DIFF, &names()[..2], 800, |_| false).unshown.is_empty());
+        assert!(
+            fit(DIFF, &names()[..2], 800, &[], |_| false)
+                .unshown
+                .is_empty()
+        );
     }
 }

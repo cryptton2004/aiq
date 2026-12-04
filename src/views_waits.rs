@@ -32,6 +32,18 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     {
         let id = i["id"].as_str().unwrap_or("");
         let reason = i["reason"].as_str().unwrap_or("");
+        if let Some(why) = reason.strip_prefix(crate::faults::PARKED) {
+            // aiq's own fault, never a question about the work.
+            items.push(json!({"kind": "aiq fault", "tone": "bad", "id": id,
+                "title": i["title"], "since": age(&i["updated_at"]), "ask": reason,
+                "headline": format!("aiq could not keep a worker running on {id}"),
+                "facts": [fact("What happened", why)],
+                "change": "Try again: it goes back to ready and the next tick starts a fresh worker. Nothing is charged to the work.",
+                "why": "aiq stopped retrying so a broken machine or setup does not burn tokens in a loop; only you can tell whether the cause is fixed.",
+                "options": [opt("Try again", "retry", true)],
+                "cmd": format!("ait state {id} ready --force --reason \"owner: try again\"")}));
+            continue;
+        }
         if i["state"] == "blocked" && !reason.trim_end().ends_with("wake: owner") {
             continue;
         }

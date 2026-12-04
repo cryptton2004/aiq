@@ -250,7 +250,23 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-05, api 1 (latest)**: a review's verdict file may carry
+- **2026-12-05, api 1 (latest)**: new optional config key
+  `fault_retries` (default 2). A build or review whose worker vanished
+  gets `data.aiq_error` and an `aiq-error` event (`verify`/`aiq-error` is
+  new) and is restarted uncharged; a job not found once stays `building`
+  or `reviewing` (its data gains `gone_seen`) until a second look. New row
+  states `parked` (the issue is blocked with a reason starting `aiq
+  fault: `) and `lost` (a planning job whose worker vanished). Waits on me
+  gains items of kind `aiq fault` with the option action `retry`; the
+  `retry` action makes the issue ready and writes an `owner`/`retried`
+  event. A review job's data gains `supplied` (files shown whole because
+  an earlier run left them unread). A build's "no progress" reason may be
+  followed, once per refusal, by an uncharged `resumed` row; a `rework:`
+  note lets such a rework through. The loop stop's reason now reads `the
+  same <tool> call 3 times with the same answer and no commit`. Feature
+  `worker-faults`.
+
+- **2026-12-05, api 1**: a review's verdict file may carry
   `earlier: <id> | holds|fixed|withdrawn` lines; a `verdict:` that is
   neither `pass` nor `fail` is refused as no verdict. A fail naming a
   `<file>:<line>` finding is acted on even when the reviewer left listed

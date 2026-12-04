@@ -263,10 +263,10 @@ pub fn review(
     cfg: &Config,
     ait: &Ait,
     show: &Value,
-    base: &str,
-    tip: &str,
+    (base, tip): (&str, &str),
     verdict: &Path,
     dir: &Path,
+    supply: &[String],
 ) -> Result<(String, Vec<String>)> {
     let issue = &show["issue"];
     let id = issue["id"].as_str().unwrap_or("");
@@ -299,7 +299,7 @@ pub fn review(
         ));
     }
     let stat = git::ok(&repo.root, &["diff", "--stat", base, tip])?;
-    let split = crate::reviewdiff::split(&repo.root, dir, cfg, base, tip)?;
+    let split = crate::reviewdiff::split(&repo.root, dir, cfg, (base, tip), supply)?;
     t.push_str(&format!(
         "\n## The change\n\n\
          This folder is a checkout of the change at `{tip}`. Its base on main is `{base}`; \

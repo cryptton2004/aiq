@@ -698,11 +698,14 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
     assert_eq!(kids["issues"].as_array().unwrap().len(), 2, "{kids}");
 
-    // A worker that repeats the same tool call 3 times with no commit
-    // makes no progress: stopped and resumed once with the reason.
+    // A worker that repeats the same tool call 3 times with no commit and
+    // gets the same answer each time makes no progress: stopped and
+    // resumed once with the reason. (A poll whose answer changes is not a
+    // loop: builders polling a test run were stopped that way, 2026-12-04.)
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "build tool Bash ls\nbuild tool Bash ls\nbuild tool Bash ls\nbuild sleep 30\n",
+        "build tool Bash git status\nbuild tool Bash git status\nbuild tool Bash git status\n\
+         build sleep 30\n",
     )
     .unwrap();
     for k in kids["issues"].as_array().unwrap() {
@@ -1220,9 +1223,18 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(blind.contains("- `deps.lock`\n"), "{blind}");
     assert!(blind.contains("Every changed file must be read"), "{blind}");
     assert!(!blind.contains("Judge from the diff above"), "{blind}");
-    // The second review's session reads b.txt with git: the change lands.
+    // The review runs again, uncharged, with b.txt's diff in its brief
+    // (four passing reviews were thrown away for reading by folder,
+    // 2026-12-04): it reads it and the change lands.
+    assert!(
+        why.contains("reviewed again with their diff in the brief"),
+        "{why}"
+    );
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
     assert_eq!(t.issue(&rev)["issue"]["state"], "done");
+    let again = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.2"))).unwrap();
+    assert!(again.contains("+beta-unshown"), "{again}");
+    assert!(!again.contains("## Files not shown above"), "{again}");
 
     // A fail that names a file and line it read goes back to the builder
     // even though the reviewer left a file unread: five fails naming one
@@ -1395,6 +1407,8 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
             && why.contains("built.txt"),
         "{why}"
     );
+    // The first time, uncharged, it is told how to say the fix is elsewhere.
+    assert!(why.contains("rework: <why the fix is elsewhere>"), "{why}");
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "blocked");
     let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
     assert!(

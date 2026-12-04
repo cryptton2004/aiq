@@ -7,7 +7,7 @@
 //! short line: the issue and its title, why it was refused, and the commit
 //! it landed in, which the worker can `git show` when it needs more.
 
-use crate::config::Repo;
+use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::{events, git, proof};
@@ -131,14 +131,15 @@ pub fn relevant(repo: &Repo, cause: &str, not: &str, files: &[String]) -> Result
 /// The "no progress" rule for rework (design §16, item 19): when a build
 /// that follows a refusal changed none of the files (or, for a red gate,
 /// none of the tests) the refusal named, why. `None` when there was no
-/// refusal, it named nothing aiq can check, the rework touched it, or the
-/// owner answered after the refusal.
-pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String>> {
-    let notes: Vec<&str> = show["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|n| n["body"].as_str())
+/// refusal, it named nothing aiq can check, the rework touched it, the
+/// owner ruled on the issue since the last submit (a note of the owner's
+/// own, not one an aiq session wrote), or the builder said why the fix is
+/// elsewhere (`rework: <why>`, after the refusal) and the branch moved.
+pub fn no_progress(repo: &Repo, cfg: &Config, show: &Value, tip: &str) -> Result<Option<String>> {
+    let all: Vec<&Value> = show["notes"].as_array().into_iter().flatten().collect();
+    let notes: Vec<&str> = all
+        .iter()
+        .map(|n| n["body"].as_str().unwrap_or(""))
         .collect();
     let Some(r) = notes
         .iter()
@@ -146,20 +147,31 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
     else {
         return Ok(None);
     };
-    let Some(prev) = notes[..r]
-        .iter()
-        .rev()
-        .find_map(|b| b.strip_prefix("submitted ").map(str::trim))
-    else {
+    let Some(s) = notes[..r].iter().rposition(|b| b.starts_with("submitted ")) else {
         return Ok(None);
     };
+    let prev = notes[s].trim_start_matches("submitted ").trim();
     let refusal = notes[r];
-    // The owner answered after the refusal: their answer settles it, and
-    // the rework may follow it anywhere.
-    if notes[r + 1..]
-        .iter()
-        .any(|b| b.starts_with("answer:") || b.starts_with("owner:"))
-    {
+    // The owner ruled since the last submit: the ruling settles it, and the
+    // rework may follow it anywhere (a ruling written before the refusal
+    // counts too: the reviewer may not have seen it).
+    let prefix = cfg.get("session_prefix", "aiq-");
+    if all[s + 1..].iter().any(|n| {
+        let b = n["body"].as_str().unwrap_or("");
+        (b.starts_with("answer:") || b.starts_with("owner:"))
+            && !n["session"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with(prefix.as_str())
+    }) {
+        return Ok(None);
+    }
+    // The builder said why the fix is elsewhere, and committed it.
+    let reasoned = notes[r + 1..].iter().any(|b| {
+        b.strip_prefix("rework:")
+            .is_some_and(|w| w.trim().len() >= 20)
+    });
+    if reasoned && prev != tip && !git::ok(&repo.root, &["diff", prev, tip])?.trim().is_empty() {
         return Ok(None);
     }
     let cause = proof::refusal_cause(refusal).unwrap_or_default();
@@ -214,6 +226,29 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
     Ok(Some(format!(
         "no progress: the rework after the [{cause}] refusal changed none of what it named ({})",
         named.join(", ")
+    )))
+}
+
+/// The one uncharged chance a "no progress" rework gets per refusal: the
+/// words that resume the builder, or `None` when this refusal already had
+/// it (kept in aiq's database, so a restart does not give it twice).
+pub fn clarify(repo: &Repo, id: &str, show: &Value, why: &str) -> Result<Option<String>> {
+    let refusal = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str())
+        .rfind(|b| b.starts_with("finish refused ["))
+        .unwrap_or("");
+    let key = format!("clarified:{id}");
+    let c = db::open()?;
+    if db::kv_get(&c, &repo.project, &key)?.as_deref() == Some(refusal) {
+        return Ok(None);
+    }
+    db::kv_set(&c, &repo.project, &key, refusal)?;
+    Ok(Some(format!(
+        "{why}. Change what it named; or, if the fix belongs elsewhere, commit that fix and write \
+         `ait note {id} \"rework: <why the fix is elsewhere>\"`, and aiq submits it for review"
     )))
 }
 
