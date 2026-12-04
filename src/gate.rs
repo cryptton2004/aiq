@@ -169,9 +169,9 @@ pub fn run(
     for (k, v) in env {
         c.env(k, v);
     }
-    let minutes = cfg.number("gate_timeout_minutes", 45)?;
+    let minutes = cfg.num("gate_timeout_minutes")?;
     let log = dir.join(format!("{key}.log"));
-    let hang = cfg.number("gate_hang_minutes", 10)?;
+    let hang = cfg.num("gate_hang_minutes")?;
     let idle =
         (hang > 0).then(|| Duration::from_millis(hang.saturating_mul(crate::worker::minute_ms())));
     let ended = proc::run_watched(

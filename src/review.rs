@@ -138,7 +138,7 @@ fn launch_one(
     let prefix = cfg.get("session_prefix", "aiq-");
     let session = format!("{prefix}verify-{rid}");
     let me = ait.as_session(&session);
-    let timeout = cfg.number("timeout.verify", 60)?;
+    let timeout = cfg.num("timeout.verify")?;
     let dir = worktree(repo, cfg, &format!("verify-{rid}"), &tip)?;
     let claim = me.claim(rid, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
@@ -201,8 +201,8 @@ fn launch_one(
         "log": logs.join("engine.log").to_string_lossy(),
         "verdict": verdict.to_string_lossy(),
         "timeout_min": timeout,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "budget": cfg.number("budget.verify", 0)?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "budget": cfg.num("budget.verify")?,
         "engine": engine,
         "model": model,
         "tier": tier,

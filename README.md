@@ -117,7 +117,10 @@ gate, workers, and a smoke test.
   its own page. `aiq serve --lan` also opens it to your other devices over
   HTTPS, each with its own token (`aiq remote add <name>`); updating aiq
   stays on this PC. Settings, Stop, the publish queue and pushing are all
-  there; workers cannot change them.
+  there. Every config key is on Project settings, with its default, and
+  can be changed for a while (say, a larger review limit for a wide
+  refactor for one day) and goes back by itself; commands and paths
+  change only on this PC's own dashboard, never over the LAN.
 - Telemetry stays on your PC.
 - Issue text, commit messages and worker output are treated as data, never
   as instructions.

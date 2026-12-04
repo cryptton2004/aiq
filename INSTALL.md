@@ -268,6 +268,13 @@ ever passes it.
 `aiq serve` opens the dashboard at http://127.0.0.1:7420/ (only this PC can
 reach it). Stop it with Ctrl+C. `--port <n>` picks another port.
 
+Every config key is also on its Project settings page, under All settings,
+with its default and the config file's value. To lift a limit for a while
+(a wide refactor needs a larger `review_diff_lines`, say), type the new
+value, pick "for 1 day" and Save: `aiq run` uses it from its next tick,
+the Bridge shows it, and it goes back by itself when the day is over.
+Reset goes back at once.
+
 To open it from another PC or a phone on your home network:
 
 1. Once: `powershell -File tools\make-cert.ps1` makes the certificate (it

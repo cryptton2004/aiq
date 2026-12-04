@@ -136,7 +136,7 @@ pub fn charts(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     markers.sort_by_key(|m| m["at_ms"].as_i64().unwrap_or(0));
     Ok(
         json!({"range": r, "from_ms": from, "to_ms": now, "step_ms": step,
-        "cap": cfg.number("workers", 2)?,
+        "cap": cfg.num("workers")?,
         "series": series.into_iter().map(|(k, v)| json!({"name": k, "values": v})).collect::<Vec<_>>(),
         "markers": markers}),
     )

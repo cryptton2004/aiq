@@ -45,8 +45,26 @@ with no restart; `tick_seconds` too. The keys that changed are logged as a
 `config reloaded` event. If the file no longer reads (a typo, an unknown
 key), the run keeps the values it read last and `aiq status` shows a
 `config` item under `needs_you` (also on the dashboard's Needs you list)
-until the file reads again. No setting needs a restart. `aiq serve`
-reads it again for each request.
+until the file reads again; any dashboard value whose time has ended is
+dropped from those last values too. Only `lan_allow`, `tls_cert` and
+`tls_key` wait for a restart: the LAN dashboard reads them when
+`aiq serve --lan` starts. `aiq serve` reads the config again for each
+request.
+
+Every key below can also be set on the dashboard (Project settings, All
+settings), where it wins over the file. A value saved there may be set for
+4 hours, 1 day, 3 days or 1 week: then the first tick after its time
+removes it, logs one `setting` event saying what it went back to, and the
+loaded config ignores it from that moment even while `aiq run` is
+stopped. Over the LAN dashboard only limits and switches can be changed;
+commands, paths, branch and folder names and the network settings change
+only on this PC's own dashboard. `main_branch`, `task_branch`,
+`worktrees`, `ait`, `session_prefix`, `lanes` and `gate_resources` are
+never timed and are refused while any job of the project runs. A cached
+gate result counts only under the gate, evidence check and holdout
+commands it was earned under, so changing one of them gates again. On an
+agent PC, `gate_hang_minutes` and `stall_tool_minutes` come from that PC's
+own config.
 
 | Key | Default |
 |---|---|
@@ -1315,7 +1333,15 @@ them. A page you open again shows its last answer at once, with a
   git), and main's commits the remote does not have yet (as of the last
   fetch or push) with "Push all" and "Push up to here", which run
   `aiq push`'s checks.
-- **Project settings**: clean room, pause/resume, automatic promotion and
+- **Project settings**: **All settings** lists every config key by group
+  (filter box at the top) with its default, the config file's value, the
+  dashboard's value (and when it ends) and the value in force. Each row
+  saves on its own, "until I reset it" or for 4 hours to 1 week; Reset goes
+  back to the file or the default; the counter says how many are changed
+  here, and a row of another family key (`engine.codex`,
+  `pack.build.APP`) can be added at the bottom. While any value is changed
+  on the dashboard, the Bridge shows one line naming each, with its end.
+  Above it: clean room, pause/resume, automatic promotion and
   frame when idle as switches, and the workers, peak hours,
   pause-at count, gate, gate timeout, protected paths and goal line as
   fields, each saved on its own, checked first (a bad value is refused
@@ -1653,8 +1679,11 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/boot.rs` | the start-up cost alarm and judging it again |
 | `src/waits_text.rs` | how a Waits on me item reads: headline, details, findings |
 | `src/views_work.rs` | Work, Project settings, and the page's actions |
-| `src/controls.rs` | the page's settings, Stop, the queue's X and push |
+| `src/controls.rs` | the page's settings (and their end times), Stop, the queue's X and push |
+| `src/settings.rs` | every config key: group, kind, default, help, who may change it |
+| `src/settings_view.rs` | the All settings rows and the Bridge's changed-settings list |
 | `src/weekly.rs` | the Measures page: goal measures week by week |
 | `src/dashboard.html` | the dashboard page itself |
 | `src/dashboard_charts.js` | the dashboard's Over time charts and their markers |
+| `src/dashboard_settings.js` | the dashboard's All settings panel and the Bridge's changed-settings line |
 | `src/dashboard_machines.js` | the dashboard's Machines panel and handover buttons |

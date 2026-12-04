@@ -70,7 +70,7 @@ pub fn spec(repo: &Repo, cfg: &Config, id: &str, show: &Value) -> Result<Value> 
         "worktree": repo.worktrees_dir(cfg).join(format!("recheck-{id}")).to_string_lossy(),
         "runs": gate::run_dir(repo, &format!("{id}-recheck"))?.to_string_lossy(),
         "tests": tests,
-        "timeout_min": cfg.number("gate_timeout_minutes", 45)?,
+        "timeout_min": cfg.num("gate_timeout_minutes")?,
         "ait": crate::ait::program(repo, cfg).map(|p| p.to_string_lossy().to_string()),
     }))
 }

@@ -48,7 +48,7 @@ impl Shared<'_> {
     pub fn every(&self, cfg: &Config) -> Result<u64> {
         match self.fixed {
             Some(s) => Ok(s),
-            None => cfg.number("tick_seconds", 60),
+            None => cfg.num("tick_seconds"),
         }
     }
 

@@ -44,8 +44,7 @@ pub fn start(
     paused: &[String],
     verifying: usize,
 ) -> Result<Vec<Value>> {
-    let (workers, machine) =
-        crate::project::worker_slots(repo, cfg.number("workers", 2)? as usize)?;
+    let (workers, machine) = crate::project::worker_slots(repo, cfg.num("workers")? as usize)?;
     let mut running: Vec<(String, i64)> = running.to_vec();
     let mut others = verifying;
     if running.len() + others >= workers {
@@ -56,7 +55,7 @@ pub fn start(
     }
     let mut rows = Vec::new();
     // Reviews first (design §6): finished work lands before new work starts.
-    match crate::holds::launch_hold(repo, cfg, cfg.number("timeout.verify", 60)?)? {
+    match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.verify")?)? {
         Some(why) => rows.push(idle(&why)),
         None => {
             let v = crate::review::start(ait, repo, cfg, workers - running.len() - others)?;
@@ -80,7 +79,7 @@ pub fn start(
     }
     // The owner's delegations next, in the order given; `--now` ones even
     // in peak hours or while paused.
-    let hold = crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)?;
+    let hold = crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)?;
     let free = workers.saturating_sub(running.len() + others);
     let mut wip_full = false;
     for r in crate::delegate::start(ait, repo, cfg, free, hold.as_deref())? {

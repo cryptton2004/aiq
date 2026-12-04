@@ -79,7 +79,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
                 "cmd": format!("git diff {}...{}", cfg.main_branch, crate::reconcile::task_branch(cfg, id))}));
         }
     }
-    if cfg.get("auto_promote", "off") != "on" {
+    if !cfg.on("auto_promote") {
         let ideas =
             crate::overview::issues(&ov, "idea").chain(crate::overview::issues(&ov, "planned"));
         for i in ideas.take(30) {
@@ -181,7 +181,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     )?;
     Ok(
         json!({"project": repo.project, "items": items, "answered": answered,
-        "pause_at": cfg.number("needs_you_max", 5)?}),
+        "pause_at": cfg.num("needs_you_max")?}),
     )
 }
 
@@ -193,7 +193,7 @@ fn missed(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let now = now_i64();
     const DAY: i64 = 24 * 3_600_000;
     if crate::dispatch::enabled(cfg)
-        && cfg.number("retro_every", 20)? > 0
+        && cfg.num("retro_every")? > 0
         && let Some(last) =
             db::kv_get(&c, &repo.project, "retro_last")?.and_then(|v| v.parse::<i64>().ok())
         && now - last > 8 * DAY

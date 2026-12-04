@@ -202,6 +202,25 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
     wait_for("the config alarm", alarm);
     std::fs::write(&live, "tick_seconds = 1\nboot_budget = 5000\n").unwrap();
     wait_for("the alarm to clear", || !alarm());
+    // A value saved on the dashboard (aiq.db) reaches the running run the
+    // same way, with no restart: it logs the reload naming the key.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let project = t.repo.file_name().unwrap().to_string_lossy().to_string();
+    db.execute(
+        "INSERT INTO kv(project, key, value) VALUES (?1, 'setting:review_diff_lines', '5000')",
+        [&project],
+    )
+    .unwrap();
+    wait_for("the run to reload the dashboard's value", || {
+        db.query_row(
+            "SELECT COUNT(*) FROM events WHERE kind = 'config' AND to_state = 'reloaded'
+             AND data LIKE '%review_diff_lines%'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            > 0
+    });
     let _ = run.kill();
     let _ = run.wait();
 

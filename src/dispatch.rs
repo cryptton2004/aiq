@@ -275,7 +275,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             j.data["dir"].as_str().unwrap_or("."),
             b,
         )?;
-        let wait = cfg.number("budget_pause_minutes", 60)? * worker::minute_ms();
+        let wait = cfg.num("budget_pause_minutes")? * worker::minute_ms();
         let c = db::open()?;
         c.execute(
             "UPDATE jobs SET state = 'paused', data = json_set(data, '$.resume_after', ?1) WHERE id = ?2",

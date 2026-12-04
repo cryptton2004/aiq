@@ -122,11 +122,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
             (
                 "Builders",
                 vec![
-                    card(
-                        "Slots",
-                        cfg.number("workers", 2)?,
-                        "workers in this project",
-                    ),
+                    card("Slots", cfg.num("workers")?, "workers in this project"),
                     card("Builds", builds.len(), "in the window"),
                     card("Exited cleanly", ok, "exit 0"),
                     card(

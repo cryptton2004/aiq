@@ -77,6 +77,8 @@ mod reviewdiff;
 mod rework;
 mod run_projects;
 mod serve;
+mod settings;
+mod settings_view;
 mod sha256;
 mod share;
 mod skills;
@@ -207,7 +209,7 @@ fn run(raw: &[String]) -> Result<Output> {
         a.allow(&[])?;
         let v = env!("CARGO_PKG_VERSION");
         return Ok(Output::new(
-            json!({"version": v, "schema": db::SCHEMA, "api": features::API, "features": &features::FEATURES[..]}),
+            json!({"version": v, "schema": db::SCHEMA, "api": features::API, "features": features::FEATURES}),
             format!("aiq {v}"),
         ));
     }

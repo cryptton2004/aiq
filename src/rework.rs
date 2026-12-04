@@ -46,7 +46,7 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
             rework: false,
         }));
     }
-    let hours = cfg.number("resume_hours", 24)?;
+    let hours = cfg.num("resume_hours")?;
     let age = now_i64() - ended.unwrap_or(0);
     if age > i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX) {
         return Ok(None);

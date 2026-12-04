@@ -82,7 +82,7 @@ pub fn launch(
     let prefix = cfg.get("session_prefix", "aiq-");
     let session = format!("{prefix}build-{id}");
     let me = ait.as_session(&session);
-    let timeout = cfg.number("timeout.build", 150)?;
+    let timeout = cfg.num("timeout.build")?;
     let claim = me.claim(id, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
     let branch = reconcile::task_branch(cfg, id);
@@ -171,7 +171,7 @@ pub fn launch(
         })
         .collect::<Vec<_>>()
         .join(" ");
-    let budget = cfg.number("budget.build", 0)?;
+    let budget = cfg.num("budget.build")?;
     let ceiling = match resume {
         Some(r) if r.rework => ceiling_from(first_builds(&repo.project)?),
         _ => 0,
@@ -191,8 +191,8 @@ pub fn launch(
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
         "timeout_min": timeout,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "tool_stall_min": cfg.number("stall_tool_minutes", 90)?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "tool_stall_min": cfg.num("stall_tool_minutes")?,
         "budget": budget,
         "engine": engine,
         "model": model,
