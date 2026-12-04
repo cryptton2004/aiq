@@ -250,7 +250,15 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-04, api 1 (latest)**: the dashboard's numbers agree. Money
+- **2026-12-05, api 1 (latest)**: Waits on me lists a `Protected path`
+  item only while integration would still hold the change (an allowed one
+  leaves at once; one aiq cannot check again stays, its `change` saying
+  why). A Work row's `will` may read `allowed past its protected path: the
+  next gate takes it`. `bridge` and `bridge_core` gain `owner_touches`:
+  `total`, `published`, `per_publish` (null when nothing was published),
+  `by_cause` (`cause`, `n`) and `unmeasured`. Feature `owner-touches`.
+
+- **2026-12-04, api 1 (later)**: the dashboard's numbers agree. Money
   counts each run once: the engine reports its session's running total, so
   a resumed session's earlier runs are taken off. `stats` gains
   `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone`

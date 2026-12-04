@@ -96,6 +96,43 @@ pub fn check(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<St
     )))
 }
 
+/// Where an issue held at a protected path stands now, as integration
+/// would see it.
+#[derive(Debug, PartialEq)]
+pub enum Standing {
+    /// Integration would still hold it (the reason).
+    Held(String),
+    /// Allowed, and nothing else stops it: the next gate takes it.
+    Allowed,
+    /// aiq cannot tell (no branch, the branch moved, a git or tracker
+    /// error): shown, with the reason, never hidden.
+    Unknown(String),
+}
+
+/// Checks a protected hold again against the current authorized tip, with
+/// integration's own check (legacy allows included). An allowed change
+/// leaves Waits on me at once instead of waiting for integration to write
+/// a newer note (one change was allowed twice, seven minutes apart,
+/// 2026-12-04).
+pub fn standing(ait: &crate::ait::Ait, repo: &Repo, cfg: &Config, id: &str) -> Standing {
+    let auth = match crate::integrate::authority(ait, repo, cfg, id) {
+        Ok(Ok(a)) => a,
+        Ok(Err(why)) => return Standing::Unknown(why),
+        Err(e) => return Standing::Unknown(e.message),
+    };
+    match check(repo, cfg, id, &auth.tip) {
+        Ok(Some(why)) => Standing::Held(why),
+        Ok(None) => Standing::Allowed,
+        Err(e) => Standing::Unknown(e.message),
+    }
+}
+
+/// Whether the owner has allowed `id` at all (any allow on record).
+pub fn has_allow(repo: &Repo, id: &str) -> Result<bool> {
+    let c = db::open()?;
+    Ok(db::kv_get(&c, &repo.project, &key(id))?.is_some())
+}
+
 /// `aiq allow <ID>`: approves task/<ID>'s protected diff as it is now.
 pub fn allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     let branch = crate::reconcile::task_branch(cfg, id);

@@ -65,6 +65,14 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     for i in crate::overview::issues(&ov, "in_review") {
         let id = i["id"].as_str().unwrap_or("");
         if let Some(h) = crate::overview::protected_hold(i) {
+            // Listed only while integration would still hold it.
+            let h = match crate::protected::standing(&ait, repo, cfg, id) {
+                crate::protected::Standing::Allowed => continue,
+                crate::protected::Standing::Held(now) => now,
+                crate::protected::Standing::Unknown(why) => {
+                    format!("{h} (aiq could not check it again: {why})")
+                }
+            };
             // Recommended from the change itself, or not at all.
             let (land, advice) = crate::protected::advice(repo, cfg, id)?;
             items.push(json!({"kind": "Protected path", "tone": "bad", "id": id,

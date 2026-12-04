@@ -92,6 +92,7 @@ mod testkeys;
 mod tick;
 mod tiers;
 mod tls;
+mod touches;
 mod trials;
 mod update;
 mod views;

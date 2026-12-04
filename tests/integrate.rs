@@ -894,6 +894,44 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         assert_eq!(code, 403);
         let (code, r) = s.act(&p, &allow);
         assert_eq!(code, 200, "{r}");
+        // Allowed, it leaves Waits on me at once, before integration writes
+        // a newer note (one change was allowed twice, seven minutes apart,
+        // 2026-12-04), and the Work page says the gate takes it next.
+        let waits = s.json(&format!("/api/{p}/waits"));
+        assert!(
+            !waits["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["id"] == id.as_str()),
+            "{waits}"
+        );
+        let work = s.json(&format!("/api/{p}/work"));
+        let row = work["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == id.as_str())
+            .unwrap_or_else(|| panic!("{work}"))
+            .clone();
+        assert!(
+            row["will"]
+                .as_str()
+                .unwrap()
+                .contains("the next gate takes it"),
+            "{row}"
+        );
+        // The Bridge counts the owner's touches by cause: the dashboard's
+        // Allow wrote two events and counts once.
+        let touches = s.json(&format!("/api/{p}/bridge"))["owner_touches"].clone();
+        assert_eq!(touches["by_cause"][0]["cause"], "allow", "{touches}");
+        assert_eq!(touches["by_cause"][0]["n"], 1, "{touches}");
+        assert!(
+            touches["unmeasured"]
+                .as_str()
+                .unwrap()
+                .contains("ait itself")
+        );
         let (code, _) = s.act(&p, r#"{"do":"frame_when_idle","on":false}"#);
         assert_eq!(code, 200);
         let set = s.json(&format!("/api/{p}/settings"));
