@@ -1119,6 +1119,14 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         })
     });
     assert_eq!(state(&o, &l), "resumed", "{}", o.stdout);
+    // The tick only starts the fresh session's worker: wait for its engine.
+    common::agent::wait_for(|| {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={l} attempt=")))
+            .count()
+            >= 3
+    });
     let calls: Vec<String> = t
         .engine_calls()
         .into_iter()
