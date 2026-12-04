@@ -244,6 +244,14 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-04, api 1 (later)**: a charged red gate is "the same failure"
+  (`refuse_blocked_same`) when it fails a test an earlier red failed, or,
+  when neither named a test, the same step and first error. The
+  `integrate` `refused` event of a red keeps `failed` (every failing test)
+  and `tip`. The blocked reason of a repeat adds `the same failure again:
+  <tests> failed again; commits gated: <shas>` and, as context, main's
+  commits since the branch base.
+
 - **2026-12-04, api 1 (later)**: the brief of a second or later review of
   an issue has the sections "Earlier review rounds", "What the rework
   changed" and "How to judge a re-review". A rework that submits the same

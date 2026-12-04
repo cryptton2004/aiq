@@ -265,17 +265,6 @@ pub fn refusal_cause(body: &str) -> Option<String> {
     )
 }
 
-/// What makes two red gates "the same failure": the text after
-/// `gate red at ` (the failing step, its first error and any failing
-/// tests) up to `; main is unchanged`, with digits taken out (line counts
-/// and positions move). `None` for a red that named no step.
-pub fn red_signature(body: &str) -> Option<String> {
-    let rest = body.split_once("gate red at ")?.1;
-    let rest = rest.split("; main is unchanged").next().unwrap_or(rest);
-    let s: String = rest.chars().filter(|c| !c.is_ascii_digit()).collect();
-    Some(s.split_whitespace().collect::<Vec<_>>().join(" "))
-}
-
 /// Does this note start afresh (the owner answered, sent it back or had it
 /// gated again)? Refusals before it do not count any more.
 fn owner_reset(body: &str) -> bool {
@@ -284,20 +273,10 @@ fn owner_reset(body: &str) -> bool {
         || body.starts_with("owner: gate again")
 }
 
-/// Where a refused issue goes: `blocked` on the `same`-th refusal for the
-/// same cause or the `total`-th in all (evidence notes not counted), else
-/// `ready`. `notes` are the issue's notes before this refusal, `reason` is
-/// this refusal's text. Only refusals since the owner last answered count.
-/// A red gate counts as "the same" only when it is the same failure
-/// ([`red_signature`]): a size gate and then a compile error are two
-/// different things for the builder to fix, not a loop.
-pub fn rework_state(
-    notes: &[Value],
-    cause: &str,
-    reason: &str,
-    same: usize,
-    total: usize,
-) -> (&'static str, bool) {
+/// The refusals that count towards the owner: those since the owner last
+/// answered, sent the issue back or had it gated again, evidence notes
+/// left out. Each is its cause and its note's text.
+pub fn counted(notes: &[Value]) -> Vec<(String, &str)> {
     let bodies: Vec<&str> = notes
         .iter()
         .filter(|n| n["kind"] == "note")
@@ -307,21 +286,43 @@ pub fn rework_state(
         .iter()
         .rposition(|b| owner_reset(b))
         .map_or(0, |i| i + 1);
-    let before: Vec<(String, &str)> = bodies[from..]
+    bodies[from..]
         .iter()
         .filter_map(|b| refusal_cause(b).map(|c| (c, *b)))
         .filter(|(c, _)| c != "evidence")
-        .collect();
-    let sig = (cause == "gate-red")
-        .then(|| red_signature(reason))
-        .flatten();
+        .collect()
+}
+
+/// Where a refused issue goes: `blocked` on the `same`-th refusal for the
+/// same cause or the `total`-th in all (evidence notes not counted), else
+/// `ready`. `notes` are the issue's notes before this refusal, `reason` is
+/// this refusal's text. Only refusals since the owner last answered count.
+/// A red gate counts as "the same" only when it is the same failure
+/// ([`crate::repeat::same_red`]): a size gate and then a compile error are two different
+/// things for the builder to fix, not a loop. `tests` gives a red's
+/// failing tests from its text.
+pub fn rework_state(
+    notes: &[Value],
+    cause: &str,
+    reason: &str,
+    tests: &dyn Fn(&str) -> Vec<String>,
+    same: usize,
+    total: usize,
+) -> (&'static str, bool) {
+    let before = counted(notes);
+    let now = if cause == "gate-red" {
+        tests(reason)
+    } else {
+        Vec::new()
+    };
     let same_before = before
         .iter()
         .filter(|(c, b)| {
             c == cause
-                && (cause != "gate-red"
-                    || (sig.is_some() && red_signature(b) == sig)
-                    || (sig.is_none() && red_signature(b).is_none()))
+                && (cause != "gate-red" || {
+                    let m = crate::repeat::refusal_msg(b);
+                    crate::repeat::same_red(reason, &now, m, &tests(m))
+                })
         })
         .count();
     let is_same = same_before + 1 >= same.max(1);
@@ -471,7 +472,14 @@ mod tests {
         assert_eq!(refusal_cause("finish held: x"), None);
         let n = |b: &str| json!({"kind": "note", "body": b});
         assert_eq!(
-            rework_state(&[], "gate-red", "gate red (exit 1)", 2, 3),
+            rework_state(
+                &[],
+                "gate-red",
+                "gate red (exit 1)",
+                &crate::repeat::red_tests,
+                2,
+                3
+            ),
             ("ready", false)
         );
         assert_eq!(
@@ -479,26 +487,44 @@ mod tests {
                 &[n("finish refused [gate-red]: x")],
                 "gate-red",
                 "gate red (exit 1)",
+                &crate::repeat::red_tests,
                 2,
                 3
             ),
             ("blocked", true)
         );
         assert_eq!(
-            rework_state(&[n("finish refused [gate-red]: x")], "conflict", "c", 2, 3),
+            rework_state(
+                &[n("finish refused [gate-red]: x")],
+                "conflict",
+                "c",
+                &crate::repeat::red_tests,
+                2,
+                3
+            ),
             ("ready", false)
         );
         let two = [
             n("finish refused [gate-red]: x"),
             n("finish refused [conflict]: y"),
         ];
-        assert_eq!(rework_state(&two, "other", "o", 2, 3), ("blocked", false));
+        assert_eq!(
+            rework_state(&two, "other", "o", &crate::repeat::red_tests, 2, 3),
+            ("blocked", false)
+        );
         let ev = [
             n("finish refused: the evidence does not hold"),
             n("finish refused [conflict]: y"),
         ];
         assert_eq!(
-            rework_state(&ev, "gate-red", "gate red (exit 1)", 2, 3),
+            rework_state(
+                &ev,
+                "gate-red",
+                "gate red (exit 1)",
+                &crate::repeat::red_tests,
+                2,
+                3
+            ),
             ("ready", false)
         );
     }
@@ -514,7 +540,14 @@ mod tests {
             "finish refused [gate-red]: gate red (exit 1); main is unchanged",
         )];
         assert_eq!(
-            rework_state(&old, "gate-red", &size[27..], 2, 3),
+            rework_state(
+                &old,
+                "gate-red",
+                &size[27..],
+                &crate::repeat::red_tests,
+                2,
+                3
+            ),
             ("ready", false)
         );
         // The same size gate again: the owner.
@@ -523,6 +556,7 @@ mod tests {
                 &[n(size)],
                 "gate-red",
                 &size[27..].replace("2469", "2471"),
+                &crate::repeat::red_tests,
                 2,
                 3
             ),
@@ -537,16 +571,23 @@ mod tests {
             n("answer: Rework all four review findings"),
         ];
         assert_eq!(
-            rework_state(&core, "gate-red", build, 2, 3),
+            rework_state(&core, "gate-red", build, &crate::repeat::red_tests, 2, 3),
             ("ready", false)
         );
         assert_eq!(
-            rework_state(&core[..3], "gate-red", build, 2, 3),
+            rework_state(
+                &core[..3],
+                "gate-red",
+                build,
+                &crate::repeat::red_tests,
+                2,
+                3
+            ),
             ("blocked", false)
         );
         assert_eq!(
-            red_signature(build),
-            red_signature(&build.replace("(62,21)", "(64,21)"))
+            crate::repeat::red_signature(build),
+            crate::repeat::red_signature(&build.replace("(62,21)", "(64,21)"))
         );
     }
 }

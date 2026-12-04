@@ -67,6 +67,7 @@ mod regate;
 mod relay;
 mod remote;
 mod repairs;
+mod repeat;
 mod retro;
 mod review;
 mod review_history;

@@ -150,7 +150,9 @@ pub fn land(
             jobs::Outcome::EvidenceFailed(msg) => {
                 rows.push(integrate::hold(ait, repo, &last.m.id, &msg, true)?);
             }
-            jobs::Outcome::Red { msg, class, .. } => {
+            jobs::Outcome::Red {
+                msg, class, failed, ..
+            } => {
                 let m = last.m;
                 if let Some(why) = crate::mainred::after_red(
                     ait,
@@ -181,7 +183,12 @@ pub fn land(
                     rows.push(row);
                     continue;
                 }
-                let row = integrate::rework(ait, repo, cfg, &m.id, "gate-red", &msg, true)?;
+                let red = crate::repeat::Red {
+                    failed: &failed,
+                    tip: &m.auth.tip,
+                    main: &main,
+                };
+                let row = integrate::rework_red(ait, repo, cfg, &m.id, &msg, &red)?;
                 jobs::charged(repo, &last.tree)?;
                 rows.push(row);
             }

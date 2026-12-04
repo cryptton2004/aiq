@@ -208,7 +208,7 @@ pub fn wasted(c: &rusqlite::Connection, project: &str, from: i64) -> Result<Vec<
     let mut by: std::collections::BTreeMap<&str, Vec<Refusal>> = std::collections::BTreeMap::new();
     for (at, issue, cause, reason) in &refusals {
         let sig = (cause == "gate-red")
-            .then(|| crate::proof::red_signature(reason))
+            .then(|| crate::repeat::red_signature(reason))
             .flatten();
         by.entry(issue).or_default().push((*at, cause, sig));
     }

@@ -262,11 +262,16 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert_eq!(row(&o, &id)["to"], "blocked", "{}", o.stdout);
     let issue = t.issue(&id);
     assert_eq!(issue["issue"]["state"], "blocked");
+    let reason = issue["issue"]["reason"].as_str().unwrap();
+    assert!(reason.ends_with(" wake: owner"), "{reason}");
+    // The owner reads which test failed again and on which commit.
     assert!(
-        issue["issue"]["reason"]
-            .as_str()
-            .unwrap()
-            .ends_with(" wake: owner")
+        reason.contains("the same failure again: Thing.Works failed again"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains(&format!("commits gated: {}", &sha[..10])),
+        "{reason}"
     );
 
     // Another issue red on the same test, which neither change touches:

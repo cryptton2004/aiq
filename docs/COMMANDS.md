@@ -463,10 +463,16 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    (exit n); main is unchanged; the gate's log is <path>`. Then:
    - **the branch's** (a build or compile error, a size or lint check, a
      failing test): rework, `ready`, with that reason in the note and the
-     builder's brief. Only the *same* failure again (same step and error,
-     line numbers aside) goes to `blocked ... wake: owner`
-     (`refuse_blocked_same`); `refuse_blocked_total` counts only refusals
-     since the owner last answered, sent it back or had it gated again;
+     builder's brief. Only the *same* failure again goes to
+     `blocked ... wake: owner` (`refuse_blocked_same`): a red that fails a
+     test an earlier red failed (aiq keeps every failing test of each
+     charged red, not only the five its text names), or, when neither
+     named a test, the same step and error, line numbers aside. The
+     owner's reason then adds `the same failure again: <tests> failed
+     again; commits gated: <shas>` and main's commits since the branch
+     base, labelled as context. `refuse_blocked_total` counts only
+     refusals since the owner last answered, sent it back or had it gated
+     again;
    - **the machine's** (the step's output names LocalDB or SQL Server
      failing, a refused connection, a full disk, a file in use): not
      charged. Quota or rate-limit words in a gate's output are the change's
@@ -1531,6 +1537,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
 | `src/review.rs` | blind review jobs |
+| `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
 | `src/verdict.rs` | reading a reviewer's verdict file and a refutation |
 | `src/review_history.rs` | what a re-review is told about earlier rounds |
 | `src/evidence.rs` | evidence jobs |
