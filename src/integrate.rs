@@ -510,7 +510,12 @@ fn refuse(
         (_, Some((f, _))) => f.clone(),
         _ => crate::repeat::red_tests(m),
     };
-    let (state, is_same) = proof::rework_state(&notes, cause, msg, &tests, same, total);
+    let (state, is_same) = if cause == "review" {
+        let rounds = cfg.num("review_rounds")? as usize;
+        crate::review_history::review_state(&notes, msg, same, total, rounds)
+    } else {
+        proof::rework_state(&notes, cause, msg, &tests, same, total)
+    };
     let mut full = msg.to_string();
     if let Some(r) = red
         && is_same

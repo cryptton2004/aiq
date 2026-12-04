@@ -12,7 +12,8 @@
 //! toward the breaker, never charges the issue a stop, and shows on the
 //! dashboard as an aiq error. A build that hit one goes on at once in a
 //! fresh session on the same branch (dispatch); a fresh session that hits
-//! one too waits `aiq_error_pause_minutes` before the next try.
+//! one too waits `aiq_error_pause_minutes` before the next try. Past
+//! `fault_retries` of them the issue is parked ([`crate::faults`]).
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -85,6 +86,25 @@ pub fn after(ait: &Ait, repo: &Repo, cfg: &Config, f: &Failed, why: &str) -> Res
         "aiq-error",
         json!({"job": f.job, "reason": why}),
     )?;
+    // Capped: past `fault_retries` such faults the issue is parked, not
+    // retried for ever.
+    let n = crate::faults::count(repo, "build", f.issue)?;
+    if n > cfg.num("fault_retries")? as i64 {
+        let c = db::open()?;
+        c.execute(
+            "UPDATE jobs SET state = 'interrupted', ended = COALESCE(ended, ?1) WHERE id = ?2",
+            params![now_i64(), f.job],
+        )
+        .db()?;
+        let reason = crate::faults::parked_reason("build", n, why);
+        ait.as_session(&format!(
+            "{}build-{}",
+            cfg.get("session_prefix", "aiq-"),
+            f.issue
+        ))
+        .state(f.issue, "blocked", &reason)?;
+        return Ok(json!({"issue": f.issue, "job": f.job, "state": "parked", "reason": reason}));
+    }
     if f.data["fresh_retry"] != true {
         return fresh(ait, repo, cfg, f);
     }

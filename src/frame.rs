@@ -284,7 +284,7 @@ fn parse(text: &str) -> Plan {
 }
 
 /// Collects frame jobs; returns their rows and how many still run.
-pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
+pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usize)> {
     let c = db::open()?;
     let mut st = c
         .prepare(
@@ -324,10 +324,26 @@ pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
     let mut running = 0;
     for (job, id, state, pid, token, program, started, session, data) in open {
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        let alive = state != "exited"
-            && (pid
-                .is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                || (pid.is_none() && now_i64() - started < 60_000));
+        // A process not found is looked at again before it counts as gone.
+        let seen = if state == "exited" {
+            crate::faults::Seen::Gone
+        } else {
+            crate::faults::look(
+                job,
+                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
+                    || (pid.is_none() && now_i64() - started < 60_000),
+                &d,
+            )?
+        };
+        let alive = seen != crate::faults::Seen::Gone;
+        let lost = state != "exited" && !alive;
+        if lost {
+            crate::faults::mark(
+                job,
+                "running",
+                "the worker process is gone (a crash, a reboot or an aiq update)",
+            )?;
+        }
         if alive {
             running += 1;
             rows.push(json!({"issue": id, "kind": "frame", "job": job, "state": "framing"}));
@@ -339,6 +355,26 @@ pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
         let me = ait.as_session(&session);
         let g = d["generation"].as_str().unwrap_or("0").to_string();
         let _ = me.call(&["release", &id, "--gen", &g]);
+        if lost {
+            // aiq's fault, not the planner's: nothing to apply, and the
+            // question is framed again, until `fault_retries` park it.
+            c.execute(
+                "UPDATE jobs SET state = 'interrupted' WHERE id = ?1",
+                params![job],
+            )
+            .db()?;
+            let n = crate::faults::count(repo, "frame", &id)?;
+            let mut row = json!({"issue": id, "kind": "frame", "job": job, "state": "lost",
+                "reason": "the worker process is gone; not charged"});
+            if n > cfg.num("fault_retries")? as i64 {
+                let why = crate::faults::parked_reason("planning", n, "the worker process is gone");
+                ait.state(&id, "blocked", &why)?;
+                row["state"] = json!("parked");
+                row["reason"] = json!(why);
+            }
+            rows.push(row);
+            continue;
+        }
         c.execute(
             "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
             params![now_i64(), job],

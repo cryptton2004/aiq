@@ -99,6 +99,7 @@ own config.
 | `stall_minutes` | `20` (no new engine output that long stops it) |
 | `stall_tool_minutes` | `90` (the same, while a tool call the engine started is still running, such as a long pre-gate check or test run; never shorter than `stall_minutes`) |
 | `aiq_error_pause_minutes` | `30` (after a fresh session also failed on one of aiq's own engine errors, the wait before the next fresh try) |
+| `fault_retries` | `2`; how many times aiq restarts an issue's build, review or planning worker lost to its own fault or the machine's (a vanished worker, an engine aiq could not start) before it parks the issue as an aiq fault |
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
 | `goal` | none; one line put at the top of every brief |
@@ -115,6 +116,7 @@ own config.
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
 | `review_diff_lines` | `800` (diff lines a review brief shows, whole files only; changed files that do not fit are listed, and the reviewer must read each) |
+| `review_rounds` | `3`; failed reviews of one issue (since the owner last answered) before it waits for the owner. A fail that upholds an earlier round's finding waits sooner, at `refuse_blocked_same`; `refuse_blocked_total` still counts every refusal, and whichever is reached first blocks |
 | `review_skip` | none; comma-separated globs (as `protected_paths`) of changed files a review leaves out and need not read, such as lockfiles. Files `.gitattributes` marks `linguist-generated` are left out too |
 | `review_rules` / `review_rules_lines` | none / `200`; a file in the repository with the project's rules for every change. Its text as the reviewed change has it goes into every review brief under "Project rules", at most that many lines (the brief says when it was cut), with a sixth check ("the change follows the project's rules above") and a `rules` finding kind. Unset, or no such file in the change: nothing is said |
 | `review_facts` / `review_facts_lines` / `review_facts_seconds` | none / `100` / `120`; a command run in the review's checkout before each review (`{base}` and `{tip}` filled in, `AIQ_BASE` and `AIQ_TIP` set; it should only read). Its stdout goes into the brief under "Facts about this change", at most that many lines. If it fails, prints nothing or runs too long, the brief says the facts are missing and the review runs anyway |
@@ -664,8 +666,10 @@ workers; nobody needs to be at the PC.
   while a tool call the engine started has not answered yet, such as a
   long pre-gate check; the reason then says `with a tool call still
   running`), or when the
-  engine makes the same tool call (same name and input) 3 times with no
-  commit in the task folder in between, it stops the engine (no progress). It records the exit and the token usage of the engine's last
+  engine makes the same tool call (same name and input) and gets the same
+  answer 3 times with no commit in the task folder in between, it stops
+  the engine (no progress). A poll whose answer changes is not a loop; one
+  that never ends is still caught by the stall, budget and time limits. It records the exit and the token usage of the engine's last
   stream-json `result` line in aiq.db.
 - **Collect.** An engine that exited 0 with commits on the branch, every
   criterion checked with evidence, and a passing `evidence_check` (run in
@@ -700,9 +704,29 @@ workers; nobody needs to be at the PC.
   the failed job had>`), whose brief carries that reason, the review's
   findings and the issue's notes. When the fresh session fails the same
   way, the job is `paused` for `aiq_error_pause_minutes` and then tries a
-  fresh session again. A resume is only ever asked for a session aiq
-  recorded: an issue that comes back to ready with no earlier job starts
-  a new session.
+  fresh session again, until `fault_retries` (below). A resume is only
+  ever asked for a session whose first turn aiq saw in the engine's log,
+  on the same engine and model: any other build starts a new session.
+- **A worker that vanished** (a crash, a reboot, an aiq update) is aiq's
+  fault, not the work's. One look that does not find its process is not
+  proof (on Windows `tasklist` can fail and a pid can be reused): the job
+  stays `building` and is looked at again on a later tick, at least half a
+  minute later; a second miss makes it gone. If the job still holds the
+  issue's claim, it is marked `aiq_error` (event `build`/`aiq-error`, or
+  `verify`/`aiq-error` for a review), never charged a stop, never counted
+  by the breaker, and started again (`resumed`, reason `the worker process
+  is gone ...; not charged to the work`). A review starts afresh; a
+  planning job that vanished applies nothing and the question is framed
+  again (row `lost`). Evidence, refine and retro jobs get the same second
+  look and mark.
+- **Parked after `fault_retries`.** When one issue's jobs of one kind were
+  lost to aiq's faults more than `fault_retries` times (counted since that
+  kind last ended well there, or since the owner last pressed Try again),
+  aiq stops retrying: the issue is `blocked` with a reason that starts
+  `aiq fault: aiq lost its <kind> worker <n> times (<why>); not charged to
+  the work`, row `parked`. It is not a question about the work: Waits on
+  me lists it as an "aiq fault" with one button, Try again (action
+  `retry`), which makes it ready again and restarts the count.
 - **No progress after a refusal.** A rework whose changes (since the commit
   that was refused) touch none of the files the refusal named (or, after a
   red gate, none of the tests it named) is not submitted: it counts as a
@@ -715,12 +739,22 @@ workers; nobody needs to be at the PC.
   `tests`, `tests-old/a.rs` is not). A named test that the gate was given
   as cited (`GATE_CITED_TESTS`) and that no criterion cites any more counts
   as progress: the rework fixed the evidence, not the code. The rule is
-  skipped when the owner answered after the refusal (an `answer:` or
-  `owner:` note): the rework follows the answer.
+  skipped when the owner ruled on the issue since the last submit (an
+  `answer:` or `owner:` note the owner wrote, not one an aiq session
+  wrote), or when the builder wrote `rework: <why the fix is elsewhere>`
+  (at least 20 characters) after the refusal and the branch changed since
+  the refused commit: the rework then goes on to review and the gate.
+- **One clarification per refusal.** The first "no progress" after a
+  refusal is not a stop: the builder is resumed, uncharged, with what the
+  refusal named and how to say the fix is elsewhere (`... write \`ait note
+  <ID> "rework: <why the fix is elsewhere>"\` ...`). aiq remembers which
+  refusal had it, across restarts; a second "no progress" on the same
+  refusal is a stop.
 - **One resume.** Anything else (no commit, criteria not proven, stopped by
   the watchdog, a worker that died) resumes the same ait session, and the
   same engine session through `resume.<name>` if set, with the reason in
-  the brief (`resumed`). A second stop sets the issue
+  the brief (`resumed`). A worker that vanished is not a stop (above). A
+  second stop sets the issue
   `blocked` with `build stopped twice: <why> wake: owner` (`blocked`).
 - **Rework goes back to its builder.** An issue refused (red gate, conflict)
   or held after its build comes back to ready; its next build resumes the
@@ -1054,9 +1088,11 @@ issue is in review is reviewed by a headless worker:
   diff and the cited tests. No note or handoff of the builder's is in it.
   The diff is shown file by file, whole files only, while it fits in
   `review_diff_lines`; a file is never cut in the middle. Every changed
-  file that does not fit is listed under "Files not shown above" with the
-  exact command that shows it (`git diff <base> <tip> -- "<path>"`), and
-  the brief says every changed file must be read before a pass or a fail.
+  file that does not fit is listed under "Files not shown above", followed
+  by commands that show them a folder at a time (`git diff <base> <tip> --
+  '<path>' '<path>' ...`, each path named in single quotes, each command
+  sized to print about 600 diff lines at most), and the brief says every
+  changed file must be read before a pass.
   Files matched by `review_skip`, or marked `linguist-generated` in the
   change's `.gitattributes`, are not shown and not required; the brief
   lists them under "Files left out". It asks for four lenses (criteria, tests,
@@ -1077,19 +1113,39 @@ issue is in review is reviewed by a headless worker:
   the file in `AIQ_VERDICT`. Pass: aiq closes the review as the reviewer
   (`ait done --ran <model>`; findings are noted). Fail (at least one
   finding): the review is dropped and the issue goes back to ready with
-  `finish refused [review]: <summary>; findings: ...`, counted like a red
-  gate (`refuse_blocked_same`, `refuse_blocked_total`); its rework resumes
-  the builder's session with the findings. Rows: `started`, `reviewing`,
+  `finish refused [review]: <summary>; findings: ...`; its rework resumes
+  the builder's session with the findings. A `verdict:` line that says
+  neither `pass` nor `fail` is no verdict. Rows: `started`, `reviewing`,
   `passed`, `changes requested`.
-- **Every listed file is read, or the verdict does not count.** aiq checks
-  the reviewer's own tool calls in its engine log: a file counts as read
-  when the session opened it, or ran `git diff`, `git show` or a file
-  printer (`cat`, `type`, `Get-Content`, ...) naming it, or ran a whole
-  `git diff` with no paths (not `--stat` or `--name-only`). A verdict
-  given without reading one of the listed files is not usable (the reason
-  names them), so the review starts again as below. An engine whose log
-  holds no tool calls is taken at its word: its verdict names each listed
+- **When a failed review waits for the owner.** A second failed review is
+  a repeat only when it upholds an earlier round's finding: then it is
+  blocked at `refuse_blocked_same`, as before. A fail with only new
+  findings goes back to the builder, until `review_rounds` failed reviews
+  (or `refuse_blocked_total` refusals of any cause) since the owner last
+  answered. The refusal of a repeat ends `; earlier findings still hold:
+  R1.2, ...`. The same rule decides which failed reviews the breaker
+  counts as wasted: only a repeat.
+- **Every listed file is read before a pass.** aiq checks what the
+  reviewer's commands printed, in its engine log: a file counts as read
+  when a successful tool result holds its `diff --git` header with its
+  change after it (so a folder, glob or variable path counts, but not
+  `--stat` or `--name-only`, a header with nothing after it, or the last
+  file of an output the engine cut short), or when the session read the
+  file itself from its start. A pass given without reading one of the
+  listed files is not usable (the reason names them), so the review starts
+  again as below. An engine that logs tool calls but no results is judged
+  by its commands' text (a read of the file, `git diff`/`git show` or a
+  file printer naming it, or a whole `git diff` with no paths); one that
+  logs no tool calls is taken at its word: its verdict names each listed
   file on a `read: <path>` line.
+- **A concrete fail is acted on even with files unread.** A fail with at
+  least one finding that names a file and line (`<lens> | <file>:<line> |
+  <what>`), where the file is in the change and is not one the reviewer
+  left unread, goes back to the builder at once. A `scope:` line or a
+  finding with no line is not enough. On a `risk-high` issue such a fail
+  still gets its refutation pass; if that refutes every finding, the
+  change does not pass on it: the review runs again, as a reviewer that
+  left no usable verdict.
 - **A review reads; it does not run.** The brief says the gate builds the
   change and runs every cited test after the review, so the reviewer runs
   no builds or tests (their output filled reviewers' context with
@@ -1099,13 +1155,28 @@ issue is in review is reviewed by a headless worker:
   adds already exists.
 - **A re-review knows its history.** From the second review of an issue
   on, the brief adds "Earlier review rounds" (the findings each earlier
-  failed review upheld), "What the rework changed" (the diff from the last
+  failed review upheld, each with an id `R<round>.<n>`; the reviewer
+  writes `earlier: <id> | holds`, `fixed` or `withdrawn` for each, and one
+  it does not mark counts as still holding), "What the rework changed" (the diff from the last
   reviewed commit to this one, up to `review_diff_lines`) and "How to judge
   a re-review": an earlier finding that still holds fails the change, and
   so does anything the rework broke (a failing criterion, a weakened test,
   unwired code, a broken rule); a new point about code the rework did not
   touch is a `finding:` line on a `verdict: pass`, so each round no longer
   starts from scratch (one issue took eight builds of fresh findings).
+- **The owner's rulings.** The brief has "The owner's rulings on this
+  issue": every `answer:` or `owner:` note the owner wrote (not one an aiq
+  session wrote, such as a planning job's answer, and not `owner: gate
+  again`), each after the `question:` it answers, as part of the outcome.
+  Builder notes and handoffs stay out.
+- **Files left unread are supplied.** The first time a review's verdict
+  leaves listed files unread, the review runs again, uncharged, with those
+  files' diff shown whole in its brief (beyond `review_diff_lines`, which
+  still applies to the rest); the first run's spend stays on its job (row
+  `resumed`, reason `...; reviewed again with their diff in the brief`).
+  If that run leaves files unread too, it is a stop as below.
+- A reviewer whose worker vanished is started again uncharged (see "A
+  worker that vanished" above).
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
@@ -1658,12 +1729,16 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/lenses.rs` | the project's rules and facts in each review brief (`review_rules`, `review_facts`) |
 | `src/rework.rs` | rework: resume or fresh, the rework ceiling, build tokens per attempt |
 | `src/worker.rs` | `aiq worker`: the process around one headless model job |
+| `src/meter.rs` | what the watchdog reads from the engine's log: tokens, running tool calls, loops |
+| `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
 | `src/review.rs` | blind review jobs |
 | `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
 | `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
-| `src/review/verdict.rs` | reading a reviewer's verdict file, a refutation, and the read check |
+| `src/review/verdict.rs` | reading a reviewer's verdict file and a refutation, and whether a fail is concrete |
+| `src/review/read.rs` | the proof that a reviewer read every file its brief did not show |
+| `src/review/collect.rs` | collecting review jobs: acting on a verdict, supplying unread files, a lost reviewer |
 | `src/review_history.rs` | what a re-review is told about earlier rounds |
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |

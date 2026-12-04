@@ -232,6 +232,21 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
             owner(repo, id, if refuse { "refused" } else { "answered" }, text)?;
             Ok(json!({"issue": id, "state": "ready"}))
         }
+        "retry" => {
+            // After an aiq fault: ready again, with a fresh count of faults.
+            let id = s(body, "id")?;
+            crate::claims::free_for_owner(&ait, repo, cfg, id)?;
+            me.call(&[
+                "state",
+                id,
+                "ready",
+                "--reason",
+                "owner: try again after an aiq fault",
+                "--force",
+            ])?;
+            owner(repo, id, "retried", "try again after an aiq fault")?;
+            Ok(json!({"issue": id, "state": "ready"}))
+        }
         "promote" => {
             let id = s(body, "id")?;
             let show = ait.show(id)?;

@@ -12,7 +12,7 @@
 //! `commit`, `check <evidence>` (checks every criterion, through ait),
 //! `question` (a question note and a release), `sleep <seconds>`,
 //! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
-//! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call),
+//! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call; a `git` command also runs, its output the call's result),
 //! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass` or `verdict fail <lens> <where>
 //! <text>` (written to `AIQ_VERDICT`).
 
@@ -105,6 +105,7 @@ fn main() {
     let script = std::fs::read_to_string(&ctl).unwrap_or_default();
     let mut code = 0;
     let mut said = "done".to_string();
+    let mut calls = 0;
     for l in script.lines() {
         let mut w: Vec<&str> = l.split_whitespace().collect();
         if w.first() == Some(&"on") {
@@ -216,11 +217,29 @@ fn main() {
                     ),
                 );
             }
-            ["tool", name, input @ ..] => println!(
-                "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"t{}\",\"name\":\"{name}\",\"input\":{{\"command\":\"{}\"}}}}]}}}}",
-                std::process::id(),
-                input.join(" ")
-            ),
+            ["tool", name, input @ ..] => {
+                calls += 1;
+                let id = format!("t{}-{calls}", std::process::id());
+                let command = input.join(" ");
+                println!(
+                    "{}",
+                    serde_json::json!({"type": "assistant", "message": {"content": [{"type": "tool_use",
+                        "id": id, "name": name, "input": {"command": command}}]}})
+                );
+                // A git command runs, and its output is the tool's result.
+                if let ["git", args @ ..] = input {
+                    let out = Command::new("git")
+                        .args(args)
+                        .output()
+                        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                        .unwrap_or_default();
+                    println!(
+                        "{}",
+                        serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result",
+                            "tool_use_id": id, "content": out, "is_error": false}]}})
+                    );
+                }
+            }
             ["usage", n] => println!(
                 "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":{n},\"output_tokens\":0}}}}}}"
             ),

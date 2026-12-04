@@ -11,6 +11,7 @@
 use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::now_i64;
+use crate::meter::{Meter, quiet};
 use crate::output::Output;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -192,113 +193,6 @@ struct Limits {
     ceiling: i64,
 }
 
-/// Token use as the log grows: the first request's input (start-up cost)
-/// and the running total that counts against the budget (fresh input,
-/// cache writes and output; cache reads are left out).
-#[derive(Default)]
-struct Meter {
-    read: usize,
-    boot: Option<i64>,
-    used: i64,
-    /// Every input token so far (cache reads too, subagents too), each
-    /// request counted once: what the rework ceiling measures.
-    total_in: i64,
-    seen: std::collections::HashSet<String>,
-    /// The worker's folder, whose HEAD marks progress.
-    dir: PathBuf,
-    head: String,
-    /// Tool calls (name and input) since HEAD last moved, and their counts.
-    calls: std::collections::HashMap<String, u32>,
-    /// A tool call repeated 3 times with no commit in between (§11).
-    looped: Option<String>,
-    /// Tool calls started and not yet answered (their `tool_use` ids).
-    open: std::collections::HashSet<String>,
-}
-
-impl Meter {
-    fn feed(&mut self, log: &std::path::Path) {
-        let text = std::fs::read(log).unwrap_or_default();
-        if text.len() <= self.read {
-            return;
-        }
-        let new = &text[self.read..];
-        let Some(end) = new.iter().rposition(|b| *b == b'\n') else {
-            return;
-        };
-        for line in String::from_utf8_lossy(&new[..end]).lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-            if v["type"] == "user" {
-                for t in v["message"]["content"].as_array().into_iter().flatten() {
-                    if let Some(id) = t["tool_use_id"].as_str() {
-                        self.open.remove(id);
-                    }
-                }
-            }
-            if v["type"] != "assistant" {
-                continue;
-            }
-            self.tools(&v);
-            if v["message"]["model"] == "<synthetic>" {
-                continue;
-            }
-            let u = if v["message"]["usage"].is_object() {
-                &v["message"]["usage"]
-            } else {
-                &v["usage"]
-            };
-            if !u.is_object() {
-                continue;
-            }
-            let n = |k: &str| u[k].as_i64().unwrap_or(0);
-            if self.boot.is_none() {
-                self.boot = Some(
-                    n("input_tokens")
-                        + n("cache_creation_input_tokens")
-                        + n("cache_read_input_tokens"),
-                );
-            }
-            self.used += n("input_tokens") + n("cache_creation_input_tokens") + n("output_tokens");
-            let id = v["message"]["id"].as_str().unwrap_or("").to_string();
-            if id.is_empty() || self.seen.insert(id) {
-                self.total_in += n("input_tokens")
-                    + n("cache_creation_input_tokens")
-                    + n("cache_read_input_tokens");
-            }
-        }
-        self.read += end + 1;
-    }
-
-    /// Counts the message's tool calls; resets when the folder's HEAD moved.
-    fn tools(&mut self, v: &Value) {
-        for t in v["message"]["content"].as_array().into_iter().flatten() {
-            if t["type"] != "tool_use" {
-                continue;
-            }
-            if let Some(id) = t["id"].as_str() {
-                self.open.insert(id.to_string());
-            }
-            let head = crate::git::run(&self.dir, &["rev-parse", "HEAD"])
-                .map(|r| r.out().trim().to_string())
-                .unwrap_or_default();
-            if head != self.head {
-                self.head = head;
-                self.calls.clear();
-            }
-            let name = t["name"].as_str().unwrap_or("");
-            let n = self
-                .calls
-                .entry(format!("{name} {}", t["input"]))
-                .or_insert(0);
-            *n += 1;
-            if *n >= 3 && self.looped.is_none() {
-                self.looped = Some(name.to_string());
-            }
-        }
-    }
-}
-
 fn watch(
     mut child: Child,
     log: &std::path::Path,
@@ -357,7 +251,7 @@ fn watch(
             ))
         } else if let Some(tool) = &meter.looped {
             Some(format!(
-                "stopped: the same {tool} call 3 times with no commit (no progress)"
+                "stopped: the same {tool} call 3 times with the same answer and no commit (no progress)"
             ))
         } else if moved.elapsed() > quiet(&meter, stall, tool_stall) {
             Some(format!(
@@ -377,15 +271,6 @@ fn watch(
             return Ok((None, why, meter.boot));
         }
         std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// How long the log may stay quiet: longer while a tool call runs.
-fn quiet(meter: &Meter, stall: Duration, tool_stall: Duration) -> Duration {
-    if meter.open.is_empty() {
-        stall
-    } else {
-        tool_stall
     }
 }
 
@@ -526,51 +411,5 @@ mod tests {
         assert_eq!(tout, Some(60));
         assert_eq!(keep["subagent_tokens"]["in"], 300_005);
         assert_eq!(ctx, Some(80_005));
-    }
-
-    #[test]
-    fn a_running_tool_call_gets_the_longer_quiet_time() {
-        // WEB-105-11 (2026-12-04) was stopped as "no progress" while its
-        // pre-gate check ran: the engine writes nothing until it ends.
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target/tmp")
-            .join(format!("aiq-quiet-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let log = dir.join("engine.log");
-        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"pregate"}}]}}"#;
-        std::fs::write(&log, format!("{call}\n")).unwrap();
-        let (stall, tool) = (Duration::from_secs(20), Duration::from_secs(90));
-        let mut m = Meter {
-            dir: dir.clone(),
-            ..Meter::default()
-        };
-        m.feed(&log);
-        assert_eq!(quiet(&m, stall, tool), tool);
-        let answer = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#;
-        std::fs::write(&log, format!("{call}\n{answer}\n")).unwrap();
-        m.feed(&log);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(quiet(&m, stall, tool), stall);
-    }
-
-    #[test]
-    fn the_rework_ceiling_counts_every_request_once() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("target/tmp")
-            .join(format!("aiq-meter-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let log = dir.join("engine.log");
-        // A main request, then a subagent's request logged twice (one
-        // line per content block): 100k + 300k read, not 700k.
-        let lines = [
-            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","usage":{"input_tokens":0,"cache_read_input_tokens":100000,"output_tokens":10}}}"#,
-            r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"s1","usage":{"input_tokens":0,"cache_read_input_tokens":300000,"output_tokens":20}}}"#,
-            r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"s1","usage":{"input_tokens":0,"cache_read_input_tokens":300000,"output_tokens":20}}}"#,
-        ];
-        std::fs::write(&log, format!("{}\n", lines.join("\n"))).unwrap();
-        let mut m = Meter::default();
-        m.feed(&log);
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(m.total_in, 400_000);
     }
 }

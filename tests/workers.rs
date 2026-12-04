@@ -709,11 +709,14 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
     assert_eq!(kids["issues"].as_array().unwrap().len(), 2, "{kids}");
 
-    // A worker that repeats the same tool call 3 times with no commit
-    // makes no progress: stopped and resumed once with the reason.
+    // A worker that repeats the same tool call 3 times with no commit and
+    // gets the same answer each time makes no progress: stopped and
+    // resumed once with the reason. (A poll whose answer changes is not a
+    // loop: builders polling a test run were stopped that way, 2026-12-04.)
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "build tool Bash ls\nbuild tool Bash ls\nbuild tool Bash ls\nbuild sleep 30\n",
+        "build tool Bash git status\nbuild tool Bash git status\nbuild tool Bash git status\n\
+         build sleep 30\n",
     )
     .unwrap();
     for k in kids["issues"].as_array().unwrap() {
@@ -1240,15 +1243,48 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(!blind.contains("+beta-unshown"), "{blind}");
     assert!(!blind.contains("+gamma-skipped"), "{blind}");
     assert!(blind.contains("## Files not shown above"), "{blind}");
-    assert!(blind.contains("-- \"b.txt\"`"), "{blind}");
+    assert!(blind.contains(" -- 'b.txt'`"), "{blind}");
     assert!(!blind.contains("- `a.txt`"), "{blind}");
     assert!(blind.contains("## Files left out\n"), "{blind}");
     assert!(blind.contains("- `deps.lock`\n"), "{blind}");
     assert!(blind.contains("Every changed file must be read"), "{blind}");
     assert!(!blind.contains("Judge from the diff above"), "{blind}");
-    // The second review's session reads b.txt with git: the change lands.
+    // The review runs again, uncharged, with b.txt's diff in its brief
+    // (four passing reviews were thrown away for reading by folder,
+    // 2026-12-04): it reads it and the change lands.
+    assert!(
+        why.contains("reviewed again with their diff in the brief"),
+        "{why}"
+    );
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
     assert_eq!(t.issue(&rev)["issue"]["state"], "done");
+    let again = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.2"))).unwrap();
+    assert!(again.contains("+beta-unshown"), "{again}");
+    assert!(!again.contains("## Files not shown above"), "{again}");
+
+    // A fail that names a file and line it read goes back to the builder
+    // even though the reviewer left a file unread: five fails naming one
+    // real defect were refused that way, and it reached the builder four
+    // hours late (2026-12-04).
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write c.txt gamma-inline
+build write d.txt delta-unshown
+build commit
+         build check test:Read.Works
+verify verdict fail tests c.txt:1 nothing runs it
+",
+    )
+    .unwrap();
+    let c = t.ready("Large again", "it is large again");
+    t.tick_until(&[], |_| {
+        t.issue(&c)["issue"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("finish refused [review]: "))
+    });
+    let reason = t.issue(&c)["issue"]["reason"].as_str().unwrap().to_string();
+    assert!(reason.contains("c.txt:1 | nothing runs it"), "{reason}");
+    assert!(!reason.contains("wake: owner"), "{reason}");
 }
 
 #[test]
@@ -1397,6 +1433,8 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
             && why.contains("built.txt"),
         "{why}"
     );
+    // The first time, uncharged, it is told how to say the fix is elsewhere.
+    assert!(why.contains("rework: <why the fix is elsewhere>"), "{why}");
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "blocked");
     let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
     assert!(
@@ -1453,10 +1491,18 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let brief = second().unwrap();
     assert!(brief.contains("This is review round 2"), "{brief}");
     assert!(
-        brief.contains("- round 1: tests | built.txt:1 | nothing runs it"),
+        brief.contains("- R1.1: tests | built.txt:1 | nothing runs it"),
         "{brief}"
     );
+    assert!(brief.contains("`earlier: <id> | holds`"), "{brief}");
     assert!(brief.contains("## How to judge a re-review"), "{brief}");
+    // It also sees the owner's ruling, as part of the outcome: a reviewer
+    // that never saw one failed a change for following it (2026-12-04).
+    assert!(
+        brief.contains("## The owner's rulings on this issue")
+            && brief.contains("- answer: built.txt is right as it is"),
+        "{brief}"
+    );
 
     // With `recheck`, the rework of a red gate runs the tests that failed
     // again before its review (one issue went red on the same test seven

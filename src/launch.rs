@@ -113,9 +113,15 @@ pub fn launch(
         None => None,
     };
     let heavy = choice.as_ref().is_some_and(|c| !c.0);
-    // Only a known session is resumed: the resume command with a new id
-    // fails at once ("No conversation found", src/aiq_errors.rs).
-    let known = resume.is_some_and(|r| !r.engine_session.is_empty());
+    // Only a session whose first turn aiq saw, on this engine and model,
+    // is resumed: another fails at once (src/faults.rs).
+    let known = match resume {
+        Some(r) if !r.engine_session.is_empty() => match r.from {
+            Some(from) => crate::faults::resumable(from, engine, model)?,
+            None => true,
+        },
+        _ => false,
+    };
     let (template, resumed) = template(cfg, engine, tier, clean, known && !heavy)?;
     // Without a resume command the engine starts a new session.
     let reused = resume.filter(|r| resumed && !r.engine_session.is_empty());
@@ -545,7 +551,7 @@ pub fn submit_checks(
             "it stopped before its criteria were proven: {why}"
         )));
     }
-    if !rechecked && let Some(why) = crate::repairs::no_progress(repo, show, &tip)? {
+    if !rechecked && let Some(why) = crate::repairs::no_progress(repo, cfg, show, &tip)? {
         return Ok(Err(why));
     }
     if cfg.values.contains_key("evidence_check") {

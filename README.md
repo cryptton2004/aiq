@@ -78,14 +78,20 @@ gate, workers, and a smoke test.
    command when the config names them (`review_rules`, `review_facts`).
    It may search the codebase for reuse but runs nothing. A diff too
    large for the brief is shown whole file by whole file, and every file
-   left out is listed with the command that shows it: aiq throws away a
-   verdict from a reviewer that did not read each of them and reviews
-   again. Files you mark as generated (`review_skip`, or
-   `linguist-generated` in `.gitattributes`) are left out of the review.
-   Findings send the issue back to its builder,
-   with the reasons, in the same model session. A re-review is told what
-   earlier rounds found and what the rework changed, and judges whether
-   those findings still hold rather than starting from scratch.
+   left out is listed with commands that show them a folder at a time:
+   aiq throws away a pass from a reviewer whose commands' output did not
+   show each of them and reviews again. A fail that names a file and line
+   goes back to the builder at once. Files you mark as generated
+   (`review_skip`, or `linguist-generated` in `.gitattributes`) are left
+   out of the review. Findings send the issue back to its builder, with
+   the reasons, in the same model session. A re-review is told what
+   earlier rounds found, what the rework changed and what you ruled on
+   the issue, and says of each earlier finding whether it still holds;
+   only a finding that still holds makes it a repeat that waits for you,
+   while new findings go back to the builder (up to `review_rounds`).
+   A worker lost to a crash, a reboot or an aiq update is restarted
+   without charging the work, and parked as an aiq fault after
+   `fault_retries`.
 3. **Reviewed work is gated and published.** aiq merges it with main,
    runs your gate (once per tree), and publishes it to `main` with its
    proof. A red gate or a conflict sends it back to its builder with the
