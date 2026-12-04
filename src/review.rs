@@ -95,7 +95,7 @@ pub fn review_tier(cfg: &Config, issue: &Value) -> String {
 pub fn pick(cfg: &Config, tier: &str) -> (String, String) {
     let default = match tier {
         "light" => "claude:haiku",
-        "deep" => "claude:opus",
+        "deep" | "triage" => "claude:opus",
         _ => "claude:sonnet",
     };
     let p = cfg.get(&format!("tier.{tier}"), default);

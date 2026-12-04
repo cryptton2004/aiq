@@ -43,4 +43,5 @@ pub const FEATURES: &[&str] = &[
     "late-projects",
     "review-findings",
     "worker-faults",
+    "triage-jobs",
 ];

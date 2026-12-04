@@ -200,6 +200,12 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
         "pause" => Ok(crate::peak::cmd_pause(repo, true, body["reason"].as_str())?.json),
         "resume" => Ok(crate::peak::cmd_pause(repo, false, None)?.json),
         "regate" => crate::regate::regate(repo, cfg, s(body, "id")?),
+        "overrule" => {
+            let job = s(body, "id")?
+                .parse::<i64>()
+                .map_err(|_| AiqError::usage("\"id\" must be the triage job's number"))?;
+            crate::triage_apply::overrule(repo, cfg, job)
+        }
         "allow" => {
             let id = s(body, "id")?;
             let r = crate::project::cmd_allow(repo, cfg, id)?.json;

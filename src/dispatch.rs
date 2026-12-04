@@ -102,7 +102,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     rows.extend(refines);
     let (retros, reflecting) = crate::retro::collect(&ait, repo, cfg)?;
     rows.extend(retros);
-    let verifying = verifying + evidencing + framing + refining + reflecting;
+    let (triages, triaging) = crate::triage::collect(&ait, repo, cfg)?;
+    rows.extend(triages);
+    let verifying = verifying + evidencing + framing + refining + reflecting + triaging;
     rows.extend(crate::slots::start(
         &ait, repo, cfg, &running, &paused, verifying,
     )?);

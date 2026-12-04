@@ -23,6 +23,7 @@ fn names(cfg: &Config) -> Vec<String> {
     for k in cfg.values.keys() {
         if let Some(t) = k.strip_prefix("tier.")
             && t != "frame"
+            && t != "triage"
             && !v.iter().any(|x| x == t)
         {
             v.push(t.to_string());

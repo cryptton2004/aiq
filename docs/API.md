@@ -199,7 +199,7 @@ dashboard page itself: the `X-Aiq: 1` header, and an `Origin` that is
 absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`.
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
 `refuse`, `drop`, `allow`, `promote` (`id`, `text`), `regate` (`id`; answers
-like `aiq regate`), `fix_link`, `set`
+like `aiq regate`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
 (`key`, `value`: text, a number or true/false, `""` going back to the file;
 optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
 `{"key", "value", "until_ms"}`; any config key aiq knows, family keys
@@ -250,7 +250,21 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-05, api 1 (latest)**: new optional config key
+- **2026-12-05, api 1 (latest)**: triage. New optional config keys
+  `triage_jobs` (default `off`), `triage_max` (2), `tier.triage`
+  (`claude:opus`), `timeout.triage` (15) and `budget.triage` (300000);
+  `skills.triage` is a valid key. New job kind `triage` and its rows
+  (`kind: "triage"`, states `started`, `triaging`, `skipped`, `lost`,
+  `stale`, `owner`, `applied`, with `action`). New events `triage`/
+  `started`, `skipped`, `stale`, `owner`, `applied`, `regate`, and
+  `owner`/`overruled`. `/api/<p>/waits` gains `decided` (`[{"id", "job",
+  "at_ms", "action", "headline", "facts", "to", "change", "options",
+  "cmd"}]`), `suggest` (`[{"id", "at_ms", "line", "from"}]`) and
+  `triage` (bool); an item triage left with the owner gains the fact
+  `aiq's triage`. New action `overrule` (`id`: the triage job's number;
+  `NOT_FOUND`, `REFUSED` when already overruled, `BUSY` while a worker
+  holds the issue). `features` gains `triage-jobs`.
+- **2026-12-05, api 1 (earlier)**: new optional config key
   `fault_retries` (default 2). A build or review whose worker vanished
   gets `data.aiq_error` and an `aiq-error` event (`verify`/`aiq-error` is
   new) and is restarted uncharged; a job not found once stays `building`

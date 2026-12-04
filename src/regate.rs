@@ -39,9 +39,22 @@ pub fn last_refusal_was_red(show: &Value) -> bool {
         .is_some_and(|c| c == "gate-red")
 }
 
-/// Puts `id` back in review on its existing branch.
+/// Puts `id` back in review on its existing branch, for the owner.
 pub fn regate(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
-    let ait = Ait::new(repo, cfg)?.as_session(OWNER);
+    regate_as(repo, cfg, id, OWNER, None)
+}
+
+/// [`regate`] as `session`. With `by` (aiq's triage, its job), the note is
+/// `triage: gate again ...`: it starts no count afresh, so a second red
+/// still blocks the issue for the owner.
+pub fn regate_as(
+    repo: &Repo,
+    cfg: &Config,
+    id: &str,
+    session: &str,
+    by: Option<i64>,
+) -> Result<Value> {
+    let ait = Ait::new(repo, cfg)?.as_session(session);
     let show = ait.show(id)?;
     let state = show["issue"]["state"].as_str().unwrap_or("").to_string();
     if state != "ready" && state != "blocked" {
@@ -93,16 +106,22 @@ pub fn regate(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     if reviews.is_empty() || !open.is_empty() {
         return Err(refused(id, "its reviews are not all done"));
     }
-    let why = format!(
-        "owner: gate again at {} (the last red gate was judged false)",
-        short(&tip)
-    );
+    let why = match by {
+        None => format!(
+            "owner: gate again at {} (the last red gate was judged false)",
+            short(&tip)
+        ),
+        Some(job) => format!(
+            "triage: gate again at {} (triage job {job} judged the red false)",
+            short(&tip)
+        ),
+    };
     ait.call(&["state", id, "in_review", "--reason", &why, "--force"])?;
     ait.note(id, &why)?;
     events::append(
         repo,
         Some(id),
-        "owner",
+        if by.is_some() { "triage" } else { "owner" },
         "regate",
         json!({"reason": why, "tip": tip, "from": state}),
     )?;

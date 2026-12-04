@@ -173,7 +173,19 @@ open the breaker, and shows as an aiq error on the Bridge. A worker that
 vanishes (a crash, a reboot, an aiq update) is treated the same way. After
 `fault_retries` (2) such faults on one issue, aiq parks it as an "aiq
 fault" on Waits on me with a Try again button, instead of retrying for
-ever. If ait has a
+ever.
+
+Triage (`triage_jobs = on`, off by default) lets a stop be settled before
+it waits on you. Keep a `decisions` file on main (`decisions =
+DECISIONS.md`), one decision per line, and pick a `tier.triage`
+(`claude:opus` by default) that differs from the model your builders use:
+triage does not start on the model that did the work. Each issue gets at
+most `triage_max` (2) triage jobs, each within `timeout.triage` (15
+minutes) and `budget.triage` (300,000 tokens), in free worker slots only.
+Its rulings show under "Decided for you" on Waits on me, with Overrule;
+they never count toward `needs_you_max`. When you answer a stop triage
+left with you, Waits on me offers a line for your decisions file to copy
+and edit; aiq never writes the file. If ait has a
 `wip.in_review` limit, aiq starts no new build while review is full and
 holds finished builds until there is room (`review_lane_hold = off` turns
 this off). A worker waiting on a long tool call (a pre-gate check) gets

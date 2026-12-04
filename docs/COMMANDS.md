@@ -129,6 +129,9 @@ own config.
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) |
 | `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions |
+| `triage_jobs` | `off`; `on` sends the stops listed under "Triage jobs" to a triage worker before they wait on the owner |
+| `triage_max` | `2`; triage jobs per issue in all, whatever their causes |
+| `tier.triage` / `timeout.triage` / `budget.triage` / `pack.triage` | `claude:opus` / `15` / `300000` / none (triage jobs; the model must differ from the one that last built or reviewed the issue) |
 | `frame_when_idle` | `on`: a worker slot left free after every buildable issue has started plans the next issue `ait next --frame` offers; `off` turns it off |
 | `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) |
 | `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) |
@@ -932,6 +935,51 @@ The owner's push of main (default remote `origin`): `ait backup`, `ait
 check --git` (problems refuse with 7), then a fast-forward-only push of
 main; git refuses anything else (4) and aiq never forces. Refused (4)
 inside a worker (`AIQ_JOB_TOKEN` set).
+
+### Triage jobs
+
+With `triage_jobs = on` (off by default), a `blocked` issue whose reason
+is one of these stops gets one triage job before it waits on the owner:
+`build stopped twice: ...`, `review stopped twice: ...`, `finish refused
+[<cause>]: ...` (not a protected path), `aiq fault: ...`, and a
+`question: ...` that blocked it because frame jobs are off (with them on,
+the planner takes the question; each question goes to one of the two).
+Never an owner stop, a wait on another issue, `finish held twice`, a
+protected path, the breaker, approvals or spend.
+
+- **Its proposal.** The worker reads the stop, the issue, its newest
+  notes and the `decisions` file as main has it, and writes to
+  `AIQ_PLAN`: `action: <a>`, `why: <one sentence>`, and for `decided`
+  `rule: <a line of the decisions file>` and `answer: <the ruling>`, for
+  `split` `split: <title>; <title>`. Allowed actions per stop: aiq fault
+  `retry`/`owner`; build `retry`/`decided`/`split`/`owner`; review
+  `review-again`/`owner`; red gate `regate`/`decided`/`split`/`owner`;
+  other refusals `decided`/`split`/`owner`; question `decided`/`owner`.
+- **Checked, then applied once.** Anything else, a `decided` whose rule
+  is not in the decisions file on main, or an issue whose stop, claim or
+  branch tip changed while triage ran (row `stale`) applies nothing.
+  `retry` and `review-again` make the issue `ready`; `regate` puts it in
+  review on its branch like `aiq regate`, but as aiq (`triage: gate again
+  ...`), so a second red still blocks it; `decided` adds the note
+  `answer: <ruling> (triage job <n>, from the decisions file: "<rule>")`
+  and makes it ready. A triage answer never starts the refusal count
+  afresh. `split` adds a `triage: proposes a split` note and, like
+  `owner`, leaves the issue with the owner, with triage's words on its
+  Waits on me item. Each stop is triaged once.
+- **Caps.** `triage_max` jobs per issue, `timeout.triage`,
+  `budget.triage`, free worker slots only. A job lost to aiq's fault is
+  not counted and runs again, up to `fault_retries`. If `tier.triage`
+  resolves to the model that last built or reviewed the issue, no job
+  starts (row `skipped`).
+- **Waits on me.** "Decided for you" lists the rulings of the last 3
+  days, each with Overrule: while the issue is not done, it goes back to
+  `blocked` with the stop it had (`the owner overruled triage job <n>:
+  ... wake: owner`) and is not triaged again; once done, a follow-up idea
+  is filed instead. Overrule is refused (`BUSY`) while a worker holds the
+  issue. These rulings are not open items: the badge and `needs_you_max`
+  count, as before, only blocked issues that wake the owner and the
+  standing alarms. An answer you give to a stop triage left with you
+  comes back as a suggested decisions-file line to copy and edit.
 
 ### Frame jobs
 
