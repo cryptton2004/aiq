@@ -1293,6 +1293,8 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         .unwrap()
         .to_string();
     assert!(why.contains("finish refused [review]"), "{why}");
+    // The tick only starts the rework's worker: wait for its engine to run.
+    common::agent::wait_for(|| t.engine_calls().len() >= 4);
     let calls = t.engine_calls();
     let first = calls[0].split("--session-id ").nth(1).unwrap().to_string();
     assert!(
