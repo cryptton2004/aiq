@@ -32,8 +32,9 @@ use crate::{git, integrate, jobs, launch};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use verdict::{Verdict, parse, refuted, unread};
+use verdict::{Verdict, concrete, parse, refuted};
 
+mod read;
 mod verdict;
 
 /// Open review children nobody holds, whose parent is in review.
@@ -108,7 +109,7 @@ fn launch_one(
     rev: &Value,
     attempt: i64,
     stops: i64,
-    refute: Option<&[String]>,
+    refute: Option<(&[String], &[String])>,
 ) -> Result<Value> {
     let rid = rev["id"].as_str().unwrap_or("");
     let parent = rev["parent"].as_str().unwrap_or("");
@@ -176,7 +177,7 @@ fn launch_one(
             let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
             (brief, unshown)
         }
-        Some(f) => (
+        Some((f, _)) => (
             crate::brief::refute(&show, &base, &tip, f, &verdict),
             Vec::new(),
         ),
@@ -214,7 +215,8 @@ fn launch_one(
         "stops": stops,
         "mode": if refute.is_some() { "refute" } else { "review" },
         "impact": if refute.is_some() { Value::Null } else { crate::trials::arm_value(cfg, parent) },
-        "findings": refute.unwrap_or_default(),
+        "findings": refute.map(|r| r.0).unwrap_or_default(),
+        "partial": refute.map(|r| r.1).unwrap_or_default(),
         "unshown": unshown,
     });
     c.execute(
@@ -252,6 +254,14 @@ pub fn remove_worktree(repo: &Repo, dir: &Path) {
     let d = dir.to_string_lossy().to_string();
     let _ = git::run(&repo.root, &["worktree", "remove", "--force", &d]);
     let _ = git::run(&repo.root, &["worktree", "prune"]);
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.as_str().map(str::to_string))
+        .collect()
 }
 
 fn risk_high(show: &Value) -> bool {
@@ -359,16 +369,43 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     } else {
         let text = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""));
         let read = if j.data["mode"] == "refute" {
-            Ok(refuted(&text.unwrap_or_default(), &j.data["findings"]))
+            let v = refuted(&text.unwrap_or_default(), &j.data["findings"]);
+            let partial = strs(&j.data["partial"]);
+            if v.pass && !partial.is_empty() {
+                // Every finding was refuted, but the review that made them
+                // never read all of the change: it cannot pass on that.
+                Err(format!(
+                    "every finding was refuted, but the review never read {} of the files \
+                     the brief did not show",
+                    partial.len()
+                ))
+            } else {
+                Ok((v, Vec::new()))
+            }
         } else {
             let log =
                 std::fs::read_to_string(j.data["log"].as_str().unwrap_or("")).unwrap_or_default();
+            let tip = j.data["tip"].as_str().unwrap_or("");
+            let exists = |f: &str| {
+                git::run(&repo.root, &["cat-file", "-e", &format!("{tip}:{f}")]).is_ok_and(|r| r.ok)
+            };
             text.map_err(|_| "it wrote no verdict".to_string())
                 .and_then(|t| parse(&t))
-                .and_then(|v| unread(v, &j.data["unshown"], &log))
+                .and_then(|v| {
+                    let m = read::missing(&v.read, &j.data["unshown"], &log);
+                    if m.files.is_empty() {
+                        Ok((v, Vec::new()))
+                    } else if !v.pass && concrete(&v.findings, &m.files, exists) {
+                        // A concrete fail goes back to the builder at once;
+                        // the files it left unread are remembered.
+                        Ok((v, m.files))
+                    } else {
+                        Err(m.why())
+                    }
+                })
         };
         match read {
-            Ok(v) => return verdict_done(ait, &me, repo, cfg, j, &g, &v),
+            Ok((v, partial)) => return verdict_done(ait, &me, repo, cfg, j, &g, &v, &partial),
             Err(w) => match j.data["why"].as_str().filter(|w| !w.is_empty()) {
                 Some(e) => format!("{w} ({e})"),
                 None => w,
@@ -417,6 +454,7 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     Ok(r)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn verdict_done(
     ait: &Ait,
     me: &Ait,
@@ -425,6 +463,7 @@ fn verdict_done(
     j: &Open,
     g: &str,
     v: &Verdict,
+    partial: &[String],
 ) -> Result<Value> {
     let rid = j.issue.as_str();
     let parent = j.data["parent"].as_str().unwrap_or("");
@@ -485,7 +524,15 @@ fn verdict_done(
     if j.data["mode"] != "refute" && was != "dropped" && risk_high(&ait.show(parent)?) {
         set_state(j.id, "ok")?;
         let rev = ait.show(rid)?;
-        let mut r = launch_one(ait, repo, cfg, &rev["issue"], 1, 0, Some(&v.findings))?;
+        let mut r = launch_one(
+            ait,
+            repo,
+            cfg,
+            &rev["issue"],
+            1,
+            0,
+            Some((&v.findings, partial)),
+        )?;
         r["state"] = json!("refuting");
         return Ok(r);
     }
@@ -494,10 +541,21 @@ fn verdict_done(
         me.state(rid, "dropped", &format!("changes requested: {summary}"))?;
     }
     crate::claims::release_dropped(ait, repo, cfg, rid)?;
-    let msg: String = format!("{summary}; findings:{findings}")
+    // A repeat is a fail that upholds an earlier round's finding; new
+    // findings go back to the builder.
+    let held =
+        crate::review_history::held(&crate::review_history::rounds(repo, parent)?, &v.earlier);
+    let mut msg: String = format!("{summary}; findings:{findings}")
         .chars()
-        .take(1500)
+        .take(1400)
         .collect();
+    if !held.is_empty() {
+        msg.push_str(&format!(
+            "; {}{}",
+            crate::review_history::STILL_HOLD,
+            held.join(", ")
+        ));
+    }
     // Sent back once only: a collect that is repeated after the parent
     // already left review does not refuse it again.
     let row = if ait.fresh(&["show", parent])?["issue"]["state"] == "in_review" {
@@ -511,7 +569,8 @@ fn verdict_done(
         Some(rid),
         "verify",
         "failed",
-        json!({"job": j.id, "parent": parent, "summary": summary, "findings": v.findings}),
+        json!({"job": j.id, "parent": parent, "summary": summary, "findings": v.findings,
+            "held": held, "unread": partial}),
     )?;
     Ok(
         json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,

@@ -115,6 +115,7 @@ own config.
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
 | `review_diff_lines` | `800` (diff lines a review brief shows, whole files only; changed files that do not fit are listed, and the reviewer must read each) |
+| `review_rounds` | `3`; failed reviews of one issue (since the owner last answered) before it waits for the owner. A fail that upholds an earlier round's finding waits sooner, at `refuse_blocked_same`; `refuse_blocked_total` still counts every refusal, and whichever is reached first blocks |
 | `review_skip` | none; comma-separated globs (as `protected_paths`) of changed files a review leaves out and need not read, such as lockfiles. Files `.gitattributes` marks `linguist-generated` are left out too |
 | `review_rules` / `review_rules_lines` | none / `200`; a file in the repository with the project's rules for every change. Its text as the reviewed change has it goes into every review brief under "Project rules", at most that many lines (the brief says when it was cut), with a sixth check ("the change follows the project's rules above") and a `rules` finding kind. Unset, or no such file in the change: nothing is said |
 | `review_facts` / `review_facts_lines` / `review_facts_seconds` | none / `100` / `120`; a command run in the review's checkout before each review (`{base}` and `{tip}` filled in, `AIQ_BASE` and `AIQ_TIP` set; it should only read). Its stdout goes into the brief under "Facts about this change", at most that many lines. If it fails, prints nothing or runs too long, the brief says the facts are missing and the review runs anyway |
@@ -1054,9 +1055,11 @@ issue is in review is reviewed by a headless worker:
   diff and the cited tests. No note or handoff of the builder's is in it.
   The diff is shown file by file, whole files only, while it fits in
   `review_diff_lines`; a file is never cut in the middle. Every changed
-  file that does not fit is listed under "Files not shown above" with the
-  exact command that shows it (`git diff <base> <tip> -- "<path>"`), and
-  the brief says every changed file must be read before a pass or a fail.
+  file that does not fit is listed under "Files not shown above", followed
+  by commands that show them a folder at a time (`git diff <base> <tip> --
+  '<path>' '<path>' ...`, each path named in single quotes, each command
+  sized to print about 600 diff lines at most), and the brief says every
+  changed file must be read before a pass.
   Files matched by `review_skip`, or marked `linguist-generated` in the
   change's `.gitattributes`, are not shown and not required; the brief
   lists them under "Files left out". It asks for four lenses (criteria, tests,
@@ -1077,19 +1080,39 @@ issue is in review is reviewed by a headless worker:
   the file in `AIQ_VERDICT`. Pass: aiq closes the review as the reviewer
   (`ait done --ran <model>`; findings are noted). Fail (at least one
   finding): the review is dropped and the issue goes back to ready with
-  `finish refused [review]: <summary>; findings: ...`, counted like a red
-  gate (`refuse_blocked_same`, `refuse_blocked_total`); its rework resumes
-  the builder's session with the findings. Rows: `started`, `reviewing`,
+  `finish refused [review]: <summary>; findings: ...`; its rework resumes
+  the builder's session with the findings. A `verdict:` line that says
+  neither `pass` nor `fail` is no verdict. Rows: `started`, `reviewing`,
   `passed`, `changes requested`.
-- **Every listed file is read, or the verdict does not count.** aiq checks
-  the reviewer's own tool calls in its engine log: a file counts as read
-  when the session opened it, or ran `git diff`, `git show` or a file
-  printer (`cat`, `type`, `Get-Content`, ...) naming it, or ran a whole
-  `git diff` with no paths (not `--stat` or `--name-only`). A verdict
-  given without reading one of the listed files is not usable (the reason
-  names them), so the review starts again as below. An engine whose log
-  holds no tool calls is taken at its word: its verdict names each listed
+- **When a failed review waits for the owner.** A second failed review is
+  a repeat only when it upholds an earlier round's finding: then it is
+  blocked at `refuse_blocked_same`, as before. A fail with only new
+  findings goes back to the builder, until `review_rounds` failed reviews
+  (or `refuse_blocked_total` refusals of any cause) since the owner last
+  answered. The refusal of a repeat ends `; earlier findings still hold:
+  R1.2, ...`. The same rule decides which failed reviews the breaker
+  counts as wasted: only a repeat.
+- **Every listed file is read before a pass.** aiq checks what the
+  reviewer's commands printed, in its engine log: a file counts as read
+  when a successful tool result holds its `diff --git` header with its
+  change after it (so a folder, glob or variable path counts, but not
+  `--stat` or `--name-only`, a header with nothing after it, or the last
+  file of an output the engine cut short), or when the session read the
+  file itself from its start. A pass given without reading one of the
+  listed files is not usable (the reason names them), so the review starts
+  again as below. An engine that logs tool calls but no results is judged
+  by its commands' text (a read of the file, `git diff`/`git show` or a
+  file printer naming it, or a whole `git diff` with no paths); one that
+  logs no tool calls is taken at its word: its verdict names each listed
   file on a `read: <path>` line.
+- **A concrete fail is acted on even with files unread.** A fail with at
+  least one finding that names a file and line (`<lens> | <file>:<line> |
+  <what>`), where the file is in the change and is not one the reviewer
+  left unread, goes back to the builder at once. A `scope:` line or a
+  finding with no line is not enough. On a `risk-high` issue such a fail
+  still gets its refutation pass; if that refutes every finding, the
+  change does not pass on it: the review runs again, as a reviewer that
+  left no usable verdict.
 - **A review reads; it does not run.** The brief says the gate builds the
   change and runs every cited test after the review, so the reviewer runs
   no builds or tests (their output filled reviewers' context with
@@ -1099,13 +1122,20 @@ issue is in review is reviewed by a headless worker:
   adds already exists.
 - **A re-review knows its history.** From the second review of an issue
   on, the brief adds "Earlier review rounds" (the findings each earlier
-  failed review upheld), "What the rework changed" (the diff from the last
+  failed review upheld, each with an id `R<round>.<n>`; the reviewer
+  writes `earlier: <id> | holds`, `fixed` or `withdrawn` for each, and one
+  it does not mark counts as still holding), "What the rework changed" (the diff from the last
   reviewed commit to this one, up to `review_diff_lines`) and "How to judge
   a re-review": an earlier finding that still holds fails the change, and
   so does anything the rework broke (a failing criterion, a weakened test,
   unwired code, a broken rule); a new point about code the rework did not
   touch is a `finding:` line on a `verdict: pass`, so each round no longer
   starts from scratch (one issue took eight builds of fresh findings).
+- **The owner's rulings.** The brief has "The owner's rulings on this
+  issue": every `answer:` or `owner:` note the owner wrote (not one an aiq
+  session wrote, such as a planning job's answer, and not `owner: gate
+  again`), each after the `question:` it answers, as part of the outcome.
+  Builder notes and handoffs stay out.
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
@@ -1632,7 +1662,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/review.rs` | blind review jobs |
 | `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
 | `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
-| `src/review/verdict.rs` | reading a reviewer's verdict file, a refutation, and the read check |
+| `src/review/verdict.rs` | reading a reviewer's verdict file and a refutation, and whether a fail is concrete |
+| `src/review/read.rs` | the proof that a reviewer read every file its brief did not show |
 | `src/review_history.rs` | what a re-review is told about earlier rounds |
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |

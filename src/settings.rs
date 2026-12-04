@@ -155,6 +155,7 @@ pub const ALL: &[Setting] = &[
     s("prompt.verify", WORK, Path, "", Local, "The review prompt file. Unset: aiq's own."),
     s("pack.build", WORK, Path, "", Local, "A folder copied into each build. Unset: none."),
     s("pack.verify", WORK, Path, "", Local, "A folder copied into each review. Unset: none."),
+    s("review_rounds", REVIEW, Num(1, 100), "3", Live, "Failed reviews of one issue before it waits for the owner (a repeat of an earlier finding waits sooner)."),
     s("review_diff_lines", REVIEW, Num(0, 1_000_000), "800", Live, "Diff lines a review brief shows; files past it are listed and must be read."),
     s("review_skip", REVIEW, Paths, "", Live, "Files reviews neither show nor require, e.g. *.lock."),
     s("review_rules", REVIEW, Path, "", Local, "The project's rules file put into each review brief. Unset: none."),

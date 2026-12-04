@@ -211,7 +211,8 @@ skills differ. Set `boot_budget` a little above that, so the dashboard
 tells you if it grows. Only a build that starts a fresh session is
 compared: a resumed session replays its earlier conversation, and a
 review's brief carries the diff (whole files, up to `review_diff_lines`;
-the reviewer reads the rest with git), so neither counts as start-up. The brief
+the reviewer reads the rest with git, a folder at a time), so neither
+counts as start-up. The brief
 itself is taken off (counted at most, a token per two bytes), so a long
 rebuild brief does not raise the alarm. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
