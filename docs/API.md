@@ -244,6 +244,12 @@ part of the contract yet.
 
 ## 6. Changelog
 
+- **2026-12-04, api 1 (later)**: the brief of a second or later review of
+  an issue has the sections "Earlier review rounds", "What the rework
+  changed" and "How to judge a re-review". A rework that submits the same
+  commit again after the owner's answer gets its own `submitted <sha>`
+  note under its new claim, so integration no longer waits on it.
+
 - **2026-12-04, api 1 (later)**: an issue whose own gate went red and was
   charged is gated alone until it goes green; the rest of a batch lands
   without it (gate rows and `pass` lines show it as a batch of one).

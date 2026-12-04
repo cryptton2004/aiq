@@ -409,12 +409,16 @@ fn submit(
     if !moved && let Some(why) = crate::backpressure::review_lane_full(ait, cfg)? {
         return crate::backpressure::hold(repo, j.id, id, sha, &j.data, &why);
     }
+    // Once per sha under this claim: integration reads the note of the
+    // current claim, so a rework that submits the same sha again (nothing
+    // changed after the owner's answer) still needs its own.
     let note = format!("submitted {sha}");
-    let noted = show["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|n| n["body"].as_str() == Some(note.as_str()));
+    let generation = show["claim"]["generation"].as_i64();
+    let noted = show["notes"].as_array().into_iter().flatten().any(|n| {
+        n["body"].as_str() == Some(note.as_str())
+            && generation.is_some()
+            && n["generation"].as_i64() == generation
+    });
     if !noted {
         me.note(id, &note)?;
     }

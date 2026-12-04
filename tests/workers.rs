@@ -1338,8 +1338,35 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     // The owner brings it back with an answer: the rework follows the
     // answer, so changing nothing the refusal named is not "no progress".
     t.ait_ok(&["note", &a, "answer: built.txt is right as it is"]);
+    // Normal risk from here: no refutation pass, whose brief would take the
+    // review brief's file name in the scripted engine.
+    t.ait_ok(&["edit", &a, "--labels", "plain", "--force"]);
     t.ait_ok(&["state", &a, "ready", "--reason", "answered", "--force"]);
     t.tick_until(&[], |o| state(o, &a) == "submitted");
+
+    // Its second review is told what the first upheld, and judges whether
+    // that still holds instead of reviewing from scratch (one issue took
+    // eight builds of fresh findings, 2026-12-03).
+    let second = || {
+        std::fs::read_dir(&t.dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("engine.ctl.brief.")
+            })
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .find(|b| b.contains("## Earlier review rounds"))
+    };
+    t.tick_until(&[], |_| second().is_some());
+    let brief = second().unwrap();
+    assert!(brief.contains("This is review round 2"), "{brief}");
+    assert!(
+        brief.contains("- round 1: tests | built.txt:1 | nothing runs it"),
+        "{brief}"
+    );
+    assert!(brief.contains("## How to judge a re-review"), "{brief}");
 }
 
 #[test]

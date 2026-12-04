@@ -77,7 +77,9 @@ gate, workers, and a smoke test.
    criteria and the diff, plus the project's own rules file and facts
    command when the config names them (`review_rules`, `review_facts`).
    It may search the codebase for reuse but runs nothing. Findings send the issue back to its builder,
-   with the reasons, in the same model session.
+   with the reasons, in the same model session. A re-review is told what
+   earlier rounds found and what the rework changed, and judges whether
+   those findings still hold rather than starting from scratch.
 3. **Reviewed work is gated and published.** aiq merges it with main,
    runs your gate (once per tree), and publishes it to `main` with its
    proof. A red gate or a conflict sends it back to its builder with the

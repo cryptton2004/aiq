@@ -1033,6 +1033,15 @@ issue is in review is reviewed by a headless worker:
   400,000 to 1,900,000 tokens per review) and judges from the diff. It may
   open other files and search the codebase, to check whether what the diff
   adds already exists.
+- **A re-review knows its history.** From the second review of an issue
+  on, the brief adds "Earlier review rounds" (the findings each earlier
+  failed review upheld), "What the rework changed" (the diff from the last
+  reviewed commit to this one, up to `review_diff_lines`) and "How to judge
+  a re-review": an earlier finding that still holds fails the change, and
+  so does anything the rework broke (a failing criterion, a weakened test,
+  unwired code, a broken rule); a new point about code the rework did not
+  touch is a `finding:` line on a `verdict: pass`, so each round no longer
+  starts from scratch (one issue took eight builds of fresh findings).
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
@@ -1522,6 +1531,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
 | `src/review.rs` | blind review jobs |
+| `src/verdict.rs` | reading a reviewer's verdict file and a refutation |
+| `src/review_history.rs` | what a re-review is told about earlier rounds |
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |
 | `src/refine.rs` | the refinery for small conflicts |

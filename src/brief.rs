@@ -310,6 +310,7 @@ pub fn review(
             lines.len()
         ));
     }
+    t.push_str(&crate::review_history::section(repo, cfg, id, tip)?);
     let tests = proof::cited_tests(&crit);
     if !tests.is_empty() {
         t.push_str(&format!(
