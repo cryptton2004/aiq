@@ -96,7 +96,6 @@ pub fn referee(cfg: &Config) -> String {
 pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // A batch's events name no single issue; their data lists the members.
     let issue = (t.members.len() == 1).then_some(t.id);
-    let minutes = cfg.num("gate_timeout_minutes")?;
     let c = db::open()?;
     // A result counts only under the referee it was earned under: the
     // gate, evidence and holdout commands (the dashboard may change them).
@@ -119,15 +118,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             return Ok(Outcome::Green { passed: g.passed });
         }
         if g.result == "red" && !g.charged {
-            return red(
-                repo,
-                cfg,
-                t,
-                g.code,
-                &g.failed,
-                std::path::Path::new(&g.log),
-                minutes,
-            );
+            // A cached red keeps no stop reason of its own: the line aiq
+            // writes at the end of a hung gate's log says it hung.
+            let log = std::path::Path::new(&g.log);
+            let hung = g.code.is_none()
+                && std::fs::read_to_string(log).is_ok_and(|l| l.contains(crate::gate::HUNG));
+            return red(repo, cfg, t, g.code, hung, &g.failed, log);
         }
     }
     // Another project's gate may hold a resource this one needs. The locks
@@ -275,7 +271,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         crate::redgate::env_clear(repo)?;
         Outcome::Green { passed: ran.passed }
     } else {
-        let o = red(repo, cfg, t, ran.code, &ran.failed, &ran.log, minutes)?;
+        let o = red(repo, cfg, t, ran.code, ran.hung, &ran.failed, &ran.log)?;
         if let Outcome::Red { diag, class, .. } = &o {
             ev["step"] = json!(diag.step);
             ev["errors"] = json!(diag.errors);
@@ -297,16 +293,16 @@ fn red(
     cfg: &Config,
     t: &Tree,
     code: Option<i32>,
+    hung: bool,
     failed: &[String],
     log: &std::path::Path,
-    minutes: u64,
 ) -> Result<Outcome> {
+    let minutes = cfg.num("gate_timeout_minutes")?;
     let results = log.parent().map(|d| d.join("results"));
     let strip = repo.gate_worktree(cfg).to_string_lossy().to_string();
     let diag = crate::redgate::diagnose(log, results.as_deref(), &strip);
     let flaky = crate::measures::flaky_tests(&repo.project)?;
-    let hung =
-        code.is_none() && std::fs::read_to_string(log).is_ok_and(|l| l.contains(crate::gate::HUNG));
+    let hung = hung && code.is_none();
     let mut class = if hung {
         crate::redgate::Class::Hung
     } else {
@@ -321,6 +317,10 @@ fn red(
             code.is_none(),
         ) {
             class = crate::redgate::Class::Suspect(failed.to_vec());
+        } else if code.is_none() && failed.is_empty() && diag.step.is_none() {
+            // Stopped at the time limit with nothing else wrong: slow, not
+            // yet the branch's (gated once more, alone, before a charge).
+            class = crate::redgate::Class::TimedOut(minutes);
         }
     }
     let head = if hung {

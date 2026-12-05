@@ -46,4 +46,6 @@ pub const FEATURES: &[&str] = &[
     "owner-touches",
     "triage-jobs",
     "publish-record",
+    "memory-hold",
+    "gate-timeout-retry",
 ];

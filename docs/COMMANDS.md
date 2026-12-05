@@ -72,7 +72,7 @@ own config.
 | `worktrees` | `../{repo}.worktrees` (relative to the main worktree; `{repo}` is its folder name) |
 | `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
-| `gate_timeout_minutes` | `45` |
+| `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
 | `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
 | `task_branch` | `task/{id}` |
@@ -102,6 +102,7 @@ own config.
 | `fault_retries` | `2`; how many times aiq restarts an issue's build, review or planning worker lost to its own fault or the machine's (a vanished worker, an engine aiq could not start) before it parks the issue as an aiq fault |
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
+| `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). Missing or old samples hold nothing. `0` turns it off |
 | `goal` | none; one line put at the top of every brief |
 | `prompt.build` | none; a file (in the repository) appended to every build brief |
 | `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) |
@@ -530,8 +531,12 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      refusals since the owner last answered, sent it back or had it gated
      again;
    - **the machine's** (the step's output names LocalDB or SQL Server
-     failing, a refused connection, a full disk, a file in use): not
-     charged. Quota or rate-limit words in a gate's output are the change's
+     failing, a refused connection, a full disk, a file in use, or the
+     runtime or the OS running out of memory: `System.OutOfMemoryException`,
+     `GC heap initialization failed`, `0x8007000E`, `The paging file is too
+     small`, `os error 1455`, `Insufficient system resources exist`, on a
+     line of the failing step's own output that is not a test's assertion
+     or expectation quoting it): not charged. Quota or rate-limit words in a gate's output are the change's
      (a test of a rate limiter prints them). The issue stays in review (row `waiting`, cause
      `gate-environment`) and is gated again after 15, 30, then every 60
      minutes; from the second such red in a row a `gate` item under
@@ -558,10 +563,17 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      10; aiq stopped it and wrote `aiq: the gate hung` at the end of its
      log): gated again at once, not charged; a second hang on the same tip
      waits 15, 30, then 60 minutes like the machine's, with a `gate` item
-     for the owner, and is never charged.
+     for the owner, and is never charged;
+   - **a gate that ran out of time** (stopped at `gate_timeout_minutes`
+     with no failing step and no failing test named): gated once more at
+     once, alone, not charged (row `waiting`, cause `gate-timeout`). The
+     same merged commit running out of time again under the same limit is
+     the branch's, charged with the reason `the gate ran out of time twice
+     on the same commit: ...`. Any other red of the issue in between, or a
+     new commit, makes the next timeout a first one again.
 
    The `gate red` event carries `step`, `errors` and `class` (`branch`,
-   `environment`, `flake`, `others`, `suspect`, `hung`).
+   `environment`, `flake`, `others`, `suspect`, `hung`, `timeout`).
 4. After green, everything is read again: the authority, the criteria, and
    each `test:` key must name a test in `passed-tests.txt`. A key may leave
    out the class or carry more of it than the gate wrote (`test:M`,
@@ -1638,11 +1650,13 @@ A marker on the dashboard's charts (a new prompt, a model change), with an
 optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
 paused, breaker) once a minute for the charts and the Machines page, on a
-thread of its own. A sample takes at most about 30 seconds: aiq.db first,
-then ait (each call at most 20 s), the OS, and the worktrees' size
-(measured again at most every 30 minutes). A stage that would start later
-is skipped and listed in the sample's `skipped`; each sample records how
-long its stages took (`took_ms`) and a stage's error (`error`).
+thread of its own. A sample takes at most about 30 seconds: the machine
+first (CPU, memory and free disk, from one OS call of at most 20 s), then
+aiq.db, then ait (each call at most 20 s and never past the 30 seconds).
+A stage that would start later is skipped and listed in the sample's
+`skipped`; each sample records how long its stages took (`took_ms`) and a
+stage's error (`error`). A sample's rows are written together. A sample
+that fails is said on `aiq run`'s stderr, at most once per 15 minutes.
 
 Every ait call aiq makes has a time limit: 120 seconds for routine calls
 (claims, notes, state changes, show, list, next), none for maintenance

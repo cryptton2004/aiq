@@ -234,6 +234,11 @@ fn rounds(
                     rows.push(row);
                     continue;
                 }
+                let msg = if matches!(class, crate::redgate::Class::TimedOut(_)) {
+                    crate::timeout::twice(&msg)
+                } else {
+                    msg
+                };
                 let red = crate::repeat::Red {
                     failed: &failed,
                     tip: &m.auth.tip,

@@ -252,7 +252,23 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-05, api 1 (latest)**: a green gate's outcome is always
+- **2026-12-05, api 1 (latest)**: reds the machine caused. A red gate
+  whose failing step's output says the runtime or the OS ran out of memory
+  is class `environment` (cause `gate-environment`, not charged). A gate
+  stopped at `gate_timeout_minutes` with no failing step or test named is
+  class `timeout`: the first time on a merged commit, row `waiting` with
+  cause `gate-timeout` and event `integrate`/`waiting` (cause
+  `gate-timeout`), not charged; the second time, charged with a reason
+  starting `the gate ran out of time twice on the same commit`. New
+  optional config key `memory_hold` (85, 0 is off): a new build-hold reason
+  `memory in use is N% (memory_hold = M); no new build starts until it
+  drops`, in the tick's idle row and `aiq status`. The machine sample no
+  longer has `worktrees_mb` (the walk over the worktrees could stall the
+  sampler for 40 minutes), and the Bridge's Worktrees tile is gone. An
+  agent's `check` answer gains `hung`. `features` gains `memory-hold` and
+  `gate-timeout-retry`.
+
+- **2026-12-05, api 1 (earlier)**: a green gate's outcome is always
   written down. New events `integrate`/`waiting`, `error` and `parked`
   (`reason`, `next`, `merge`, `tries`) and `publish`/`queued` (`reason`,
   `merge`, `verdict`: the queue's answer) for members of a green gate,

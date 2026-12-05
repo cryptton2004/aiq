@@ -365,6 +365,9 @@ pub fn cmd_run(
         // (2026-12-04). Each sample is bounded and stops at `stop`.
         s.spawn(move || {
             let relaxed = std::sync::atomic::Ordering::Relaxed;
+            // A failed sample is said on stderr (aiq run's log), at most
+            // once per 15 minutes: an event would need the same aiq.db.
+            let mut said: Option<std::time::Instant> = None;
             loop {
                 if crate::migrate::moved().ok().flatten().is_some() {
                     sh.stop.store(true, relaxed);
@@ -373,10 +376,19 @@ pub fn cmd_run(
                 let now_cfg: Vec<(&Repo, Config)> =
                     owned.iter().map(|(r, c)| (r, c.clone())).collect();
                 let ms = sh.longest.load(relaxed);
-                if let Ok(true) = crate::telemetry::sample(&now_cfg, ms, sh.stop) {
-                    // Only a written sample starts a new longest tick (unless
-                    // a longer one ended meanwhile).
-                    let _ = sh.longest.compare_exchange(ms, 0, relaxed, relaxed);
+                match crate::telemetry::sample(&now_cfg, ms, sh.stop) {
+                    Ok(true) => {
+                        // Only a written sample starts a new longest tick
+                        // (unless a longer one ended meanwhile).
+                        let _ = sh.longest.compare_exchange(ms, 0, relaxed, relaxed);
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        if said.is_none_or(|t| t.elapsed() >= Duration::from_secs(900)) {
+                            eprintln!("aiq run: sample failed: {}", e.message);
+                            said = Some(std::time::Instant::now());
+                        }
+                    }
                 }
                 let wake = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
                 while std::time::Instant::now() < wake {
