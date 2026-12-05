@@ -9,6 +9,9 @@ overwrites anything in your own checkout. You watch and steer from a local
 dashboard; agents and scripts use a CLI that always answers in JSON.
 Everything runs on your PC: no server, no account.
 
+What aiq is for, and the test every change to it must pass, is in
+[NORTH-STAR.md](NORTH-STAR.md).
+
 ![The Bridge: tiles, the link to ait, goal measures and the lanes](docs/screenshots/bridge.png)
 
 ## Why not a plain merge queue?

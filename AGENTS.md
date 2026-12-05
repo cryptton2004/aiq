@@ -6,6 +6,7 @@ This repository is **`aiq`**: one Rust binary that owns the merge queue (and, in
 
 ## 0. Before you start
 
+0. Read `NORTH-STAR.md`. Every change must pass its test: name the value it serves and the number that will show it, in the plan, the commit body and the pull request. A change that serves none of the values is not built without the owner's explicit OK.
 1. Read `docs/COMMANDS.md` (what is built) and, if present, the owner's local design notes in `design/` (`design/aiq-design.md`; they are not in git). Its slice list (§9) says what to build next.
 2. Do not start implementation work that depends on an **open** owner decision in those notes (§10). If a task needs one, stop and ask the owner.
 3. Run `git status`. If the tree has changes you did not make, do not touch, stage, stash or discard them; ask.
