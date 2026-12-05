@@ -327,7 +327,7 @@ fn check(host: &Host, t: &Value) -> Result<Value> {
     let ran = crate::gate::run(&repo, &cfg, &key, &wt, &here, &env, &mut |_| Ok(()))?
         .ok_or_else(|| AiqError::config(format!("no {key} command")))?;
     upload(host, id, &here, "", &["in.bundle"])?;
-    Ok(json!({"code": ran.code, "seconds": ran.seconds}))
+    Ok(json!({"code": ran.code, "seconds": ran.seconds, "hung": ran.hung}))
 }
 
 #[cfg(test)]

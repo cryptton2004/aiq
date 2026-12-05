@@ -47,4 +47,6 @@ pub const FEATURES: &[&str] = &[
     "triage-jobs",
     "publish-record",
     "idle-reasons",
+    "memory-hold",
+    "gate-timeout-retry",
 ];

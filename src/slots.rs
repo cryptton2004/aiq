@@ -88,9 +88,12 @@ pub fn start(
     // The owner's delegations next, in the order given; `--now` ones even
     // in peak hours or while paused.
     let hold = crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)?;
+    // Memory nearly full holds every new build, rework and main red's fix
+    // included; only `--now` delegations still start.
+    let memory = crate::holds::memory(cfg)?;
     let free = workers.saturating_sub(running.len() + others);
     let mut wip_full = false;
-    for r in crate::delegate::start(ait, repo, cfg, free, hold.as_deref())? {
+    for r in crate::delegate::start(ait, repo, cfg, free, hold.as_deref().or(memory.as_deref()))? {
         if r["state"] == "building" || r["state"] == "rework" {
             running.push((r["issue"].as_str().unwrap_or("").to_string(), -1));
         } else if r["state"] == "framing" {
@@ -147,6 +150,7 @@ pub fn start(
             || paused.iter().any(|p| p == id)
             || running.len() >= workers
             || lane_full.is_some()
+            || memory.is_some()
         {
             continue;
         }
@@ -174,6 +178,7 @@ pub fn start(
     if let Some(red) = crate::mainred::current(repo)?
         && let Some(bug) = red["bug"].as_str().filter(|b| !b.is_empty())
         && running.len() < workers
+        && memory.is_none()
         && !running.iter().any(|(r, _)| r == bug)
         && !paused.iter().any(|p| p == bug)
     {

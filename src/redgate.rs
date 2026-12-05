@@ -13,7 +13,7 @@
 //!   test: rework for the builder, with the step and the error in the
 //!   reason. Only the same failure again goes to the owner;
 //! - **environment**: the machine, not the change (LocalDB or SQL Server not
-//!   starting, a refused connection, a full disk): the issue
+//!   starting, a refused connection, a full disk, memory running out): the issue
 //!   stays in review and is gated again later, never charged;
 //! - **flake**: every failing test is one that failed before on a tree that
 //!   later passed: gated again, never charged;
@@ -28,7 +28,10 @@
 //!   notice (the door test that failed on DOC-9-10 and APP-9-03);
 //! - **hung**: the gate used no CPU for `gate_hang_minutes` and aiq stopped
 //!   it: gated again at once, never charged; a second hang on the same tip
-//!   waits like the environment and asks the owner.
+//!   waits like the environment and asks the owner;
+//! - **timeout**: stopped at `gate_timeout_minutes` with no failing step or
+//!   test named: gated once more, alone, not charged; the same merged tree
+//!   running out of time again is the branch's ([`crate::timeout`]).
 
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
@@ -37,26 +40,6 @@ use crate::events::{self, now_i64};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::Path;
-
-/// Words in a failing step's output that mean the machine failed, not the
-/// change (lower case).
-///
-/// No quota or rate-limit words: a gate's output is test output, and a test
-/// of a rate limiter prints them. The engine never runs inside a gate, so
-/// such words there are always the change's (2026-12-04).
-const ENVIRONMENT: [&str; 11] = [
-    "localdb",
-    "sql server",
-    "a network-related or instance-specific error",
-    "error: 26 - error locating server",
-    "connection refused",
-    "could not connect to",
-    "no space left on device",
-    "there is not enough space on the disk",
-    "being used by another process",
-    "the process cannot access the file",
-    "econnreset",
-];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Class {
@@ -69,6 +52,9 @@ pub enum Class {
     Suspect(Vec<String>),
     /// The gate used no CPU for `gate_hang_minutes` and was stopped.
     Hung,
+    /// Stopped at its time limit (minutes) with no failing step or test
+    /// named ([`crate::timeout`]).
+    TimedOut(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +63,9 @@ pub struct Diagnosis {
     pub step: Option<String>,
     /// Its first error lines (at most three).
     pub errors: Vec<String>,
+    /// What the runtime or the OS said ran out (memory), when the step's
+    /// own output says so ([`crate::redwords::out_of_memory`]).
+    pub machine: Option<&'static str>,
 }
 
 impl Diagnosis {
@@ -176,6 +165,11 @@ pub fn diagnose_text(text: &str, listed: Option<String>, strip: &str) -> Diagnos
             || low.contains("exception")
     };
     let mut errors: Vec<String> = Vec::new();
+    // Memory running out comes first: it explains whatever follows.
+    let machine = crate::redwords::out_of_memory(&block).map(|(what, line)| {
+        errors.push(shorten(&line, strip));
+        what
+    });
     for l in block.iter().filter(|l| is_error(l)) {
         let s = shorten(l, strip);
         if !s.is_empty() && !errors.contains(&s) {
@@ -193,14 +187,24 @@ pub fn diagnose_text(text: &str, listed: Option<String>, strip: &str) -> Diagnos
             .take(2)
             .collect();
     }
-    Diagnosis { step, errors }
+    Diagnosis {
+        step,
+        errors,
+        machine,
+    }
 }
 
 /// Whose fault the red was. `flaky` lists tests known to fail and then
 /// pass on the same tree.
 pub fn classify(d: &Diagnosis, failed: &[String], flaky: &[String], timed_out: bool) -> Class {
+    if let Some(what) = d.machine {
+        return Class::Environment(format!("the machine ran {what} during the gate"));
+    }
     let text = format!("{} {}", d.step.as_deref().unwrap_or(""), d.errors.join(" ")).to_lowercase();
-    if let Some(p) = ENVIRONMENT.iter().find(|p| text.contains(*p)) {
+    if let Some(p) = crate::redwords::ENVIRONMENT
+        .iter()
+        .find(|p| text.contains(*p))
+    {
         return Class::Environment(format!("the gate's output mentions \"{p}\""));
     }
     if !timed_out && !failed.is_empty() && failed.iter().all(|t| flaky.contains(t)) {
@@ -217,6 +221,7 @@ pub fn class_name(c: &Class) -> &'static str {
         Class::Others(_) => "others",
         Class::Suspect(_) => "suspect",
         Class::Hung => "hung",
+        Class::TimedOut(_) => "timeout",
     }
 }
 
@@ -345,6 +350,11 @@ pub fn not_charged(
     class: &Class,
 ) -> Result<Option<Value>> {
     let c = db::open()?;
+    if let Class::TimedOut(limit) = class {
+        return crate::timeout::retry(&c, repo, id, tree, msg, *limit);
+    }
+    // Any other red in between: a later timeout is a first one again.
+    crate::timeout::reset(&c, &repo.project, id)?;
     let was: Value = db::kv_get(&c, &repo.project, &env_key(id))?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or(Value::Null);

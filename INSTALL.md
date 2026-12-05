@@ -87,6 +87,16 @@ starting while it runs. A gate whose processes all sit at zero CPU for
 change again, charged to nobody. A gate that legitimately waits that long
 without using CPU (on a remote service, say) needs a higher value.
 
+A gate should leave nothing running when it ends. Build servers that
+outlive the gate (a compiler's or build tool's reusable worker
+processes, for example) keep their memory, and on a busy PC the next
+gates and builds run out of it. Have the gate shut down the servers it
+started, or turn server reuse off for its builds. aiq does not end them
+itself: it cannot tell a gate's leftover from a process that only looks
+like one. While memory in use stays at or above `memory_hold` (85%), aiq
+starts no new build, and a red whose output says memory ran out is
+charged to nobody.
+
 So that a red gate tells the builder what to fix, have the gate print a
 line `FAIL <step> (...)` for its failing step, followed by a block
 `=== <step>: FAIL ...` with that step's output (or write the step's name to

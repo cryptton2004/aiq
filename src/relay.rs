@@ -222,11 +222,20 @@ pub fn check(
             .map(str::to_string)
             .collect()
     };
+    let code = r["code"].as_i64().and_then(|c| i32::try_from(c).ok());
+    let log = dir.join(format!("{key}.log"));
+    // An agent older than `hung` in its answer: the line aiq writes at the
+    // end of a hung gate's log says so.
+    let hung = code.is_none()
+        && r["hung"].as_bool().unwrap_or_else(|| {
+            std::fs::read_to_string(&log).is_ok_and(|l| l.contains(crate::gate::HUNG))
+        });
     Ok(Some(Ran {
-        code: r["code"].as_i64().and_then(|c| i32::try_from(c).ok()),
+        code,
+        hung,
         seconds: r["seconds"].as_u64().unwrap_or(0),
         passed: read("passed-tests.txt"),
         failed: read("failed-tests.txt"),
-        log: dir.join(format!("{key}.log")),
+        log,
     }))
 }

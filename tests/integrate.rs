@@ -561,6 +561,67 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
             .iter()
             .any(|n| n.starts_with("finish refused"))
     );
+
+    // A busy PC ran out of memory mid-gate (2026-12-05): the machine's,
+    // not the branch's. Not charged, gated again later.
+    ctl(
+        &t,
+        "exit 1\nsay   FAIL   Build (Release) (0:31, exit 1)\n\
+         say === Build (Release): FAIL; the last lines ===\n\
+         say Unhandled exception. System.OutOfMemoryException: Exception of type 'System.OutOfMemoryException' was thrown.\n",
+    );
+    let (m, _) = t.reviewed("Memory", &[("oom.txt", "oom\n")], &["test:M.Works"]);
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &m);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    assert_eq!(r["cause"], "gate-environment", "{}", o.stdout);
+    assert!(
+        r["reason"].as_str().unwrap().contains("ran out of memory"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(t.issue(&m)["issue"]["state"], "in_review");
+    assert!(
+        !notes(&t, &m)
+            .iter()
+            .any(|n| n.starts_with("finish refused"))
+    );
+    t.ait_ok(&["state", &m, "dropped", "--reason", "test", "--force"]);
+
+    // A gate stopped at its time limit with nothing named as failing (a
+    // busy PC, 2026-12-05) is gated once more, alone, not charged; the
+    // same commit running out of time again is the branch's.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    let cfg = cfg.replace(
+        "gate_hang_minutes = 1\n",
+        "gate_hang_minutes = 0\ngate_timeout_minutes = 2\n",
+    );
+    std::fs::write(t.cfg(), cfg).unwrap();
+    ctl(&t, "sleep 8\n");
+    let (s, _) = t.reviewed("Slow", &[("slow.txt", "slow\n")], &["test:S.Works"]);
+    let gates = t.gate_calls().len();
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &s);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    assert_eq!(r["cause"], "gate-timeout", "{}", o.stdout);
+    assert_eq!(t.issue(&s)["issue"]["state"], "in_review");
+    assert!(
+        !notes(&t, &s)
+            .iter()
+            .any(|n| n.starts_with("finish refused"))
+    );
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &s);
+    assert_eq!(t.gate_calls().len(), gates + 2, "gated once more at once");
+    assert_eq!(r["to"], "ready", "{}", o.stdout);
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("the gate ran out of time twice on the same commit"),
+        "{}",
+        o.stdout
+    );
 }
 
 #[test]
