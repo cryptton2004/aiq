@@ -1622,19 +1622,25 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         "{reason}"
     );
     // The blocked issue keeps its builder's claim. The owner drops it in
-    // ait itself: the next tick releases aiq's claim, and ait's own check
-    // has nothing left to report about it.
+    // ait itself: no claim is left on it, and ait's own check has nothing
+    // to report about it. A recent ait (v0.3.5 does) frees the claim on
+    // `dropped`; with an older ait the next tick releases aiq's claim.
     assert_eq!(t.issue(&a)["claim"]["session"], format!("aiq-build-{a}"));
     t.ait_ok(&["state", &a, "dropped", "--reason", "not wanted", "--force"]);
     let o = t.aiq_cfg(&["tick"]);
-    assert_eq!(o.code, 0, "{}", o.stdout);
-    let row = o.json["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["issue"] == a.as_str() && r["state"] == "released")
-        .unwrap_or_else(|| panic!("no released row: {}", o.stdout));
-    assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+    if t.issue(&a)["claim"]["session"].is_null() && o.code != 0 {
+        // ait freed it: the tick has nothing to release.
+        assert_eq!(o.json["error"]["code"], "NOTHING_TO_DO", "{}", o.stdout);
+    } else {
+        assert_eq!(o.code, 0, "{}", o.stdout);
+        let row = o.json["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["issue"] == a.as_str() && r["state"] == "released")
+            .unwrap_or_else(|| panic!("no released row: {}", o.stdout));
+        assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+    }
     assert!(t.issue(&a)["claim"]["session"].is_null(), "{}", t.issue(&a));
     let check = t.ait(&["check"]);
     assert!(

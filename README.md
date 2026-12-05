@@ -218,8 +218,8 @@ cargo test --all-targets
 ```
 
 The scenarios drive a real ait through `AIT_EXE`. `build.ps1 -Gate` finds
-the sibling `..\issue-tracker` build by itself. CI builds the ait commit
-pinned in `tools/aiq/ait-version`. The code is written and maintained by
+the sibling `..\issue-tracker` build by itself. CI downloads the ait
+release pinned in `tools/aiq/ait-version` and checks its sha256. The code is written and maintained by
 AI agents under the rules in [AGENTS.md](AGENTS.md): no `unsafe`, no panics
 in normal code, tests for every behaviour, and no new dependencies without
 approval. Each change goes through its own pull request with green CI.

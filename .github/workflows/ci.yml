@@ -37,22 +37,27 @@ jobs:
           git --version
 
       # The scenarios run the real ait (AIT_EXE). The ait they need is pinned
-      # in tools/aiq/ait-version (a tag or commit of cryptton2004/ait); it is
-      # built here from source, never cached.
-      - name: Read the pinned ait
-        run: echo "AIT_REF=$(tr -d '[:space:]' < tools/aiq/ait-version)" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: cryptton2004/ait
-          ref: ${{ env.AIT_REF }}
-          path: _ait
-
-      - name: Build the pinned ait
+      # in tools/aiq/ait-version (a release tag of cryptton2004/ait, like
+      # v0.3.5). CI downloads that release's zip for this runner, checks it
+      # against the release's sha256 file and unpacks it; nothing is built.
+      - name: Download the pinned ait release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          cargo build --release --locked --manifest-path _ait/Cargo.toml
-          exe="$PWD/_ait/target/release/ait"
-          [ -f "$exe.exe" ] && exe="$exe.exe"
+          tag="$(tr -d '[:space:]' < tools/aiq/ait-version)"
+          case "$RUNNER_OS" in
+            Windows) os=windows-x64; bin=ait.exe ;;
+            Linux) os=linux-x64; bin=ait ;;
+            *) echo "no ait release for $RUNNER_OS" >&2; exit 1 ;;
+          esac
+          name="ait-$tag-$os"
+          mkdir -p _ait && cd _ait
+          gh release download "$tag" --repo cryptton2004/ait \
+            --pattern "$name.zip" --pattern "$name.zip.sha256"
+          sha256sum -c "$name.zip.sha256"
+          if command -v unzip > /dev/null; then unzip -q "$name.zip"; else 7z x -y "$name.zip" > /dev/null; fi
+          exe="$PWD/$name/$bin"
+          chmod +x "$exe"
           "$exe" version --json
           echo "AIT_EXE=$exe" >> "$GITHUB_ENV"
 
