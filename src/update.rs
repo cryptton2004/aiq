@@ -375,9 +375,15 @@ fn install(cand: &Path) -> Result<Value> {
         std::fs::rename(&prev, &aside)?;
         let _ = std::fs::remove_file(&aside);
     }
+    // The new exe is copied beside the old one first, so the swap itself
+    // is two renames; while it runs, no other copy may take the PC's record.
+    let staged = cur.with_file_name(format!("aiq.new-{stamp}{EXE}"));
+    std::fs::copy(cand, &staged)?;
+    let _swap = crate::installed::Swap::begin();
     std::fs::rename(&cur, &prev)?;
-    if let Err(e) = std::fs::copy(cand, &cur) {
+    if let Err(e) = std::fs::rename(&staged, &cur) {
         let _ = std::fs::rename(&prev, &cur);
+        let _ = std::fs::remove_file(&staged);
         return Err(e.into());
     }
     sweep(&cur);
@@ -421,6 +427,7 @@ pub fn rollback() -> Result<Value> {
         ));
     }
     let tmp = cur.with_file_name(format!("aiq.old-{}{EXE}", crate::events::now_i64()));
+    let _swap = crate::installed::Swap::begin();
     std::fs::rename(&cur, &tmp)?;
     if let Err(e) = std::fs::rename(&prev, &cur) {
         let _ = std::fs::rename(&tmp, &cur);

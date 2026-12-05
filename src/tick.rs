@@ -391,10 +391,28 @@ pub fn cmd_run(
                 }
             }
         });
+        // The exe file, on a thread of its own: looking at a replaced file
+        // runs it (`version --json`), which must never hold up the
+        // heartbeat. A replaced file restarts the run like the restart file.
+        let file = &file;
+        s.spawn(move || {
+            let relaxed = std::sync::atomic::Ordering::Relaxed;
+            loop {
+                let wake = std::time::Instant::now() + Duration::from_secs(5);
+                while std::time::Instant::now() < wake {
+                    if done.load(relaxed) || sh.stop.load(relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if file.replaced() {
+                    sh.stop.store(true, relaxed);
+                }
+            }
+        });
         // The heartbeat, from this thread, which does nothing slow: it
         // writes one small file and looks for the restart file.
         let mut next_beat = std::time::Instant::now();
-        let mut next_look = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             if std::time::Instant::now() >= next_beat {
                 let now = crate::events::now_i64().to_string();
@@ -403,12 +421,6 @@ pub fn cmd_run(
             }
             if restart.exists() {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-            if std::time::Instant::now() >= next_look {
-                if file.replaced() {
-                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                next_look = std::time::Instant::now() + Duration::from_secs(5);
             }
             if !sh.any_alive() {
                 done.store(true, std::sync::atomic::Ordering::Relaxed);

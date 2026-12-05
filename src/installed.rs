@@ -55,7 +55,46 @@ fn version_of(exe: &Path) -> String {
 pub fn recorded() -> Option<PathBuf> {
     let text = std::fs::read_to_string(record().ok()?).ok()?;
     let p = PathBuf::from(text.trim());
-    (!text.trim().is_empty() && p.is_file()).then_some(p)
+    if text.trim().is_empty() {
+        return None;
+    }
+    // While an update swaps the exe the file is briefly missing: the record
+    // still stands.
+    (p.is_file() || swapping()).then_some(p)
+}
+
+fn swap_file() -> Option<PathBuf> {
+    crate::home::dir().ok().map(|h| h.join("updating"))
+}
+
+/// True while an update or rollback swaps the exe (a marker younger than
+/// two minutes, so one left by a crash does not count for long).
+fn swapping() -> bool {
+    swap_file()
+        .and_then(|f| std::fs::metadata(f).ok()?.modified().ok())
+        .and_then(|m| m.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(120))
+}
+
+/// Marks an exe swap for its lifetime.
+pub struct Swap(Option<PathBuf>);
+
+impl Swap {
+    pub fn begin() -> Swap {
+        let f = swap_file();
+        if let Some(f) = &f {
+            let _ = std::fs::write(f, "");
+        }
+        Swap(f)
+    }
+}
+
+impl Drop for Swap {
+    fn drop(&mut self) {
+        if let Some(f) = &self.0 {
+            let _ = std::fs::remove_file(f);
+        }
+    }
 }
 
 /// Checks that this exe is the PC's aiq before `command` runs; records it
@@ -96,13 +135,17 @@ pub fn check(command: &str) -> Result<()> {
             ),
         )
         .next(format!(
-            "\"{0}\" {command}; or, to make this copy the PC's aiq: \"{0}\" update --from \"{1}\", then delete {1}",
+            "\"{0}\" {command}; or, to install this copy's version as the PC's aiq: \"{0}\" update --from \"{1}\", then delete {1}",
             r.display(),
             me.display()
         ))),
         Some(_) => Ok(()),
         None => {
-            std::fs::write(record()?, format!("{}\n", me.display()))?;
+            // A record that cannot be written never stops aiq: the next
+            // long-lived command tries again.
+            if let Ok(r) = record() {
+                let _ = std::fs::write(r, format!("{}\n", me.display()));
+            }
             Ok(())
         }
     }
@@ -167,10 +210,26 @@ pub fn versions() -> Value {
         .and_then(|h| std::fs::read_to_string(h.join("run.json")).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
-    let waiting = home
-        .as_ref()
-        .and_then(|h| std::fs::read_to_string(h.join("restart")).ok())
-        .map(|t| t.trim().to_string());
+    // An update made while no run was going also leaves the restart file:
+    // it waits only when it is newer than the run that is going.
+    let started = run["started_ms"].as_i64();
+    let waiting = home.as_ref().and_then(|h| {
+        let f = h.join("restart");
+        let at = std::fs::metadata(&f)
+            .ok()?
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        let at = i64::try_from(at).ok()?;
+        if started.is_none_or(|s| at < s) {
+            return None;
+        }
+        std::fs::read_to_string(&f)
+            .ok()
+            .map(|t| t.trim().to_string())
+    });
     let this = env!("CARGO_PKG_VERSION");
     let run_version = run["version"].as_str();
     let alarm = match (run_version, &waiting) {

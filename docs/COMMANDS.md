@@ -250,6 +250,9 @@ copy that runs `aiq run`, `aiq serve`, `aiq agent` or `aiq update` (not
 inside a registered project's repository is always refused for them. When
 the recorded file no longer exists, the next copy records itself. Other
 commands (`status`, `tick`, `version`, ...) run from any copy.
+The guarantee is per `AIQ_HOME`: the run and the dashboard that share it
+end up on one version once the run's current tick and gates have ended.
+Workers already running finish on the exe they started with.
 
 - With no option: asks GitHub for the latest release, and when it is newer
   downloads its zip and the `.sha256` file published beside it, checks one
