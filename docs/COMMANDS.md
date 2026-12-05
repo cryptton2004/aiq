@@ -103,6 +103,8 @@ own config.
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
 | `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). Missing or old samples hold nothing. `0` turns it off |
+| `stop_advice` | none; the advice a builder stopped twice gets when aiq starts it once more in a fresh session instead of asking you (unset: a second stop waits on you) |
+| `stop_retries` | `1` (fresh sessions with `stop_advice` per issue before a stop waits on you; your answer on the issue starts the count again) |
 | `goal` | none; one line put at the top of every brief |
 | `prompt.build` | none; a file (in the repository) appended to every build brief |
 | `prompt_prohibitions_max` | `3` (`aiq lint-prompts` fails a prompt with more prohibition lines) |
@@ -144,6 +146,7 @@ own config.
 | `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) |
 | `breaker_failures` / `breaker_window` | `3` / `30` minutes (failed jobs in the window that open the breaker; `0` turns this cause off) |
 | `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more wasted jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) |
+| `idle_alarm_minutes` | `30` (ready work, a free build slot and no build started this long is a Waits on me item and a `needs_you` entry of kind `idle`, with the reason; `0` turns it off) |
 | `gate_wait_minutes` | `120` (reviews done this long and still not integrated is a `STALLED: gate wait` line) |
 | `publish_retries` | `2` (times aiq tries again to publish a green gate whose publish failed, before it parks the issue on Waits on me; `0` parks at once) |
 | `gate_resources` | none; comma-separated names of what the gate holds exclusively (e.g. `localdb`): gates of different projects run at once unless they share a name |
@@ -328,8 +331,14 @@ when ait cannot be reached. With an engine set, `workers: N of M build
 slot(s) idle: <why>` says why slots sit idle, by the same checks in the
 same order as dispatch: paused, peak hours, the engine's plan usage limit
 (with its reset time), the breaker (with its reason), the owner's queue at
-`needs_you_max`; then "N issue(s) ready to build; the next tick starts
-them", or "nothing ready to build" only when ait has nothing buildable. A
+`needs_you_max`; then "N issue(s) ready; the last tick started none:
+<its reasons>" when the last scheduling tick started nothing and said why,
+else "N issue(s) ready to build; the next tick starts them", or "nothing
+ready to build" only when ait has nothing buildable. Ready work with a free
+slot and no build started for `idle_alarm_minutes` (30) is a `NEEDS YOU`
+line with that reason (`needs_you` entry of kind `idle`) and an item on
+Waits on me. An issue in review whose green merge waits in the publish
+queue says so on its stall line instead of "integration has not taken it". A
 standing boot alarm that the current `boot_budget` covers is cleared, not
 shown.
 
@@ -732,7 +741,13 @@ workers; nobody needs to be at the PC.
   worker slot taken. It is submitted on the first tick with room. No new
   build or rework starts meanwhile (row `idle`: `ait's review lane is
   full (8/8 in review): gates are the bottleneck; ...`); main red's fix
-  still goes first. `review_lane_hold = off` turns this off.
+  still goes first. `review_lane_hold = off` turns this off. A lane full
+  only of work no gate can move (merges in the publish queue, issues held
+  for you at a protected path or for their evidence) is not gate pressure:
+  new builds start, up to `workers` finished builds held for a place, and
+  the tick says so in a row `note` (`... only of work no gate can move
+  (N in the publish queue, M held ...)`). A ready issue with an open
+  question is a row `skipped` with the question.
 - **aiq's own engine errors.** An engine that exits non-zero before its
   first turn (no model request), or answers `No conversation found` for a
   session aiq told it to resume, failed on how aiq started it, not on the
@@ -796,7 +811,11 @@ workers; nobody needs to be at the PC.
   same engine session through `resume.<name>` if set, with the reason in
   the brief (`resumed`). A worker that vanished is not a stop (above). A
   second stop sets the issue
-  `blocked` with `build stopped twice: <why> wake: owner` (`blocked`).
+  `blocked` with `build stopped twice: <why> wake: owner` (`blocked`),
+  unless `stop_advice` is set: then the second stop starts the build once
+  more (`stop_retries`) in a fresh session whose brief gives the stop and
+  the advice (`resumed`, one `build`/`advised` event), and only the stop
+  after that waits on you. Your answer on the issue starts the count again.
 - **Rework goes back to its builder.** An issue refused (red gate, conflict)
   or held after its build comes back to ready; its next build resumes the
   same engine session if the last build ended within `resume_hours`, with

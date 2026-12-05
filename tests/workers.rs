@@ -577,6 +577,47 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let needs = o.json["needs_you"].as_array().unwrap();
     assert!(!needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
 
+    // With standing advice (2026-12-05: six of eleven waits were builders
+    // aiq had stopped, all answered with the same words), a second stop
+    // starts the build once more in a fresh session with the advice, and
+    // only the stop after that waits on the owner.
+    let plain = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        format!("{plain}stop_advice = Run the tests in the foreground, filtered.\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
+    )
+    .unwrap();
+    let v = t.ready("Advised", "it is done");
+    t.tick_until(&fast, |o| state(o, &v) == "resumed");
+    let o = t.tick_until(&fast, |o| {
+        state(o, &v) == "resumed"
+            && worker(o, &v).unwrap()["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("Advice: Run the tests in the foreground"))
+    });
+    assert_ne!(t.issue(&v)["issue"]["state"], "blocked", "{}", o.stdout);
+    t.tick_until(&fast, |o| state(o, &v) == "blocked");
+    let calls: Vec<String> = t
+        .engine_calls()
+        .into_iter()
+        .filter(|c| c.starts_with(&format!("issue={v} ")))
+        .collect();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    // The advised run is a fresh session, told the stop and the advice.
+    assert!(!calls[2].contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.3"))).unwrap();
+    assert!(brief.contains("This is a new session"), "{brief}");
+    assert!(brief.contains("Run the tests in the foreground"), "{brief}");
+    t.ait_ok(&["state", &v, "dropped", "--reason", "test", "--force"]);
+    std::fs::write(t.cfg(), plain).unwrap();
+    // Its three stopped runs would open the breaker for what follows.
+    t.aiq_cfg(&["resume"]);
+
     // The plan usage limit (the 2026-12-02 overnight stall): a build that
     // dies on it is paused until the reset, not counted as a stop and not
     // sent to the owner; while the limit holds nothing is launched and
@@ -1183,6 +1224,17 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             r["state"] == "idle" && r["reason"].to_string().contains("review lane is full")
         });
     assert!(idle, "{}", o.stdout);
+    // Ready work that does not start is an alarm that says why (2026-12-05:
+    // four idle slots and ready work for four hours, and nothing said so).
+    // A minute lasts 1 ms here, so idle_alarm_minutes = 30 is 30 ms.
+    let mut env = lane.to_vec();
+    env.push(("AIQ_TEST_MINUTE_MS", "1"));
+    let st = t.aiq_env(&["status"], &env);
+    let alarm =
+        st.json["needs_you"].as_array().unwrap().iter().any(|a| {
+            a["kind"] == "idle" && a["reason"].to_string().contains("review lane is full")
+        });
+    assert!(alarm, "{}", st.stdout);
     assert!(
         !t.engine_calls()
             .iter()
@@ -1228,6 +1280,29 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             .count();
         assert_eq!(held, 1, "one event for the hold: {}", b["log"]);
     }
+    // A lane full only of work no gate can move is not gate pressure
+    // (2026-12-05: 8/8 in review, all queued for publish or held for the
+    // owner, and four slots idle for four hours): with N held at a
+    // protected path, the next ready issue starts, and the tick says why.
+    let plain = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(t.cfg(), format!("{plain}protected_paths = n.txt\n")).unwrap();
+    t.tick_until(&lane, |o| {
+        o.json["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| r["issue"] == n.as_str() && r["state"] == "held")
+    });
+    let m2 = t.ready("Next while held", "it starts");
+    let o = t.tick_until(&lane, |o| state(o, &m2) == "started");
+    let note = o.json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["state"] == "note" && r["reason"].to_string().contains("no gate can move"));
+    assert!(note, "{}", o.stdout);
+    t.ait_ok(&["state", &m2, "dropped", "--reason", "test", "--force"]);
+    std::fs::write(t.cfg(), plain).unwrap();
     t.tick_until(&lane, |_| t.issue(&n)["issue"]["state"] == "done");
 
     // The builder's session is gone when the review sends the work back:

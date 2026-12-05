@@ -198,7 +198,12 @@ left with you, Waits on me offers a line for your decisions file to copy
 and edit; aiq never writes the file. If ait has a
 `wip.in_review` limit, aiq starts no new build while review is full and
 holds finished builds until there is room (`review_lane_hold = off` turns
-this off). A worker waiting on a long tool call (a pre-gate check) gets
+this off); a review lane full only of merges waiting to publish or issues
+held for you does not stop new builds. Set `stop_advice` to the words you
+would give a builder that aiq stopped twice (no output, a repeated call,
+its ceiling): aiq then tries once more in a fresh session with them before
+asking you. Ready work that has not started for `idle_alarm_minutes` (30)
+shows on Waits on me with the reason. A worker waiting on a long tool call (a pre-gate check) gets
 `stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).
 
 `--tools` loads only the built-in tools a worker needs and

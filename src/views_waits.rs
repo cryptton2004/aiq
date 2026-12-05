@@ -187,6 +187,16 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "options": [opt("Close the breaker", "resume", false)],
             "cmd": "aiq resume"}));
     }
+    if let Some(a) = crate::stalls::idle_state(repo, cfg)?.and_then(|i| i.alarm) {
+        items.push(json!({"kind": "Idle with ready work", "tone": "bad", "id": "", "title": "",
+            "since": "", "ask": a,
+            "headline": "Ready work is not starting",
+            "facts": [fact("What happened", &a),
+                fact("Next step", "Clear what it names; builds start on the next tick once it is gone.")],
+            "change": "Nothing changes by itself while the reason stands; the item clears when a build starts.",
+            "why": "aiq could not start ready work on its own for longer than idle_alarm_minutes.",
+            "options": [{"label": "Open the Bridge", "link": "#bridge"}], "cmd": "aiq status"}));
+    }
     for m in missed(repo, cfg)? {
         items.push(m);
     }

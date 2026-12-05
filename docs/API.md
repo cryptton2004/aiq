@@ -268,6 +268,16 @@ part of the contract yet.
   agent's `check` answer gains `hung`. `features` gains `memory-hold` and
   `gate-timeout-retry`.
 
+- **2026-12-05, api 1 (earlier)**: new config keys `stop_advice`,
+  `stop_retries` and `idle_alarm_minutes`. New event `build`/`advised` (a
+  build stopped twice started once more in a fresh session with the
+  advice). New worker row state `note` (a reason, no issue: builds start
+  although ait's review lane is full, because it holds only queued or held
+  work), and a ready issue with an open question is a `skipped` row.
+  `aiq status --json` `needs_you` may hold an entry of kind `idle`; Waits
+  on me may hold an item of kind `Idle with ready work`. Feature
+  `idle-reasons`.
+
 - **2026-12-05, api 1 (earlier)**: a green gate's outcome is always
   written down. New events `integrate`/`waiting`, `error` and `parked`
   (`reason`, `next`, `merge`, `tries`) and `publish`/`queued` (`reason`,

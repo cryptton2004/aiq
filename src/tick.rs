@@ -91,7 +91,11 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     }
     crate::trials::markers(repo, cfg)?;
     let workers = crate::dispatch::pass(repo, cfg)?;
-    Ok(json!({"issues": rows, "workers": workers}))
+    let out = json!({"issues": rows, "workers": workers});
+    if let Ok(c) = crate::db::open() {
+        let _ = crate::db::kv_set(&c, &repo.project, START_REASONS, &reasons(&out));
+    }
+    Ok(out)
 }
 
 fn text(p: &Value) -> String {
@@ -161,11 +165,12 @@ fn text(p: &Value) -> String {
 
 fn empty(p: &Value) -> bool {
     let n = |k: &str| p[k].as_array().map(Vec::len).unwrap_or(0);
-    let working = p["workers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|w| !matches!(w["state"].as_str(), Some("idle" | "skipped" | "dropped")));
+    let working = p["workers"].as_array().into_iter().flatten().any(|w| {
+        !matches!(
+            w["state"].as_str(),
+            Some("idle" | "skipped" | "dropped" | "note")
+        )
+    });
     n("results") == 0 && n("issues") == 0 && p["canary"].is_null() && !working
 }
 
@@ -199,6 +204,47 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
     }
     let t = text(&p);
     Ok(Output::new(p, t))
+}
+
+const START_REASONS: &str = "start_reasons";
+
+/// Why the scheduling half started no build: its idle, skipped, waiting
+/// and note rows, kept so the dashboard can say why ready work waits.
+fn reasons(p: &Value) -> String {
+    let started = p["workers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|w| matches!(w["state"].as_str(), Some("started" | "rework" | "resumed")));
+    if started {
+        return String::new();
+    }
+    let parts: Vec<String> = p["workers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| {
+            matches!(
+                w["state"].as_str(),
+                Some("idle" | "skipped" | "waiting" | "note")
+            )
+        })
+        .take(6)
+        .map(|w| match w["issue"].as_str() {
+            Some(i) => format!("{i}: {}", line(w["reason"].as_str().unwrap_or(""), 160)),
+            None => line(w["reason"].as_str().unwrap_or(""), 200),
+        })
+        .collect();
+    parts.join("; ")
+}
+
+/// The last scheduling tick's reasons for starting nothing, if any.
+pub fn start_reasons(repo: &Repo) -> Option<String> {
+    let c = crate::db::open().ok()?;
+    crate::db::kv_get(&c, &repo.project, START_REASONS)
+        .ok()
+        .flatten()
+        .filter(|r| !r.is_empty())
 }
 
 /// One half of a pass of one project in `aiq run`: printed as it ends

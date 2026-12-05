@@ -130,7 +130,13 @@ pub fn start(
         };
     // A full review lane holds every build that would end in review
     // (`crate::backpressure`); main red's fix still goes first.
-    let lane_full = crate::backpressure::review_lane_full(ait, cfg)?;
+    let lane_full = match crate::backpressure::start_hold(ait, repo, cfg)? {
+        Ok(hold) => hold,
+        Err(why) => {
+            rows.push(json!({"state": "note", "reason": why}));
+            None
+        }
+    };
     // Rework first: issues sent back to ready while still claimed by their
     // builder's session go back to that session (deliver before new work).
     let prefix = cfg.get("session_prefix", "aiq-");
@@ -224,7 +230,12 @@ pub fn start(
                 if taken.iter().any(|t| t == id) {
                     continue;
                 }
-                if crate::frame::open_question(&ait.show(id)?).is_some() {
+                if let Some(q) = crate::frame::open_question(&ait.show(id)?) {
+                    // Said on the tick, so a ready issue that does not start
+                    // is never silent (2026-12-05).
+                    rows.push(json!({"issue": id, "state": "skipped",
+                        "reason": format!("an open question waits for its answer: {}", crate::output::line(&q, 200))}));
+                    taken.push(id.to_string());
                     continue;
                 }
                 if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {
