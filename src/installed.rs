@@ -112,12 +112,17 @@ pub fn check(command: &str) -> Result<()> {
 /// aiq is in place and this process should restart on it.
 pub struct Exe {
     path: PathBuf,
-    seen: Option<(u64, std::time::SystemTime)>,
+    seen: Option<Stamp>,
 }
 
-fn stamp(p: &Path) -> Option<(u64, std::time::SystemTime)> {
+/// Size, modified time and creation time. Windows keeps the modified time
+/// of a copied file, so a copy of a same-sized build is told apart by its
+/// creation time (where the file system has one).
+type Stamp = (u64, std::time::SystemTime, Option<std::time::SystemTime>);
+
+fn stamp(p: &Path) -> Option<Stamp> {
     let m = std::fs::metadata(p).ok()?;
-    Some((m.len(), m.modified().ok()?))
+    Some((m.len(), m.modified().ok()?, m.created().ok()))
 }
 
 impl Exe {

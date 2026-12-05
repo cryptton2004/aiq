@@ -247,6 +247,14 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
     std::thread::sleep(Duration::from_millis(1100));
     std::fs::rename(&exe, bin.join(format!("aiq.previous{x}"))).unwrap();
     std::fs::copy(common::BIN, &exe).unwrap();
+    // A new build has its own modified time (a copy keeps the source's on
+    // Windows, and this one is the same build).
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&exe)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
     wait_for("the run to restart on the new file", || {
         let p = run_json()["pid"].clone();
         !p.is_null() && p != pid
