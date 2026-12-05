@@ -95,6 +95,9 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
         }
         Some(m) => t.push_str(&format!("aiq run: last tick {m} min ago\n")),
     }
+    if let Some(a) = run["aiq"]["alarm"].as_str() {
+        t.push_str(&format!("AIQ VERSION: {a}\n"));
+    }
     for r in rows.iter().filter(|r| r["state"] == "held") {
         t.push_str(&format!(
             "HELD {} {}: {}\n",
@@ -212,6 +215,7 @@ pub fn cmd_line(repo: &Repo, cfg: &Config) -> Result<Output> {
                 "PAUSED",
                 "NEEDS YOU",
                 "AIQ RUN",
+                "AIQ VERSION",
                 "STALLED",
                 "HELD",
                 "WARNING",
@@ -251,11 +255,13 @@ pub fn heartbeat(cfg: &Config) -> Result<Value> {
         .ok()
         .and_then(|t| t.trim().parse::<i64>().ok());
     let limit = cfg.num("stale_tick_minutes")?;
-    Ok(match last {
+    let mut v = match last {
         None => json!({"last_tick_ms": null, "minutes_ago": null, "stale": true}),
         Some(ms) => {
             let ago = u64::try_from((crate::events::now_i64() - ms).max(0) / 60_000).unwrap_or(0);
             json!({"last_tick_ms": ms, "minutes_ago": ago, "stale": ago >= limit})
         }
-    })
+    };
+    v["aiq"] = crate::installed::versions();
+    Ok(v)
 }

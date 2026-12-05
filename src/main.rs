@@ -41,6 +41,7 @@ mod guard;
 mod holds;
 mod home;
 mod install;
+mod installed;
 mod integrate;
 mod interactive;
 mod jobs;
@@ -227,6 +228,9 @@ fn run(raw: &[String]) -> Result<Output> {
     if a.command == "update" {
         a.allow(&["from", "check", "rollback"])?;
         a.exactly(0, "update [--from <aiq.exe or zip>] [--check] [--rollback]")?;
+        if !a.flag("check") {
+            installed::check("update")?;
+        }
         return update::cmd_update(a.opt("from"), a.flag("check"), a.flag("rollback"));
     }
     if a.command == "workers" {
@@ -254,6 +258,7 @@ fn run(raw: &[String]) -> Result<Output> {
                 .next("on the host: aiq remote add <this PC's name>, and aiq serve --lan prints the fingerprint")
             })
         };
+        installed::check("agent")?;
         return agent::cmd_agent(&agent::Opts {
             host: need("host")?,
             token: need("token")?,
@@ -310,6 +315,7 @@ fn run(raw: &[String]) -> Result<Output> {
     if a.command == "run" && !single {
         a.allow(&["interval", "ticks"])?;
         a.exactly(0, "no arguments")?;
+        installed::check("run")?;
         let mut list = Vec::new();
         for p in home::projects()? {
             let repo = Repo::discover(&p.path)?;
@@ -367,6 +373,7 @@ fn run(raw: &[String]) -> Result<Output> {
         "run" => {
             a.allow(&["interval", "ticks"])?;
             a.exactly(0, "no arguments")?;
+            installed::check("run")?;
             let list = [(repo, cfg)];
             tick::cmd_run(
                 &list,
@@ -439,7 +446,9 @@ fn run(raw: &[String]) -> Result<Output> {
                 lan: a.flag("lan"),
                 lan_port: a.opt("lan-port"),
                 bind: a.opt("bind"),
+                follow: true,
             };
+            installed::check("serve")?;
             serve::cmd_serve(&repo, a.opt("config"), a.opt("port"), &lan)
         }
         "stats" => {

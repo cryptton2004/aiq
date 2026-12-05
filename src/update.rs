@@ -52,7 +52,7 @@ fn previous(cur: &Path) -> PathBuf {
 }
 
 /// `version --json` of an aiq binary, or why it is not one.
-fn probe(exe: &Path) -> std::result::Result<Value, String> {
+pub fn probe(exe: &Path) -> std::result::Result<Value, String> {
     let out = Command::new(exe)
         .args(["version", "--json"])
         .stdin(Stdio::null())

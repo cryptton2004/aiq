@@ -90,6 +90,9 @@ pub struct LanOpts<'a> {
     pub lan: bool,
     pub lan_port: Option<&'a str>,
     pub bind: Option<&'a str>,
+    /// Restart on the new exe when this one's file is replaced (`aiq serve`
+    /// itself; not a dashboard started inside another command).
+    pub follow: bool,
 }
 
 pub fn cmd_serve(
@@ -153,10 +156,24 @@ pub fn cmd_serve(
     // Each request on its own thread: the page asks for its parts at once,
     // and a slow part does not hold up the others. At most 16 at a time.
     let busy = std::sync::atomic::AtomicUsize::new(0);
+    let file = crate::installed::Exe::now()?;
     std::thread::scope(|sc| {
         if let Some(lan) = &lan {
             let h = &h;
             sc.spawn(move || crate::lan::run(h, lan));
+        }
+        if o.follow {
+            // Any update (`aiq update`, a copied file, the panel) reaches
+            // this dashboard too: it starts the new exe on the same port.
+            let (h, file) = (&h, &file);
+            sc.spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    if file.replaced() {
+                        respawn(h);
+                    }
+                }
+            });
         }
         for s in l.incoming() {
             let Ok(s) = s else { continue };

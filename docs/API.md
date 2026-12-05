@@ -252,7 +252,17 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-05, api 1 (latest)**: a green gate's outcome is always
+- **2026-12-05, api 1 (latest)**: one aiq per PC. `run`, `serve`, `agent`
+  and `update` (not `--check`) from a copy other than the one recorded in
+  `AIQ_HOME/installed`, or from a copy inside a registered project, answer
+  `REFUSED` (exit 4) with `next` naming the recorded aiq. `aiq run` writes
+  `AIQ_HOME/run.json` (`version`, `exe`, `pid`, `started_ms`) and restarts
+  when its exe file is replaced; `aiq serve` restarts on the same port. The
+  `run` object of `aiq status --json` and of the Bridge gains `aiq`
+  (`this`, `run`, `installed`, `update_waiting`, `alarm`); status text
+  gains the line `AIQ VERSION: ...`. `features` gains `one-copy` and
+  `follow-exe`.
+- **2026-12-05, api 1 (earlier)**: a green gate's outcome is always
   written down. New events `integrate`/`waiting`, `error` and `parked`
   (`reason`, `next`, `merge`, `tries`) and `publish`/`queued` (`reason`,
   `merge`, `verdict`: the queue's answer) for members of a green gate,

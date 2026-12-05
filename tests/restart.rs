@@ -199,6 +199,63 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
         o.stdout
     );
 
+    // aiq run writes which aiq it is; `aiq status` (and the Bridge) says
+    // when an update waits for the run to restart.
+    let run_json = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(home.join("run.json")).unwrap_or_default())
+            .unwrap_or_default()
+    };
+    assert_eq!(run_json()["version"], env!("CARGO_PKG_VERSION"));
+    std::fs::write(&restart, "updated to 9.9.9\n").unwrap();
+    let s = t.aiq(&["status"]);
+    assert!(
+        s.json["run"]["aiq"]["alarm"]
+            .as_str()
+            .unwrap_or("")
+            .contains("9.9.9"),
+        "{}",
+        s.stdout
+    );
+    std::fs::remove_file(&restart).unwrap();
+
+    // Any replacement of the run's exe file restarts the run on it, with no
+    // restart file: an update made some other way still reaches the run
+    // (2026-12-05: a run kept an old version for 12 hours).
+    std::fs::remove_file(home.join("installed")).unwrap();
+    let x = std::env::consts::EXE_SUFFIX;
+    let bin = t.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join(format!("aiq{x}"));
+    std::fs::copy(common::BIN, &exe).unwrap();
+    let _ = std::fs::remove_file(&beat);
+    let run = t
+        .exe_cmd(
+            &exe,
+            &t.repo,
+            &["run", "--interval", "1", "--ticks", "12"],
+            &[],
+        )
+        .spawn()
+        .unwrap();
+    wait_for("the bin copy's run", || {
+        beat.exists()
+            && run_json()["exe"]
+                .as_str()
+                .is_some_and(|e| e.contains("bin"))
+    });
+    let pid = run_json()["pid"].clone();
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::rename(&exe, bin.join(format!("aiq.previous{x}"))).unwrap();
+    std::fs::copy(common::BIN, &exe).unwrap();
+    wait_for("the run to restart on the new file", || {
+        let p = run_json()["pid"].clone();
+        !p.is_null() && p != pid
+    });
+    let o = common::wait(run);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    // The test's own aiq is this PC's aiq again for the rest.
+    std::fs::remove_file(home.join("installed")).unwrap();
+
     // aiq run reads its config again each tick: a file that stops reading
     // raises a standing alarm (the run keeps its last good values), and the
     // fixed file clears it, with no restart.

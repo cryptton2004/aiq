@@ -194,6 +194,72 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     assert_eq!(o.json["to"], version);
     assert!(exe.exists() && prev.exists());
     assert_eq!(up(&["version"], &[]).json["version"], version);
+
+    // One aiq per PC (2026-12-05: the dashboard ran one copy's new version
+    // while aiq run restarted on another copy's old one for 12 hours). The
+    // first copy that updated is the PC's aiq; a second copy is refused for
+    // update, serve and run, and is told which file to use instead.
+    let home = t.dir.join("aiqhome");
+    let recorded = std::fs::read_to_string(home.join("installed")).unwrap();
+    assert!(recorded.trim().ends_with(&format!("aiq{x}")), "{recorded}");
+    let other_dir = t.dir.join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other = other_dir.join(format!("aiq{x}"));
+    std::fs::copy(common::BIN, &other).unwrap();
+    let by_other =
+        |args: &[&str]| common::wait(t.exe_cmd(&other, &t.repo, args, &[]).spawn().unwrap());
+    for args in [
+        vec!["update", "--from", cand.to_str().unwrap()],
+        vec!["serve", "--port", "0"],
+        vec!["run", "--ticks", "1"],
+    ] {
+        let o = by_other(&args);
+        assert_eq!(o.code, 4, "{args:?}: {}", o.stdout);
+        assert_eq!(o.json["error"]["code"], "REFUSED");
+        assert!(
+            o.json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("this PC's aiq is"),
+            "{}",
+            o.stdout
+        );
+        assert!(
+            o.json["error"]["next"].as_str().unwrap().contains("bin"),
+            "{}",
+            o.stdout
+        );
+    }
+    assert!(!other_dir.join(format!("aiq.previous{x}")).exists());
+    // `--check` only looks, so any copy may ask.
+    assert_eq!(by_other(&["update", "--check"]).code, 0);
+    // A copy inside a registered project's repository is never the PC's
+    // aiq, whatever the record says.
+    let root = t.repo.to_string_lossy().to_string();
+    assert_eq!(t.aiq(&["project", "add", &root, "--name", "demo"]).code, 0);
+    let inner = t.repo.join("tools").join(format!("aiq{x}"));
+    std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
+    std::fs::copy(common::BIN, &inner).unwrap();
+    let o = common::wait(
+        t.exe_cmd(&inner, &t.repo, &["run", "--ticks", "1"], &[])
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(o.code, 4, "{}", o.stdout);
+    assert!(
+        o.json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("inside project demo"),
+        "{}",
+        o.stdout
+    );
+    // Once the recorded file is gone, the next copy becomes the PC's aiq.
+    std::fs::remove_file(&exe).unwrap();
+    let o = by_other(&["update", "--from", cand.to_str().unwrap()]);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    let recorded = std::fs::read_to_string(home.join("installed")).unwrap();
+    assert!(recorded.contains("other"), "{recorded}");
 }
 
 /// A file's sha256 in hex, from the tools every machine has.

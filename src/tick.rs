@@ -318,6 +318,10 @@ pub fn cmd_run(
     // An update made while no run was going needs no restart.
     let restart = crate::update::restart_file()?;
     let _ = std::fs::remove_file(&restart);
+    // Which aiq this run is (the dashboard compares), and its exe file as
+    // it is now: a replaced file restarts the run like the restart file.
+    crate::installed::write_run()?;
+    let file = crate::installed::Exe::now()?;
     let stop = std::sync::atomic::AtomicBool::new(false);
     // Each project ticks on its own thread (design §12), so one project's
     // 45-minute gate never holds up another's publishes or dispatch. Gates
@@ -390,6 +394,7 @@ pub fn cmd_run(
         // The heartbeat, from this thread, which does nothing slow: it
         // writes one small file and looks for the restart file.
         let mut next_beat = std::time::Instant::now();
+        let mut next_look = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             if std::time::Instant::now() >= next_beat {
                 let now = crate::events::now_i64().to_string();
@@ -398,6 +403,12 @@ pub fn cmd_run(
             }
             if restart.exists() {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if std::time::Instant::now() >= next_look {
+                if file.replaced() {
+                    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                next_look = std::time::Instant::now() + Duration::from_secs(5);
             }
             if !sh.any_alive() {
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
