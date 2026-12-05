@@ -192,16 +192,29 @@ pub fn since(project: &str, from: i64) -> Result<(i64, Option<String>)> {
     Ok((n, last))
 }
 
-/// The dashboard tile for aiq's own errors over the last 24 hours.
+/// The dashboard tile for aiq's own errors over the last 24 hours, and the
+/// issues parked because a green gate of theirs did not publish.
 pub fn tile(project: &str, now: i64) -> Result<Value> {
     let (n, last) = since(project, now - 24 * 3_600_000)?;
+    let (parked, why) = crate::outcome::tile_part(project)?;
+    let note = match (why, last) {
+        (Some(p), _) => format!("{parked} parked; {}", crate::output::line(&p, 80)),
+        (None, Some(l)) => format!(
+            "not charged to the work; last: {}",
+            crate::output::line(&l, 80)
+        ),
+        (None, None) => "engine jobs aiq failed to start; none".to_string(),
+    };
+    let value = if parked > 0 {
+        format!("{n} in 24 h, {parked} parked")
+    } else {
+        format!("{n} in 24 h")
+    };
     Ok(json!({
         "label": "aiq errors",
-        "value": format!("{n} in 24 h"),
-        "note": last.map_or("engine jobs aiq failed to start; none".to_string(), |l| {
-            format!("not charged to the work; last: {}", crate::output::line(&l, 80))
-        }),
-        "tone": if n > 0 { "warn" } else { "plain" },
+        "value": value,
+        "note": note,
+        "tone": if parked > 0 { "bad" } else if n > 0 { "warn" } else { "plain" },
     }))
 }
 

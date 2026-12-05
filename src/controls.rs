@@ -264,6 +264,8 @@ pub fn stop(repo: &Repo, body: &Value) -> Result<Value> {
 /// commit stays in git; it only leaves the queue.
 pub fn unqueue(repo: &Repo, body: &Value) -> Result<Value> {
     let sha = body["id"].as_str().unwrap_or("");
+    // Under the publish lock: never between another caller's enqueue and drain.
+    let _held = crate::landed::lock_wait(repo, std::time::Duration::from_secs(10))?;
     let e = crate::queue::list(repo)?
         .into_iter()
         .find(|e| !sha.is_empty() && e.sha.starts_with(sha))

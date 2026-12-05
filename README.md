@@ -127,6 +127,12 @@ gate, workers, and a smoke test.
   under `AIQ_HOME`, never in the repository. The backlog stays in ait.
 - The publish queue is git refs, so a crash loses nothing. A crash loses at
   most one gate run.
+- Once a gate goes green, what happens next to each issue is written down:
+  waiting, queued (and why), an error, or published (by the gate, a tick or
+  your own `aiq land`). A publish that keeps failing is parked on Waits on
+  me after `publish_retries` tries instead of looping or going silent, and
+  `aiq unpark` lets it go again. `aiq run`'s console lines are also kept in
+  `AIQ_HOME/logs/run.log`, so they survive a run with no console.
 - The dashboard listens on `127.0.0.1` only, and accepts actions only from
   its own page. `aiq serve --lan` also opens it to your other devices over
   HTTPS, each with its own token (`aiq remote add <name>`); updating aiq

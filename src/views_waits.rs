@@ -142,6 +142,19 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "options": [{"label": "Take it out of the queue", "do": "unqueue", "recommended": false},
                 {"label": "Open Ship", "link": "#page/ship"}], "cmd": "git status"}));
     }
+    // Green gates that did not publish after their tries: parked.
+    for (id, why) in crate::outcome::all_parked(&repo.project)? {
+        items.push(json!({"kind": "Parked publish", "tone": "bad", "id": id, "title": "",
+            "since": "",
+            "headline": format!("{id} passed its gate but did not publish"),
+            "facts": [fact("What happened", &why),
+                fact("Next step", "Read the reason; once it is fixed, let aiq integrate it again.")],
+            "ask": format!("Let aiq integrate {id} again?"),
+            "change": "aiq prepares it again on the next tick and publishes it if it still holds; its tries start over.",
+            "why": "aiq tried to publish it and failed each time; it stopped trying rather than loop.",
+            "options": [opt("Integrate it again", "unpark", true)],
+            "cmd": format!("aiq unpark {id}")}));
+    }
     // Open questions a worker left on a ready issue.
     for i in crate::overview::issues(&ov, "ready")
         .filter(|i| i["type"] != "review")

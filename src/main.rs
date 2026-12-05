@@ -15,6 +15,7 @@ mod ait;
 mod args;
 mod backpressure;
 mod batch;
+mod batch_finish;
 mod breaker;
 mod brief;
 mod canary;
@@ -44,6 +45,7 @@ mod integrate;
 mod interactive;
 mod jobs;
 mod lan;
+mod landed;
 mod launch;
 mod lean;
 mod lenses;
@@ -52,6 +54,7 @@ mod mainred;
 mod measures;
 mod meter;
 mod migrate;
+mod outcome;
 mod output;
 mod overview;
 mod peak;
@@ -79,6 +82,7 @@ mod review_history;
 mod reviewdiff;
 mod rework;
 mod run_projects;
+mod runlog;
 mod serve;
 mod settings;
 mod settings_view;
@@ -113,8 +117,7 @@ mod worker;
 use args::Args;
 use config::{Config, Repo};
 use error::{AiqError, Result};
-use output::{Output, line};
-use publish::Verdict;
+use output::Output;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -142,6 +145,7 @@ Commands:
   workers [<n>|off]  the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s protected-path changes land (until they change)
   regate <ID>    gate an issue a red gate sent back again, on the branch
+  unpark <ID>    integrate again an issue parked after its green gate did not publish
                  it has (no rebuild): for a red that was not its fault
   start|submit|release <ID> --as <session> [--note t]
                  work an issue by hand through aiq's own paths: claim it and
@@ -353,7 +357,7 @@ fn run(raw: &[String]) -> Result<Output> {
         "land" => {
             a.allow(&[])?;
             let rev = a.exactly(1, "one revision: aiq land <rev>")?[0].clone();
-            cmd_land(&repo, &cfg, &rev)
+            landed::cmd_land(&repo, &cfg, &rev)
         }
         "tick" => {
             a.allow(&[])?;
@@ -475,6 +479,11 @@ fn run(raw: &[String]) -> Result<Output> {
             let id = a.exactly(1, "one issue id: aiq allow <ID>")?[0].clone();
             project::cmd_allow(&repo, &cfg, &id)
         }
+        "unpark" => {
+            a.allow(&[])?;
+            let id = a.exactly(1, "one issue id: aiq unpark <ID>")?[0].clone();
+            outcome::cmd_unpark(&repo, &id)
+        }
         "regate" => {
             a.allow(&[])?;
             let id = a.exactly(1, "one issue id: aiq regate <ID>")?[0].clone();
@@ -482,81 +491,6 @@ fn run(raw: &[String]) -> Result<Output> {
         }
         other => Err(AiqError::usage(format!("unknown command '{other}'")).next("aiq help")),
     }
-}
-
-fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
-    let sha = git::commit(&repo.root, rev)?
-        .ok_or_else(|| AiqError::new("NOT_FOUND", format!("'{rev}' is not a commit")))?;
-    let c = publish::check(repo, cfg, &sha)?;
-    match &c.verdict {
-        Verdict::Done => {
-            return Err(AiqError::new(
-                "NOTHING_TO_DO",
-                format!(
-                    "{} is already on {}",
-                    &sha[..10.min(sha.len())],
-                    cfg.main_branch
-                ),
-            ));
-        }
-        Verdict::Stale { reason } => {
-            return Err(
-                AiqError::new("NOT_FAST_FORWARD", format!("cannot land {rev}: {reason}")).next(
-                    format!("rebase it onto {} and land it again", cfg.main_branch),
-                ),
-            );
-        }
-        _ => {}
-    }
-    let (entry, queued) = {
-        let _lock = queue::lock(repo)?;
-        queue::add(repo, &sha)?
-    };
-    let pass = queue::tick(repo, cfg)?;
-    let row = pass["results"]
-        .as_array()
-        .and_then(|rs| rs.iter().find(|r| r["sha"] == entry.sha))
-        .cloned()
-        .unwrap_or_else(|| json!({"sha": sha, "state": "queued"}));
-    let state = row["state"].as_str().unwrap_or("queued").to_string();
-    let mut text = match state.as_str() {
-        "published" | "done" => format!(
-            "published {} to {}",
-            &sha[..10.min(sha.len())],
-            cfg.main_branch
-        ),
-        "held" => {
-            let mut t = format!(
-                "held {}: {}",
-                &sha[..10.min(sha.len())],
-                row["reason"].as_str().unwrap_or("")
-            );
-            for p in row["paths"].as_array().into_iter().flatten() {
-                t.push_str(&format!(
-                    "\n  path: {}",
-                    line(p.as_str().unwrap_or(""), 200)
-                ));
-            }
-            t.push_str(
-                "\nIt stays queued and publishes on the next tick once those paths are clean.",
-            );
-            t.push_str("\nNEXT: aiq tick");
-            t
-        }
-        "behind" => format!(
-            "queued {} behind a held publish ({})\nNEXT: aiq status",
-            &sha[..10.min(sha.len())],
-            row["behind"].as_str().unwrap_or("")
-        ),
-        s => format!("{s} {}", &sha[..10.min(sha.len())]),
-    };
-    if !queued {
-        text = format!("(already queued)\n{text}");
-    }
-    let mut j = row;
-    j["queued"] = json!(queued);
-    j["main"] = pass["main"].clone();
-    Ok(Output::new(j, text))
 }
 
 /// Silence is never success (design §14.6): in a registered project, any

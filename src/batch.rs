@@ -23,7 +23,7 @@ use crate::error::Result;
 use crate::gate::{self, Candidate};
 use crate::integrate::{self, Member, waiting};
 use crate::reconcile;
-use crate::{events, git, jobs, proof, queue};
+use crate::{events, git, jobs, proof};
 use rusqlite::params;
 use serde_json::{Value, json};
 
@@ -60,13 +60,16 @@ pub fn red_alone(repo: &Repo, id: &str) -> Result<bool> {
 }
 
 /// One member's merge in the chain.
-struct Link<'a> {
-    m: &'a Member,
-    tree: String,
-    merge: String,
+pub struct Link<'a> {
+    pub m: &'a Member,
+    pub tree: String,
+    pub merge: String,
 }
 
-/// Lands `members` (oldest first). Returns one row per member.
+/// Lands `members` (oldest first). Returns one row per member. An error
+/// in one round ends the landing there: the rows of rounds already done
+/// stay as they are, and the round's members get an error row (an event
+/// too when their gate had gone green).
 pub fn land(
     ait: &Ait,
     repo: &Repo,
@@ -75,6 +78,52 @@ pub fn land(
     max: usize,
 ) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
+    let mut cur = Round::default();
+    if let Err(e) = rounds(ait, repo, cfg, members, max, &mut rows, &mut cur) {
+        for id in &cur.ids {
+            let mut r = json!({"issue": id, "state": "error", "reason": e.message, "next": e.next});
+            if cur.green {
+                r["gated"] = json!(true);
+                crate::outcome::row(repo, cfg, &r)?;
+            }
+            rows.push(r);
+        }
+    }
+    Ok(rows)
+}
+
+/// The round in progress: its members, and whether its gate went green.
+#[derive(Default)]
+struct Round {
+    ids: Vec<String>,
+    green: bool,
+}
+
+/// Records what a gated member's row says (after a green gate): a hold or a
+/// refusal ends its green state (their own events say why); any other
+/// outcome is written once ([`crate::outcome`]).
+fn note(repo: &Repo, cfg: &Config, rows: &[Value]) -> Result<()> {
+    for r in rows.iter().filter(|r| r["gated"] == true) {
+        let id = r["issue"].as_str().unwrap_or("");
+        match r["state"].as_str().unwrap_or("") {
+            "held" | "refused" | "blocked" | "published" | "done" => {
+                crate::outcome::settled(repo, id)?
+            }
+            _ => crate::outcome::row(repo, cfg, r)?,
+        }
+    }
+    Ok(())
+}
+
+fn rounds(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    members: &[Member],
+    max: usize,
+    rows: &mut Vec<Value>,
+    cur: &mut Round,
+) -> Result<()> {
     let mut todo: Vec<&Member> = members.iter().collect();
     let mut seen = Vec::new();
     let mut moved = 0;
@@ -98,7 +147,8 @@ pub fn land(
             todo = rest;
             (batch, max)
         };
-        let links = build(ait, repo, cfg, &main, &round, cap, &mut rows)?;
+        *cur = Round::default();
+        let links = build(ait, repo, cfg, &main, &round, cap, rows)?;
         if links.is_empty() {
             solo = false;
             continue;
@@ -115,6 +165,7 @@ pub fn land(
         let Some(last) = links.last() else {
             continue;
         };
+        cur.ids = ids.clone();
         let joined = ids.join("+");
         let t = jobs::Tree {
             id: &joined,
@@ -193,19 +244,33 @@ pub fn land(
                 rows.push(row);
             }
             jobs::Outcome::Green { passed } => {
-                match finish(ait, repo, cfg, &links, &main, &passed, &mut seen)? {
-                    Some(r) => rows.extend(r),
+                cur.green = true;
+                // The candidate by what was gated, not by its merge's sha.
+                let cand = format!("{joined}|{main}|{}", last.tree);
+                crate::outcome::green(repo, &ids, &cand, &last.merge)?;
+                match crate::batch_finish::finish(
+                    ait, repo, cfg, &links, &main, &passed, &mut seen,
+                )? {
+                    Some(r) => {
+                        note(repo, cfg, &r)?;
+                        rows.extend(r);
+                    }
                     None => {
                         moved += 1;
                         let back: Vec<&Member> = links.iter().map(|l| l.m).collect();
                         if moved >= 3 {
-                            rows.extend(back.iter().map(|m| {
-                                waiting(
-                                    &m.id,
-                                    "waiting",
-                                    "main moved during the gate 3 times; the next tick tries again",
-                                )
-                            }));
+                            let r: Vec<Value> = back
+                                .iter()
+                                .map(|m| {
+                                    crate::batch_finish::gated(waiting(
+                                        &m.id,
+                                        "waiting",
+                                        "main moved during the gate 3 times; the next tick tries again",
+                                    ))
+                                })
+                                .collect();
+                            note(repo, cfg, &r)?;
+                            rows.extend(r);
                         } else {
                             let mut again = back;
                             again.append(&mut todo);
@@ -215,8 +280,9 @@ pub fn land(
                 }
             }
         }
+        *cur = Round::default();
     }
-    Ok(rows)
+    Ok(())
 }
 
 /// The chain of at most `max` merges for `round` on `main`. Members that
@@ -303,203 +369,4 @@ fn build<'a>(
 
 fn list(paths: &[String]) -> String {
     paths.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
-}
-
-/// After a green gate: every member's authority and evidence are read again
-/// against this gate's results, then the chain is published. `None` when
-/// main moved first, so the caller gates again.
-fn finish(
-    ait: &Ait,
-    repo: &Repo,
-    cfg: &Config,
-    links: &[Link],
-    main: &str,
-    passed: &[String],
-    seen: &mut Vec<String>,
-) -> Result<Option<Vec<Value>>> {
-    let mut rows = Vec::new();
-    let mut stopped: Vec<String> = Vec::new();
-    for l in links {
-        let id = &l.m.id;
-        let now = match integrate::authority(ait, repo, cfg, id)? {
-            Ok(a) if a.sub == l.m.auth.sub && a.tip == l.m.auth.tip => a,
-            Ok(_) => {
-                rows.push(gated(waiting(
-                    id,
-                    "waiting",
-                    "it was submitted again during the gate",
-                )));
-                stopped.push(id.clone());
-                continue;
-            }
-            Err(why) => {
-                let why = format!("changed during the gate: {why}");
-                rows.push(gated(waiting(id, "waiting", &why)));
-                stopped.push(id.clone());
-                continue;
-            }
-        };
-        let crit = integrate::criteria(&now.show);
-        if let Some(why) = proof::criteria_refusal(&crit) {
-            let msg = format!("{id} is not proven: {why}");
-            rows.push(integrate::hold(ait, repo, id, &msg, true)?);
-            stopped.push(id.clone());
-            continue;
-        }
-        let mut bad: Vec<String> = Vec::new();
-        let mut fixes: Vec<(String, crate::testkeys::Resolved)> = Vec::new();
-        for c in &crit {
-            let n = c["n"].to_string();
-            let r = crate::testkeys::resolve(&n, c["evidence"].as_str().unwrap_or(""), passed);
-            bad.extend(r.unheld.iter().map(crate::testkeys::Unheld::text));
-            if !r.repointed.is_empty() {
-                fixes.push((n, r));
-            }
-        }
-        bad.extend(integrate::bad_commit_keys(repo, id, &l.m.auth.tip, &crit)?);
-        if bad.is_empty() && !fixes.is_empty() {
-            // Only the spelling of a key was off and exactly one passed test
-            // reads the same: aiq re-points it, with no model and no hold.
-            repoint(ait, repo, id, &fixes)?;
-        }
-        if !bad.is_empty() {
-            let msg = format!(
-                "the evidence does not hold after the gate: {}. Main is unchanged",
-                bad.join("; ")
-            );
-            rows.push(integrate::hold(ait, repo, id, &msg, true)?);
-            stopped.push(id.clone());
-        }
-    }
-    if !stopped.is_empty() {
-        // All or nothing: the others are gated again without those.
-        let why = format!(
-            "the batch did not publish because {} changed or did not hold; it is gated again next tick",
-            stopped.join(", ")
-        );
-        for l in links.iter().filter(|l| !stopped.contains(&l.m.id)) {
-            rows.push(gated(waiting(&l.m.id, "waiting", &why)));
-        }
-        return Ok(Some(rows));
-    }
-    if reconcile::read_main(repo, cfg, seen)? != main {
-        return Ok(None);
-    }
-    publish(ait, repo, cfg, links)
-}
-
-/// Writes the re-pointed evidence (`ait criteria --check --force`) and
-/// notes what changed.
-fn repoint(
-    ait: &Ait,
-    repo: &Repo,
-    id: &str,
-    fixes: &[(String, crate::testkeys::Resolved)],
-) -> Result<()> {
-    let mut list = Vec::new();
-    for (n, r) in fixes {
-        ait.call(&[
-            "criteria",
-            id,
-            "--check",
-            n,
-            "--evidence",
-            &r.evidence,
-            "--force",
-        ])?;
-        list.extend(r.repointed.iter().map(|(a, b)| format!("{n}: {a} -> {b}")));
-    }
-    ait.note(
-        id,
-        &format!(
-            "evidence re-pointed by aiq to the gate's names: {}",
-            list.join("; ")
-        ),
-    )?;
-    events::append(
-        repo,
-        Some(id),
-        "evidence",
-        "repointed",
-        json!({"keys": list, "by": "aiq"}),
-    )?;
-    Ok(())
-}
-
-fn gated(mut row: Value) -> Value {
-    row["gated"] = json!(true);
-    row
-}
-
-/// Queues the chain's last merge and runs the queue. `None` when main moved
-/// first (the merge was dropped), so the caller gates again.
-fn publish(ait: &Ait, repo: &Repo, cfg: &Config, links: &[Link]) -> Result<Option<Vec<Value>>> {
-    let Some(last) = links.last() else {
-        return Ok(Some(Vec::new()));
-    };
-    {
-        let _lock = queue::lock(repo)?;
-        queue::add(repo, &last.merge)?;
-    }
-    let pass = queue::tick(repo, cfg)?;
-    let results = pass["results"].as_array().cloned().unwrap_or_default();
-    let mine = results
-        .iter()
-        .find(|r| r["sha"] == last.merge.as_str())
-        .cloned()
-        .unwrap_or(json!({}));
-    let mut rows = Vec::new();
-    match mine["state"].as_str().unwrap_or("") {
-        "published" | "done" => {
-            for l in links {
-                events::append(
-                    repo,
-                    Some(&l.m.id),
-                    "publish",
-                    "published",
-                    json!({"merge": l.merge, "batch": links.len()}),
-                )?;
-            }
-            jobs::fault("after_publish");
-            for l in links {
-                let mut r = reconcile::complete(ait, repo, cfg, &l.m.id, &l.merge)?;
-                r["state"] = json!("published");
-                r["gated"] = json!(true);
-                if links.len() > 1 {
-                    r["batch"] = json!(links.iter().map(|l| l.m.id.as_str()).collect::<Vec<_>>());
-                }
-                rows.push(r);
-            }
-        }
-        "dropped" => return Ok(None),
-        _ => {
-            for l in links {
-                events::append(
-                    repo,
-                    Some(&l.m.id),
-                    "publish",
-                    "queued",
-                    json!({"merge": l.merge, "batch": links.len()}),
-                )?;
-                let mut r = gated(waiting(
-                    &l.m.id,
-                    "queued",
-                    "gated green; its merge waits in the publish queue and lands by itself",
-                ));
-                queue::merge(&mut r, json!({"held": mine}));
-                r["merge"] = json!(l.merge);
-                rows.push(r);
-            }
-        }
-    }
-    let others: Vec<Value> = results
-        .into_iter()
-        .filter(|r| r["sha"] != last.merge.as_str())
-        .collect();
-    if !others.is_empty()
-        && let Some(r) = rows.first_mut()
-    {
-        r["queue"] = json!(others);
-    }
-    Ok(Some(rows))
 }

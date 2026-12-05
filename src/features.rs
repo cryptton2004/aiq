@@ -45,4 +45,5 @@ pub const FEATURES: &[&str] = &[
     "worker-faults",
     "owner-touches",
     "triage-jobs",
+    "publish-record",
 ];

@@ -144,6 +144,7 @@ own config.
 | `breaker_failures` / `breaker_window` | `3` / `30` minutes (failed jobs in the window that open the breaker; `0` turns this cause off) |
 | `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more wasted jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) |
 | `gate_wait_minutes` | `120` (reviews done this long and still not integrated is a `STALLED: gate wait` line) |
+| `publish_retries` | `2` (times aiq tries again to publish a green gate whose publish failed, before it parks the issue on Waits on me; `0` parks at once) |
 | `gate_resources` | none; comma-separated names of what the gate holds exclusively (e.g. `localdb`): gates of different projects run at once unless they share a name |
 | `impact` | none; a command run in the review worktree (`AIQ_ISSUE`, `AIQ_BASE`, `AIQ_TIP` set) whose output (60 lines at most) goes into the verify brief as `## Impact`; a trial (`aiq trial`) |
 | `impact_trial` | `off`; `on` splits reviews into two arms by issue, with and without the impact list |
@@ -164,7 +165,11 @@ Shared by every project on the machine: `AIQ_HOME` if set, else
 `%LOCALAPPDATA%\aiq` (Windows), else `$XDG_DATA_HOME/aiq` or
 `~/.local/share/aiq`. It holds `projects.cfg` (the registry), `aiq.db` (the
 event log, jobs, the gate cache, kv; SQLite in WAL mode, numbered
-migrations), `run.lock` and `heartbeat`.
+migrations), `run.lock` and `heartbeat`. `logs/run.log` holds one JSON
+line for every tick of `aiq run` that did something or failed (the same
+rows the console shows), so they are kept when `aiq run` runs with no
+console (Task Scheduler); it rolls over at 5 MB to `run.1.log` and
+`run.2.log`.
 
 ### `aiq install`
 
@@ -352,6 +357,15 @@ numbers left out), not the tip: a rerun, a rebase or a rework with the same
 protected change needs no new allow, and a different protected change is
 held again with `it changed since you allowed it`. JSON: `{"issue", "tip",
 "paths", "print"}`.
+
+### `aiq unpark <ID>`
+
+The owner lets aiq integrate again an issue it parked: its gate went green
+but publishing failed more than `publish_retries` times, so aiq stopped
+trying rather than loop. Its tries start over and the next tick prepares it
+again. Not parked: exit 6. Answer: `{"issue", "parked": false}`. The
+dashboard's Waits on me shows a parked issue as **Parked publish**, with
+**Integrate it again**.
 
 ### `aiq regate <ID>`
 
@@ -564,6 +578,18 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
 
 Every transition is appended to the `events` table of aiq.db. One
 integration at a time per repository (`<git-common-dir>/aiq/gate.lock`).
+
+After a green gate, every outcome of each member is written down once
+(an unchanged outcome on later ticks writes nothing): `integrate waiting`
+(with the reason), `publish queued` (with the queue's verdict), `integrate
+error`, `integrate parked`, and `publish published` once its merge is on
+main. Each landing names its merge and who published it (`by`: `gate`,
+`tick` or `land`), including merges the owner lands with `aiq land`; a
+crash between the move of main and the record is written by the next
+tick. An error after a green gate counts as a try; past `publish_retries`
+the issue is parked (see `aiq unpark`). A green member that two later
+passes say nothing about is an error of its own. A publish right after a
+gate waits up to 10 seconds for the publish lock another publish holds.
 
 ### Batches
 

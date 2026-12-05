@@ -36,6 +36,29 @@ fn clean_checkout_publishes_and_updates_the_files() {
     assert_eq!(o.json["state"], "published", "{}", o.stdout);
     assert_eq!(t.main_sha(), sha);
     assert_eq!(t.read("a.txt"), "a3\n");
+
+    // A plain commit names no issue, so nothing was recorded for it. A merge
+    // landed by hand that carries an Issue-ID is recorded once, by `land`.
+    let side = t.branch_commit("t3", &[("b.txt", "b\n")]);
+    t.git(&["branch", "t4", "main"]);
+    t.git_in(&wt, &["checkout", "-q", "t4"]);
+    t.git_in(
+        &wt,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Land APP-1-01\n\nIssue-ID: APP-1-01",
+            &side,
+        ],
+    );
+    let o = t.aiq(&["land", "t4"]);
+    assert_eq!(o.json["state"], "published", "{}", o.stdout);
+    let ev = t.events("APP-1-01", "publish", "published");
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["by"], "land");
+    assert_eq!(ev[0]["merge"].as_str().unwrap(), t.main_sha());
 }
 
 #[test]

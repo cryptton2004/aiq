@@ -438,6 +438,7 @@ not the one `build.ps1` leaves in this repository.
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |
 | `aiq allow <ID>` | lets an issue's change to protected paths land, as that change is now |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
+| `aiq unpark <ID>` | integrates again an issue parked because its green gate did not publish (see `AIQ_HOME/logs/run.log` for what `aiq run` saw) |
 | `aiq workers <n>\|off` | caps workers across every project on this PC |
 | `aiq start\|submit\|release <ID> --as <s>` | work an issue by hand through the same checks |
 | `aiq delegate <ID>...` | queues issues for the next free workers, ahead of the rest |
