@@ -11,6 +11,7 @@
 use crate::error::{AiqError, Result};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 fn record() -> Result<PathBuf> {
     Ok(crate::home::dir()?.join("installed"))
@@ -186,10 +187,34 @@ impl Exe {
         std::thread::sleep(std::time::Duration::from_millis(500));
         stamp(&self.path) == now && crate::update::probe(&self.path).is_ok()
     }
+
+    /// `aiq run`'s watcher, on a thread of its own: looking at a replaced
+    /// file runs it (`version --json`), which must never hold up the
+    /// heartbeat. Sets `stop` once the file was replaced.
+    pub fn watch(&self, stop: &AtomicBool, done: &AtomicBool) {
+        loop {
+            let wake = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < wake {
+                if done.load(Relaxed) || stop.load(Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            if self.replaced() {
+                stop.store(true, Relaxed);
+            }
+        }
+    }
 }
 
-/// Written by `aiq run` at start: which aiq the run is.
-pub fn write_run() -> Result<()> {
+/// `aiq run` starting: writes which aiq the run is (the dashboard
+/// compares) and notes its exe file as it is now.
+pub fn start_run() -> Result<Exe> {
+    write_run()?;
+    Exe::now()
+}
+
+fn write_run() -> Result<()> {
     let v = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "exe": crate::update::current()?.to_string_lossy(),

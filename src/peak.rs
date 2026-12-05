@@ -14,6 +14,7 @@ use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
 use crate::output::Output;
 use serde_json::json;
+use std::time::Duration;
 
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -102,10 +103,11 @@ fn offset(repo: &Repo) -> Result<i64> {
             .ok_or_else(|| AiqError::config(format!("AIQ_UTC_OFFSET '{v}' is not +HH:MM")));
     }
     let c = db::open()?;
-    if let Some((at, off)) = db::kv_get(&c, &repo.project, "utc_offset")?.and_then(|v| {
-        v.split_once(' ')
-            .map(|(a, b)| (a.to_string(), b.to_string()))
-    }) && let (Ok(at), Some(off)) = (at.parse::<i64>(), parse_offset(&off))
+    let kept = db::kv_get(&c, &repo.project, "utc_offset")?.and_then(|v| {
+        let (at, off) = v.split_once(' ')?;
+        Some((at.parse::<i64>().ok()?, parse_offset(off)?))
+    });
+    if let Some((at, off)) = kept
         && now_i64() - at < 3_600_000
     {
         return Ok(off);
@@ -118,16 +120,30 @@ fn offset(repo: &Repo) -> Result<i64> {
     } else {
         ("date", &["+%z"])
     };
-    let out = std::process::Command::new(prog)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| AiqError::config(format!("could not read the local time zone: {e}")))?;
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let off = parse_offset(&text).ok_or_else(|| {
-        AiqError::config(format!("could not read the local time zone from '{text}'"))
-            .next("set AIQ_UTC_OFFSET (for example +01:00) for aiq run")
-    })?;
+    // Bounded: a stuck shell must not stall a tick or a sample. A failed
+    // lookup keeps the last offset read.
+    let mut cmd = std::process::Command::new(prog);
+    cmd.args(args);
+    let scratch = crate::home::dir()?.join("tmp");
+    let out = crate::proc::output_within(cmd, Some(Duration::from_secs(10)), &scratch);
+    let text = match &out {
+        Ok(Some(o)) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        _ => String::new(),
+    };
+    let Some(off) = parse_offset(&text) else {
+        if let Some((_, off)) = kept {
+            return Ok(off);
+        }
+        let why = match out {
+            Err(e) => e.message,
+            Ok(None) => "it took more than 10 seconds".to_string(),
+            Ok(Some(_)) => format!("it said '{text}'"),
+        };
+        return Err(
+            AiqError::config(format!("could not read the local time zone: {why}"))
+                .next("set AIQ_UTC_OFFSET (for example +01:00) for aiq run"),
+        );
+    };
     db::kv_set(
         &c,
         &repo.project,

@@ -84,7 +84,12 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
     for l in &stalled {
         t.push_str(&format!("{l}\n"));
     }
-    let idle = crate::stalls::idle(repo, cfg).ok().flatten();
+    let idle_state = crate::stalls::idle_state(repo, cfg).ok().flatten();
+    let idle = idle_state.as_ref().map(|i| i.line.clone());
+    let idle_alarm = idle_state.and_then(|i| i.alarm);
+    if let Some(a) = &idle_alarm {
+        t.push_str(&format!("NEEDS YOU: {a}\n"));
+    }
     if let Some(i) = &idle {
         t.push_str(&format!("workers: {i}\n"));
     }
@@ -157,7 +162,9 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             "queue": rows,
             "project": repo.project,
             "run": run,
-            "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m})).collect::<Vec<_>>(),
+            "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m}))
+                .chain(idle_alarm.iter().map(|m| json!({"kind": "idle", "reason": m})))
+                .collect::<Vec<_>>(),
             "clean_room": crate::launch::clean_room(repo)?,
             "paused": paused,
             "main_red": main_red,

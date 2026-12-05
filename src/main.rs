@@ -7,6 +7,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod advice;
 mod agent;
 mod agent_host;
 mod agent_run;
@@ -71,6 +72,7 @@ mod queue;
 mod recheck;
 mod reconcile;
 mod redgate;
+mod redwords;
 mod refine;
 mod regate;
 mod relay;
@@ -98,6 +100,7 @@ mod telemetry;
 mod testkeys;
 mod tick;
 mod tiers;
+mod timeout;
 mod tls;
 mod touches;
 mod triage;

@@ -316,13 +316,6 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         "where AIQ_HOME is",
                     ),
                     card(
-                        "Worktrees",
-                        last["worktrees_mb"]
-                            .as_f64()
-                            .map_or("-".into(), |v| format!("{v:.0} MB")),
-                        "every project",
-                    ),
-                    card(
                         "Versions",
                         format!("aiq {}", env!("CARGO_PKG_VERSION")),
                         format!("ait {}", last["ait"].as_str().unwrap_or("?")),

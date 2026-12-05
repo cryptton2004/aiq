@@ -64,6 +64,7 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
     let ov = crate::overview::get(&ait)?;
     // 1. Reviewed but not integrated: integration should have taken it.
     let mut hits = Vec::new();
+    let queued = crate::reconcile::queued_ids(repo, cfg).unwrap_or_default();
     for i in crate::overview::issues(&ov, "in_review").filter(|i| i["type"] != "review") {
         let id = i["id"].as_str().unwrap_or("");
         let revs: Vec<&Value> = i["reviews"]
@@ -85,6 +86,10 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
                     "{id} in review, reviews done {} ago, {}",
                     age(now - t),
                     crate::output::line(&why, 300)
+                ),
+                None if queued.iter().any(|q| q == id) => format!(
+                    "{id} in review, reviews done {} ago; gated green, it waits in the publish queue (aiq status says what holds the queue)",
+                    age(now - t)
                 ),
                 None => format!(
                     "{id} in review, reviews done {} ago; integration has not taken it",
@@ -165,6 +170,18 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
 /// the owner's queue; then whether ait has anything buildable. `None` when
 /// every slot is busy, or no engine is set.
 pub fn idle(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
+    Ok(idle_state(repo, cfg)?.map(|i| i.line))
+}
+
+/// Free build slots, what keeps them free, and the alarm when ready work
+/// has not started for `idle_alarm_minutes` (2026-12-05: four slots idle
+/// four hours with ready work, aiq run alive, and nothing said why).
+pub struct Idle {
+    pub line: String,
+    pub alarm: Option<String>,
+}
+
+pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
     if !crate::dispatch::enabled(cfg) {
         return Ok(None);
     }
@@ -183,30 +200,41 @@ pub fn idle(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         return Ok(None);
     }
     let ait = Ait::new(repo, cfg)?;
+    let ready = ait
+        .next(None)?
+        .into_iter()
+        .filter(|i| !matches!(i["type"].as_str(), Some("review" | "milestone" | "release")))
+        .count();
     let why = match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)? {
         Some(h) => h,
         None => match crate::holds::build_hold(&ait, repo, cfg, false)? {
             Some(h) => h,
-            None => {
-                let ready = ait
-                    .next(None)?
-                    .into_iter()
-                    .filter(|i| {
-                        !matches!(i["type"].as_str(), Some("review" | "milestone" | "release"))
-                    })
-                    .count();
-                if ready == 0 {
-                    "nothing ready to build".to_string()
-                } else {
-                    format!("{ready} issue(s) ready to build; the next tick starts them")
-                }
-            }
+            None if ready == 0 => "nothing ready to build".to_string(),
+            None if let Ok(Ok(Some(h))) = crate::backpressure::start_hold(&ait, repo, cfg) => h,
+            None => match crate::tick::start_reasons(repo) {
+                Some(r) => format!("{ready} issue(s) ready; the last tick started none: {r}"),
+                None => format!("{ready} issue(s) ready to build; the next tick starts them"),
+            },
         },
     };
-    Ok(Some(format!(
-        "{} of {slots} build slot(s) idle: {why}",
-        slots - busy
-    )))
+    let free = slots - busy;
+    let line = format!("{free} of {slots} build slot(s) idle: {why}");
+    let limit = cfg.num("idle_alarm_minutes")? as i64;
+    let last: Option<i64> = c
+        .query_row(
+            "SELECT MAX(started) FROM jobs WHERE project = ?1 AND kind = 'build'",
+            params![repo.project],
+            |r| r.get(0),
+        )
+        .db()?;
+    let since = now_i64() - last.unwrap_or(0);
+    let alarm = (limit > 0 && ready > 0 && last.is_some() && since > limit * crate::worker::minute_ms() as i64).then(|| {
+        format!(
+            "no build started for {}, with {ready} issue(s) ready and {free} of {slots} slot(s) free: {why}",
+            age(since)
+        )
+    });
+    Ok(Some(Idle { line, alarm }))
 }
 
 #[cfg(test)]

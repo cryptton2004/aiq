@@ -134,8 +134,10 @@ pub fn checkout(gate: &Path, commit: &str) -> Result<()> {
 pub const HUNG: &str = "aiq: the gate hung";
 
 pub struct Ran {
-    /// `None` when it was stopped at the timeout.
+    /// `None` when aiq stopped it (at the timeout, or hung).
     pub code: Option<i32>,
+    /// aiq stopped it because it used no CPU for `gate_hang_minutes`.
+    pub hung: bool,
     pub seconds: u64,
     pub log: PathBuf,
     pub passed: Vec<String>,
@@ -177,7 +179,7 @@ pub fn run(
     let ended = proc::run_watched(
         c,
         &log,
-        Duration::from_secs(minutes.saturating_mul(60)),
+        Duration::from_millis(minutes.saturating_mul(crate::worker::minute_ms())),
         idle,
         on_spawn,
     )?;
@@ -200,6 +202,7 @@ pub fn run(
     };
     Ok(Some(Ran {
         code: ended.code,
+        hung: ended.hung,
         seconds: ended.seconds,
         passed: read("passed-tests.txt"),
         failed: read("failed-tests.txt"),

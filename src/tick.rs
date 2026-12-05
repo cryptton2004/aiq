@@ -91,7 +91,11 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     }
     crate::trials::markers(repo, cfg)?;
     let workers = crate::dispatch::pass(repo, cfg)?;
-    Ok(json!({"issues": rows, "workers": workers}))
+    let out = json!({"issues": rows, "workers": workers});
+    if let Ok(c) = crate::db::open() {
+        let _ = crate::db::kv_set(&c, &repo.project, START_REASONS, &reasons(&out));
+    }
+    Ok(out)
 }
 
 fn text(p: &Value) -> String {
@@ -161,11 +165,12 @@ fn text(p: &Value) -> String {
 
 fn empty(p: &Value) -> bool {
     let n = |k: &str| p[k].as_array().map(Vec::len).unwrap_or(0);
-    let working = p["workers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|w| !matches!(w["state"].as_str(), Some("idle" | "skipped" | "dropped")));
+    let working = p["workers"].as_array().into_iter().flatten().any(|w| {
+        !matches!(
+            w["state"].as_str(),
+            Some("idle" | "skipped" | "dropped" | "note")
+        )
+    });
     n("results") == 0 && n("issues") == 0 && p["canary"].is_null() && !working
 }
 
@@ -199,6 +204,47 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
     }
     let t = text(&p);
     Ok(Output::new(p, t))
+}
+
+const START_REASONS: &str = "start_reasons";
+
+/// Why the scheduling half started no build: its idle, skipped, waiting
+/// and note rows, kept so the dashboard can say why ready work waits.
+fn reasons(p: &Value) -> String {
+    let started = p["workers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|w| matches!(w["state"].as_str(), Some("started" | "rework" | "resumed")));
+    if started {
+        return String::new();
+    }
+    let parts: Vec<String> = p["workers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| {
+            matches!(
+                w["state"].as_str(),
+                Some("idle" | "skipped" | "waiting" | "note")
+            )
+        })
+        .take(6)
+        .map(|w| match w["issue"].as_str() {
+            Some(i) => format!("{i}: {}", line(w["reason"].as_str().unwrap_or(""), 160)),
+            None => line(w["reason"].as_str().unwrap_or(""), 200),
+        })
+        .collect();
+    parts.join("; ")
+}
+
+/// The last scheduling tick's reasons for starting nothing, if any.
+pub fn start_reasons(repo: &Repo) -> Option<String> {
+    let c = crate::db::open().ok()?;
+    crate::db::kv_get(&c, &repo.project, START_REASONS)
+        .ok()
+        .flatten()
+        .filter(|r| !r.is_empty())
 }
 
 /// One half of a pass of one project in `aiq run`: printed as it ends
@@ -318,10 +364,7 @@ pub fn cmd_run(
     // An update made while no run was going needs no restart.
     let restart = crate::update::restart_file()?;
     let _ = std::fs::remove_file(&restart);
-    // Which aiq this run is (the dashboard compares), and its exe file as
-    // it is now: a replaced file restarts the run like the restart file.
-    crate::installed::write_run()?;
-    let file = crate::installed::Exe::now()?;
+    let file = &crate::installed::start_run()?;
     let stop = std::sync::atomic::AtomicBool::new(false);
     // Each project ticks on its own thread (design §12), so one project's
     // 45-minute gate never holds up another's publishes or dispatch. Gates
@@ -369,6 +412,9 @@ pub fn cmd_run(
         // (2026-12-04). Each sample is bounded and stops at `stop`.
         s.spawn(move || {
             let relaxed = std::sync::atomic::Ordering::Relaxed;
+            // A failed sample is said on stderr (aiq run's log), at most
+            // once per 15 minutes: an event would need the same aiq.db.
+            let mut said: Option<std::time::Instant> = None;
             loop {
                 if crate::migrate::moved().ok().flatten().is_some() {
                     sh.stop.store(true, relaxed);
@@ -377,10 +423,19 @@ pub fn cmd_run(
                 let now_cfg: Vec<(&Repo, Config)> =
                     owned.iter().map(|(r, c)| (r, c.clone())).collect();
                 let ms = sh.longest.load(relaxed);
-                if let Ok(true) = crate::telemetry::sample(&now_cfg, ms, sh.stop) {
-                    // Only a written sample starts a new longest tick (unless
-                    // a longer one ended meanwhile).
-                    let _ = sh.longest.compare_exchange(ms, 0, relaxed, relaxed);
+                match crate::telemetry::sample(&now_cfg, ms, sh.stop) {
+                    Ok(true) => {
+                        // Only a written sample starts a new longest tick
+                        // (unless a longer one ended meanwhile).
+                        let _ = sh.longest.compare_exchange(ms, 0, relaxed, relaxed);
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        if said.is_none_or(|t| t.elapsed() >= Duration::from_secs(900)) {
+                            eprintln!("aiq run: sample failed: {}", e.message);
+                            said = Some(std::time::Instant::now());
+                        }
+                    }
                 }
                 let wake = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
                 while std::time::Instant::now() < wake {
@@ -391,25 +446,8 @@ pub fn cmd_run(
                 }
             }
         });
-        // The exe file, on a thread of its own: looking at a replaced file
-        // runs it (`version --json`), which must never hold up the
-        // heartbeat. A replaced file restarts the run like the restart file.
-        let file = &file;
-        s.spawn(move || {
-            let relaxed = std::sync::atomic::Ordering::Relaxed;
-            loop {
-                let wake = std::time::Instant::now() + Duration::from_secs(5);
-                while std::time::Instant::now() < wake {
-                    if done.load(relaxed) || sh.stop.load(relaxed) {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                if file.replaced() {
-                    sh.stop.store(true, relaxed);
-                }
-            }
-        });
+        // A replaced exe file restarts the run like the restart file.
+        s.spawn(move || file.watch(sh.stop, done));
         // The heartbeat, from this thread, which does nothing slow: it
         // writes one small file and looks for the restart file.
         let mut next_beat = std::time::Instant::now();
