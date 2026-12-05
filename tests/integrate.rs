@@ -766,10 +766,13 @@ fn owner_edit_on_a_merged_path_queues_it_until_clean() {
     assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
     assert_eq!(t.read("src/b.txt"), "owner edit\n");
 
-    // Still queued, not gated again.
+    // Still queued, not gated again; the wait and its verdict are one event.
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &id)["state"], "queued");
     assert_eq!(t.gate_calls().len(), 1);
+    let q = t.events(&id, "publish", "queued");
+    assert_eq!(q.len(), 1, "{q:?}");
+    assert_eq!(q[0]["verdict"]["paths"], serde_json::json!(["src/b.txt"]));
 
     // The owner drops the edit: it lands and the issue is closed.
     t.git(&["checkout", "--", "src/b.txt"]);
@@ -777,6 +780,57 @@ fn owner_edit_on_a_merged_path_queues_it_until_clean() {
     assert_eq!(row(&o, &id)["state"], "done", "{}", o.stdout);
     assert_eq!(t.read("src/b.txt"), "b2\n");
     assert_eq!(t.issue(&id)["issue"]["state"], "done");
+    let ev = t.events(&id, "publish", "published");
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["by"], "tick");
+
+    // A green gate whose publish fails is parked at once with no retries
+    // left: left out of integration, on Waits on me, until the owner unparks it.
+    let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    cfg.push_str("publish_retries = 0\n");
+    std::fs::write(t.cfg(), cfg).unwrap();
+    let (p, _) = t.reviewed("Park me", &[("p.txt", "p\n")], &["test:P"]);
+    let main = t.main_sha();
+    let o = t.aiq_env(&["tick"], &[("AIQ_FAULT_ERR", "before_publish")]);
+    assert_eq!(row(&o, &p)["state"], "error", "{}", o.stdout);
+    assert_eq!(t.events(&p, "integrate", "error").len(), 1);
+    let parked = t.events(&p, "integrate", "parked");
+    assert_eq!(parked.len(), 1, "{parked:?}");
+    assert_eq!(parked[0]["next"], format!("aiq unpark {p}"));
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &p)["state"], "parked", "{}", o.stdout);
+    assert_eq!(t.main_sha(), main);
+    assert_eq!(
+        t.events(&p, "integrate", "parked").len(),
+        1,
+        "quiet once parked"
+    );
+    {
+        // Waits on me shows it; its button unparks it.
+        let s = t.serve();
+        let n = s.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let w = s.json(&format!("/api/{n}/waits"));
+        let item = w["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["id"] == p.as_str())
+            .cloned()
+            .unwrap_or_else(|| panic!("{w}"));
+        assert_eq!(item["kind"], "Parked publish");
+        let (code, r) = s.act(&n, &format!(r#"{{"do":"unpark","id":"{p}"}}"#));
+        assert_eq!(code, 200, "{r}");
+    }
+    assert_eq!(t.events(&p, "owner", "unparked").len(), 1);
+    let o = t.aiq_cfg(&["unpark", &p]);
+    assert_eq!(o.code, 6, "not parked any more: {}", o.stdout);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &p)["state"], "published", "{}", o.stdout);
+    assert_eq!(t.issue(&p)["issue"]["state"], "done");
+    assert_eq!(t.events(&p, "publish", "published").len(), 1);
 }
 
 #[test]

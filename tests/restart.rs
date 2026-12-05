@@ -127,6 +127,24 @@ fn killed_after_the_publish_the_next_tick_closes_the_issue() {
     assert_eq!(t.issue(&id)["issue"]["state"], "done");
     assert_eq!(t.git(&["branch", "--list", &format!("task/{id}")]), "");
     assert_eq!(t.gate_calls().len(), 1);
+    assert_eq!(t.events(&id, "publish", "published").len(), 1);
+
+    // Killed after main moved but before the landing was written down: the
+    // next tick writes it once, from the record left before the move.
+    let (e, _) = t.reviewed("Record me", &[("e.txt", "e\n")], &["test:E"]);
+    let o = t.aiq_env(&["tick"], &[("AIQ_FAULT", "before_record")]);
+    assert_eq!(o.code, 9, "{}", o.stdout);
+    let msg = t.git(&["log", "-1", "--format=%B", "main"]);
+    assert!(msg.trim_end().ends_with(&format!("Issue-ID: {e}")), "{msg}");
+    assert!(t.events(&e, "publish", "published").is_empty());
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(t.issue(&e)["issue"]["state"], "done");
+    let ev = t.events(&e, "publish", "published");
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["by"], "gate");
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.events(&e, "publish", "published").len(), 1);
 }
 
 #[test]

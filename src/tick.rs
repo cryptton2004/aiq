@@ -57,7 +57,9 @@ fn integration(repo: &Repo, cfg: &Config) -> Result<Value> {
     // While the host role is being handed over, no gate starts.
     let draining = crate::migrate::holding()?.is_some();
     let issues = if has_tracker(repo, cfg) && !draining {
-        integrate::pass(repo, cfg)?
+        let rows = integrate::pass(repo, cfg)?;
+        crate::outcome::watchdog(repo, cfg)?;
+        rows
     } else {
         Vec::new()
     };
@@ -238,6 +240,14 @@ pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) 
     };
     if !gate_half && let Ok(c) = crate::db::open() {
         let _ = crate::db::kv_set(&c, &repo.project, "last_tick", &now);
+    }
+    if row.get("error").is_some() || !empty(&row) {
+        let half = if gate_half {
+            "integration"
+        } else {
+            "scheduling"
+        };
+        crate::runlog::write(&repo.project, half, &row);
     }
     let mut out = std::io::stdout().lock();
     if json_mode {

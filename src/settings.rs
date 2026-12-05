@@ -201,6 +201,7 @@ pub const ALL: &[Setting] = &[
     s("stall_tool_minutes", ALARMS, POS_MIN, "90", Live, "The same while a tool call it started still runs. An agent PC uses its own value."),
     s("stale_tick_minutes", ALARMS, POS_MIN, "5", Live, "aiq status warns when aiq run's last tick is older."),
     s("fault_retries", ALARMS, Num(1, 20), "2", Live, "Times aiq restarts an issue's worker lost to its own fault (or the machine's) before it parks the issue as an aiq fault."),
+    s("publish_retries", ALARMS, Num(0, 20), "2", Live, "Times aiq tries again to publish a green gate whose publish failed before it parks the issue on Waits on me (0: park at once)."),
     s("aiq_error_pause_minutes", ALARMS, MIN, "30", Live, "Pause after a fresh session also failed on aiq's own engine error."),
     s("gate_wait_minutes", ALARMS, POS_MIN, "120", Live, "A review done this long and not integrated is a stall line."),
     s("baseline", TRIALS, Baseline, "", Live, "The weeks before aiq: series YYYY-MM-DD value; ..."),

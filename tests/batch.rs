@@ -79,12 +79,27 @@ fn three_reviewed_issues_land_in_one_gate() {
         );
     }
     assert_eq!(t.read("s.txt"), "from a\n");
+    // Every member's landing is one event naming its merge and who published.
+    for (n, id) in [(0, &d), (1, &c), (2, &a)] {
+        let ev = t.events(id, "publish", "published");
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["by"], "gate");
+        assert_eq!(ev[0]["batch"], 3);
+        assert_eq!(
+            ev[0]["merge"].as_str().unwrap(),
+            t.git(&["rev-parse", &format!("main~{n}")])
+        );
+    }
 
     // Next round: B now conflicts with main itself, so it goes back for rework.
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &b)["state"], "refused", "{}", o.stdout);
     assert_eq!(row(&o, &b)["cause"], "conflict");
     assert_eq!(t.gate_calls().len(), 1);
+    // Later ticks write no second landing event.
+    for id in [&a, &c, &d] {
+        assert_eq!(t.events(id, "publish", "published").len(), 1);
+    }
 }
 
 #[test]

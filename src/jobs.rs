@@ -47,6 +47,18 @@ pub fn fault(point: &str) {
     }
 }
 
+/// Test-only failure points (`AIQ_FAULT_ERR`): at that point an error is
+/// returned, as a failed git or disk call would return one.
+pub fn fail(point: &str) -> crate::error::Result<()> {
+    if std::env::var("AIQ_FAULT_ERR").ok().as_deref() == Some(point) {
+        return Err(crate::error::AiqError::new(
+            "IO_ERROR",
+            format!("test failure at {point}"),
+        ));
+    }
+    Ok(())
+}
+
 fn token() -> String {
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

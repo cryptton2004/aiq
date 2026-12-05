@@ -48,9 +48,19 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             continue;
         };
         match prepare(&ait, repo, cfg, id, &queued) {
-            Ok(Prep::Row(r)) => rows.push(r),
+            Ok(Prep::Row(r)) => {
+                // A member of a green gate left out again: written once.
+                if crate::outcome::is_green(repo, id)? {
+                    crate::outcome::row(repo, cfg, &r)?;
+                }
+                rows.push(r);
+            }
             Ok(Prep::Ready(m)) => members.push(m),
-            Err(e) => rows.push(error_row(id, &e)),
+            Err(e) => {
+                let r = error_row(id, &e);
+                crate::outcome::row(repo, cfg, &r)?;
+                rows.push(r);
+            }
         }
     }
     if !members.is_empty()
@@ -91,7 +101,14 @@ pub struct Member {
 
 fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
     if let Some(merge) = reconcile::merged_on_main(repo, cfg, id)? {
-        return Ok(Prep::Row(reconcile::complete(ait, repo, cfg, id, &merge)?));
+        let r = reconcile::complete(ait, repo, cfg, id, &merge)?;
+        crate::outcome::settled(repo, id)?;
+        return Ok(Prep::Row(r));
+    }
+    if let Some(why) = crate::outcome::parked(repo, id)? {
+        let mut r = waiting(id, "parked", &why);
+        r["next"] = json!(format!("aiq unpark {id}"));
+        return Ok(Prep::Row(r));
     }
     if queued.iter().any(|q| q == id) {
         return Ok(Prep::Row(waiting(

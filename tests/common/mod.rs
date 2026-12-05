@@ -81,6 +81,7 @@ fn git_env(c: &mut Command, home: &Path) {
         .env("AIQ_HOME", home.join("aiqhome"))
         .env("CLAUDE_CONFIG_DIR", home.join("claude"))
         .env_remove("AIQ_FAULT")
+        .env_remove("AIQ_FAULT_ERR")
         .env_remove("AIQ_CONFIG");
 }
 
@@ -505,5 +506,23 @@ impl T {
         }
         self.ait_ok(&["note", id, &format!("submitted {sha}"), "--as", "w1"]);
         self.ait_ok(&["state", id, "in_review", "--as", "w1"]);
+    }
+}
+
+impl T {
+    /// The data of every event aiq.db holds for `issue` with this kind and
+    /// state, oldest first.
+    pub fn events(&self, issue: &str, kind: &str, to: &str) -> Vec<Value> {
+        let db = rusqlite::Connection::open(self.dir.join("aiqhome").join("aiq.db")).unwrap();
+        let mut q = db
+            .prepare(
+                "SELECT data FROM events WHERE issue = ?1 AND kind = ?2 AND to_state = ?3
+                 ORDER BY seq",
+            )
+            .unwrap();
+        q.query_map([issue, kind, to], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
+            .collect()
     }
 }

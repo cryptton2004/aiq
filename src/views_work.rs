@@ -279,6 +279,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
         "set" => crate::controls::set(repo, cfg, body, lan),
         "stop" => crate::controls::stop(repo, body),
         "unqueue" => crate::controls::unqueue(repo, body),
+        "unpark" => crate::outcome::unpark(repo, s(body, "id")?),
         "push" => crate::controls::push(repo, cfg, body),
         "read" => {
             let job = s(body, "id")?.trim_start_matches("job ").to_string();

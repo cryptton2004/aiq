@@ -60,6 +60,7 @@ listed:
 | `issue-waits` | a worker's `wait: <ID>` note parks its issue until `<ID>` is done (row `waiting`), then its builder resumes |
 | `content-allow` | `aiq allow` approves the protected change itself, not the tip; the Protected path item has `advice` and recommends from the change |
 | `all-settings` | every config key on `/settings` (`all`), timed dashboard values (`set` with `for_hours`), `settings_changed` on the Bridge |
+| `publish-record` | every outcome after a green gate is one event (`integrate waiting`/`error`/`parked`, `publish queued` with `verdict`, `publish published` with `merge`, `batch`, `by`); `publish_retries`, `aiq unpark` and the `unpark` action; `AIQ_HOME/logs/run.log` |
 | `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice |
 
 Every new optional ability adds a name here and a changelog line.
@@ -158,6 +159,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
 | `update` | `{"from", "to", "exe", "previous"}`; with `--check`, or when nothing is newer: `{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`; `--rollback` answers like an update |
 | `regate <ID>` | `{"issue", "state": "in_review", "from", "tip"}`; `REFUSED` or `BUSY` saying why not |
+| `unpark <ID>` | `{"issue", "parked": false}`; `NOTHING_TO_DO` (exit 6) when it is not parked |
 | `marker add` / `marker list` | `{"markers": [{"name", "at_ms"}]}` |
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
@@ -199,7 +201,7 @@ dashboard page itself: the `X-Aiq: 1` header, and an `Origin` that is
 absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`.
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
 `refuse`, `drop`, `allow`, `promote` (`id`, `text`), `regate` (`id`; answers
-like `aiq regate`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
+like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
 (`key`, `value`: text, a number or true/false, `""` going back to the file;
 optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
 `{"key", "value", "until_ms"}`; any config key aiq knows, family keys
@@ -250,7 +252,21 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-05, api 1 (latest)**: triage. New optional config keys
+- **2026-12-05, api 1 (latest)**: a green gate's outcome is always
+  written down. New events `integrate`/`waiting`, `error` and `parked`
+  (`reason`, `next`, `merge`, `tries`) and `publish`/`queued` (`reason`,
+  `merge`, `verdict`: the queue's answer) for members of a green gate,
+  each written once while it stays the same; `owner`/`unparked`. Every
+  `publish`/`published` event now comes from the merge found on main and
+  carries `merge`, `batch` (members published together) and `by` (`gate`,
+  `tick` or `land`), also for a merge the owner lands with `aiq land`.
+  Integration rows gain the state `parked` (with `next`). New optional
+  config key `publish_retries` (2). New command `aiq unpark <ID>` and
+  action `unpark`; Waits on me gains the item kind `Parked publish`; the
+  aiq errors tile counts parked issues. `AIQ_HOME/logs/run.log` keeps
+  `aiq run`'s rows. `features` gains `publish-record`.
+
+- **2026-12-05, api 1 (earlier)**: triage. New optional config keys
   `triage_jobs` (default `off`), `triage_max` (2), `tier.triage`
   (`claude:opus`), `timeout.triage` (15) and `budget.triage` (300000);
   `skills.triage` is a valid key. New job kind `triage` and its rows
