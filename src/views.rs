@@ -466,24 +466,10 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
             if red.is_none() { "ok" } else { "bad" },
         ),
         json!({"label": "Gate", "value": "", "note": "", "tone": "plain", "loading": true}),
-        tile(
-            "Machines",
-            if run["stale"] == true {
-                "Stopped".into()
-            } else {
-                "Ticking".into()
-            },
-            format!(
-                "{}, {}",
-                crate::telemetry::host(),
-                run["minutes_ago"]
-                    .as_u64()
-                    .map_or("aiq run never ticked".to_string(), |m| format!(
-                        "last tick {m} min ago"
-                    ))
-            ),
-            if run["stale"] == true { "bad" } else { "ok" },
-        ),
+        {
+            let (value, note, tone) = crate::installed::machines_tile(&run);
+            tile("Machines", value, note, tone)
+        },
         tile(
             "Ceremony",
             format!("{jobs24} wasted"),

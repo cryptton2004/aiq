@@ -49,4 +49,6 @@ pub const FEATURES: &[&str] = &[
     "idle-reasons",
     "memory-hold",
     "gate-timeout-retry",
+    "one-copy",
+    "follow-exe",
 ];

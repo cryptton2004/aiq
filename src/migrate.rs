@@ -422,6 +422,7 @@ fn become_host(lan_port: u16) -> Result<Output> {
             lan: true,
             lan_port: Some(&lp),
             bind: None,
+            follow: false,
         };
         if let Err(e) = crate::serve::cmd_serve(&here, None, Some(&port), &lan) {
             eprintln!("aiq agent: the dashboard did not start: {}", e.message);

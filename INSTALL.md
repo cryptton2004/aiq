@@ -34,9 +34,12 @@ if (($user -split ';') -notcontains $dir) {
 }
 ```
 
-Open a new terminal, and `aiq version` answers from anywhere. Keep this
-the only copy: `aiq update` replaces the exe it runs from, so any other copy
-(for example one inside a project) would stay on its old version.
+Open a new terminal, and `aiq version` answers from anywhere. This is the
+PC's only aiq: the first copy that runs `aiq run`, `aiq serve` or
+`aiq update` is recorded in `AIQ_HOME\installed`, and any other copy is
+refused for those commands and told which file to use. A copy inside a
+project's repository is always refused for them. To move aiq, delete the
+recorded file (or run `"<recorded aiq>" update --from "<new copy>"`).
 
 ## 2. Add the config
 
@@ -399,10 +402,10 @@ directly are not counted there.
 1. Run `aiq update` (the latest release, checked against its sha256) or
    `aiq update --from <aiq.exe or zip>`; the owner can use the Update
    panel on the dashboard's Project settings instead. `aiq run` keeps
-   going and restarts on the new exe after its current tick.
-2. Restart an `aiq serve` started from a terminal (one updated from its
-   own panel restarts itself).
-3. Re-paste the block from step 6 into AGENTS.md if it changed.
+   going and restarts on the new exe after its current tick, and
+   `aiq serve` restarts itself on the same port, however the file was
+   replaced. `aiq status` says `AIQ VERSION: ...` until the run is on it.
+2. Re-paste the block from step 6 into AGENTS.md if it changed.
 
 `aiq update --rollback` puts the previous exe back. Neither runs while a
 gate runs: they answer `BUSY`; try again when the gate has ended.

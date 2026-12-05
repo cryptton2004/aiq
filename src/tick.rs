@@ -364,6 +364,7 @@ pub fn cmd_run(
     // An update made while no run was going needs no restart.
     let restart = crate::update::restart_file()?;
     let _ = std::fs::remove_file(&restart);
+    let file = &crate::installed::start_run()?;
     let stop = std::sync::atomic::AtomicBool::new(false);
     // Each project ticks on its own thread (design §12), so one project's
     // 45-minute gate never holds up another's publishes or dispatch. Gates
@@ -445,6 +446,8 @@ pub fn cmd_run(
                 }
             }
         });
+        // A replaced exe file restarts the run like the restart file.
+        s.spawn(move || file.watch(sh.stop, done));
         // The heartbeat, from this thread, which does nothing slow: it
         // writes one small file and looks for the restart file.
         let mut next_beat = std::time::Instant::now();

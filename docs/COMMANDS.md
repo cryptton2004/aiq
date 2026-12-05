@@ -243,9 +243,20 @@ name is listed.
 ### `aiq update [--check] [--from <file>] [--rollback]`
 
 Replaces the aiq that runs this command with another one, keeping the one
-it replaces beside it as `aiq.previous.exe`. It updates only that copy, so
-keep a single aiq.exe on the PC: a second copy (for example one inside a
-project) stays on its old version.
+it replaces beside it as `aiq.previous.exe`.
+
+**One aiq per PC.** `<AIQ_HOME>/installed` names the PC's aiq. The first
+copy that runs `aiq run`, `aiq serve`, `aiq agent` or `aiq update` (not
+`--check`) records itself there. Another copy is refused for those commands
+(`REFUSED`, exit 4): the message names both files and their versions, and
+`next` says to run the recorded one, or to make this copy the PC's aiq with
+`"<recorded>" update --from "<this copy>"` and then delete this copy. A copy
+inside a registered project's repository is always refused for them. When
+the recorded file no longer exists, the next copy records itself. Other
+commands (`status`, `tick`, `version`, ...) run from any copy.
+The guarantee is per `AIQ_HOME`: the run and the dashboard that share it
+end up on one version once the run's current tick and gates have ended.
+Workers already running finish on the exe they started with.
 
 - With no option: asks GitHub for the latest release, and when it is newer
   downloads its zip and the `.sha256` file published beside it, checks one
@@ -264,9 +275,16 @@ others) and nothing changes. The swap renames the running exe, which
 Windows allows. Workers already running finish on the exe they started
 with. `aiq run` notices the update (`<AIQ_HOME>/restart`), ends its current
 tick and starts again with the same options on the new exe, inside the same
-process tree, so a scheduled task keeps seeing it. A running `aiq serve`
-is restarted from the dashboard's own Update panel; one started before an
-update from the command line keeps the old code until you start it again.
+process tree, so a scheduled task keeps seeing it. `aiq run` and `aiq serve`
+also look at their own exe file every few seconds: when it was replaced by
+a file that answers as aiq (an update from any copy, the dashboard's panel,
+or a file copied by hand), the run restarts after its current tick and the
+dashboard restarts on the same port. `aiq run` writes `<AIQ_HOME>/run.json`
+(`version`, `exe`, `pid`, `started_ms`); `aiq status` shows `run.aiq`
+(`this`, `run`, `installed`, `update_waiting`, `alarm`) and a line
+`AIQ VERSION: ...` while an update waits for the run or the run is on
+another version than this aiq. The Bridge's Machines tile shows the run's
+version, or that alarm.
 A download that cannot be made answers `UNAVAILABLE` (exit 1, retryable).
 While a gate runs in any project, nothing is swapped (an update or a
 rollback answers `BUSY`, exit 5, retryable, and changes nothing): update
