@@ -8,13 +8,20 @@
 //! and a finished build is held: one `build held` event, no note, no
 //! relaunch, until a place in review frees up. `review_lane_hold = off`
 //! turns this off.
+//!
+//! A lane full only of work no gate can move (merges waiting in the publish
+//! queue, issues held for the owner) is not gate pressure (2026-12-05: 8/8
+//! in review, five green merges behind a held publish and two protected-path
+//! holds; four slots stood idle for four hours with nine issues ready). New
+//! builds then start, up to `workers` finished builds waiting for a place in
+//! review, and the reason says what fills the lane.
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 /// Why no more work may go into review, when ait's `wip.in_review` is at
@@ -25,6 +32,94 @@ pub fn review_lane_full(ait: &Ait, cfg: &Config) -> Result<Option<String>> {
     }
     let ov = ait.call(&["overview", "--limit", "1"])?;
     Ok(full(&ov["wip"]["in_review"]))
+}
+
+/// Why no new build may start: the review lane is full and at least one of
+/// the issues in it is one a gate can move, or `workers` finished builds
+/// already wait for a place. A lane full only of queued or held work says
+/// so in `Ok(Err(why))`: builds start, and the tick shows the reason.
+pub fn start_hold(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+) -> Result<std::result::Result<Option<String>, String>> {
+    let Some(full) = review_lane_full(ait, cfg)? else {
+        return Ok(Ok(None));
+    };
+    let queued = crate::reconcile::queued_ids(repo, cfg)?;
+    let c = db::open()?;
+    let (mut q, mut h, mut gate) = (0, 0, 0);
+    for i in ait.in_review()? {
+        let id = i["id"].as_str().unwrap_or("");
+        match occupant(&c, &repo.project, id, &queued)? {
+            Occupant::Queued => q += 1,
+            Occupant::Held => h += 1,
+            Occupant::Gate => gate += 1,
+        }
+    }
+    if gate > 0 {
+        return Ok(Ok(Some(format!(
+            "{full} ({gate} for a gate, {q} in the publish queue, {h} held)"
+        ))));
+    }
+    let waiting = waiting_builds(&c, &repo.project)?;
+    let workers = cfg.num("workers")?;
+    let why = format!(
+        "ait's review lane is full, but only of work no gate can move ({q} in the publish \
+         queue, {h} held for you or their evidence): builds go on and wait for a place \
+         ({waiting} of {workers} waiting)"
+    );
+    if waiting >= workers {
+        return Ok(Ok(Some(why)));
+    }
+    Ok(Err(why))
+}
+
+enum Occupant {
+    Queued,
+    Held,
+    Gate,
+}
+
+/// What an issue in review waits for, by its last integration event: a
+/// merge in the publish queue, a hold (protected path, proof), or a gate.
+fn occupant(
+    c: &rusqlite::Connection,
+    project: &str,
+    id: &str,
+    queued: &[String],
+) -> Result<Occupant> {
+    if queued.iter().any(|q| q == id) {
+        return Ok(Occupant::Queued);
+    }
+    let last: Option<(String, String)> = c
+        .query_row(
+            "SELECT kind, to_state FROM events WHERE project = ?1 AND issue = ?2 \
+             AND kind IN ('integrate', 'gate', 'publish', 'build', 'verify', 'owner') \
+             ORDER BY seq DESC LIMIT 1",
+            params![project, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .db()?;
+    Ok(match last.as_ref().map(|(k, t)| (k.as_str(), t.as_str())) {
+        Some(("integrate", "held")) => Occupant::Held,
+        Some(("publish", "queued")) => Occupant::Queued,
+        _ => Occupant::Gate,
+    })
+}
+
+/// Finished builds held for a place in review.
+fn waiting_builds(c: &rusqlite::Connection, project: &str) -> Result<u64> {
+    let n: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'build' \
+             AND state = 'exited' AND json_extract(data, '$.review_hold') IS NOT NULL",
+            params![project],
+            |r| r.get(0),
+        )
+        .db()?;
+    Ok(u64::try_from(n).unwrap_or(0))
 }
 
 /// The reason, from a `wip.in_review` entry (`used`, `limit`).

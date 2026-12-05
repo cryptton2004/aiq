@@ -325,6 +325,26 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         r["reason"] = json!(said);
         return Ok(r);
     }
+    if stops >= 1
+        && let Some(said) = crate::advice::retry(repo, cfg, id, &why)?
+    {
+        set_state(j.id, "failed")?;
+        events::append(
+            repo,
+            Some(id),
+            "build",
+            "advised",
+            json!({"job": j.id, "reason": why}),
+        )?;
+        let fresh = Resume {
+            engine_session: String::new(),
+            ..resume(&said, stops)
+        };
+        let mut r = launch(ait, repo, cfg, id, lane, Some(&fresh))?;
+        r["state"] = json!("resumed");
+        r["reason"] = json!(said);
+        return Ok(r);
+    }
     if stops >= 1 {
         set_state(j.id, "failed")?;
         let reason = format!("build stopped twice: {why} wake: owner");
