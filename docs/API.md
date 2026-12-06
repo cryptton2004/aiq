@@ -252,7 +252,16 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-05, api 1 (latest)**: one aiq per PC. `run`, `serve`, `agent`
+- **2026-12-06, api 1 (latest)**: a red gate's reason (`gate red at
+  <step>: <first error>`, the `gate`/`red` event's `errors`) no longer
+  takes a line that reports a pass, and `0 errors` no longer counts as an
+  error while `10 errors` and `N failed` (N above zero) do. When the
+  failing step's block has no error line, the first error is the block's
+  last line before the step table. A `=== <step>: FAIL` header alone names
+  the step. A red whose reason changed this way can count once more as a
+  new failure rather than a repeat.
+
+- **2026-12-05, api 1 (earlier)**: one aiq per PC. `run`, `serve`, `agent`
   and `update` (not `--check`) from a copy other than the one recorded in
   `AIQ_HOME/installed`, or from a copy inside a registered project, answer
   `REFUSED` (exit 4) with `next` naming the recorded aiq. `aiq run` writes
