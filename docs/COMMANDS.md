@@ -1812,9 +1812,12 @@ binary against a temporary git repository under `target/`, with a real ait
 tracker, and assert on its JSON answer, exit code and the resulting git
 state. They need an ait binary in `AIT_EXE`. `.\build.ps1 -Gate` (and
 `tools/aiq/gate.ps1`) set it to the sibling `..\issue-tracker\target\release\ait.exe`
-when it is unset. CI builds the ait pinned in `tools/aiq/ait-version` (a
-commit or tag of cryptton2004/ait). To move to a newer ait, put its commit
-or tag in that file in the same pull request as any change that needs it.
+when it is unset. CI downloads the ait release pinned in
+`tools/aiq/ait-version` (a release tag of cryptton2004/ait, such as
+`v0.3.5`): the Windows or Linux zip of that release, checked against its
+sha256 file. To move to a newer ait, put its release tag in that file in
+the same pull request as any change that needs it; an ait change that is
+not released yet has to be released first.
 The helpers the scenarios run are in `examples/`: `testgate.rs` is a
 scripted gate (controlled by a `gate.ctl` file) and `testengine.rs` a
 scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
