@@ -35,11 +35,11 @@
 
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
+pub use crate::diagnose::{Diagnosis, diagnose};
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Class {
@@ -55,143 +55,6 @@ pub enum Class {
     /// Stopped at its time limit (minutes) with no failing step or test
     /// named ([`crate::timeout`]).
     TimedOut(u64),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Diagnosis {
-    /// The first step that failed, when the gate named one.
-    pub step: Option<String>,
-    /// Its first error lines (at most three).
-    pub errors: Vec<String>,
-    /// What the runtime or the OS said ran out (memory), when the step's
-    /// own output says so ([`crate::redwords::out_of_memory`]).
-    pub machine: Option<&'static str>,
-}
-
-impl Diagnosis {
-    /// `Size gate: SIZE GATE: grew: x.ts 2469 lines (allowed 2459)`, or
-    /// empty when the gate named nothing.
-    pub fn headline(&self) -> String {
-        match (&self.step, self.errors.first()) {
-            (Some(s), Some(e)) => format!("{s}: {e}"),
-            (Some(s), None) => s.clone(),
-            (None, Some(e)) => e.clone(),
-            (None, None) => String::new(),
-        }
-    }
-}
-
-fn norm(s: &str) -> String {
-    s.replace('\\', "/")
-}
-
-fn shorten(line: &str, strip: &str) -> String {
-    let mut l = norm(line.trim());
-    let strip = norm(strip).trim_end_matches('/').to_string();
-    if !strip.is_empty() {
-        // Paths are case-blind on Windows.
-        while let Some(i) = l.to_lowercase().find(&strip.to_lowercase()) {
-            let end = (i + strip.len() + 1).min(l.len());
-            l.replace_range(i..end, "");
-        }
-    }
-    // A trailing `[...project file]` adds nothing a builder needs.
-    if l.ends_with(']')
-        && let Some(i) = l.rfind(" [")
-    {
-        l.truncate(i);
-    }
-    crate::output::line(&l, 240)
-}
-
-/// The step a `FAIL <step> (...)` line names.
-fn fail_step(line: &str) -> Option<String> {
-    let rest = line.trim().strip_prefix("FAIL")?;
-    if !rest.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let rest = rest.trim();
-    // `Build (Release) (0:26, exit 1)`: the last group, when it holds the
-    // time or the exit code, is not part of the name.
-    let name = match rest.rfind(" (") {
-        Some(i) if rest[i..].chars().any(|c| c.is_ascii_digit()) => &rest[..i],
-        _ => rest,
-    }
-    .trim();
-    (!name.is_empty() && !name.contains(':')).then(|| name.to_string())
-}
-
-/// Reads the gate's log (and `failed-steps.txt` beside its results) for the
-/// failing step and its first errors. `strip` is the gate worktree's path.
-pub fn diagnose(log: &Path, results: Option<&Path>, strip: &str) -> Diagnosis {
-    let text = std::fs::read_to_string(log).unwrap_or_default();
-    let listed = results
-        .and_then(|r| std::fs::read_to_string(r.join("failed-steps.txt")).ok())
-        .and_then(|t| {
-            t.lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty())
-                .map(str::to_string)
-        });
-    diagnose_text(&text, listed, strip)
-}
-
-pub fn diagnose_text(text: &str, listed: Option<String>, strip: &str) -> Diagnosis {
-    let lines: Vec<&str> = text.lines().collect();
-    let step = listed.or_else(|| lines.iter().find_map(|l| fail_step(l)));
-    // The step's own block, else the whole log.
-    let block: Vec<&str> = step
-        .as_ref()
-        .and_then(|s| {
-            let head = format!("=== {s}: FAIL");
-            let at = lines
-                .iter()
-                .position(|l| l.trim_start().starts_with(&head))?;
-            Some(
-                lines[at + 1..]
-                    .iter()
-                    .take_while(|l| !l.trim_start().starts_with("=== "))
-                    .copied()
-                    .collect(),
-            )
-        })
-        .unwrap_or_else(|| lines.clone());
-    let is_error = |l: &str| {
-        let low = l.to_lowercase();
-        (low.contains("error") && !low.contains("0 error"))
-            || low.contains("fail:")
-            || low.contains("grew:")
-            || low.contains("violation")
-            || low.contains("exception")
-    };
-    let mut errors: Vec<String> = Vec::new();
-    // Memory running out comes first: it explains whatever follows.
-    let machine = crate::redwords::out_of_memory(&block).map(|(what, line)| {
-        errors.push(shorten(&line, strip));
-        what
-    });
-    for l in block.iter().filter(|l| is_error(l)) {
-        let s = shorten(l, strip);
-        if !s.is_empty() && !errors.contains(&s) {
-            errors.push(s);
-        }
-        if errors.len() >= 3 {
-            break;
-        }
-    }
-    if errors.is_empty() && step.is_some() {
-        errors = block
-            .iter()
-            .map(|l| shorten(l, strip))
-            .filter(|l| !l.is_empty())
-            .take(2)
-            .collect();
-    }
-    Diagnosis {
-        step,
-        errors,
-        machine,
-    }
 }
 
 /// Whose fault the red was. `flaky` lists tests known to fail and then
@@ -458,6 +321,7 @@ pub fn env_clear(repo: &Repo) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnose::diagnose_text;
 
     const WT: &str = r"E:\W\Shop.worktrees\gate";
 

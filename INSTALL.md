@@ -104,7 +104,10 @@ So that a red gate tells the builder what to fix, have the gate print a
 line `FAIL <step> (...)` for its failing step, followed by a block
 `=== <step>: FAIL ...` with that step's output (or write the step's name to
 `failed-steps.txt` in `GATE_RESULTS_DIR`). aiq puts the step and its first
-error in the refusal, and does not charge a red whose output names the
+error in the refusal: a line of the step's output with `error` or `FAIL:`
+in it, else the step's last line that is not a success line, so print the
+failure itself with `error:` (or as the step's last line) rather than only
+a count. aiq and does not charge a red whose output names the
 machine (a database that did not start, a full disk). Optionally set
 `pregate` to a quick check (a build and a size check) for builders to run
 before they stop, and `test_keys` to a command that prints the test keys

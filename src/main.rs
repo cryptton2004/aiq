@@ -27,6 +27,7 @@ mod controls;
 mod costs;
 mod db;
 mod delegate;
+mod diagnose;
 mod digest;
 mod dispatch;
 mod error;

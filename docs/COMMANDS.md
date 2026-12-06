@@ -542,8 +542,15 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    A red gate is read before it is charged. aiq takes the failing step and
    its first error lines from the gate's output (a line `FAIL <step> (...)`
    and the block `=== <step>: FAIL ...` after it, or the first line of
-   `failed-steps.txt` in `GATE_RESULTS_DIR`), with the gate worktree's path
-   taken out, and the refusal reads `gate red at <step>: <first error>
+   `failed-steps.txt` in `GATE_RESULTS_DIR`; a block header alone also
+   names the step), with the gate worktree's path taken out. An error line
+   says `error` (not a zero count such as `0 errors`), `fail:`, a number of
+   failed tests above zero, `grew:`, `violation` or `exception`; a line
+   that reports success (`ok ...`, `... passed: ...`, `...: ok`) and names
+   no failure never counts. When the step's block has no error line, the
+   first line shown is its last line before the gate's step table (`Step
+   ... Result ... Time`, or `GATE: ...`) that is not a success line: a
+   check prints its verdict last. The refusal reads `gate red at <step>: <first error>
    (exit n); main is unchanged; the gate's log is <path>`. Then:
    - **the branch's** (a build or compile error, a size or lint check, a
      failing test): rework, `ready`, with that reason in the note and the
@@ -1885,7 +1892,10 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |
 | `src/breaker.rs` | the breaker |
 | `src/holds.rs` | why no job or build may start (shared by dispatch and status); the plan usage limit |
-| `src/redgate.rs` | a red gate's failing step and first errors, and whose fault it was |
+| `src/diagnose.rs` | a red gate's failing step and the lines that explain it |
+| `src/redgate.rs` | whose fault a red gate was |
+| `src/redwords.rs` | the words in a red gate's output that mean the machine failed |
+| `src/timeout.rs` | a gate stopped at its time limit: one retry, then charged |
 | `src/stalls.rs` | the stall checks and why slots are idle |
 | `src/digest.rs` | `aiq log`: a job's digest, and the subagents an engine's exit cut off |
 | `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents, the role's skills |
