@@ -221,18 +221,27 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // Holdout checks (design §16, items 13 and 18): a command whose checks
     // workers never see, run after a green gate on the same tree.
     std::fs::create_dir_all(dir.join("holdout").join("results"))?;
+    let mut holdout_seconds = None;
     if ran.code == Some(0)
         && let Some(h) = step("holdout", &dir.join("holdout"), &env, &mut |_| Ok(()))?
-        && h.code != Some(0)
     {
-        ran.code = Some(h.code.unwrap_or(1).max(1));
-        ran.failed = if h.failed.is_empty() {
-            vec!["holdout".to_string()]
-        } else {
-            h.failed.iter().map(|f| format!("holdout:{f}")).collect()
-        };
-        ran.log = h.log;
+        // Its time counts whether it passed or not; its tests are timed
+        // under `holdout:`, as its failures are named.
         ran.seconds += h.seconds;
+        holdout_seconds = Some(h.seconds);
+        ran.times
+            .extend(h.times.iter().map(|(k, s)| (format!("holdout:{k}"), *s)));
+        if h.code != Some(0) {
+            // A holdout aiq stopped (hung or out of time) keeps that reason.
+            ran.code = h.code.map(|c| c.max(1));
+            ran.hung = h.hung;
+            ran.failed = if h.failed.is_empty() {
+                vec!["holdout".to_string()]
+            } else {
+                h.failed.iter().map(|f| format!("holdout:{f}")).collect()
+            };
+            ran.log = h.log;
+        }
     }
     let green = ran.code == Some(0);
     let log = ran.log.to_string_lossy().to_string();
@@ -270,6 +279,15 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         Ok(())
     })?;
     let mut ev = json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job, "failed": ran.failed});
+    if let Some(h) = holdout_seconds {
+        ev["holdout_seconds"] = json!(h);
+    }
+    if !ran.times.is_empty() {
+        let (total, slowest) = crate::gate_times::summary(&ran.times);
+        ev["tests_timed"] = json!(ran.times.len());
+        ev["test_seconds"] = json!(total);
+        ev["slowest"] = slowest;
+    }
     let out = if green {
         crate::redgate::env_clear(repo)?;
         Outcome::Green { passed: ran.passed }

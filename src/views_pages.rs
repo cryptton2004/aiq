@@ -47,10 +47,6 @@ fn push_table(rows: Option<Vec<Value>>) -> Value {
     t
 }
 
-fn when(ms: &Value) -> Value {
-    ms.clone()
-}
-
 fn money(v: &Value) -> String {
     v.as_f64().map_or("-".to_string(), |m| format!("{m:.2}"))
 }
@@ -213,66 +209,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 ],
             )
         }
-        "gate" => {
-            let g = measures::gates(p, from)?;
-            let runs = g["runs"].as_array().cloned().unwrap_or_default();
-            let durations: Vec<f64> = runs
-                .iter()
-                .rev()
-                .filter_map(|r| r["seconds"].as_f64())
-                .map(|s| (s / 60.0 * 10.0).round() / 10.0)
-                .collect();
-            let flaky = g["flaky"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|f| vec![f["test"].clone(), f["times"].clone()])
-                .collect();
-            let rows = runs
-                .iter()
-                .map(|r| {
-                    vec![
-                        when(&r["at_ms"]),
-                        r["members"].clone(),
-                        json!(if r["green"] == true { "green" } else { "red" }),
-                        r["seconds"].clone(),
-                        r["failed"].clone(),
-                    ]
-                })
-                .collect();
-            (
-                "Gate",
-                vec![
-                    card("Gate runs", g["count"].clone(), "in the window"),
-                    card(
-                        "Median",
-                        g["median_seconds"]
-                            .as_i64()
-                            .map_or("-".into(), |s| mins(s * 1000)),
-                        "per gate",
-                    ),
-                    card(
-                        "Flaky tests",
-                        g["flaky"].as_array().map_or(0, Vec::len),
-                        "failed, then passed on the same tree",
-                    ),
-                    card(
-                        "Gate",
-                        cfg.get("gate", "not set"),
-                        format!("resources: {}", cfg.get("gate_resources", "none")),
-                    ),
-                ],
-                json!({"series": [{"name": "gate minutes, oldest first", "values": durations}]}),
-                vec![
-                    table("Flaky tests", &["Test", "Times"], flaky),
-                    table(
-                        "Gate runs",
-                        &["When", "Members", "Result", "Seconds", "Failed tests"],
-                        rows,
-                    ),
-                ],
-            )
-        }
+        "gate" => crate::views_gate::page(p, cfg, from)?,
         "machines" => {
             let s = measures::samples("*", from)?;
             let last = s.last().map(|(_, d)| d.clone()).unwrap_or(Value::Null);

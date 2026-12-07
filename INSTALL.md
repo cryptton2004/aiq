@@ -73,6 +73,14 @@ src/Shop/Cart.cs has 1, the allowlist 0`). aiq then charges the red to the
 branch that changed that file at once, instead of gating it again and
 flagging the test as possibly flaky.
 
+If your gate can, let it also write `test-times.txt` to `GATE_RESULTS_DIR`:
+one line per test, its key (as in `passed-tests.txt`), a tab, and the
+seconds it took (`CartTotalsTests.AddsTax<TAB>1.5`). It is optional. With
+it, the dashboard's Gate page shows how many test-seconds each run reported
+and the slowest tests with their trend. Lines without a tab, an empty key,
+or a time that is not a number of zero or more are skipped. A holdout
+command may write one too; its tests show as `holdout:<key>`.
+
 Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.

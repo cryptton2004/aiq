@@ -5,7 +5,7 @@
 
 use crate::db::{self, Db};
 use crate::error::Result;
-use crate::measures::{DAY, Job, events, jobs};
+use crate::measures::{DAY, Job, jobs};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -242,7 +242,7 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
     let mut top: Vec<Value> = Vec::new();
     // Per issue: a review's jobs and every gate the issue was in are
     // charged to the issue reviewed or gated (owner, 2026-11-30).
-    let mut issues: BTreeMap<String, (i64, f64, i64, i64)> = BTreeMap::new();
+    let mut issues: BTreeMap<String, (i64, f64, i64, f64)> = BTreeMap::new();
     for j in jobs(project, from)? {
         let m = money(&prices, &j);
         let charged = j.data["parent"]
@@ -266,18 +266,11 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
     }
     top.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
     top.truncate(20);
-    for (_, _, d) in events(project, "gate", "", from)? {
-        let members: Vec<String> = d["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m.as_str().map(str::to_string))
-            .collect();
-        let secs = d["seconds"].as_i64().unwrap_or(0);
-        for m in &members {
-            // A batch's gate time is shared out between its members.
-            issues.entry(m.clone()).or_default().3 += secs / members.len().max(1) as i64;
-        }
+    // A batch's gate time is shared out between its members (one rule
+    // with the Gate page).
+    let gates = crate::gate_times::gate_events(project, from)?;
+    for (i, (secs, _, _)) in crate::gate_times::issue_shares(&gates) {
+        issues.entry(i).or_default().3 += secs;
     }
     let mut per_issue: Vec<Value> = issues
         .into_iter()
