@@ -110,6 +110,12 @@ impl Server {
     }
 }
 
+/// The ring provider aiq uses (deprecated in rustls 0.23.48; see src/tls.rs).
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// Accepts exactly one server certificate, by its SHA-256 (as a browser
 /// that was told to trust that one certificate).
 #[derive(Debug)]
@@ -144,7 +150,7 @@ impl rustls::client::danger::ServerCertVerifier for Pinned {
         c: &rustls::pki_types::CertificateDer<'_>,
         d: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let algs = ring_provider().signature_verification_algorithms;
         rustls::crypto::verify_tls12_signature(m, c, d, &algs)
     }
     fn verify_tls13_signature(
@@ -153,11 +159,11 @@ impl rustls::client::danger::ServerCertVerifier for Pinned {
         c: &rustls::pki_types::CertificateDer<'_>,
         d: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        let algs = rustls::crypto::ring::default_provider().signature_verification_algorithms;
+        let algs = ring_provider().signature_verification_algorithms;
         rustls::crypto::verify_tls13_signature(m, c, d, &algs)
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        ring_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -181,7 +187,7 @@ pub fn https(
     body: &str,
 ) -> Https {
     use std::io::Write;
-    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let provider = std::sync::Arc::new(ring_provider());
     let cfg = rustls::ClientConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()

@@ -11,10 +11,19 @@ use rustls::{DigitallySignedStruct, SignatureScheme};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// The ring crypto provider. rustls 0.23.48 deprecated it (no post-quantum
+/// key exchange); aiq keeps it on purpose, as ait does, because TLS only
+/// guards `aiq serve --lan` between the owner's own machines and the other
+/// backend needs a heavier C build on Windows.
+#[allow(deprecated)]
+fn ring_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// `n` bytes from the operating system's secure random source, as hex.
 pub fn random_hex(n: usize) -> Result<String> {
     let mut buf = vec![0u8; n];
-    rustls::crypto::ring::default_provider()
+    ring_provider()
         .secure_random
         .fill(&mut buf)
         .map_err(|_| AiqError::new("INTERNAL", "no secure random source"))?;
@@ -49,7 +58,7 @@ pub fn server_config(cert: &Path, key: &Path) -> Result<(Arc<rustls::ServerConfi
     };
     let fp = format!("sha256:{}", crate::sha256::hex(first.as_ref()));
     let key_der = PrivateKeyDer::from_pem_file(key).map_err(|e| bad("key", key, e.to_string()))?;
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(ring_provider());
     let cfg = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| AiqError::config(format!("TLS setup failed: {e}")))?
@@ -151,7 +160,7 @@ impl ServerCertVerifier for Pinned {
 /// An agent's TLS 1.3 client that trusts only the host's pinned certificate
 /// (`fingerprint`: 64 lowercase hex characters).
 pub fn client_config(fingerprint: &str) -> Result<Arc<rustls::ClientConfig>> {
-    let p = Arc::new(rustls::crypto::ring::default_provider());
+    let p = Arc::new(ring_provider());
     let pinned = Arc::new(Pinned {
         want: fingerprint.to_string(),
         algs: p.signature_verification_algorithms,
