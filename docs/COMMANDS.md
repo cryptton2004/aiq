@@ -87,7 +87,7 @@ own config.
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
 | `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
-| `flaky_issues` / `flaky_notice_days` | `2` / `3`; a test that fails as a suspect on this many different issues is flagged possibly flaky, shown for this many days |
+| `flaky_issues` / `flaky_notice_days` | `2` / `3`; a test that fails as a suspect, the same way, on this many different issues is flagged possibly flaky, shown for this many days |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
 | `engine.<name>` | none: build dispatch is off until one is set |
@@ -579,6 +579,15 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    - **a known flake** (every failing test failed before on a tree that
      later passed): gated again at once, not charged; the same flake twice
      on the same tip is charged as the branch's;
+   - neither a known flake nor a suspect (below) when a failing line of the
+     step (a line that names an error, a failure or a violation, or, when
+     none does, the step's verdict line) names a path the change touched
+     (`git diff --name-only main..<merged tree>`), as a whole path, case-blind,
+     a position such as `:42` or `(42,3)` after it allowed: that red is the
+     branch's, charged at once with no extra gate. A test whose input is the
+     whole tree (an allowlist or rules test) fails on the file the branch
+     added; the test itself is healthy. Progress lines (`compiled x.cs`) do
+     not count, nor does a bare file name;
    - **other issues' tracker state** (the failing step is the tracker check,
      its name contains `ait check`, and every issue id its errors name is
      outside the gated issues, such as `DONE_NOT_MERGED APP-102-56` for an
@@ -589,9 +598,15 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      `flaky_main_gates` (10) green gates, and the change touches no file the test names, by the
      same rule as "no progress" below): gated once more at once, not
      charged; the same red again on the same tip is the branch's. A test
-     that is a suspect on `flaky_issues` (2) different issues raises a
-     `flaky` item under `needs_you` ("possibly flaky: <test> (failed on A
-     and B)") for `flaky_notice_days` (3) days; it holds no build.
+     that is a suspect on `flaky_issues` (2) different issues **with the same
+     failure text** raises a `flaky` item under `needs_you` ("possibly
+     flaky: <test> (failed on A and B)") for `flaky_notice_days` (3) days;
+     it holds no build. The failure text is the red's first error lines,
+     lower case, with every number that starts a word (a count, a time, a
+     line and column) folded, so `Rule1.cs` and `CS1503` still tell two
+     failures apart. A gate that prints no error line gives an empty text:
+     two such reds of one test count as the same failure. A notice raised
+     by aiq 0.8.3 or older (counted by test name alone) is no longer shown.
 
    - **a hung gate** (its processes used no CPU for `gate_hang_minutes`,
      10; aiq stopped it and wrote `aiq: the gate hung` at the end of its
@@ -667,7 +682,8 @@ in ait's order, up to `batch_max`:
 
 When two consecutive gates of single issues, of different issues, fail on
 the same test, and that test names none of the files either branch
-changed, aiq gates main's own tree. If main is red:
+changed, aiq gates main's own tree. A red whose failing lines name a file
+its branch changed is that branch's and is never compared. If main is red:
 
 - the second issue is not charged: it waits in review (`waiting`, "main is
   red (...)"), and so does every other issue;

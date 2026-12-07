@@ -252,7 +252,15 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-06, api 1 (latest)**: a red gate's reason (`gate red at
+- **2026-12-07, api 1 (latest)**: a red gate whose failing lines name a
+  path the change touched is class `branch` (never `suspect` or `flake`):
+  charged at once, no extra gate, and not compared for a main-red probe.
+  The `flaky` item under `needs_you` needs the same failure text (first
+  error lines, numbers that start a word folded) on `flaky_issues`
+  different issues, not only the same test. The notice is kept under a new
+  kv key, so a notice raised by aiq 0.8.3 or older is no longer shown.
+
+- **2026-12-06, api 1 (earlier)**: a red gate's reason (`gate red at
   <step>: <first error>`, the `gate`/`red` event's `errors`) no longer
   takes a line that reports a pass, and `0 errors` no longer counts as an
   error while `10 errors` and `N failed` (N above zero) do. When the

@@ -122,7 +122,7 @@ pub const ALL: &[Setting] = &[
     s("canary_commit", GATE, Text, "", Local, "A commit or tag the gate must fail, run every canary_hours. Unset: no canary."),
     s("canary_hours", GATE, Num(1, 8_760), "24", Live, "How often the gate canary runs."),
     s("flaky_main_gates", GATE, Num(0, 1_000), "10", Live, "A red test that passed on one of main's last this-many gates is gated once more before it is charged."),
-    s("flaky_issues", GATE, Num(1, 100), "2", Live, "A test that does that on this many issues is flagged possibly flaky."),
+    s("flaky_issues", GATE, Num(1, 100), "2", Live, "A test that does that, failing the same way, on this many issues is flagged possibly flaky."),
     s("flaky_notice_days", GATE, Num(0, 365), "3", Live, "How long the possibly-flaky flag shows."),
     s("gate_resources", GATE, Text, "", Identity, "What the gate holds exclusively: two projects' gates naming one resource never run at once."),
     s("bug_prefix", GATE, Text, "BUG", Live, "Prefix of the P0 bug aiq files when main's own gate fails."),

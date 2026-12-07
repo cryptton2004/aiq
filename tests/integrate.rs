@@ -234,6 +234,10 @@ fn open_review_waits_and_writes_nothing() {
 
 #[test]
 fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() {
+    // A door test that fails the same way, wherever it fails.
+    const DOOR: &str = "exit 1\nfail C.Works\nsay   FAIL   Test (Web) (2:10, exit 1)\n\
+         say === Test (Web): FAIL; the last lines ===\n\
+         say error: C.Works: the door did not open within 5 s (took 7 s)\n";
     let t = T::tenant("red");
     ctl(&t, "exit 1\nfail Thing.Works\n");
     let (id, sha) = t.reviewed("Red", &[("r.txt", "r\n")], &["test:Thing.Works"]);
@@ -494,7 +498,7 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     // A test that passed on main's recent gates fails on a branch that
     // does not touch it (a door test on DOC-9-10 and APP-9-03): gated
     // once more before it is charged; the same red again is the branch's.
-    ctl(&t, "exit 1\nfail C.Works\n");
+    ctl(&t, DOOR);
     let (g1, _) = t.reviewed("Door one", &[("g1.txt", "g\n")], &["test:G1.Works"]);
     let o = t.aiq_cfg(&["tick"]);
     let r = row(&o, &g1);
@@ -514,7 +518,7 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     ctl(&t, "exit 1\nfail H.Works\n");
     let (h, _) = t.reviewed("Own red", &[("h.txt", "h\n")], &["test:H.Works"]);
     assert_eq!(row(&t.aiq_cfg(&["tick"]), &h)["to"], "ready");
-    ctl(&t, "exit 1\nfail C.Works\n");
+    ctl(&t, DOOR);
     let (g2, _) = t.reviewed("Door two", &[("g2.txt", "g\n")], &["test:G2.Works"]);
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &g2)["state"], "waiting", "{}", o.stdout);
@@ -531,6 +535,95 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
         text.contains(&format!("C.Works (failed on {g1} and {g2})")),
         "{text}"
     );
+
+    // A test that reads the whole tree (no TODO markers in comments, say)
+    // fails on two branches, each output naming the file that branch added
+    // (2026-12-07): the branch's at once, no second gate, no notice.
+    ctl(&t, "passkey Rules.NoTodoMarkers\npasskey D.Works\n");
+    let (p, _) = t.reviewed("Rules pass", &[("p.txt", "p\n")], &["test:P.Works"]);
+    assert_eq!(row(&t.aiq_cfg(&["tick"]), &p)["state"], "published");
+    let tree_red = |file: &str| {
+        format!(
+            "exit 1\nfail Rules.NoTodoMarkers\nsay   FAIL   Test (Unit) (0:40, exit 1)\n\
+             say === Test (Unit): FAIL; the last lines ===\n\
+             say new violation: {file} has 1, the allowlist 0\n"
+        )
+    };
+    let mut charged = Vec::new();
+    for (title, file) in [
+        ("Cart", "src/Shop/Coupons.cs"),
+        ("Prices", "src/Data/Prices.cs"),
+    ] {
+        ctl(&t, &tree_red(file));
+        let (r, _) = t.reviewed(title, &[(file, "// x\n")], &["test:R.Works"]);
+        let gates = t.gate_calls().len();
+        let o = t.aiq_cfg(&["tick"]);
+        let row = row(&o, &r);
+        assert_eq!(row["to"], "ready", "{}", o.stdout);
+        assert!(
+            row["reason"].as_str().unwrap().contains(file),
+            "{}",
+            o.stdout
+        );
+        assert_eq!(t.gate_calls().len(), gates + 1, "no second gate");
+        charged.push(r);
+    }
+    // Two branches, one test that passes on main, two different failures
+    // naming no changed file: each gated once more, but not one flake.
+    let mut differ = Vec::new();
+    for (title, said) in [
+        ("Diff one", "Assert.Equal() Failure: Expected 3, Actual 4"),
+        (
+            "Diff two",
+            "System.TimeoutException: the socket did not answer",
+        ),
+    ] {
+        ctl(
+            &t,
+            &format!(
+                "exit 1\nfail D.Works\nsay   FAIL   Test (Unit) (0:40, exit 1)\n\
+                 say === Test (Unit): FAIL; the last lines ===\nsay {said}\n"
+            ),
+        );
+        let (d, _) = t.reviewed(
+            title,
+            &[(&format!("{title}.txt"), "d\n")],
+            &["test:Q.Works"],
+        );
+        let o = t.aiq_cfg(&["tick"]);
+        assert_eq!(row(&o, &d)["state"], "waiting", "{}", o.stdout);
+        // Gated once more, the same red is its own.
+        let o = t.aiq_cfg(&["tick"]);
+        assert_eq!(row(&o, &d)["to"], "ready", "{}", o.stdout);
+        differ.push(d);
+    }
+    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
+    assert!(!needs.contains("Rules.NoTodoMarkers"), "{needs}");
+    assert!(!needs.contains("D.Works"), "{needs}");
+    assert!(needs.contains("C.Works"), "the notice stands: {needs}");
+    assert!(
+        t.aiq_cfg(&["status"]).json["main_red"].is_null(),
+        "two branches' own reds are not main's"
+    );
+    // A notice an older aiq raised by test name alone (2026-12-07: both
+    // reds were the branches' own) is gone without a step; a notice raised
+    // since stands.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    db.execute(
+        "INSERT OR REPLACE INTO kv(project, key, value)
+         SELECT project, k, v FROM kv,
+           (SELECT 'flaky_notice' AS k, 'possibly flaky: X.Works (failed on APP-1-01 and APP-1-02)' AS v
+            UNION ALL SELECT 'flaky_notice_until', '99999999999999')
+         WHERE key = 'suspect_failures'",
+        [],
+    )
+    .unwrap();
+    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
+    assert!(!needs.contains("X.Works"), "{needs}");
+    assert!(needs.contains("C.Works"), "{needs}");
+    for id in differ.iter().chain(&charged) {
+        t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
+    }
 
     // A gate that hangs (no CPU for gate_hang_minutes; a minute is a
     // second here) is stopped, not charged, and gated again at once.

@@ -66,6 +66,13 @@ that checks cited keys itself should accept such a key when a test named
 `<key>.<rest>` ran. Keys hold no spaces; a gate whose test names have
 spaces writes them with `_` (or another fixed rule) in their place.
 
+When a test fails because of a file (a rules or allowlist test that scans
+the whole tree), let its failing line name that file by its path from the
+repository root, with `error:` or `violation` on the line (`new violation:
+src/Shop/Cart.cs has 1, the allowlist 0`). aiq then charges the red to the
+branch that changed that file at once, instead of gating it again and
+flagging the test as possibly flaky.
+
 Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.
