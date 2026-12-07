@@ -8,7 +8,8 @@
 //! and fail `<path>` when that file is in the tree it runs on), `redunless
 //! <path> <key>` (exit 1 and fail `<key>` unless that file is in the tree),
 //! `nocite <key>` (exit 1 as a gate that finds no such test, when the
-//! criteria cite that key), `sleep N`
+//! criteria cite that key), `times N` (test-times.txt with `Times.T1`..`Times.TN`
+//! at `i.5` seconds each, plus lines a reader must skip), `sleep N`
 //! (seconds, at most 30, before it ends), `say <text>` (a line of the
 //! gate's output, as a real gate names its failing step). By default every cited test is
 //! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
@@ -60,6 +61,24 @@ fn main() {
             (Some("fail"), Some(k)) => failed.push(k.to_string()),
             (Some("nopass"), _) => pass = false,
             (Some("passkey"), Some(k)) => extra.push(k.to_string()),
+            (Some("times"), Some(n)) => {
+                let mut t: Vec<String> = (1..=n.parse::<u32>().unwrap_or(0))
+                    .map(|i| format!("Times.T{i}\t{i}.5"))
+                    .collect();
+                // Skipped: no tab, not a number, negative, no key; a key
+                // named twice keeps its longest time.
+                t.extend(
+                    [
+                        "no tab here",
+                        "Bad.Time\tNaN",
+                        "Neg.Time\t-1",
+                        "\t3",
+                        "Times.T1\t0.1",
+                    ]
+                    .map(str::to_string),
+                );
+                let _ = std::fs::write(results.join("test-times.txt"), t.join("\n"));
+            }
             (Some("sleep"), Some(n)) => std::thread::sleep(std::time::Duration::from_secs(
                 n.parse::<u64>().unwrap_or(1).min(30),
             )),

@@ -10,6 +10,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub use crate::gate_times::{flaky_tests, gates};
+
 pub const HOUR: i64 = 3_600_000;
 pub const DAY: i64 = 24 * HOUR;
 
@@ -404,50 +406,6 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
                 "money": priced.then_some(m)})
         })
         .collect())
-}
-
-/// Tests known to be flaky in the last 30 days (see [`gates`]).
-pub fn flaky_tests(project: &str) -> Result<Vec<String>> {
-    let g = gates(project, now_i64() - 30 * DAY)?;
-    Ok(g["flaky"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f["test"].as_str().map(str::to_string))
-        .collect())
-}
-
-/// Gate runs, their durations, and flaky tests: a test that failed on a
-/// tree that later passed on the same tree.
-pub fn gates(project: &str, from: i64) -> Result<Value> {
-    let runs = events(project, "gate", "", from)?;
-    let mut flaky: BTreeMap<String, i64> = BTreeMap::new();
-    for (i, (_, _, d)) in runs.iter().enumerate() {
-        if d["code"] == 0 || d["tree"].is_null() {
-            continue;
-        }
-        let passed_later = runs[i + 1..]
-            .iter()
-            .any(|(_, _, e)| e["tree"] == d["tree"] && e["code"] == 0);
-        if passed_later {
-            for t in d["failed"].as_array().into_iter().flatten() {
-                *flaky
-                    .entry(t.as_str().unwrap_or("?").to_string())
-                    .or_default() += 1;
-            }
-        }
-    }
-    let secs: Vec<i64> = runs
-        .iter()
-        .filter_map(|(_, _, d)| d["seconds"].as_i64())
-        .collect();
-    Ok(json!({
-        "runs": runs.iter().rev().take(50).map(|(at, issue, d)| json!({"at_ms": at, "issue": issue,
-            "green": d["code"] == 0, "seconds": d["seconds"], "members": d["members"],
-            "failed": d["failed"], "cached": d["cached"]})).collect::<Vec<_>>(),
-        "median_seconds": median(secs.clone()), "count": secs.len(),
-        "flaky": flaky.into_iter().map(|(t, n)| json!({"test": t, "times": n})).collect::<Vec<_>>(),
-    }))
 }
 
 /// Where the time went for issues published since `from`: building,

@@ -47,11 +47,13 @@ fn reviewed_issue_merges_with_no_session_open() {
     )
     .unwrap();
     std::fs::write(&hold, "exit 1\nfail Secret.Check\n").unwrap();
+    // The gate reports its tests' times (test-times.txt), 25 of them.
+    ctl(&t, "times 25\n");
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &id)["cause"], "gate-red", "{}", o.stdout);
     let n = notes(&t, &id);
     assert!(n.last().unwrap().contains("holdout:Secret.Check"), "{n:?}");
-    std::fs::write(&hold, "").unwrap();
+    std::fs::write(&hold, "times 2\n").unwrap();
     t.submit(&id, &sha, &["test:Thing.Works", "done in code"]);
 
     // main moves on meanwhile, so aiq has to merge, not fast-forward.
@@ -113,6 +115,63 @@ fn reviewed_issue_merges_with_no_session_open() {
     assert!(!t.dir.join(format!("wt-task-{id}")).exists());
     // Nothing left to do.
     assert_eq!(t.aiq_cfg(&["tick"]).code, 6);
+
+    // Gate time: the green run keeps its tests' total, their count (the
+    // passing holdout's under `holdout:`) and its 20 slowest; the holdout's
+    // own time is in the run's.
+    let ev = t.events(&id, "gate", "green");
+    let ev = ev.last().unwrap();
+    assert_eq!(ev["tests_timed"], 27, "{ev}");
+    assert_eq!(ev["test_seconds"], 341.5, "{ev}");
+    let slowest = ev["slowest"].as_array().unwrap();
+    assert_eq!(slowest.len(), 20, "{ev}");
+    assert_eq!(slowest[0], serde_json::json!(["Times.T25", 25.5]));
+    assert_eq!(slowest[19], serde_json::json!(["Times.T6", 6.5]));
+    assert!(ev["holdout_seconds"].is_u64(), "{ev}");
+    // The Gate page: one ship of two runs (the red holdout, then green),
+    // the issue's gate time, the day's row and the slowest tests.
+    {
+        let s = t.serve();
+        let p = s.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let v = s.json(&format!("/api/{p}/page/gate?range=24h"));
+        let tables = v["tables"].as_array().unwrap();
+        let rows = |title: &str| {
+            tables
+                .iter()
+                .find(|t| t["title"] == title)
+                .unwrap_or_else(|| panic!("no {title}: {v}"))["rows"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let ships = rows("Ships");
+        assert_eq!(ships.len(), 1, "{v}");
+        assert_eq!(ships[0][1], serde_json::json!([id]));
+        assert_eq!(ships[0][2], 2, "{v}");
+        let issues = rows("Issues by gate time");
+        assert_eq!(issues[0][0], id.as_str());
+        assert_eq!(issues[0][2], 2);
+        assert_eq!(issues[0][3], 1);
+        assert_eq!(issues[0][4], "yes");
+        let day = rows("Gate time per day (UTC)");
+        assert_eq!(day[0][1], 2, "today first: {v}");
+        assert_eq!(day[0][5], 1, "{v}");
+        let slow = rows("Slowest tests");
+        assert_eq!(slow[0][0], "Times.T25", "{v}");
+        assert_eq!(slow[0][3], 2, "seen in both runs: {v}");
+        assert!(
+            v["cards"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["label"] == "Per landed issue" && c["value"] != "-"),
+            "{v}"
+        );
+        assert_eq!(rows("Red gate time by recorded cause").len(), 1, "{v}");
+    }
 
     // A task worktree an earlier publish could not remove (APP-7-05:
     // "Filename too long"), with build output in it, goes on the next tick.

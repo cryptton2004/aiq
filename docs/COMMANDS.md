@@ -532,7 +532,8 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
 3. The gate worktree is put on that commit (`checkout --detach --force`,
    `clean -ffd`; ignored build output is kept). `evidence_check`, if set,
    then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
-   writes `passed-tests.txt`, optionally `failed-tests.txt`),
+   writes `passed-tests.txt`, optionally `failed-tests.txt` and
+   `test-times.txt`),
    `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
    `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the project's ait, from
    `--ait` or the config's `ait`, when it names one program file, so a gate
@@ -1556,8 +1557,20 @@ them. A page you open again shows its last answer at once, with a
   work ready and with nothing ready, counted only outside pauses and peak
   hours, and their share of the scheduled slot-hours; the old Time page's
   address shows this page), Ship (publish queue, published, refused),
-  Gate (gate runs, median, flaky tests: failed, then green
-  on the same tree), Machines (CPU, memory, free disk, worktree size,
+  Gate (gate time over the window: total, minutes per landed issue, the
+  share spent on red runs, median; a table per UTC day, quiet days
+  included, with runs, cache hits, gate minutes, red minutes, issues
+  landed and minutes per landed issue, and charts of the same; **Ships**:
+  each green gate that landed, with its issues, how many runs they took,
+  their gate minutes and red minutes, and the time from the first run to
+  landing; **Issues by gate time**; red gate time by the cause recorded on
+  each run; with `test-times.txt`, test time reported and the slowest
+  tests with their median, latest and change; flaky tests: failed, then
+  green on the same tree; and the last 50 runs, a cache hit shown as
+  `cached`. A batch run's time is shared evenly between its issues, here
+  and on Cost; a gate of main alone counts in the totals and is no
+  issue's. A ship's runs are each of its issues' runs since that issue
+  last landed, looked up to 7 days before the window), Machines (CPU, memory, free disk, worktree size,
   worker processes and tick time from the samples `aiq run` takes each
   minute), Agents (per engine, model and job kind: runs, exit 0, tokens,
   money; review reject rate and findings per lens; shown only, aiq does not
@@ -1935,6 +1948,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/views.rs` | the Bridge and job views |
 | `src/views_charts.rs` | the Bridge's charts |
 | `src/views_pages.rs` | the dashboard's detail pages |
+| `src/views_gate.rs` | the Gate page |
+| `src/gate_times.rs` | gate time per day, ship, issue and test |
 | `src/views_waits.rs` | Waits on me: the owner's decisions |
 | `src/limits.rs` | usage and rate limits: spotting them, pausing and holding workers |
 | `src/boot.rs` | the start-up cost alarm and judging it again |

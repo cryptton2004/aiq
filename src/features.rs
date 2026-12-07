@@ -51,4 +51,5 @@ pub const FEATURES: &[&str] = &[
     "gate-timeout-retry",
     "one-copy",
     "follow-exe",
+    "gate-times",
 ];

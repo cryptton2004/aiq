@@ -193,6 +193,7 @@ pub fn check(
         "env": env.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
         "timeout_min": minutes, "out_dir": dir,
     });
+    let _ = std::fs::remove_file(dir.join("results").join(crate::gate::TIMES));
     let id = machines::task_new(machine, &repo.project, "check", spec)?;
     let limit = i64::try_from((minutes + 10) * 60_000).unwrap_or(i64::MAX / 2);
     let r = match wait(&id, machine, limit, &|| false)? {
@@ -212,16 +213,7 @@ pub fn check(
         )
         .retryable());
     }
-    let results = dir.join("results");
-    let read = |f: &str| -> Vec<String> {
-        std::fs::read_to_string(results.join(f))
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
+    let (passed, failed, times) = crate::gate::results(&dir.join("results"));
     let code = r["code"].as_i64().and_then(|c| i32::try_from(c).ok());
     let log = dir.join(format!("{key}.log"));
     // An agent older than `hung` in its answer: the line aiq writes at the
@@ -234,8 +226,9 @@ pub fn check(
         code,
         hung,
         seconds: r["seconds"].as_u64().unwrap_or(0),
-        passed: read("passed-tests.txt"),
-        failed: read("failed-tests.txt"),
+        passed,
+        failed,
+        times,
         log,
     }))
 }

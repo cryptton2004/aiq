@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -61,6 +61,7 @@ listed:
 | `content-allow` | `aiq allow` approves the protected change itself, not the tip; the Protected path item has `advice` and recommends from the change |
 | `all-settings` | every config key on `/settings` (`all`), timed dashboard values (`set` with `for_hours`), `settings_changed` on the Bridge |
 | `publish-record` | every outcome after a green gate is one event (`integrate waiting`/`error`/`parked`, `publish queued` with `verdict`, `publish published` with `merge`, `batch`, `by`); `publish_retries`, `aiq unpark` and the `unpark` action; `AIQ_HOME/logs/run.log` |
+| `gate-times` | the `gate` event's `holdout_seconds`, `tests_timed`, `test_seconds` and `slowest` (from the gate's optional `test-times.txt`); the Gate page's per-day, Ships, Issues by gate time, red cause and Slowest tests tables |
 | `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice |
 
 Every new optional ability adds a name here and a changelog line.
@@ -252,7 +253,20 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-07, api 1 (latest)**: a red gate whose failing lines name a
+- **2026-12-08, api 1 (latest)**: a gate may write `test-times.txt`
+  (`<key><TAB><seconds>` per line) in `GATE_RESULTS_DIR`. A `gate` `green`
+  or `red` event gains `holdout_seconds` (when a holdout ran) and, when
+  the gate or holdout reported times, `tests_timed`, `test_seconds` and
+  `slowest` (`[[key, seconds]]`, the 20 slowest, holdout keys as
+  `holdout:<key>`). A passing holdout's time now counts in the run's
+  `seconds` (it used to count only when it failed), and a holdout aiq
+  stopped keeps that reason (hung or timed out) instead of exit 1. The
+  `gate` page's cards, series and tables change (see docs/COMMANDS.md);
+  its runs table shows a cache hit as `cached`, no longer as red. The
+  Cost page's per-issue gate minutes keep fractions of a batch run's
+  share. Feature `gate-times`.
+
+- **2026-12-07, api 1 (earlier)**: a red gate whose failing lines name a
   path the change touched is class `branch` (never `suspect` or `flake`):
   charged at once, no extra gate, and not compared for a main-red probe.
   The `flaky` item under `needs_you` needs the same failure text (first
