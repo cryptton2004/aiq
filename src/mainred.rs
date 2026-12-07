@@ -106,7 +106,11 @@ fn gate_main(repo: &Repo, cfg: &Config, main: &str) -> Result<Option<Vec<String>
 }
 
 /// After a red gate of `id` alone: `Some(reason)` when main itself is red,
-/// so `id` must not be charged.
+/// so `id` must not be charged. A red whose failure names a file the change
+/// touched (`explained`) is the branch's: it is never compared with the
+/// next one (two branches each adding a file a tree-wide test refuses,
+/// 2026-12-07).
+#[allow(clippy::too_many_arguments)]
 pub fn after_red(
     ait: &Ait,
     repo: &Repo,
@@ -115,8 +119,13 @@ pub fn after_red(
     tip: &str,
     main: &str,
     tree: &str,
+    explained: bool,
 ) -> Result<Option<String>> {
-    let failed = failed_of(repo, tree)?;
+    let failed = if explained {
+        Vec::new()
+    } else {
+        failed_of(repo, tree)?
+    };
     let paths: Vec<String> = git::ok(&repo.root, &["diff", "--name-only", main, tip])?
         .lines()
         .map(str::to_string)

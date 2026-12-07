@@ -202,7 +202,11 @@ fn rounds(
                 rows.push(integrate::hold(ait, repo, &last.m.id, &msg, true)?);
             }
             jobs::Outcome::Red {
-                msg, class, failed, ..
+                msg,
+                class,
+                failed,
+                explained,
+                ..
             } => {
                 let m = last.m;
                 if let Some(why) = crate::mainred::after_red(
@@ -213,6 +217,7 @@ fn rounds(
                     &m.auth.tip,
                     &main,
                     &last.tree,
+                    explained,
                 )? {
                     // Main itself is red: nobody is charged, and the rest waits.
                     rows.push(waiting(&m.id, "waiting", &why));

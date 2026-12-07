@@ -13,6 +13,11 @@ pub struct Diagnosis {
     /// What the runtime or the OS said ran out (memory), when the step's
     /// own output says so ([`crate::redwords::out_of_memory`]).
     pub machine: Option<&'static str>,
+    /// Every line of the failing step that names a failure (or, when none
+    /// does, its verdict), whole, with the worktree path taken out and `\\`
+    /// as `/`: where a path the change touched is looked for
+    /// ([`crate::redgate::names_changed`]). Progress lines never count.
+    pub evidence: Vec<String>,
 }
 
 impl Diagnosis {
@@ -32,7 +37,8 @@ fn norm(s: &str) -> String {
     s.replace('\\', "/")
 }
 
-fn shorten(line: &str, strip: &str) -> String {
+/// `line` with `\\` as `/` and the gate worktree's path (`strip`) taken out.
+fn unrooted(line: &str, strip: &str) -> String {
     let mut l = norm(line.trim());
     let strip = norm(strip).trim_end_matches('/').to_string();
     if !strip.is_empty() {
@@ -42,6 +48,11 @@ fn shorten(line: &str, strip: &str) -> String {
             l.replace_range(i..end, "");
         }
     }
+    l
+}
+
+fn shorten(line: &str, strip: &str) -> String {
+    let mut l = unrooted(line, strip);
     // A trailing `[...project file]` adds nothing a builder needs.
     if l.ends_with(']')
         && let Some(i) = l.rfind(" [")
@@ -133,10 +144,22 @@ pub fn diagnose_text(text: &str, listed: Option<String>, strip: &str) -> Diagnos
             add(&mut errors, l);
         }
     }
+    let mut evidence: Vec<String> = block
+        .iter()
+        .filter(|l| !success(l) && is_error(l))
+        .map(|l| unrooted(l, strip))
+        .collect();
+    if evidence.is_empty()
+        && let (Some(b), Some(s)) = (&located, &step)
+        && let Some(v) = verdict(b, s)
+    {
+        evidence.push(unrooted(v, strip));
+    }
     Diagnosis {
         step,
         errors,
         machine,
+        evidence,
     }
 }
 

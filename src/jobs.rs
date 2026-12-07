@@ -34,6 +34,9 @@ pub enum Outcome {
         class: crate::redgate::Class,
         /// Every test the gate reported failing.
         failed: Vec<String>,
+        /// The failure names a file the change touched: the branch's own,
+        /// never evidence that main is red.
+        explained: bool,
     },
     /// The project's evidence check failed before the gate.
     EvidenceFailed(String),
@@ -308,15 +311,27 @@ fn red(
     } else {
         crate::redgate::classify(&diag, failed, &flaky, code.is_none())
     };
+    let changed = changed_paths(repo, t);
+    // The failure names a file this change touched (a test whose input is
+    // the whole tree, 2026-12-07): the branch's, never a flake.
+    let named = crate::redgate::names_changed(&diag.evidence, &changed);
+    if class == crate::redgate::Class::Flake && named.is_some() {
+        class = crate::redgate::Class::Branch;
+    }
     if class == crate::redgate::Class::Branch {
         if let Some(why) = crate::redgate::others(&diag, t.members) {
             class = crate::redgate::Class::Others(why);
-        } else if crate::redgate::suspect(
-            failed,
-            &passing_on_main(repo, cfg, t, failed)?,
-            code.is_none(),
-        ) {
-            class = crate::redgate::Class::Suspect(failed.to_vec());
+        } else if named.is_none()
+            && crate::redgate::suspect(
+                failed,
+                &passing_on_main(repo, cfg, failed, &changed)?,
+                code.is_none(),
+            )
+        {
+            class = crate::redgate::Class::Suspect(
+                failed.to_vec(),
+                crate::redgate::signature(&diag.errors),
+            );
         } else if code.is_none() && failed.is_empty() && diag.step.is_none() {
             // Stopped at the time limit with nothing else wrong: slow, not
             // yet the branch's (gated once more, alone, before a charge).
@@ -338,12 +353,32 @@ fn red(
         diag,
         class,
         failed: failed.to_vec(),
+        explained: named.is_some(),
     })
 }
 
+/// The paths the gated change touches (main to the merged tree).
+fn changed_paths(repo: &Repo, t: &Tree) -> Vec<String> {
+    let range = format!("{}..{}", t.main, t.merge);
+    crate::git::run(
+        &repo.root,
+        &["diff", "--name-only", "-z", "--no-renames", &range],
+    )
+    .ok()
+    .filter(|r| r.ok)
+    .map(|r| crate::git::split_z(&r.stdout))
+    .unwrap_or_default()
+}
+
 /// Of the `failed` tests, those that passed on one of main's last
-/// `flaky_main_gates` green gates and that name no file the gated change touches.
-fn passing_on_main(repo: &Repo, cfg: &Config, t: &Tree, failed: &[String]) -> Result<Vec<String>> {
+/// `flaky_main_gates` green gates and that name no file the gated change
+/// touches (`changed`).
+fn passing_on_main(
+    repo: &Repo,
+    cfg: &Config,
+    failed: &[String],
+    changed: &[String],
+) -> Result<Vec<String>> {
     let gates = cfg.num("flaky_main_gates")?;
     let c = db::open()?;
     let mut st = c
@@ -362,19 +397,9 @@ fn passing_on_main(repo: &Repo, cfg: &Config, t: &Tree, failed: &[String]) -> Re
         .iter()
         .flat_map(|p| serde_json::from_str::<Vec<String>>(p).unwrap_or_default())
         .collect();
-    let range = format!("{}..{}", t.main, t.merge);
-    let changed: Vec<String> =
-        crate::git::run(&repo.root, &["diff", "--name-only", "--no-renames", &range])
-            .map(|r| {
-                String::from_utf8_lossy(&r.stdout)
-                    .lines()
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
     Ok(failed
         .iter()
-        .filter(|f| passed.contains(f) && !crate::mainred::touches(f, &changed))
+        .filter(|f| passed.contains(f) && !crate::mainred::touches(f, changed))
         .cloned()
         .collect())
 }

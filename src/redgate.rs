@@ -24,8 +24,11 @@
 //! - **suspect**: every failing test passed on main's recent green gates
 //!   and the change touches no file named after its test class: gated once
 //!   more at once, not charged; the same red again is the branch's. A test
-//!   that is a suspect on two different issues raises a "possibly flaky"
-//!   notice (the door test that failed on DOC-9-10 and APP-9-03);
+//!   that is a suspect on two different issues with the same failure text
+//!   raises a "possibly flaky" notice (the door test that failed on DOC-9-10
+//!   and APP-9-03). A red whose failing step names a path the change
+//!   touched is never a suspect or a flake: it is the branch's (a test that
+//!   reads the whole tree failed on a file each branch added, 2026-12-07);
 //! - **hung**: the gate used no CPU for `gate_hang_minutes` and aiq stopped
 //!   it: gated again at once, never charged; a second hang on the same tip
 //!   waits like the environment and asks the owner;
@@ -48,8 +51,9 @@ pub enum Class {
     Flake,
     /// The tracker check failed on other issues only (named here).
     Others(String),
-    /// Tests that pass on main and that the change does not touch.
-    Suspect(Vec<String>),
+    /// Tests that pass on main and that the change does not touch, and the
+    /// red's failure text folded ([`signature`]).
+    Suspect(Vec<String>, String),
     /// The gate used no CPU for `gate_hang_minutes` and was stopped.
     Hung,
     /// Stopped at its time limit (minutes) with no failing step or test
@@ -82,7 +86,7 @@ pub fn class_name(c: &Class) -> &'static str {
         Class::Environment(_) => "environment",
         Class::Flake => "flake",
         Class::Others(_) => "others",
-        Class::Suspect(_) => "suspect",
+        Class::Suspect(..) => "suspect",
         Class::Hung => "hung",
         Class::TimedOut(_) => "timeout",
     }
@@ -118,47 +122,110 @@ pub fn suspect(failed: &[String], main_passed: &[String], timed_out: bool) -> bo
     !timed_out && !failed.is_empty() && failed.iter().all(|t| main_passed.contains(t))
 }
 
-/// The notice a test that is a suspect on two issues raises.
-pub const FLAKY: &str = "flaky_notice";
+/// The notice a test that is a suspect on two issues raises. Its own key
+/// since 2026-12-07: a notice older aiq raised by test name alone (often
+/// the branches' own reds) is no longer read, so it is gone by itself.
+pub const FLAKY: &str = "possibly_flaky";
 
-/// Records the suspect tests of `id`'s red; a test that is now a suspect
-/// on `flaky_issues` issues (2 unless the cfg says) raises the "possibly
-/// flaky" notice, shown for `flaky_notice_days` (3).
+/// The first path in `changed` (the change's files) that the failing
+/// step's `evidence` lines name, case-blind, as a whole path: not inside a
+/// longer one (`xsrc/a.cs`, `other/src/a.cs`, `src/a.cs.bak`); a position
+/// after it (`:42`, `(42,3)`) is fine. A bare file name does not count.
+pub fn names_changed(evidence: &[String], changed: &[String]) -> Option<String> {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let lines: Vec<String> = evidence
+        .iter()
+        .map(|l| l.replace('\\', "/").to_lowercase())
+        .collect();
+    changed
+        .iter()
+        .filter(|p| p.contains('/') || p.contains('.'))
+        .find(|p| {
+            let want = p.replace('\\', "/").to_lowercase();
+            lines.iter().any(|l| {
+                l.match_indices(&want).any(|(i, _)| {
+                    let before = l[..i].chars().next_back();
+                    let mut rest = l[i + want.len()..].chars();
+                    // `a.cs.` ending a sentence is the path; `a.cs.bak` is not.
+                    let longer = match rest.next() {
+                        Some('.') => rest.next().is_some_and(part),
+                        Some(c) => part(c) || c == '/',
+                        None => false,
+                    };
+                    !before.is_some_and(|c| part(c) || c == '.' || c == '/') && !longer
+                })
+            })
+        })
+        .cloned()
+}
+
+/// A red's failure text as compared between issues: its first error lines,
+/// lower case, every number that starts a token (a count, a time, a line
+/// and column) as `#`. Numbers inside a name stay (`Rule1.cs`, `CS1503`).
+pub fn signature(errors: &[String]) -> String {
+    let mut out = String::new();
+    let mut prev = ' ';
+    let mut folding = false;
+    for c in errors.join("\n").to_lowercase().chars() {
+        if c.is_ascii_digit() && (folding || !(prev.is_alphanumeric() || prev == '_')) {
+            if !folding {
+                out.push('#');
+            }
+            folding = true;
+        } else {
+            out.push(c);
+            folding = false;
+        }
+        prev = c;
+    }
+    out
+}
+
+/// Where the suspects are kept: `{test: [{issue, sig}]}` (older aiq kept
+/// `suspect_tests`, by test only).
+const SUSPECTS: &str = "suspect_failures";
+/// Records the suspect tests of `id`'s red with its failure text (`sig`);
+/// a test that is now a suspect with that same text on `flaky_issues`
+/// issues (2 unless the cfg says) raises the "possibly flaky" notice, shown
+/// for `flaky_notice_days` (3). Different failures of one test on different
+/// branches are not one flake.
 fn remember_suspects(
     c: &rusqlite::Connection,
     cfg: &Config,
     project: &str,
     id: &str,
     tests: &[String],
+    sig: &str,
 ) -> Result<()> {
     let issues = cfg.num("flaky_issues")?.max(1) as usize;
     let days = cfg.num("flaky_notice_days")? as i64;
-    let mut seen: serde_json::Map<String, Value> = db::kv_get(c, project, "suspect_tests")?
+    let mut seen: serde_json::Map<String, Value> = db::kv_get(c, project, SUSPECTS)?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default();
     let mut flagged = Vec::new();
     for t in tests {
         let list = seen.entry(t.clone()).or_insert_with(|| json!([]));
         if let Some(a) = list.as_array_mut() {
-            if !a.iter().any(|x| x == id) {
-                a.push(json!(id));
+            if !a.iter().any(|x| x["issue"] == id && x["sig"] == sig) {
+                a.push(json!({"issue": id, "sig": sig}));
             }
-            if a.len() >= issues {
-                let on: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+            let mut on: Vec<&str> = Vec::new();
+            for x in a.iter().filter(|x| x["sig"] == sig) {
+                if let Some(i) = x["issue"].as_str().filter(|i| !on.contains(i)) {
+                    on.push(i);
+                }
+            }
+            if on.len() >= issues {
                 flagged.push(format!("{t} (failed on {})", on.join(" and ")));
             }
         }
     }
-    db::kv_set(
-        c,
-        project,
-        "suspect_tests",
-        &Value::Object(seen).to_string(),
-    )?;
+    db::kv_set(c, project, SUSPECTS, &Value::Object(seen).to_string())?;
     if !flagged.is_empty() {
         let text = format!(
-            "possibly flaky: {}; each passes on main and none of those changes touched it. \
-             NEXT: look at the test (aiq gates such reds once more before charging them)",
+            "possibly flaky: {}; each passes on main, failed the same way, and none of those \
+             changes touched it. NEXT: look at the test (aiq gates such reds once more before \
+             charging them)",
             flagged.join("; ")
         );
         crate::canary::raise(c, project, FLAKY, &text, &Value::Null)?;
@@ -226,10 +293,10 @@ pub fn not_charged(
     } else {
         1
     };
-    if let Class::Suspect(tests) = class {
-        remember_suspects(&c, cfg, &repo.project, id, tests)?;
+    if let Class::Suspect(tests, sig) = class {
+        remember_suspects(&c, cfg, &repo.project, id, tests, sig)?;
     }
-    let flake = matches!(class, Class::Flake | Class::Suspect(_));
+    let flake = matches!(class, Class::Flake | Class::Suspect(..));
     if flake && n > 1 {
         db::kv_set(&c, &repo.project, &env_key(id), "")?;
         return Ok(None);
@@ -258,7 +325,7 @@ pub fn not_charged(
         Class::Environment(w) => format!("the gate's environment failed, not {id} ({w})"),
         Class::Others(w) => format!("{w}, so it is not {id}'s fault"),
         Class::Hung => format!("the gate hung, not {id}'s fault"),
-        Class::Suspect(t) => format!(
+        Class::Suspect(t, _) => format!(
             "{} failed, but passes on main and {id} does not touch it: gated once more before it is charged",
             t.join(", ")
         ),
@@ -454,5 +521,64 @@ E:\\W\\Shop.worktrees\\gate\\src\\Application\\Orders\\Pricing\\DiscountRules.cs
             &["A.B".into()],
             false
         ));
+    }
+
+    #[test]
+    fn a_failure_naming_a_changed_file_is_found_as_a_whole_path() {
+        let changed = vec!["src/Shop/Cart.cs".to_string(), "README".to_string()];
+        let out = |l: &str| vec![l.to_string()];
+        let hit = |l: &str| names_changed(&out(l), &changed);
+        assert_eq!(
+            hit("new violation: src/Shop/Cart.cs has 1, the allowlist 0").as_deref(),
+            Some("src/Shop/Cart.cs")
+        );
+        // Windows separators and case, the worktree already taken out.
+        assert!(hit(r"error at SRC\shop\Cart.cs(12,3).").is_some());
+        assert!(hit("see src/Shop/Cart.cs.").is_some());
+        // Not inside a longer name, and a bare name without a dot or slash
+        // never counts.
+        assert_eq!(hit("src/Shop/Cart.cs.bak is stale"), None);
+        assert_eq!(hit("xsrc/Shop/Cart.cs failed"), None);
+        assert_eq!(hit("other/src/Shop/Cart.cs failed"), None);
+        assert!(hit("src/Shop/Cart.cs:42: error: comment holds a TODO marker").is_some());
+        // The diagnosis reads only failure lines, not progress lines.
+        let d = diagnose_text(
+            "  FAIL   Test (Unit) (0:40, exit 1)\n=== Test (Unit): FAIL; the last lines ===\n\
+             compiled src/Shop/Cart.cs\nerror: Rules.Doors failed: expected 3\n",
+            None,
+            WT,
+        );
+        assert_eq!(
+            names_changed(&d.evidence, &changed),
+            None,
+            "{:?}",
+            d.evidence
+        );
+        assert_eq!(hit("Cart.cs failed"), None);
+        assert_eq!(hit("see the README"), None);
+        // The failing step's diagnosis keeps its whole output for this.
+        let log = "  FAIL   Test (Unit) (0:40, exit 1)\n=== Test (Unit): FAIL; the last lines ===\n\
+                   E:\\W\\Shop.worktrees\\gate\\src\\Shop\\Cart.cs: new violation\n";
+        let d = diagnose_text(log, None, WT);
+        assert!(
+            names_changed(&d.evidence, &changed).is_some(),
+            "{:?}",
+            d.evidence
+        );
+    }
+
+    #[test]
+    fn the_same_failure_folds_its_numbers_and_another_does_not_match() {
+        let a = signature(&["Expected 3, Actual 4 (0:41)".to_string()]);
+        let b = signature(&["Expected 12, Actual 40 (1:02)".to_string()]);
+        assert_eq!(a, b);
+        assert_eq!(a, "expected #, actual # (#:#)");
+        let c = signature(&["TimeoutException: no answer".to_string()]);
+        assert_ne!(a, c);
+        // Names and error codes keep their numbers.
+        assert_ne!(
+            signature(&["error CS1503 in Rule1.cs(4,2)".to_string()]),
+            signature(&["error CS1061 in Rule2.cs(4,2)".to_string()])
+        );
     }
 }
