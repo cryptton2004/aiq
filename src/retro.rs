@@ -122,7 +122,7 @@ fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
 
 /// Starts the retro when it is due and none runs.
 pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
-    let every = cfg.number("retro_every", 20)?;
+    let every = cfg.num("retro_every")?;
     if every == 0 || slots == 0 {
         return Ok(Vec::new());
     }
@@ -222,9 +222,9 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
         "out": out.to_string_lossy(),
-        "timeout_min": cfg.number("timeout.retro", 30)?,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "budget": cfg.number("budget.retro", 0)?,
+        "timeout_min": cfg.num("timeout.retro")?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "budget": cfg.num("budget.retro")?,
         "engine": engine,
         "model": model,
     });
@@ -313,10 +313,26 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut running = 0;
     for (job, state, pid, token, program, started, session, data) in open {
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        let alive = state != "exited"
-            && (pid
-                .is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                || (pid.is_none() && now_i64() - started < 60_000));
+        // A process not found is looked at again before it counts as gone.
+        let seen = if state == "exited" {
+            crate::faults::Seen::Gone
+        } else {
+            crate::faults::look(
+                job,
+                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
+                    || (pid.is_none() && now_i64() - started < 60_000),
+                &d,
+            )?
+        };
+        let alive = seen != crate::faults::Seen::Gone;
+        let lost = state != "exited" && !alive;
+        if lost {
+            crate::faults::mark(
+                job,
+                "running",
+                "the worker process is gone (a crash, a reboot or an aiq update)",
+            )?;
+        }
         if alive {
             running += 1;
             rows.push(json!({"kind": "retro", "job": job, "state": "reflecting"}));

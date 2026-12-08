@@ -47,8 +47,8 @@ pub fn open(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let now = now_i64();
     let since = reset(repo)?;
     let c = db::open()?;
-    let window = cfg.number("breaker_window", 30)? as i64 * MINUTE;
-    let failures = cfg.number("breaker_failures", 3)? as i64;
+    let window = cfg.num("breaker_window")? as i64 * MINUTE;
+    let failures = cfg.num("breaker_failures")? as i64;
     let from = (now - window).max(since);
     let ends: Vec<i64> = c
         .prepare(&format!(
@@ -93,8 +93,8 @@ pub fn open(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let day = (now - 24 * 60 * MINUTE).max(since);
     let wasted = wasted(&c, &repo.project, day)?;
     let publishes = publishes(&c, &repo.project, day)?;
-    let max = cfg.number("ceremony_max", 6)? as i64;
-    let min = cfg.number("ceremony_min_jobs", 12)? as i64;
+    let max = cfg.num("ceremony_max")? as i64;
+    let min = cfg.num("ceremony_min_jobs")? as i64;
     let w = wasted.len() as i64;
     if max > 0 && counted_jobs(&c, &repo.project, day)? >= min && w > max * publishes.max(1) {
         return Ok(Some(format!(
@@ -207,9 +207,14 @@ pub fn wasted(c: &rusqlite::Connection, project: &str, from: i64) -> Result<Vec<
         .db()?;
     let mut by: std::collections::BTreeMap<&str, Vec<Refusal>> = std::collections::BTreeMap::new();
     for (at, issue, cause, reason) in &refusals {
-        let sig = (cause == "gate-red")
-            .then(|| crate::repeat::red_signature(reason))
-            .flatten();
+        // A red gate repeats when it fails the same way; a review only when
+        // it upholds an earlier finding (new findings are not a loop).
+        let sig = match cause.as_str() {
+            "gate-red" => crate::repeat::red_signature(reason),
+            "review" if reason.contains(crate::review_history::STILL_HOLD) => Some("held".into()),
+            "review" => Some(String::new()),
+            _ => None,
+        };
         by.entry(issue).or_default().push((*at, cause, sig));
     }
     let mut out = Vec::new();
@@ -223,7 +228,12 @@ pub fn wasted(c: &rusqlite::Connection, project: &str, from: i64) -> Result<Vec<
     for (issue, rs) in by {
         for pair in rs.windows(2) {
             let ((a, ca, sa), (b, cb, sb)) = (&pair[0], &pair[1]);
-            if ca != cb || sa != sb || *b < from {
+            let repeat = if *ca == "review" {
+                sb.as_deref() == Some("held")
+            } else {
+                sa == sb
+            };
+            if ca != cb || !repeat || *b < from {
                 continue;
             }
             let rows = jobs
@@ -391,7 +401,13 @@ mod tests {
             0,
             r#"{"parent":"B-1"}"#,
         );
-        refused(&c, "B-1", 40 * MINUTE, "review", "the same finding");
+        refused(
+            &c,
+            "B-1",
+            40 * MINUTE,
+            "review",
+            "the same finding; earlier findings still hold: R1.1",
+        );
         // C-1: two red gates, a different failure each time: progress.
         refused(
             &c,
@@ -424,6 +440,10 @@ mod tests {
             "gate-red",
             "gate red at Unit tests: 1 failed: X.Y line 40",
         );
+        // F-1: a second failed review with only new findings: progress.
+        refused(&c, "F-1", 10 * MINUTE, "review", "a finding");
+        job(&c, "build", "F-1", 12 * MINUTE, "ok", 0, "{}");
+        refused(&c, "F-1", 50 * MINUTE, "review", "another finding");
         let w: Vec<(i64, String)> = wasted(&c, "p", 0)
             .unwrap()
             .into_iter()
@@ -455,11 +475,17 @@ mod tests {
         )
         .unwrap();
         job(&c, "build", "E-1", 5 * MINUTE, "ok", 0, "{}");
-        // aiq's own error (FRM-105-21's resumes, 2026-12-04), even one
+        // aiq's own error (WEB-105-21's resumes, 2026-12-04), even one
         // that ran past a minute.
         let lost = r#"{"aiq_error":"the engine could not find the session"}"#;
         job(&c, "build", "E-1", 6 * MINUTE, "interrupted", 1, lost);
-        refused(&c, "E-1", 30 * MINUTE, "review", "x again");
+        refused(
+            &c,
+            "E-1",
+            30 * MINUTE,
+            "review",
+            "x again; earlier findings still hold: R1.1",
+        );
         let w = wasted(&c, "p", 0).unwrap();
         assert_eq!(w.len(), 1);
         assert_eq!(w[0].job, 5);

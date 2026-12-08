@@ -10,6 +10,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub use crate::gate_times::{flaky_tests, gates};
+
 pub const HOUR: i64 = 3_600_000;
 pub const DAY: i64 = 24 * HOUR;
 
@@ -27,23 +29,27 @@ pub fn mins(ms: i64) -> String {
     }
 }
 
-fn count(sql: &str, project: &str, from: i64) -> Result<i64> {
-    let c = db::open()?;
-    c.query_row(sql, params![project, from], |r| r.get::<_, Option<i64>>(0))
-        .db()
-        .map(|v| v.unwrap_or(0))
-}
-
 /// Events of one kind and state since `from`: (at, issue, data).
 pub fn events(project: &str, kind: &str, to: &str, from: i64) -> Result<Vec<(i64, String, Value)>> {
+    events_between(project, kind, to, from, i64::MAX)
+}
+
+/// Events of one kind and state from `from` up to (not including) `until`.
+pub fn events_between(
+    project: &str,
+    kind: &str,
+    to: &str,
+    from: i64,
+    until: i64,
+) -> Result<Vec<(i64, String, Value)>> {
     let c = db::open()?;
     let mut st = c
         .prepare(
             "SELECT at_ms, COALESCE(issue, ''), data FROM events WHERE project = ?1 AND kind = ?2
-             AND (to_state = ?3 OR ?3 = '') AND at_ms >= ?4 ORDER BY seq",
+             AND (to_state = ?3 OR ?3 = '') AND at_ms >= ?4 AND at_ms < ?5 ORDER BY seq",
         )
         .db()?;
-    st.query_map(params![project, kind, to, from], |r| {
+    st.query_map(params![project, kind, to, from, until], |r| {
         let d: String = r.get(2)?;
         Ok((
             r.get(0)?,
@@ -56,29 +62,31 @@ pub fn events(project: &str, kind: &str, to: &str, from: i64) -> Result<Vec<(i64
     .db()
 }
 
-/// First build to publish (ms) for each issue published since `from`.
-pub fn lead_times(project: &str, from: i64) -> Result<Vec<i64>> {
+/// First build to publish (ms) for each issue published in `from..until`.
+pub fn lead_times_between(project: &str, from: i64, until: i64) -> Result<Vec<i64>> {
     let c = db::open()?;
     let mut st = c
         .prepare(
             "SELECT p.at_ms - (SELECT MIN(started) FROM jobs j WHERE j.project = p.project
                  AND j.kind = 'build' AND j.issue = p.issue)
              FROM events p WHERE p.project = ?1 AND p.kind = 'publish' AND p.to_state = 'published'
-               AND p.at_ms >= ?2",
+               AND p.at_ms >= ?2 AND p.at_ms < ?3",
         )
         .db()?;
     let v = st
-        .query_map(params![project, from], |r| r.get::<_, Option<i64>>(0))
+        .query_map(params![project, from, until], |r| {
+            r.get::<_, Option<i64>>(0)
+        })
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
     Ok(v.into_iter().flatten().filter(|d| *d >= 0).collect())
 }
 
-/// Main red to green (ms), each time since `from`.
-pub fn recoveries(project: &str, from: i64) -> Result<Vec<i64>> {
-    let red = events(project, "main", "red", from)?;
-    let green = events(project, "main", "green", from)?;
+/// Main red to green (ms), for each red in `from..until`.
+pub fn recoveries(project: &str, from: i64, until: i64) -> Result<Vec<i64>> {
+    let red = events_between(project, "main", "red", from, until)?;
+    let green = events_between(project, "main", "green", from, until)?;
     Ok(red
         .iter()
         .filter_map(|(r, _, _)| green.iter().find(|(g, _, _)| g > r).map(|(g, _, _)| g - r))
@@ -96,6 +104,9 @@ pub struct Job {
     pub tokens: i64,
     pub attempt: i64,
     pub data: Value,
+    /// What the engine charged for this run alone (see
+    /// [`crate::costs::own_costs`]).
+    pub own_cost: Option<f64>,
 }
 
 impl Job {
@@ -113,24 +124,37 @@ impl Job {
     }
 
     /// Input tokens read from the engine's prompt cache (a tenth of the
-    /// price of fresh input).
+    /// price of fresh input): the main session's and its subagents'.
     pub fn cache_read(&self) -> i64 {
-        self.data["engine_result"]["usage"]["cache_read_input_tokens"]
-            .as_i64()
-            .unwrap_or(0)
+        let er = &self.data["engine_result"];
+        er["usage"]["cache_read_input_tokens"].as_i64().unwrap_or(0)
+            + er["subagent_tokens"]["cache_read"].as_i64().unwrap_or(0)
+    }
+
+    /// New tokens: fresh input, cache writes and output, without cache
+    /// reads (how the weeks before aiq were measured).
+    pub fn new_tokens(&self) -> i64 {
+        (self.tokens - self.cache_read()).max(0)
     }
 }
 
 pub fn jobs(project: &str, from: i64) -> Result<Vec<Job>> {
+    jobs_between(project, from, i64::MAX)
+}
+
+/// Jobs (gates aside) started in `from..until`.
+pub fn jobs_between(project: &str, from: i64, until: i64) -> Result<Vec<Job>> {
+    let own = crate::costs::project_own_costs(project)?;
     let c = db::open()?;
     let mut st = c
         .prepare(
             "SELECT id, kind, issue, started, ended, code,
                     COALESCE(tokens_in, 0) + COALESCE(tokens_out, 0), data, attempt
-             FROM jobs WHERE project = ?1 AND started >= ?2 AND kind != 'gate' ORDER BY id",
+             FROM jobs WHERE project = ?1 AND started >= ?2 AND started < ?3 AND kind != 'gate'
+             ORDER BY id",
         )
         .db()?;
-    st.query_map(params![project, from], |r| {
+    st.query_map(params![project, from, until], |r| {
         let d: String = r.get(7)?;
         Ok(Job {
             id: r.get(0)?,
@@ -142,23 +166,20 @@ pub fn jobs(project: &str, from: i64) -> Result<Vec<Job>> {
             tokens: r.get(6)?,
             attempt: r.get(8)?,
             data: serde_json::from_str(&d).unwrap_or(Value::Null),
+            own_cost: None,
         })
     })
     .db()?
     .collect::<rusqlite::Result<Vec<_>>>()
     .db()
-}
-
-/// The money a job cost: by the owner's prices when one matches its model,
-/// else what the engine itself reported (claude's `total_cost_usd`, in US
-/// dollars); `None` when neither is known.
-pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
-    crate::telemetry::job_cost(
-        prices,
-        j.data["model"].as_str().unwrap_or(""),
-        &j.data["engine_result"]["usage"],
-    )
-    .or_else(|| j.data["digest"]["result"]["cost_usd"].as_f64())
+    .map(|v| {
+        v.into_iter()
+            .map(|mut j: Job| {
+                j.own_cost = own.get(&j.id).copied();
+                j
+            })
+            .collect()
+    })
 }
 
 /// DORA grade, from the published bands (DORA 2023).
@@ -186,15 +207,47 @@ fn grade(name: &str, v: f64) -> &'static str {
 
 /// Every number for one project since `from`.
 pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
+    numbers_between(repo, cfg, from, now_i64())
+}
+
+/// Publishes whose issue was refused at integration at least once before
+/// it was published: the one redo every page counts.
+pub fn redone(published: &[(i64, String)], refusals: &[(i64, String)]) -> i64 {
+    published
+        .iter()
+        .filter(|(at, id)| refusals.iter().any(|(r, i)| i == id && r <= at))
+        .count() as i64
+}
+
+/// When the owner answered (`owner` events, and `allow` from the command
+/// line), in `from..until`. Landing past a protected path from the
+/// dashboard writes both an `allow` and an `owner` event; it counts once.
+pub fn owner_answers(project: &str, from: i64, until: i64) -> Result<Vec<i64>> {
+    let owner = events_between(project, "owner", "", from, until)?;
+    let mut at: Vec<i64> = owner.iter().map(|e| e.0).collect();
+    for (a, i, _) in events_between(project, "allow", "", from, until)? {
+        let twin = owner
+            .iter()
+            .any(|(o, oi, _)| *oi == i && (o - a).abs() <= 60_000);
+        if !twin {
+            at.push(a);
+        }
+    }
+    at.sort_unstable();
+    Ok(at)
+}
+
+/// Every number for one project in `from..until`: what happened in the
+/// window (publishes, refusals, gates) and the jobs started in it.
+pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Result<Value> {
     let p = repo.project.as_str();
-    let now = now_i64();
-    let days = ((now - from) as f64 / DAY as f64).max(1.0 / 24.0);
-    let published = count(
-        "SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = 'publish' AND to_state = 'published' AND at_ms >= ?2",
-        p,
-        from,
-    )?;
-    let refusals = events(p, "integrate", "refused", from)?;
+    let days = ((until - from) as f64 / DAY as f64).max(1.0 / 24.0);
+    let pubs: Vec<(i64, String)> = events_between(p, "publish", "published", from, until)?
+        .into_iter()
+        .map(|(at, i, _)| (at, i))
+        .collect();
+    let published = pubs.len() as i64;
+    let refusals = events_between(p, "integrate", "refused", from, until)?;
     let mut causes: BTreeMap<String, i64> = BTreeMap::new();
     for (_, _, d) in &refusals {
         *causes
@@ -207,9 +260,15 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         v.dedup();
         v.len() as i64
     };
+    let ever_refused: Vec<(i64, String)> = events(p, "integrate", "refused", 0)?
+        .into_iter()
+        .map(|(at, i, _)| (at, i))
+        .collect();
+    let redone = redone(&pubs, &ever_refused);
     let prices = crate::telemetry::prices()?;
-    let all = jobs(p, from)?;
+    let all = jobs_between(p, from, until)?;
     let tokens: i64 = all.iter().map(|j| j.tokens).sum();
+    let new_tokens: i64 = all.iter().map(Job::new_tokens).sum();
     let mut by: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
     for j in &all {
         let e = by.entry(j.spend()).or_default();
@@ -228,13 +287,16 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
             )
         })
         .collect();
-    let costs: Vec<f64> = all.iter().filter_map(|j| money(&prices, j)).collect();
+    let costs: Vec<f64> = all
+        .iter()
+        .filter_map(|j| crate::costs::money(&prices, j))
+        .collect();
     let money_total = (!costs.is_empty()).then(|| costs.iter().sum::<f64>());
     // Escapes: main went red after a publish (the gate let something
     // through that broke main), per publish.
-    let reds = events(p, "main", "red", from)?.len() as i64;
-    let verify_failed = events(p, "verify", "failed", from)?;
-    let verify_passed = events(p, "verify", "passed", from)?;
+    let reds = events_between(p, "main", "red", from, until)?.len() as i64;
+    let verify_failed = events_between(p, "verify", "failed", from, until)?;
+    let verify_passed = events_between(p, "verify", "passed", from, until)?;
     let mut lenses: BTreeMap<String, i64> = BTreeMap::new();
     for (_, _, d) in verify_failed.iter().chain(verify_passed.iter()) {
         for f in d["findings"].as_array().into_iter().flatten() {
@@ -248,16 +310,24 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         }
     }
     let reviews = (verify_failed.len() + verify_passed.len()) as i64;
-    let lead = median(lead_times(p, from)?);
-    let restore = median(recoveries(p, from)?);
+    let lead = median(lead_times_between(p, from, until)?);
+    let restore = median(recoveries(p, from, until)?);
     let pct = |a: i64, b: i64| (b > 0).then(|| (a * 100) as f64 / b as f64);
     // A revert on main counts as a failed change too (design §13).
     let reverts = {
         let since = format!("--since=@{}", from / 1000);
+        let before = format!("--until=@{}", until.min(now_i64() + DAY) / 1000);
         let main = cfg.main_branch.as_str();
         crate::git::run(
             &repo.root,
-            &["log", main, "--first-parent", &since, "--format=%s"],
+            &[
+                "log",
+                main,
+                "--first-parent",
+                &since,
+                &before,
+                "--format=%s",
+            ],
         )
         .map(|r| {
             String::from_utf8_lossy(&r.stdout)
@@ -278,23 +348,25 @@ pub fn numbers(repo: &Repo, cfg: &Config, from: i64) -> Result<Value> {
         json!({"name": "Time to restore", "value": restore.map_or("-".to_string(), mins),
             "grade": restore.map(|r| grade("restore", r as f64 / HOUR as f64)), "note": "main red to green, median"}),
     ];
+    let per = |v: i64| (published > 0).then(|| v / published);
     Ok(json!({
-        "project": p, "since_ms": from, "published": published,
-        "refused": refusals.len(), "refused_issues": refused_issues, "causes": causes,
-        "jobs": all.len(), "tokens": tokens, "money": money_total,
-        "tokens_per_publish": (published > 0).then(|| tokens / published),
+        "project": p, "since_ms": from, "until_ms": until, "published": published,
+        "refused": refusals.len(), "refused_issues": refused_issues, "redone": redone, "causes": causes,
+        "jobs": all.len(), "tokens": tokens, "new_tokens": new_tokens, "cache_read_tokens": cache_read,
+        "money": money_total,
+        "tokens_per_publish": per(tokens), "new_tokens_per_publish": per(new_tokens),
         "tokens_by_spend": per_publish_by,
         "build_tokens_by_attempt": by_attempt,
         "cache_read_pct": pct(cache_read, tokens),
         "jobs_per_publish": (published > 0).then(|| all.len() as f64 / published as f64),
         "money_per_publish": money_total.filter(|_| published > 0).map(|m| m / published as f64),
-        "redo_rate": pct(refused_issues, published + refused_issues),
+        "redo_rate": pct(redone, published),
         "reverts": reverts,
-        "escape_rate": pct(reds + reverts, published),
+        "escape_rate": fail_pct,
         "reviews": reviews, "review_reject_rate": pct(verify_failed.len() as i64, reviews),
         "findings_per_lens": lenses,
         "lead_ms": lead, "restore_ms": restore, "dora": dora,
-        "workers": cfg.number("workers", 2)?,
+        "workers": cfg.num("workers")?,
     }))
 }
 
@@ -320,7 +392,7 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
             e.1 += 1;
         }
         e.2 += j.tokens;
-        if let Some(m) = money(&prices, &j) {
+        if let Some(m) = crate::costs::money(&prices, &j) {
             e.3 += m;
             e.4 = true;
         }
@@ -334,109 +406,6 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
                 "money": priced.then_some(m)})
         })
         .collect())
-}
-
-/// Tokens and money per day, and the costliest jobs (the Cost page).
-pub fn cost(project: &str, from: i64) -> Result<Value> {
-    let prices = crate::telemetry::prices()?;
-    let mut days: BTreeMap<i64, (i64, f64)> = BTreeMap::new();
-    let mut top: Vec<Value> = Vec::new();
-    // Per issue: a review's jobs and every gate the issue was in are
-    // charged to the issue reviewed or gated (owner, 2026-11-30).
-    let mut issues: BTreeMap<String, (i64, f64, i64, i64)> = BTreeMap::new();
-    for j in jobs(project, from)? {
-        let m = money(&prices, &j);
-        let charged = j.data["parent"]
-            .as_str()
-            .filter(|_| j.kind == "verify")
-            .map(str::to_string)
-            .or_else(|| j.issue.clone());
-        if let Some(i) = charged {
-            let e = issues.entry(i).or_default();
-            e.0 += j.tokens;
-            e.1 += m.unwrap_or(0.0);
-            e.2 += 1;
-        }
-        let d = days.entry(j.started / DAY * DAY).or_default();
-        d.0 += j.tokens;
-        d.1 += m.unwrap_or(0.0);
-        top.push(
-            json!({"job": j.id, "kind": j.kind, "issue": j.issue, "tokens": j.tokens,
-            "money": m, "boot": j.data["boot_tokens"], "model": j.data["model"]}),
-        );
-    }
-    top.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
-    top.truncate(20);
-    for (_, _, d) in events(project, "gate", "", from)? {
-        let members: Vec<String> = d["members"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m.as_str().map(str::to_string))
-            .collect();
-        let secs = d["seconds"].as_i64().unwrap_or(0);
-        for m in &members {
-            // A batch's gate time is shared out between its members.
-            issues.entry(m.clone()).or_default().3 += secs / members.len().max(1) as i64;
-        }
-    }
-    let mut per_issue: Vec<Value> = issues
-        .into_iter()
-        .map(|(i, (t, m, n, g))| {
-            json!({"issue": i, "tokens": t, "money": (m > 0.0).then_some(m), "jobs": n, "gate_seconds": g})
-        })
-        .collect();
-    per_issue.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
-    per_issue.truncate(20);
-    Ok(json!({
-        "issues": per_issue,
-        "days": days.into_iter().map(|(d, (t, m))| json!({"day_ms": d, "tokens": t, "money": m})).collect::<Vec<_>>(),
-        "top": top, "prices": prices,
-    }))
-}
-
-/// Tests known to be flaky in the last 30 days (see [`gates`]).
-pub fn flaky_tests(project: &str) -> Result<Vec<String>> {
-    let g = gates(project, now_i64() - 30 * DAY)?;
-    Ok(g["flaky"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|f| f["test"].as_str().map(str::to_string))
-        .collect())
-}
-
-/// Gate runs, their durations, and flaky tests: a test that failed on a
-/// tree that later passed on the same tree.
-pub fn gates(project: &str, from: i64) -> Result<Value> {
-    let runs = events(project, "gate", "", from)?;
-    let mut flaky: BTreeMap<String, i64> = BTreeMap::new();
-    for (i, (_, _, d)) in runs.iter().enumerate() {
-        if d["code"] == 0 || d["tree"].is_null() {
-            continue;
-        }
-        let passed_later = runs[i + 1..]
-            .iter()
-            .any(|(_, _, e)| e["tree"] == d["tree"] && e["code"] == 0);
-        if passed_later {
-            for t in d["failed"].as_array().into_iter().flatten() {
-                *flaky
-                    .entry(t.as_str().unwrap_or("?").to_string())
-                    .or_default() += 1;
-            }
-        }
-    }
-    let secs: Vec<i64> = runs
-        .iter()
-        .filter_map(|(_, _, d)| d["seconds"].as_i64())
-        .collect();
-    Ok(json!({
-        "runs": runs.iter().rev().take(50).map(|(at, issue, d)| json!({"at_ms": at, "issue": issue,
-            "green": d["code"] == 0, "seconds": d["seconds"], "members": d["members"],
-            "failed": d["failed"], "cached": d["cached"]})).collect::<Vec<_>>(),
-        "median_seconds": median(secs.clone()), "count": secs.len(),
-        "flaky": flaky.into_iter().map(|(t, n)| json!({"test": t, "times": n})).collect::<Vec<_>>(),
-    }))
 }
 
 /// Where the time went for issues published since `from`: building,
@@ -467,11 +436,16 @@ pub fn time_split(project: &str, from: i64) -> Result<Value> {
             continue;
         };
         let first_refusal = first(&refused, &mine);
-        let vs = last(&vstart, &|e| e.1.is_empty() || parent(e)).filter(|v| *v >= sub);
+        let vs = last(&vstart, &parent).filter(|v| *v >= sub);
         let vp = last(&vpass, &parent).filter(|v| *v >= sub);
         let g = gates
             .iter()
-            .filter(|e| e.0 <= *at && e.2["members"].to_string().contains(id.as_str()))
+            .filter(|e| {
+                e.0 <= *at
+                    && e.2["members"]
+                        .as_array()
+                        .is_some_and(|m| m.iter().any(|x| x == id.as_str()))
+            })
             .max_by_key(|e| e.0);
         let gate_ms = g.and_then(|e| e.2["seconds"].as_i64()).unwrap_or(0) * 1000;
         let gate_end = g.map_or(*at, |e| e.0);
@@ -521,11 +495,35 @@ pub fn samples(project: &str, from: i64) -> Result<Vec<(i64, Value)>> {
     .db()
 }
 
-/// Idle build-slot hours since `from`, from the samples: with work ready,
-/// and with none.
-pub fn idle_hours(project: &str, from: i64) -> Result<(f64, f64)> {
-    let (mut with, mut without) = (0i64, 0i64);
-    let s = samples(project, from)?;
+/// Build-slot hours since `from`, from the samples, counted only in
+/// scheduled hours (not paused, not peak hours).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Slots {
+    /// Idle while work was ready.
+    pub idle_ready: f64,
+    /// Idle with nothing ready.
+    pub idle_none: f64,
+    /// Every slot-hour: the cap at the time times the hours.
+    pub scheduled: f64,
+}
+
+impl Slots {
+    /// Idle with work ready, as a share of the scheduled slot-hours.
+    pub fn idle_ready_pct(&self) -> Option<f64> {
+        (self.scheduled > 0.0).then(|| self.idle_ready * 100.0 / self.scheduled)
+    }
+}
+
+pub fn idle_hours(project: &str, from: i64) -> Result<Slots> {
+    idle_hours_between(project, from, i64::MAX)
+}
+
+pub fn idle_hours_between(project: &str, from: i64, until: i64) -> Result<Slots> {
+    let (mut with, mut without, mut all) = (0i64, 0i64, 0i64);
+    let s: Vec<(i64, Value)> = samples(project, from)?
+        .into_iter()
+        .filter(|(at, _)| *at < until)
+        .collect();
     for w in s.windows(2) {
         let (at, d) = (&w[0].0, &w[0].1);
         // Idle counts only in scheduled hours: not paused, not peak hours.
@@ -533,12 +531,19 @@ pub fn idle_hours(project: &str, from: i64) -> Result<(f64, f64)> {
             continue;
         }
         let span = (w[1].0 - at).min(5 * 60_000);
-        let idle = (d["cap"].as_i64().unwrap_or(0) - d["builds"].as_i64().unwrap_or(0)).max(0);
+        let cap = d["cap"].as_i64().unwrap_or(0);
+        all += cap * span;
+        let idle = (cap - d["builds"].as_i64().unwrap_or(0)).max(0);
         if d["ready"].as_i64().unwrap_or(0) > 0 {
             with += idle * span;
         } else {
             without += idle * span;
         }
     }
-    Ok((with as f64 / HOUR as f64, without as f64 / HOUR as f64))
+    let h = |v: i64| v as f64 / HOUR as f64;
+    Ok(Slots {
+        idle_ready: h(with),
+        idle_none: h(without),
+        scheduled: h(all),
+    })
 }

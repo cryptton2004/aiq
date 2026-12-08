@@ -10,126 +10,26 @@ use crate::git;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Every key the design defines. S1 and S2 use some (docs/COMMANDS.md);
-/// the rest are accepted now so a consuming repo can keep one config file.
-const KNOWN: &[&str] = &[
-    "ait",
-    "main_branch",
-    "task_branch",
-    "worktrees",
-    "gate",
-    "gate_timeout_minutes",
-    "gate_hang_minutes",
-    "evidence_check",
-    "batch_max",
-    "refuse_blocked_same",
-    "refuse_blocked_total",
-    "workers",
-    "peak_hours",
-    "lanes",
-    "allowed_tools",
-    "denied_tools",
-    "session_prefix",
-    "log_days",
-    "tick_seconds",
-    "protected_paths",
-    "stale_tick_minutes",
-    "canary_commit",
-    "canary_hours",
-    "goal",
-    "stall_minutes",
-    "stall_tool_minutes",
-    "aiq_error_pause_minutes",
-    "review_lane_hold",
-    "needs_you_max",
-    "resume_hours",
-    "boot_budget",
-    "budget_pause_minutes",
-    "prompt_prohibitions_max",
-    "review_diff_lines",
-    "review_skip",
-    "review_rules",
-    "review_rules_lines",
-    "review_facts",
-    "review_facts_lines",
-    "review_facts_seconds",
-    "bug_prefix",
-    "holdout",
-    "recheck",
-    "pregate",
-    "test_keys",
-    "auto_promote",
-    "ideas_per_day",
-    "frame_jobs",
-    "frame_when_idle",
-    "retro_every",
-    "protected_land_lines",
-    "flaky_issues",
-    "flaky_notice_days",
-    "flaky_main_gates",
-    "prohibition_trial",
-    "impact_trial",
-    // Retired (delegations use `workers`); still accepted in old files.
-    "burst_max",
-    "breaker_failures",
-    "breaker_window",
-    "ceremony_max",
-    "ceremony_min_jobs",
-    "gate_wait_minutes",
-    "gate_resources",
-    "impact",
-    "decisions",
-    "policy",
-    "baseline",
-    "lan_allow",
-    "tls_cert",
-    "tls_key",
-    "gate_machines",
-    "agent_needs",
-    "subagents",
-];
-
-/// Key prefixes for families of keys (`engine.claude`, `tier.light`, ...).
-const KNOWN_PREFIXES: &[&str] = &[
-    "engine.",
-    "resume.",
-    "clean.",
-    "clean-resume.",
-    "verify.",
-    "pack.",
-    "budget.",
-    "tier.",
-    "prompt.",
-    "timeout.",
-    "tools.",
-    "skills.",
-];
-
-/// Keys `aiq serve` may set for a project (kv `setting:<key>`).
-pub const DASHBOARD: &[&str] = &[
-    "auto_promote",
-    "frame_when_idle",
-    "workers",
-    "peak_hours",
-    "needs_you_max",
-    "goal",
-    "gate",
-    "gate_timeout_minutes",
-    "gate_hang_minutes",
-    "protected_paths",
-    "baseline",
-    "lan_allow",
-    "tls_cert",
-    "tls_key",
-];
-
 pub const DEFAULT_CONFIG: &str = "tools/aiq/default.cfg";
+
+/// A value set on the dashboard (kv `setting:<key>`), with the time it
+/// ends (kv `setting_until:<key>`, ms) when it was set for a while.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Override {
+    pub value: String,
+    pub until: Option<i64>,
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Where the values came from, or `None` for all defaults.
     pub file: Option<PathBuf>,
+    /// The values in force: the file's, with the dashboard's on top.
     pub values: BTreeMap<String, String>,
+    /// The file's own values.
+    pub file_values: BTreeMap<String, String>,
+    /// The dashboard's values still in force.
+    pub dashboard: BTreeMap<String, Override>,
     pub main_branch: String,
     /// The worktree folder pattern, `{repo}` replaced; relative to the root.
     pub worktrees: String,
@@ -137,7 +37,7 @@ pub struct Config {
 
 /// The repository: its common git dir and the main worktree's folder (the
 /// folder that holds `.git`, which is the owner's checkout).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Repo {
     pub common_dir: PathBuf,
     pub root: PathBuf,
@@ -237,21 +137,49 @@ impl Config {
                 )));
             }
         };
-        let mut values = match &text {
+        let file_values = match &text {
             Some(t) => parse(t, &path)?,
             None => BTreeMap::new(),
         };
         // Settings the owner changes from the dashboard (aiq.db) win over
-        // the file; every change there is an event.
-        let c = crate::db::open()?;
-        for key in DASHBOARD {
-            if let Some(v) = crate::db::kv_get(&c, &repo.project, &format!("setting:{key}"))?
-                .filter(|v| !v.is_empty())
-            {
-                values.insert(key.to_string(), v);
-            }
+        // the file until they are reset or their time ends; every change
+        // there is an event.
+        let dashboard = overrides(&repo.project, crate::events::now_i64())?;
+        Config::layered(file_values, dashboard, text.map(|_| path))
+    }
+
+    fn layered(
+        file_values: BTreeMap<String, String>,
+        dashboard: BTreeMap<String, Override>,
+        file: Option<PathBuf>,
+    ) -> Result<Config> {
+        let mut values = file_values.clone();
+        for (k, o) in &dashboard {
+            values.insert(k.clone(), o.value.clone());
         }
-        Config::from_values(values, text.map(|_| path))
+        let mut c = Config::from_values(values, file)?;
+        c.file_values = file_values;
+        c.dashboard = dashboard;
+        Ok(c)
+    }
+
+    /// Drops the dashboard values whose time has ended (`now` ms), back to
+    /// the file's: for a run that keeps its last good config while the
+    /// file does not read.
+    pub fn drop_expired(&mut self, now: i64) {
+        let ended: Vec<String> = self
+            .dashboard
+            .iter()
+            .filter(|(_, o)| o.until.is_some_and(|u| now >= u))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in ended {
+            self.dashboard.remove(&k);
+            match self.file_values.get(&k) {
+                Some(v) => self.values.insert(k, v.clone()),
+                None => self.values.remove(&k),
+            };
+        }
     }
 
     fn from_values(values: BTreeMap<String, String>, file: Option<PathBuf>) -> Result<Config> {
@@ -280,7 +208,9 @@ impl Config {
         }
         Ok(Config {
             file,
+            file_values: values.clone(),
             values,
+            dashboard: BTreeMap::new(),
             main_branch,
             worktrees,
         })
@@ -309,13 +239,25 @@ impl Config {
         keys
     }
 
-    /// A whole-number key, or `default` when it is not set.
-    pub fn number(&self, key: &str, default: u64) -> Result<u64> {
+    /// A whole-number key, or its shipped default (settings.rs) when it
+    /// is not set.
+    pub fn num(&self, key: &str) -> Result<u64> {
+        let v = match self.values.get(key) {
+            Some(v) => v.as_str(),
+            None => crate::settings::default_of(key)?,
+        };
+        v.parse::<u64>()
+            .map_err(|_| AiqError::config(format!("{key} = {v} is not a whole number")))
+    }
+
+    /// An on/off key: a key on by default is on unless it is `off`; one
+    /// off by default is on only when it is `on`.
+    pub fn on(&self, key: &str) -> bool {
+        let default = crate::settings::default_of(key).unwrap_or("");
         match self.values.get(key) {
-            None => Ok(default),
-            Some(v) => v
-                .parse::<u64>()
-                .map_err(|_| AiqError::config(format!("{key} = {v} is not a whole number"))),
+            None => default == "on",
+            Some(v) if default == "on" => v != "off",
+            Some(v) => v == "on",
         }
     }
 
@@ -325,6 +267,45 @@ impl Config {
             .cloned()
             .unwrap_or_else(|| default.to_string())
     }
+}
+
+/// The dashboard's values for `project` still in force at `now` (ms),
+/// read with their end times in one query.
+pub fn overrides(project: &str, now: i64) -> Result<BTreeMap<String, Override>> {
+    use crate::db::Db;
+    let c = crate::db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT key, value FROM kv WHERE project = ?1
+             AND (key LIKE 'setting:%' OR key LIKE 'setting\\_until:%' ESCAPE '\\')",
+        )
+        .db()?;
+    let rows: Vec<(String, String)> = st
+        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    let mut until = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for (k, v) in &rows {
+        if let Some(key) = k.strip_prefix("setting_until:") {
+            until.insert(key.to_string(), v.parse::<i64>().ok());
+        }
+    }
+    for (k, v) in rows {
+        let Some(key) = k.strip_prefix("setting:") else {
+            continue;
+        };
+        if v.is_empty() || !crate::settings::known(key) {
+            continue;
+        }
+        let until = until.get(key).copied().flatten();
+        if until.is_some_and(|u| now >= u) {
+            continue;
+        }
+        out.insert(key.to_string(), Override { value: v, until });
+    }
+    Ok(out)
 }
 
 fn parse(text: &str, path: &Path) -> Result<BTreeMap<String, String>> {
@@ -339,7 +320,7 @@ fn parse(text: &str, path: &Path) -> Result<BTreeMap<String, String>> {
             .split_once('=')
             .ok_or_else(|| AiqError::config(format!("{}: expected 'key = value'", at())))?;
         let (k, v) = (k.trim(), v.trim());
-        if !KNOWN.contains(&k) && !KNOWN_PREFIXES.iter().any(|p| k.starts_with(p)) {
+        if !crate::settings::known(k) {
             return Err(AiqError::config(format!("{}: unknown key '{k}'", at())));
         }
         if values.insert(k.to_string(), v.to_string()).is_some() {
@@ -377,6 +358,39 @@ mod tests {
         let new = cfg("boot_budget = 35000\nworkers = 2\nburst_max = 3\n").unwrap();
         assert_eq!(old.changed(&new), ["boot_budget", "burst_max", "goal"]);
         assert!(new.changed(&new.clone()).is_empty());
+    }
+
+    #[test]
+    fn defaults_come_from_the_table() {
+        let c = cfg("frame_when_idle = yes\n").unwrap();
+        assert_eq!(c.num("review_diff_lines").unwrap(), 800);
+        assert_eq!(c.num("gate_timeout_minutes").unwrap(), 45);
+        assert!(c.on("frame_when_idle"));
+        assert!(!c.on("auto_promote"));
+        assert!(c.num("no_such_key").is_err());
+    }
+
+    #[test]
+    fn an_ended_lift_goes_back_to_the_file() {
+        let file = parse("review_diff_lines = 900\n", Path::new("t.cfg")).unwrap();
+        let mut dash = BTreeMap::new();
+        for (k, v) in [("review_diff_lines", "5000"), ("batch_max", "9")] {
+            dash.insert(
+                k.to_string(),
+                Override {
+                    value: v.to_string(),
+                    until: Some(100),
+                },
+            );
+        }
+        let mut c = Config::layered(file, dash, None).unwrap();
+        assert_eq!(c.num("review_diff_lines").unwrap(), 5000);
+        c.drop_expired(99);
+        assert_eq!(c.num("batch_max").unwrap(), 9);
+        c.drop_expired(100);
+        assert_eq!(c.num("review_diff_lines").unwrap(), 900);
+        assert_eq!(c.num("batch_max").unwrap(), 3);
+        assert!(c.dashboard.is_empty());
     }
 
     #[test]

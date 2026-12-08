@@ -30,17 +30,17 @@ fn add_cfg(t: &T, line: &str) {
 fn three_reviewed_issues_land_in_one_gate() {
     let t = T::tenant("batch3");
     // The gate writes class-qualified names, one per parameterised row; A's
-    // criteria cite the bare method and the class (CORE-7-05).
+    // criteria cite the bare method and the class (APP-7-05).
     std::fs::write(
         t.ctl(),
-        "nopass\npasskey Lasting.Heals(1,\"a\",Fail)\npasskey Lasting.Heals(2,\"b\",Pass)\n\
+        "nopass\npasskey Cart.Adds(1,\"a\",Fail)\npasskey Cart.Adds(2,\"b\",Pass)\n\
          passkey C.Ok\npasskey D.Ok\n",
     )
     .unwrap();
     let (a, sa) = t.reviewed(
         "A",
         &[("s.txt", "from a\n")],
-        &["test:Heals", "test:Lasting.Heals"],
+        &["test:Adds", "test:Cart.Adds"],
     );
     // B conflicts only with A: it waits for the next round, untouched.
     let (b, _) = t.reviewed("B", &[("s.txt", "from b\n")], &["test:B.Ok"]);
@@ -64,7 +64,7 @@ fn three_reviewed_issues_land_in_one_gate() {
     let main = t.main_sha();
     assert_eq!(
         t.gate_calls(),
-        vec![format!("head={main} cited=Heals Lasting.Heals C.Ok D.Ok")]
+        vec![format!("head={main} cited=Adds Cart.Adds C.Ok D.Ok")]
     );
     // main is a chain of one proof merge per issue, in order.
     assert_eq!(t.git(&["rev-parse", "main^2"]), sd);
@@ -79,12 +79,27 @@ fn three_reviewed_issues_land_in_one_gate() {
         );
     }
     assert_eq!(t.read("s.txt"), "from a\n");
+    // Every member's landing is one event naming its merge and who published.
+    for (n, id) in [(0, &d), (1, &c), (2, &a)] {
+        let ev = t.events(id, "publish", "published");
+        assert_eq!(ev.len(), 1, "{ev:?}");
+        assert_eq!(ev[0]["by"], "gate");
+        assert_eq!(ev[0]["batch"], 3);
+        assert_eq!(
+            ev[0]["merge"].as_str().unwrap(),
+            t.git(&["rev-parse", &format!("main~{n}")])
+        );
+    }
 
     // Next round: B now conflicts with main itself, so it goes back for rework.
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &b)["state"], "refused", "{}", o.stdout);
     assert_eq!(row(&o, &b)["cause"], "conflict");
     assert_eq!(t.gate_calls().len(), 1);
+    // Later ticks write no second landing event.
+    for id in [&a, &c, &d] {
+        assert_eq!(t.events(id, "publish", "published").len(), 1);
+    }
 }
 
 #[test]
@@ -148,7 +163,7 @@ fn a_red_batch_is_split_and_only_the_red_issue_is_charged() {
     t.submit(&b, &sb2, &["test:B.Ok"]);
     let rev = t.ait_ok(&[
         "add",
-        "CORE",
+        "APP",
         &format!("Review {b} again"),
         "--type",
         "review",

@@ -5,7 +5,10 @@
 //! the findings earlier rounds upheld and what the rework changed since
 //! the last reviewed tip, and is asked which of those findings still hold
 //! and what the rework broke. Both stay blocking; so do the criteria,
-//! tests, wiring and rules checks.
+//! tests, wiring and rules checks. Each earlier finding has a stable id
+//! (`R<round>.<n>`), and the re-review says of each whether it still holds:
+//! only a fail that upholds an earlier finding is a repeat for the owner;
+//! new findings go back to the builder.
 
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
@@ -60,6 +63,50 @@ pub fn rounds(repo: &Repo, issue: &str) -> Result<Vec<Round>> {
         .collect())
 }
 
+/// The ids of the earlier findings (`R<round>.<n>`) that still hold after
+/// a re-review, from its `earlier:` lines: every one it marks `holds`, and
+/// every one it does not mark at all.
+pub fn held(rounds: &[Round], earlier: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in rounds {
+        for i in 1..=r.findings.len() {
+            let id = format!("R{}.{i}", r.n);
+            let said = earlier
+                .iter()
+                .find(|(e, _)| *e == id)
+                .map(|(_, d)| d.as_str());
+            if !matches!(said, Some("fixed" | "withdrawn")) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// The words a review refusal ends with when it upholds earlier findings;
+/// [`review_state`] reads them.
+pub const STILL_HOLD: &str = "earlier findings still hold: ";
+
+/// Where a review refusal sends the issue (`notes` are the issue's notes
+/// before it, `reason` its text): `blocked` when it upholds an earlier
+/// finding on the `same`-th review refusal, on the `rounds`-th review
+/// refusal (`review_rounds`), or on the `total`-th refusal of any cause;
+/// else `ready`. Only refusals since the owner last answered count. The
+/// second value says whether it is a repeat.
+pub fn review_state(
+    notes: &[Value],
+    reason: &str,
+    same: usize,
+    total: usize,
+    rounds: usize,
+) -> (&'static str, bool) {
+    let before = crate::proof::counted(notes);
+    let reviews = before.iter().filter(|(c, _)| c == "review").count();
+    let is_same = reason.contains(STILL_HOLD) && reviews + 1 >= same.max(1);
+    let blocked = is_same || reviews + 1 >= rounds.max(1) || before.len() + 1 >= total.max(1);
+    (if blocked { "blocked" } else { "ready" }, is_same)
+}
+
 /// The brief's section for a re-review of `issue` at `tip`, or nothing on
 /// a first review.
 pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<String> {
@@ -73,8 +120,8 @@ pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<Stri
         last.n + 1
     );
     for r in &rounds {
-        for f in &r.findings {
-            t.push_str(&format!("- round {}: {f}\n", r.n));
+        for (i, f) in r.findings.iter().enumerate() {
+            t.push_str(&format!("- R{}.{}: {f}\n", r.n, i + 1));
         }
     }
     let since = if last.tip.is_empty() || last.tip == tip {
@@ -85,7 +132,7 @@ pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<Stri
             .filter(|d| !d.trim().is_empty())
     };
     if let Some(diff) = since {
-        let max = cfg.number("review_diff_lines", 800)? as usize;
+        let max = cfg.num("review_diff_lines")? as usize;
         let lines: Vec<&str> = diff.lines().collect();
         t.push_str(&format!(
             "\n## What the rework changed\n\n`git diff {} {tip}`, since the tip round {} \
@@ -103,8 +150,10 @@ pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<Stri
     }
     t.push_str(
         "\n## How to judge a re-review\n\n\
-         1. For each earlier finding, decide whether it still holds. One that holds is a \
-         `finding:` and fails the change.\n\
+         1. For each earlier finding, decide whether it still holds, and say so on its own line \
+         of your verdict: `earlier: <id> | holds`, `earlier: <id> | fixed` or \
+         `earlier: <id> | withdrawn` (it was wrong). One that holds is also a `finding:` and fails \
+         the change. An earlier finding you give no `earlier:` line counts as still holding.\n\
          2. A problem the rework introduced (in what it changed) fails the change, as does any \
          criterion that does not hold, a weakened test, unwired code or a broken rule.\n\
          3. Anything else you notice in code the rework did not touch, which an earlier round \
@@ -112,4 +161,58 @@ pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<Stri
          `verdict: pass`, so it is recorded for later work.\n",
     );
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_earlier_finding_holds_unless_the_re_review_clears_it() {
+        let rounds = [
+            Round {
+                n: 1,
+                tip: "a".into(),
+                findings: vec!["x".into(), "y".into()],
+            },
+            Round {
+                n: 2,
+                tip: "b".into(),
+                findings: vec!["z".into()],
+            },
+        ];
+        let e = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect()
+        };
+        assert_eq!(held(&rounds, &[]), ["R1.1", "R1.2", "R2.1"]);
+        let all = e(&[("R1.1", "fixed"), ("R1.2", "withdrawn"), ("R2.1", "fixed")]);
+        assert!(held(&rounds, &all).is_empty());
+        let one = e(&[("R1.1", "fixed"), ("R1.2", "holds"), ("R2.1", "fixed")]);
+        assert_eq!(held(&rounds, &one), ["R1.2"]);
+        assert!(held(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_second_fail_is_a_repeat_only_when_an_earlier_finding_holds() {
+        let n = |b: &str| serde_json::json!({"kind": "note", "body": b});
+        let one = [n("finish refused [review]: a; findings:\n- x")];
+        let new = "b; findings:\n- y";
+        let again = format!("b; findings:\n- x; {STILL_HOLD}R1.1");
+        assert_eq!(review_state(&one, new, 2, 3, 3), ("ready", false));
+        assert_eq!(review_state(&one, &again, 2, 3, 3), ("blocked", true));
+        // The rounds cap and the total cap still bound new findings.
+        let two = [one[0].clone(), n("finish refused [review]: c")];
+        assert_eq!(review_state(&two, new, 2, 9, 3), ("blocked", false));
+        assert_eq!(review_state(&two, new, 2, 9, 4), ("ready", false));
+        let mixed = [
+            one[0].clone(),
+            n("finish refused [gate-red]: gate red at x"),
+        ];
+        assert_eq!(review_state(&mixed, new, 2, 3, 9), ("blocked", false));
+        // The owner's answer starts the count afresh.
+        let answered = [one[0].clone(), n("answer: fix x like this")];
+        assert_eq!(review_state(&answered, &again, 2, 3, 3), ("ready", false));
+    }
 }

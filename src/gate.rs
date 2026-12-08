@@ -134,12 +134,66 @@ pub fn checkout(gate: &Path, commit: &str) -> Result<()> {
 pub const HUNG: &str = "aiq: the gate hung";
 
 pub struct Ran {
-    /// `None` when it was stopped at the timeout.
+    /// `None` when aiq stopped it (at the timeout, or hung).
     pub code: Option<i32>,
+    /// aiq stopped it because it used no CPU for `gate_hang_minutes`.
+    pub hung: bool,
     pub seconds: u64,
     pub log: PathBuf,
     pub passed: Vec<String>,
     pub failed: Vec<String>,
+    /// `test-times.txt`: each test's seconds, as the gate reported them.
+    pub times: Vec<(String, f64)>,
+}
+
+/// The optional per-test times file a gate may write in `GATE_RESULTS_DIR`.
+pub const TIMES: &str = "test-times.txt";
+
+/// The results a finished gate step left in `results`: passed, failed and
+/// timed tests. Read the same way for a gate run here and on an agent.
+pub fn results(results: &Path) -> (Vec<String>, Vec<String>, Vec<(String, f64)>) {
+    let text = |f: &str| std::fs::read_to_string(results.join(f)).unwrap_or_default();
+    let read = |f: &str| -> Vec<String> {
+        text(f)
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    (
+        read("passed-tests.txt"),
+        read("failed-tests.txt"),
+        parse_times(&text(TIMES)),
+    )
+}
+
+/// `<key><TAB><seconds>` lines. A line with no tab, an empty or overlong
+/// key, or a time that is not a finite number of zero or more is skipped;
+/// a key named twice keeps its longest time.
+pub fn parse_times(text: &str) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = Vec::new();
+    let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for l in text.lines() {
+        let Some((k, v)) = l.trim_end_matches('\r').rsplit_once('\t') else {
+            continue;
+        };
+        let k = k.trim();
+        let Ok(secs) = v.trim().parse::<f64>() else {
+            continue;
+        };
+        if k.is_empty() || k.chars().count() > 200 || !secs.is_finite() || secs < 0.0 {
+            continue;
+        }
+        match at.get(k) {
+            Some(&i) => out[i].1 = out[i].1.max(secs),
+            None => {
+                at.insert(k.to_string(), out.len());
+                out.push((k.to_string(), secs));
+            }
+        }
+    }
+    out
 }
 
 /// Runs the config command `key` (`gate` or `evidence_check`) in the gate
@@ -161,6 +215,8 @@ pub fn run(
     };
     let words = proc::split(line)?;
     let results = dir.join("results");
+    // The evidence check shares this folder: only this step's times count.
+    let _ = std::fs::remove_file(results.join(TIMES));
     let mut c = proc::command(&words, gate)?;
     c.env("GATE_RESULTS_DIR", &results);
     if let Some(ait) = crate::ait::program(repo, cfg) {
@@ -169,15 +225,15 @@ pub fn run(
     for (k, v) in env {
         c.env(k, v);
     }
-    let minutes = cfg.number("gate_timeout_minutes", 45)?;
+    let minutes = cfg.num("gate_timeout_minutes")?;
     let log = dir.join(format!("{key}.log"));
-    let hang = cfg.number("gate_hang_minutes", 10)?;
+    let hang = cfg.num("gate_hang_minutes")?;
     let idle =
         (hang > 0).then(|| Duration::from_millis(hang.saturating_mul(crate::worker::minute_ms())));
     let ended = proc::run_watched(
         c,
         &log,
-        Duration::from_secs(minutes.saturating_mul(60)),
+        Duration::from_millis(minutes.saturating_mul(crate::worker::minute_ms())),
         idle,
         on_spawn,
     )?;
@@ -189,20 +245,14 @@ pub fn run(
             "\n{HUNG}: no CPU use for {hang} minutes, so aiq stopped it"
         )?;
     }
-    let read = |f: &str| -> Vec<String> {
-        std::fs::read_to_string(results.join(f))
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .map(str::to_string)
-            .collect()
-    };
+    let (passed, failed, times) = self::results(&results);
     Ok(Some(Ran {
         code: ended.code,
+        hung: ended.hung,
         seconds: ended.seconds,
-        passed: read("passed-tests.txt"),
-        failed: read("failed-tests.txt"),
+        passed,
+        failed,
+        times,
         log,
     }))
 }

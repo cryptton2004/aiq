@@ -1,7 +1,7 @@
 //! aiq's own engine errors: a job whose engine failed before its first
 //! turn, because of how aiq started it, not because of the work.
 //!
-//! The night of 2026-12-04 (PenAndPaperPOC) is the incident: a build that
+//! The night of 2026-12-04 is the incident: a build that
 //! came back to ready was started with the resume command and a new
 //! session id, so the engine answered "No conversation found with session
 //! ID" in 0 ms, 0 turns. 18 of 29 failed builds were this; each counted
@@ -12,7 +12,8 @@
 //! toward the breaker, never charges the issue a stop, and shows on the
 //! dashboard as an aiq error. A build that hit one goes on at once in a
 //! fresh session on the same branch (dispatch); a fresh session that hits
-//! one too waits `aiq_error_pause_minutes` before the next try.
+//! one too waits `aiq_error_pause_minutes` before the next try. Past
+//! `fault_retries` of them the issue is parked ([`crate::faults`]).
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -85,10 +86,29 @@ pub fn after(ait: &Ait, repo: &Repo, cfg: &Config, f: &Failed, why: &str) -> Res
         "aiq-error",
         json!({"job": f.job, "reason": why}),
     )?;
+    // Capped: past `fault_retries` such faults the issue is parked, not
+    // retried for ever.
+    let n = crate::faults::count(repo, "build", f.issue)?;
+    if n > cfg.num("fault_retries")? as i64 {
+        let c = db::open()?;
+        c.execute(
+            "UPDATE jobs SET state = 'interrupted', ended = COALESCE(ended, ?1) WHERE id = ?2",
+            params![now_i64(), f.job],
+        )
+        .db()?;
+        let reason = crate::faults::parked_reason("build", n, why);
+        ait.as_session(&format!(
+            "{}build-{}",
+            cfg.get("session_prefix", "aiq-"),
+            f.issue
+        ))
+        .state(f.issue, "blocked", &reason)?;
+        return Ok(json!({"issue": f.issue, "job": f.job, "state": "parked", "reason": reason}));
+    }
     if f.data["fresh_retry"] != true {
         return fresh(ait, repo, cfg, f);
     }
-    let minutes = cfg.number("aiq_error_pause_minutes", 30)?;
+    let minutes = cfg.num("aiq_error_pause_minutes")?;
     let until =
         now_i64() + i64::try_from(minutes * crate::worker::minute_ms()).unwrap_or(i64::MAX / 2);
     let c = db::open()?;
@@ -172,16 +192,29 @@ pub fn since(project: &str, from: i64) -> Result<(i64, Option<String>)> {
     Ok((n, last))
 }
 
-/// The dashboard tile for aiq's own errors over the last 24 hours.
+/// The dashboard tile for aiq's own errors over the last 24 hours, and the
+/// issues parked because a green gate of theirs did not publish.
 pub fn tile(project: &str, now: i64) -> Result<Value> {
     let (n, last) = since(project, now - 24 * 3_600_000)?;
+    let (parked, why) = crate::outcome::tile_part(project)?;
+    let note = match (why, last) {
+        (Some(p), _) => format!("{parked} parked; {}", crate::output::line(&p, 80)),
+        (None, Some(l)) => format!(
+            "not charged to the work; last: {}",
+            crate::output::line(&l, 80)
+        ),
+        (None, None) => "engine jobs aiq failed to start; none".to_string(),
+    };
+    let value = if parked > 0 {
+        format!("{n} in 24 h, {parked} parked")
+    } else {
+        format!("{n} in 24 h")
+    };
     Ok(json!({
         "label": "aiq errors",
-        "value": format!("{n} in 24 h"),
-        "note": last.map_or("engine jobs aiq failed to start; none".to_string(), |l| {
-            format!("not charged to the work; last: {}", crate::output::line(&l, 80))
-        }),
-        "tone": if n > 0 { "warn" } else { "plain" },
+        "value": value,
+        "note": note,
+        "tone": if parked > 0 { "bad" } else if n > 0 { "warn" } else { "plain" },
     }))
 }
 
@@ -201,7 +234,7 @@ mod tests {
 
     #[test]
     fn a_lost_session_and_a_zero_turn_exit_are_aiq_errors() {
-        // FRM-105-21's job 420, as the engine logged it (shortened).
+        // WEB-105-21's job 420, as the engine logged it (shortened).
         let lost = log(
             "lost",
             &[

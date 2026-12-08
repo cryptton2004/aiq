@@ -27,7 +27,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 /// The job kinds a `skills.<kind>` key may name.
-pub const ROLES: &[&str] = &["build", "verify", "frame", "refine", "retro", "evidence"];
+pub const ROLES: &[&str] = &[
+    "build", "verify", "frame", "refine", "retro", "evidence", "triage",
+];
 
 /// The folder in a job's pack that holds its skills and settings.
 pub const FOLDER: &str = ".aiq-skills";

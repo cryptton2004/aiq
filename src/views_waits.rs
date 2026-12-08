@@ -32,6 +32,18 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     {
         let id = i["id"].as_str().unwrap_or("");
         let reason = i["reason"].as_str().unwrap_or("");
+        if let Some(why) = reason.strip_prefix(crate::faults::PARKED) {
+            // aiq's own fault, never a question about the work.
+            items.push(json!({"kind": "aiq fault", "tone": "bad", "id": id,
+                "title": i["title"], "since": age(&i["updated_at"]), "ask": reason,
+                "headline": format!("aiq could not keep a worker running on {id}"),
+                "facts": [fact("What happened", why)],
+                "change": "Try again: it goes back to ready and the next tick starts a fresh worker. Nothing is charged to the work.",
+                "why": "aiq stopped retrying so a broken machine or setup does not burn tokens in a loop; only you can tell whether the cause is fixed.",
+                "options": [opt("Try again", "retry", true)],
+                "cmd": format!("ait state {id} ready --force --reason \"owner: try again\"")}));
+            continue;
+        }
         if i["state"] == "blocked" && !reason.trim_end().ends_with("wake: owner") {
             continue;
         }
@@ -65,6 +77,14 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     for i in crate::overview::issues(&ov, "in_review") {
         let id = i["id"].as_str().unwrap_or("");
         if let Some(h) = crate::overview::protected_hold(i) {
+            // Listed only while integration would still hold it.
+            let h = match crate::protected::standing(&ait, repo, cfg, id) {
+                crate::protected::Standing::Allowed => continue,
+                crate::protected::Standing::Held(now) => now,
+                crate::protected::Standing::Unknown(why) => {
+                    format!("{h} (aiq could not check it again: {why})")
+                }
+            };
             // Recommended from the change itself, or not at all.
             let (land, advice) = crate::protected::advice(repo, cfg, id)?;
             items.push(json!({"kind": "Protected path", "tone": "bad", "id": id,
@@ -79,7 +99,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
                 "cmd": format!("git diff {}...{}", cfg.main_branch, crate::reconcile::task_branch(cfg, id))}));
         }
     }
-    if cfg.get("auto_promote", "off") != "on" {
+    if !cfg.on("auto_promote") {
         let ideas =
             crate::overview::issues(&ov, "idea").chain(crate::overview::issues(&ov, "planned"));
         for i in ideas.take(30) {
@@ -122,6 +142,19 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "options": [{"label": "Take it out of the queue", "do": "unqueue", "recommended": false},
                 {"label": "Open Ship", "link": "#page/ship"}], "cmd": "git status"}));
     }
+    // Green gates that did not publish after their tries: parked.
+    for (id, why) in crate::outcome::all_parked(&repo.project)? {
+        items.push(json!({"kind": "Parked publish", "tone": "bad", "id": id, "title": "",
+            "since": "",
+            "headline": format!("{id} passed its gate but did not publish"),
+            "facts": [fact("What happened", &why),
+                fact("Next step", "Read the reason; once it is fixed, let aiq integrate it again.")],
+            "ask": format!("Let aiq integrate {id} again?"),
+            "change": "aiq prepares it again on the next tick and publishes it if it still holds; its tries start over.",
+            "why": "aiq tried to publish it and failed each time; it stopped trying rather than loop.",
+            "options": [opt("Integrate it again", "unpark", true)],
+            "cmd": format!("aiq unpark {id}")}));
+    }
     // Open questions a worker left on a ready issue.
     for i in crate::overview::issues(&ov, "ready")
         .filter(|i| i["type"] != "review")
@@ -154,6 +187,16 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "options": [opt("Close the breaker", "resume", false)],
             "cmd": "aiq resume"}));
     }
+    if let Some(a) = crate::stalls::idle_state(repo, cfg)?.and_then(|i| i.alarm) {
+        items.push(json!({"kind": "Idle with ready work", "tone": "bad", "id": "", "title": "",
+            "since": "", "ask": a,
+            "headline": "Ready work is not starting",
+            "facts": [fact("What happened", &a),
+                fact("Next step", "Clear what it names; builds start on the next tick once it is gone.")],
+            "change": "Nothing changes by itself while the reason stands; the item clears when a build starts.",
+            "why": "aiq could not start ready work on its own for longer than idle_alarm_minutes.",
+            "options": [{"label": "Open the Bridge", "link": "#bridge"}], "cmd": "aiq status"}));
+    }
     for m in missed(repo, cfg)? {
         items.push(m);
     }
@@ -173,6 +216,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "why": "The referee itself looks wrong, and only you change the referee.",
             "options": [{"label": "Open the referee settings", "link": "#settings"}], "cmd": "aiq status"}), shape));
     }
+    crate::triage_view::annotate(repo, &mut items)?;
     let answered = log(
         &repo.project,
         now_i64() - 24 * 3_600_000,
@@ -181,7 +225,10 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     )?;
     Ok(
         json!({"project": repo.project, "items": items, "answered": answered,
-        "pause_at": cfg.number("needs_you_max", 5)?}),
+        "decided": crate::triage_view::decided(repo)?,
+        "suggest": crate::triage_view::suggest(repo)?,
+        "triage": crate::triage::enabled(cfg),
+        "pause_at": cfg.num("needs_you_max")?}),
     )
 }
 
@@ -193,7 +240,7 @@ fn missed(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let now = now_i64();
     const DAY: i64 = 24 * 3_600_000;
     if crate::dispatch::enabled(cfg)
-        && cfg.number("retro_every", 20)? > 0
+        && cfg.num("retro_every")? > 0
         && let Some(last) =
             db::kv_get(&c, &repo.project, "retro_last")?.and_then(|v| v.parse::<i64>().ok())
         && now - last > 8 * DAY

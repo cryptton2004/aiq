@@ -163,9 +163,9 @@ fn launch_one(
         ],
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
-        "timeout_min": cfg.number("timeout.refine", 20)?,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "budget": cfg.number("budget.refine", 0)?,
+        "timeout_min": cfg.num("timeout.refine")?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "budget": cfg.num("budget.refine")?,
         "engine": engine,
         "model": model,
         "tip": tip,
@@ -322,10 +322,26 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut running = 0;
     for (job, id, state, pid, token, program, started, data) in open {
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        let alive = state != "exited"
-            && (pid
-                .is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                || (pid.is_none() && now_i64() - started < 60_000));
+        // A process not found is looked at again before it counts as gone.
+        let seen = if state == "exited" {
+            crate::faults::Seen::Gone
+        } else {
+            crate::faults::look(
+                job,
+                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
+                    || (pid.is_none() && now_i64() - started < 60_000),
+                &d,
+            )?
+        };
+        let alive = seen != crate::faults::Seen::Gone;
+        let lost = state != "exited" && !alive;
+        if lost {
+            crate::faults::mark(
+                job,
+                "running",
+                "the worker process is gone (a crash, a reboot or an aiq update)",
+            )?;
+        }
         if alive {
             running += 1;
             rows.push(json!({"issue": id, "kind": "refine", "job": job, "state": "refining"}));
@@ -422,7 +438,7 @@ fn finish(
     let wider = outside(&dir, d["marked"].as_str().unwrap_or(""), &merged, &paths)?;
     if let Some(said) = says_broken(d["engine_result"]["result"].as_str().unwrap_or("")) {
         // The refine job saw the merged result fail to build: no gate run
-        // is needed to learn that (CORE-6-10, 2026-12-01). The merge stays
+        // is needed to learn that (APP-6-10, 2026-12-01). The merge stays
         // on the branch, and the builder gets the job's own words.
         events::append(
             repo,
@@ -515,7 +531,7 @@ mod tests {
 
     #[test]
     fn a_refine_job_that_saw_a_broken_build_is_heard() {
-        // Job 68's words for CORE-6-10 (2026-12-01).
+        // Job 68's words for APP-6-10 (2026-12-01).
         let said = "Three of the five files are resolved. The other two are not, and the build fails on a file outside the conflict regions. Details follow.";
         assert_eq!(
             says_broken(said).as_deref(),

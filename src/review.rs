@@ -28,12 +28,14 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{git, integrate, jobs, launch};
+use crate::{git, launch};
+pub use collect::collect;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use verdict::{Verdict, parse, refuted, unread};
 
+mod collect;
+mod read;
 mod verdict;
 
 /// Open review children nobody holds, whose parent is in review.
@@ -63,7 +65,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
         if ait.show(parent)?["issue"]["state"] != "in_review" {
             continue;
         }
-        rows.push(launch_one(ait, repo, cfg, &rev, 1, 0, None)?);
+        rows.push(launch_one(ait, repo, cfg, &rev, 1, 0, None, &[])?);
     }
     Ok(rows)
 }
@@ -93,7 +95,7 @@ pub fn review_tier(cfg: &Config, issue: &Value) -> String {
 pub fn pick(cfg: &Config, tier: &str) -> (String, String) {
     let default = match tier {
         "light" => "claude:haiku",
-        "deep" => "claude:opus",
+        "deep" | "triage" => "claude:opus",
         _ => "claude:sonnet",
     };
     let p = cfg.get(&format!("tier.{tier}"), default);
@@ -101,6 +103,10 @@ pub fn pick(cfg: &Config, tier: &str) -> (String, String) {
     (e.to_string(), m.to_string())
 }
 
+/// Starts one review job. `refute` makes it a refutation pass (the
+/// findings, and the files the review left unread); `supply` are files a
+/// first review left unread, shown in this one's brief whole.
+#[allow(clippy::too_many_arguments)]
 fn launch_one(
     ait: &Ait,
     repo: &Repo,
@@ -108,7 +114,8 @@ fn launch_one(
     rev: &Value,
     attempt: i64,
     stops: i64,
-    refute: Option<&[String]>,
+    refute: Option<(&[String], &[String])>,
+    supply: &[String],
 ) -> Result<Value> {
     let rid = rev["id"].as_str().unwrap_or("");
     let parent = rev["parent"].as_str().unwrap_or("");
@@ -138,7 +145,7 @@ fn launch_one(
     let prefix = cfg.get("session_prefix", "aiq-");
     let session = format!("{prefix}verify-{rid}");
     let me = ait.as_session(&session);
-    let timeout = cfg.number("timeout.verify", 60)?;
+    let timeout = cfg.num("timeout.verify")?;
     let dir = worktree(repo, cfg, &format!("verify-{rid}"), &tip)?;
     let claim = me.claim(rid, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
@@ -172,11 +179,11 @@ fn launch_one(
     let (text, unshown) = match refute {
         None => {
             let (brief, unshown) =
-                crate::brief::review(repo, cfg, ait, &show, &base, &tip, &verdict, &dir)?;
+                crate::brief::review(repo, cfg, ait, &show, (&base, &tip), &verdict, &dir, supply)?;
             let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
             (brief, unshown)
         }
-        Some(f) => (
+        Some((f, _)) => (
             crate::brief::refute(&show, &base, &tip, f, &verdict),
             Vec::new(),
         ),
@@ -201,8 +208,8 @@ fn launch_one(
         "log": logs.join("engine.log").to_string_lossy(),
         "verdict": verdict.to_string_lossy(),
         "timeout_min": timeout,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "budget": cfg.number("budget.verify", 0)?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "budget": cfg.num("budget.verify")?,
         "engine": engine,
         "model": model,
         "tier": tier,
@@ -214,8 +221,10 @@ fn launch_one(
         "stops": stops,
         "mode": if refute.is_some() { "refute" } else { "review" },
         "impact": if refute.is_some() { Value::Null } else { crate::trials::arm_value(cfg, parent) },
-        "findings": refute.unwrap_or_default(),
+        "findings": refute.map(|r| r.0).unwrap_or_default(),
+        "partial": refute.map(|r| r.1).unwrap_or_default(),
         "unshown": unshown,
+        "supplied": supply,
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
@@ -252,270 +261,4 @@ pub fn remove_worktree(repo: &Repo, dir: &Path) {
     let d = dir.to_string_lossy().to_string();
     let _ = git::run(&repo.root, &["worktree", "remove", "--force", &d]);
     let _ = git::run(&repo.root, &["worktree", "prune"]);
-}
-
-fn risk_high(show: &Value) -> bool {
-    show["issue"]["labels"]
-        .as_array()
-        .is_some_and(|l| l.iter().any(|x| x == "risk-high"))
-}
-
-/// A verify job not yet collected.
-struct Open {
-    id: i64,
-    issue: String,
-    state: String,
-    pid: Option<u32>,
-    token: String,
-    program: String,
-    session: String,
-    attempt: i64,
-    started: i64,
-    data: Value,
-}
-
-/// Collects verify jobs; returns their rows and how many still run.
-pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usize)> {
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT id, issue, state, pid, token, program, session, attempt, started, data
-             FROM jobs WHERE project = ?1 AND kind = 'verify'
-             AND state IN ('starting', 'running', 'exited') ORDER BY id",
-        )
-        .db()?;
-    let open = st
-        .query_map(params![repo.project], |r| {
-            let data: String = r.get(9)?;
-            Ok(Open {
-                id: r.get(0)?,
-                issue: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                state: r.get(2)?,
-                pid: r.get(3)?,
-                token: r.get(4)?,
-                program: r.get::<_, Option<String>>(5)?.unwrap_or_default(),
-                session: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
-                attempt: r.get(7)?,
-                started: r.get(8)?,
-                data: serde_json::from_str(&data).unwrap_or(Value::Null),
-            })
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    let mut rows = Vec::new();
-    let mut running = 0;
-    for j in open {
-        let r = match collect_one(ait, repo, cfg, &j) {
-            Ok(r) => r,
-            Err(e) => json!({"issue": j.issue, "kind": "verify", "job": j.id, "state": "error",
-                "reason": e.message}),
-        };
-        if matches!(
-            r["state"].as_str(),
-            Some("reviewing" | "started" | "refuting")
-        ) {
-            running += 1;
-        }
-        rows.push(r);
-    }
-    Ok((rows, running))
-}
-
-fn set_state(job: i64, state: &str) -> Result<()> {
-    let c = db::open()?;
-    c.execute(
-        "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-        params![state, now_i64(), job],
-    )
-    .db()?;
-    Ok(())
-}
-
-fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
-    let rid = j.issue.as_str();
-    let parent = j.data["parent"].as_str().unwrap_or("");
-    let alive = j.state != "exited"
-        && (j
-            .pid
-            .is_some_and(|p| jobs::is_ours(p, &j.token, &j.program))
-            || (j.pid.is_none() && now_i64() - j.started < 60_000));
-    if alive {
-        return Ok(
-            json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,
-            "state": "reviewing", "minutes": (now_i64() - j.started) / 60_000,
-            "engine": j.data["engine"], "model": j.data["model"]}),
-        );
-    }
-    remove_worktree(repo, Path::new(j.data["dir"].as_str().unwrap_or("")));
-    let me = ait.as_session(&j.session);
-    let g = j.data["generation"].as_str().unwrap_or("0").to_string();
-    let rev = ait.show(rid)?;
-    let held = rev["claim"]["session"] == j.session.as_str() && rev["claim"]["status"] == "live";
-    let why = if j.state != "exited" {
-        "the worker process is gone (a crash or a reboot)".to_string()
-    } else if !held {
-        "it no longer holds the review".to_string()
-    } else {
-        let text = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""));
-        let read = if j.data["mode"] == "refute" {
-            Ok(refuted(&text.unwrap_or_default(), &j.data["findings"]))
-        } else {
-            let log =
-                std::fs::read_to_string(j.data["log"].as_str().unwrap_or("")).unwrap_or_default();
-            text.map_err(|_| "it wrote no verdict".to_string())
-                .and_then(|t| parse(&t))
-                .and_then(|v| unread(v, &j.data["unshown"], &log))
-        };
-        match read {
-            Ok(v) => return verdict_done(ait, &me, repo, cfg, j, &g, &v),
-            Err(w) => match j.data["why"].as_str().filter(|w| !w.is_empty()) {
-                Some(e) => format!("{w} ({e})"),
-                None => w,
-            },
-        }
-    };
-    let stops = j.data["stops"].as_i64().unwrap_or(0);
-    if !held {
-        set_state(j.id, "interrupted")?;
-        return Ok(
-            json!({"issue": rid, "kind": "verify", "job": j.id, "state": "released", "reason": why}),
-        );
-    }
-    if stops >= 1 {
-        set_state(j.id, "failed")?;
-        me.state(
-            rid,
-            "blocked",
-            &format!("review stopped twice: {why} wake: owner"),
-        )?;
-        events::append(
-            repo,
-            Some(rid),
-            "verify",
-            "blocked",
-            json!({"job": j.id, "reason": why}),
-        )?;
-        return Ok(
-            json!({"issue": rid, "kind": "verify", "job": j.id, "state": "blocked", "reason": why}),
-        );
-    }
-    set_state(j.id, "failed")?;
-    me.call(&["release", rid, "--gen", &g])?;
-    let rev = ait.show(rid)?;
-    let mut r = launch_one(
-        ait,
-        repo,
-        cfg,
-        &rev["issue"],
-        j.attempt + 1,
-        stops + 1,
-        None,
-    )?;
-    r["state"] = json!("resumed");
-    r["reason"] = json!(why);
-    Ok(r)
-}
-
-fn verdict_done(
-    ait: &Ait,
-    me: &Ait,
-    repo: &Repo,
-    cfg: &Config,
-    j: &Open,
-    g: &str,
-    v: &Verdict,
-) -> Result<Value> {
-    let rid = j.issue.as_str();
-    let parent = j.data["parent"].as_str().unwrap_or("");
-    let model = j.data["model"].as_str().unwrap_or("");
-    let summary = if v.summary.is_empty() {
-        if v.pass {
-            "no findings"
-        } else {
-            "changes needed"
-        }
-        .to_string()
-    } else {
-        v.summary.clone()
-    };
-    let findings: String = v
-        .findings
-        .iter()
-        .map(|f| format!("\n- {f}"))
-        .collect::<String>();
-    // The job is marked collected only once the tracker took the verdict:
-    // a tracker call that fails or times out leaves it to be collected
-    // again, and the review's live state says what already happened.
-    let was = me.fresh(&["show", rid])?["issue"]["state"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    if v.pass {
-        if was != "done" {
-            if !findings.is_empty() {
-                me.note(rid, &format!("findings (not blocking):{findings}"))?;
-            }
-            me.call(&[
-                "done",
-                rid,
-                "--summary",
-                &summary,
-                "--gen",
-                g,
-                "--ran",
-                model,
-            ])?;
-        }
-        set_state(j.id, "ok")?;
-        events::append(
-            repo,
-            Some(rid),
-            "verify",
-            "passed",
-            json!({"job": j.id, "parent": parent, "findings": v.findings}),
-        )?;
-        return Ok(
-            json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,
-            "state": "passed", "summary": summary, "findings": v.findings}),
-        );
-    }
-    // High risk (§16, item 5): a second blind pass tries to disprove each
-    // finding before a fail can stand.
-    if j.data["mode"] != "refute" && was != "dropped" && risk_high(&ait.show(parent)?) {
-        set_state(j.id, "ok")?;
-        let rev = ait.show(rid)?;
-        let mut r = launch_one(ait, repo, cfg, &rev["issue"], 1, 0, Some(&v.findings))?;
-        r["state"] = json!("refuting");
-        return Ok(r);
-    }
-    if was != "dropped" {
-        me.note(rid, &format!("changes requested: {summary}{findings}"))?;
-        me.state(rid, "dropped", &format!("changes requested: {summary}"))?;
-    }
-    crate::claims::release_dropped(ait, repo, cfg, rid)?;
-    let msg: String = format!("{summary}; findings:{findings}")
-        .chars()
-        .take(1500)
-        .collect();
-    // Sent back once only: a collect that is repeated after the parent
-    // already left review does not refuse it again.
-    let row = if ait.fresh(&["show", parent])?["issue"]["state"] == "in_review" {
-        integrate::rework(ait, repo, cfg, parent, "review", &msg, false)?
-    } else {
-        json!({"issue": parent, "to": ait.show(parent)?["issue"]["state"]})
-    };
-    set_state(j.id, "ok")?;
-    events::append(
-        repo,
-        Some(rid),
-        "verify",
-        "failed",
-        json!({"job": j.id, "parent": parent, "summary": summary, "findings": v.findings}),
-    )?;
-    Ok(
-        json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,
-        "state": "changes requested", "summary": summary, "findings": v.findings,
-        "to": row["to"]}),
-    )
 }

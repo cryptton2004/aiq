@@ -106,7 +106,11 @@ fn gate_main(repo: &Repo, cfg: &Config, main: &str) -> Result<Option<Vec<String>
 }
 
 /// After a red gate of `id` alone: `Some(reason)` when main itself is red,
-/// so `id` must not be charged.
+/// so `id` must not be charged. A red whose failure names a file the change
+/// touched (`explained`) is the branch's: it is never compared with the
+/// next one (two branches each adding a file a tree-wide test refuses,
+/// 2026-12-07).
+#[allow(clippy::too_many_arguments)]
 pub fn after_red(
     ait: &Ait,
     repo: &Repo,
@@ -115,8 +119,13 @@ pub fn after_red(
     tip: &str,
     main: &str,
     tree: &str,
+    explained: bool,
 ) -> Result<Option<String>> {
-    let failed = failed_of(repo, tree)?;
+    let failed = if explained {
+        Vec::new()
+    } else {
+        failed_of(repo, tree)?
+    };
     let paths: Vec<String> = git::ok(&repo.root, &["diff", "--name-only", main, tip])?
         .lines()
         .map(str::to_string)
@@ -245,9 +254,9 @@ mod tests {
 
     #[test]
     fn a_test_touches_the_file_it_names() {
-        let p = vec!["src/Combat/Dice.cs".to_string()];
-        assert!(touches("Game.Tests.Dice.Rolls", &p));
-        assert!(!touches("Game.Tests.Map.Loads", &p));
+        let p = vec!["src/Shop/Cart.cs".to_string()];
+        assert!(touches("Demo.Tests.Cart.Adds", &p));
+        assert!(!touches("Demo.Tests.Page.Loads", &p));
         let gate = ["scripts/agent/Agent.SelfTest.Gate.ps1".to_string()];
         assert!(touches("AgentSelfTest.RunsTheGate", &gate));
         assert!(touches("agent_self_test.case", &gate));

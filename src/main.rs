@@ -7,6 +7,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod advice;
 mod agent;
 mod agent_host;
 mod agent_run;
@@ -15,6 +16,7 @@ mod ait;
 mod args;
 mod backpressure;
 mod batch;
+mod batch_finish;
 mod breaker;
 mod brief;
 mod canary;
@@ -22,33 +24,41 @@ mod claims;
 mod client;
 mod config;
 mod controls;
+mod costs;
 mod db;
 mod delegate;
+mod diagnose;
 mod digest;
 mod dispatch;
 mod error;
 mod events;
 mod evidence;
+mod faults;
 mod features;
 mod frame;
 mod gate;
+mod gate_times;
 mod git;
 mod glob;
 mod guard;
 mod holds;
 mod home;
 mod install;
+mod installed;
 mod integrate;
 mod interactive;
 mod jobs;
 mod lan;
+mod landed;
 mod launch;
 mod lean;
 mod lenses;
 mod machines;
 mod mainred;
 mod measures;
+mod meter;
 mod migrate;
+mod outcome;
 mod output;
 mod overview;
 mod peak;
@@ -57,12 +67,14 @@ mod proc;
 mod project;
 mod prompts;
 mod proof;
+mod proofkinds;
 mod protected;
 mod publish;
 mod queue;
 mod recheck;
 mod reconcile;
 mod redgate;
+mod redwords;
 mod refine;
 mod regate;
 mod relay;
@@ -74,7 +86,11 @@ mod review;
 mod review_history;
 mod reviewdiff;
 mod rework;
+mod run_projects;
+mod runlog;
 mod serve;
+mod settings;
+mod settings_view;
 mod sha256;
 mod share;
 mod skills;
@@ -86,11 +102,17 @@ mod telemetry;
 mod testkeys;
 mod tick;
 mod tiers;
+mod timeout;
 mod tls;
+mod touches;
+mod triage;
+mod triage_apply;
+mod triage_view;
 mod trials;
 mod update;
 mod views;
 mod views_charts;
+mod views_gate;
 mod views_pages;
 mod views_waits;
 mod views_work;
@@ -102,8 +124,7 @@ mod worker;
 use args::Args;
 use config::{Config, Repo};
 use error::{AiqError, Result};
-use output::{Output, line};
-use publish::Verdict;
+use output::Output;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -131,6 +152,7 @@ Commands:
   workers [<n>|off]  the machine-wide cap on workers, over every project
   allow <ID>     let task/<ID>'s protected-path changes land (until they change)
   regate <ID>    gate an issue a red gate sent back again, on the branch
+  unpark <ID>    integrate again an issue parked after its green gate did not publish
                  it has (no rebuild): for a red that was not its fault
   start|submit|release <ID> --as <session> [--note t]
                  work an issue by hand through aiq's own paths: claim it and
@@ -212,6 +234,9 @@ fn run(raw: &[String]) -> Result<Output> {
     if a.command == "update" {
         a.allow(&["from", "check", "rollback"])?;
         a.exactly(0, "update [--from <aiq.exe or zip>] [--check] [--rollback]")?;
+        if !a.flag("check") {
+            installed::check("update")?;
+        }
         return update::cmd_update(a.opt("from"), a.flag("check"), a.flag("rollback"));
     }
     if a.command == "workers" {
@@ -239,6 +264,7 @@ fn run(raw: &[String]) -> Result<Output> {
                 .next("on the host: aiq remote add <this PC's name>, and aiq serve --lan prints the fingerprint")
             })
         };
+        installed::check("agent")?;
         return agent::cmd_agent(&agent::Opts {
             host: need("host")?,
             token: need("token")?,
@@ -295,18 +321,27 @@ fn run(raw: &[String]) -> Result<Output> {
     if a.command == "run" && !single {
         a.allow(&["interval", "ticks"])?;
         a.exactly(0, "no arguments")?;
+        installed::check("run")?;
         let mut list = Vec::new();
         for p in home::projects()? {
             let repo = Repo::discover(&p.path)?;
             let cfg = Config::load(&repo, None)?;
             list.push((repo, cfg));
         }
+        let registry = !list.is_empty();
         if list.is_empty() {
             let repo = Repo::discover(&std::env::current_dir()?)?;
             let cfg = Config::load(&repo, None)?;
             list.push((repo, cfg));
         }
-        return tick::cmd_run(&list, None, a.opt("interval"), a.opt("ticks"), json_mode);
+        return tick::cmd_run(
+            &list,
+            None,
+            a.opt("interval"),
+            a.opt("ticks"),
+            json_mode,
+            registry,
+        );
     }
     let start = match (a.opt("project"), a.opt("repo")) {
         (Some(name), _) => project::root_of(name)?,
@@ -334,7 +369,7 @@ fn run(raw: &[String]) -> Result<Output> {
         "land" => {
             a.allow(&[])?;
             let rev = a.exactly(1, "one revision: aiq land <rev>")?[0].clone();
-            cmd_land(&repo, &cfg, &rev)
+            landed::cmd_land(&repo, &cfg, &rev)
         }
         "tick" => {
             a.allow(&[])?;
@@ -344,6 +379,7 @@ fn run(raw: &[String]) -> Result<Output> {
         "run" => {
             a.allow(&["interval", "ticks"])?;
             a.exactly(0, "no arguments")?;
+            installed::check("run")?;
             let list = [(repo, cfg)];
             tick::cmd_run(
                 &list,
@@ -351,6 +387,7 @@ fn run(raw: &[String]) -> Result<Output> {
                 a.opt("interval"),
                 a.opt("ticks"),
                 json_mode,
+                false,
             )
         }
         "lint-prompts" => {
@@ -415,7 +452,9 @@ fn run(raw: &[String]) -> Result<Output> {
                 lan: a.flag("lan"),
                 lan_port: a.opt("lan-port"),
                 bind: a.opt("bind"),
+                follow: true,
             };
+            installed::check("serve")?;
             serve::cmd_serve(&repo, a.opt("config"), a.opt("port"), &lan)
         }
         "stats" => {
@@ -455,6 +494,11 @@ fn run(raw: &[String]) -> Result<Output> {
             let id = a.exactly(1, "one issue id: aiq allow <ID>")?[0].clone();
             project::cmd_allow(&repo, &cfg, &id)
         }
+        "unpark" => {
+            a.allow(&[])?;
+            let id = a.exactly(1, "one issue id: aiq unpark <ID>")?[0].clone();
+            outcome::cmd_unpark(&repo, &id)
+        }
         "regate" => {
             a.allow(&[])?;
             let id = a.exactly(1, "one issue id: aiq regate <ID>")?[0].clone();
@@ -462,81 +506,6 @@ fn run(raw: &[String]) -> Result<Output> {
         }
         other => Err(AiqError::usage(format!("unknown command '{other}'")).next("aiq help")),
     }
-}
-
-fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
-    let sha = git::commit(&repo.root, rev)?
-        .ok_or_else(|| AiqError::new("NOT_FOUND", format!("'{rev}' is not a commit")))?;
-    let c = publish::check(repo, cfg, &sha)?;
-    match &c.verdict {
-        Verdict::Done => {
-            return Err(AiqError::new(
-                "NOTHING_TO_DO",
-                format!(
-                    "{} is already on {}",
-                    &sha[..10.min(sha.len())],
-                    cfg.main_branch
-                ),
-            ));
-        }
-        Verdict::Stale { reason } => {
-            return Err(
-                AiqError::new("NOT_FAST_FORWARD", format!("cannot land {rev}: {reason}")).next(
-                    format!("rebase it onto {} and land it again", cfg.main_branch),
-                ),
-            );
-        }
-        _ => {}
-    }
-    let (entry, queued) = {
-        let _lock = queue::lock(repo)?;
-        queue::add(repo, &sha)?
-    };
-    let pass = queue::tick(repo, cfg)?;
-    let row = pass["results"]
-        .as_array()
-        .and_then(|rs| rs.iter().find(|r| r["sha"] == entry.sha))
-        .cloned()
-        .unwrap_or_else(|| json!({"sha": sha, "state": "queued"}));
-    let state = row["state"].as_str().unwrap_or("queued").to_string();
-    let mut text = match state.as_str() {
-        "published" | "done" => format!(
-            "published {} to {}",
-            &sha[..10.min(sha.len())],
-            cfg.main_branch
-        ),
-        "held" => {
-            let mut t = format!(
-                "held {}: {}",
-                &sha[..10.min(sha.len())],
-                row["reason"].as_str().unwrap_or("")
-            );
-            for p in row["paths"].as_array().into_iter().flatten() {
-                t.push_str(&format!(
-                    "\n  path: {}",
-                    line(p.as_str().unwrap_or(""), 200)
-                ));
-            }
-            t.push_str(
-                "\nIt stays queued and publishes on the next tick once those paths are clean.",
-            );
-            t.push_str("\nNEXT: aiq tick");
-            t
-        }
-        "behind" => format!(
-            "queued {} behind a held publish ({})\nNEXT: aiq status",
-            &sha[..10.min(sha.len())],
-            row["behind"].as_str().unwrap_or("")
-        ),
-        s => format!("{s} {}", &sha[..10.min(sha.len())]),
-    };
-    if !queued {
-        text = format!("(already queued)\n{text}");
-    }
-    let mut j = row;
-    j["queued"] = json!(queued);
-    j["main"] = pass["main"].clone();
-    Ok(Output::new(j, text))
 }
 
 /// Silence is never success (design §14.6): in a registered project, any

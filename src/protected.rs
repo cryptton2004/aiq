@@ -5,7 +5,7 @@
 //!   protected paths' diff as it is now: a fingerprint of the changed lines
 //!   of those paths against main (line numbers left out). A rerun, a
 //!   rebase or a rework that leaves that diff as it was needs no new allow;
-//!   a different protected diff asks again (the 2026-12-03 KNT-9-10 case:
+//!   a different protected diff asks again (the 2026-12-03 DOC-9-10 case:
 //!   one line of a protected script, allowed, then held again after an
 //!   unrelated red moved its tip).
 //! - **An honest recommendation.** The Waits view recommends from the
@@ -19,10 +19,6 @@ use crate::db;
 use crate::error::{AiqError, Result};
 use crate::{git, glob};
 use serde_json::{Value, json};
-
-/// Changed lines at most for a protected change aiq recommends landing
-/// (`protected_land_lines`, a project's cfg may set its own).
-pub const LAND_LINES: u64 = 20;
 
 /// The protected paths `tip` changes against main.
 pub fn hits(repo: &Repo, cfg: &Config, tip: &str) -> Result<Vec<String>> {
@@ -100,6 +96,43 @@ pub fn check(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<St
     )))
 }
 
+/// Where an issue held at a protected path stands now, as integration
+/// would see it.
+#[derive(Debug, PartialEq)]
+pub enum Standing {
+    /// Integration would still hold it (the reason).
+    Held(String),
+    /// Allowed, and nothing else stops it: the next gate takes it.
+    Allowed,
+    /// aiq cannot tell (no branch, the branch moved, a git or tracker
+    /// error): shown, with the reason, never hidden.
+    Unknown(String),
+}
+
+/// Checks a protected hold again against the current authorized tip, with
+/// integration's own check (legacy allows included). An allowed change
+/// leaves Waits on me at once instead of waiting for integration to write
+/// a newer note (one change was allowed twice, seven minutes apart,
+/// 2026-12-04).
+pub fn standing(ait: &crate::ait::Ait, repo: &Repo, cfg: &Config, id: &str) -> Standing {
+    let auth = match crate::integrate::authority(ait, repo, cfg, id) {
+        Ok(Ok(a)) => a,
+        Ok(Err(why)) => return Standing::Unknown(why),
+        Err(e) => return Standing::Unknown(e.message),
+    };
+    match check(repo, cfg, id, &auth.tip) {
+        Ok(Some(why)) => Standing::Held(why),
+        Ok(None) => Standing::Allowed,
+        Err(e) => Standing::Unknown(e.message),
+    }
+}
+
+/// Whether the owner has allowed `id` at all (any allow on record).
+pub fn has_allow(repo: &Repo, id: &str) -> Result<bool> {
+    let c = db::open()?;
+    Ok(db::kv_get(&c, &repo.project, &key(id))?.is_some())
+}
+
 /// `aiq allow <ID>`: approves task/<ID>'s protected diff as it is now.
 pub fn allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     let branch = crate::reconcile::task_branch(cfg, id);
@@ -145,7 +178,7 @@ fn numstat(repo: &Repo, cfg: &Config, id: &str, big: u64) -> Result<Vec<(String,
 /// What aiq recommends for a protected-path hold: `Some(true)` land it,
 /// `None` no recommendation; and why, in one line.
 pub fn advice(repo: &Repo, cfg: &Config, id: &str) -> Result<(Option<bool>, String)> {
-    let small = cfg.number("protected_land_lines", LAND_LINES)?;
+    let small = cfg.num("protected_land_lines")?;
     // A binary file's change has no line count: never small.
     let files = numstat(repo, cfg, id, small + 1)?;
     let lines: u64 = files.iter().map(|(_, n)| n).sum();

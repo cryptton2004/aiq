@@ -70,7 +70,7 @@ pub fn spec(repo: &Repo, cfg: &Config, id: &str, show: &Value) -> Result<Value> 
         "worktree": repo.worktrees_dir(cfg).join(format!("recheck-{id}")).to_string_lossy(),
         "runs": gate::run_dir(repo, &format!("{id}-recheck"))?.to_string_lossy(),
         "tests": tests,
-        "timeout_min": cfg.number("gate_timeout_minutes", 45)?,
+        "timeout_min": cfg.num("gate_timeout_minutes")?,
         "ait": crate::ait::program(repo, cfg).map(|p| p.to_string_lossy().to_string()),
     }))
 }
@@ -229,13 +229,13 @@ mod tests {
     #[test]
     fn a_recheck_is_judged_by_the_tests_it_names() {
         let t = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let named = t(&["Game.Fog.Reveals"]);
+        let named = t(&["Demo.Cart.Adds"]);
         assert_eq!(
-            judge(Some(1), &named, &[], &t(&["Game.Fog.Reveals"])),
+            judge(Some(1), &named, &[], &t(&["Demo.Cart.Adds"])),
             "reproduced"
         );
         assert_eq!(
-            judge(Some(0), &named, &t(&["Game.Fog.Reveals"]), &[]),
+            judge(Some(0), &named, &t(&["Demo.Cart.Adds"]), &[]),
             "green"
         );
         // Exit 0 without running it is no proof; a failure that names
@@ -244,9 +244,9 @@ mod tests {
         assert_eq!(judge(Some(1), &named, &[], &[]), "error");
         assert_eq!(judge(None, &named, &[], &[]), "error");
         let d = json!({"recheck_result": {"outcome": "reproduced",
-            "still_failing": ["Game.Fog.Reveals"], "log": "x.log", "tail": "FAIL"}});
+            "still_failing": ["Demo.Cart.Adds"], "log": "x.log", "tail": "FAIL"}});
         let why = reproduced(&d).unwrap();
-        assert!(why.contains("still fails Game.Fog.Reveals"), "{why}");
+        assert!(why.contains("still fails Demo.Cart.Adds"), "{why}");
         assert!(!green(&d));
     }
 }

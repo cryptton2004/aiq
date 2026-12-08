@@ -102,75 +102,89 @@ pub fn mismatches(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Vec<Value>> {
     Ok(out)
 }
 
-/// Goal measures (the targets the owner confirmed on the goal page), now
-/// and over the window before ("was").
+/// Goal measures (the targets the owner confirmed on the goal page) over
+/// the last `window`, and over the window before it ("was").
 fn goal_measures(repo: &Repo, cfg: &Config, window: i64) -> Result<Vec<Value>> {
+    use crate::measures::{idle_hours_between, lead_times_between};
     let now = now_i64();
-    let cur = crate::measures::numbers(repo, cfg, now - window)?;
-    let prev_from = now - 2 * window;
+    let (from, prev) = (now - window, now - 2 * window);
+    let cur = crate::measures::numbers_between(repo, cfg, from, now)?;
+    let was = crate::measures::numbers_between(repo, cfg, prev, from)?;
     let p = repo.project.as_str();
-    let mut lc = crate::measures::lead_times(p, now - window)?;
-    lc.sort_unstable();
-    let p90 = |v: &[i64]| (!v.is_empty()).then(|| v[(v.len() * 9 / 10).min(v.len() - 1)]);
-    let was = crate::measures::numbers(repo, cfg, prev_from)?;
-    let owner = crate::measures::events(p, "owner", "", now - window)?.len() as i64
-        + crate::measures::events(p, "allow", "", now - window)?.len() as i64;
-    let pubs = cur["published"].as_i64().unwrap_or(0);
-    let (idle_ready, idle_none) = crate::measures::idle_hours(p, now - window)?;
-    let slot_h = (cfg.number("workers", 2)? as f64) * window as f64 / HOUR as f64;
+    let p90 = |mut v: Vec<i64>| {
+        v.sort_unstable();
+        (!v.is_empty()).then(|| v[(v.len() * 9 / 10).min(v.len() - 1)])
+    };
+    let lc = p90(lead_times_between(p, from, now)?);
+    let lc_was = p90(lead_times_between(p, prev, from)?);
+    // Your answers per 10 publishes, as on the Measures page.
+    let answers = |a: i64, b: i64, n: &Value| -> Result<String> {
+        let owner = crate::measures::owner_answers(p, a, b)?.len();
+        let pubs = n["published"].as_i64().unwrap_or(0);
+        Ok(if pubs > 0 {
+            format!("{:.1}", owner as f64 * 10.0 / pubs as f64)
+        } else {
+            "-".into()
+        })
+    };
+    let idle = idle_hours_between(p, from, now)?.idle_ready_pct();
+    let idle_was = idle_hours_between(p, prev, from)?.idle_ready_pct();
+    let share = |v: Option<f64>| v.map_or("-".to_string(), |x| format!("{x:.0}%"));
+    // The goal: 30% fewer new tokens per publish than before aiq (the
+    // newest `tokens_m` week of the baseline setting).
+    let before = crate::weekly::baseline(&cfg.get("baseline", ""))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|b| b.0 == "tokens_m")
+        .max_by_key(|b| b.1)
+        .map(|b| b.2 * 1e6);
+    let new_now = cur["new_tokens_per_publish"].as_f64();
     let pct = |v: &Value| v.as_f64().map_or("-".to_string(), |x| format!("{x:.0}%"));
     let status = |ok: Option<bool>| match ok {
         Some(true) => ("On target", "ok"),
         Some(false) => ("Off target", "bad"),
         None => ("No data yet", "plain"),
     };
-    let m = |name: &str, now: String, target: &str, ok: Option<bool>, was: String| {
+    let m = |name: &str, now: String, target: &str, ok: Option<bool>, was: String| -> Value {
         let (s, t) = status(ok);
         json!({"name": name, "now": now, "target": target, "status": s, "tone": t, "was": was})
     };
     let lead = cur["lead_ms"].as_i64();
     Ok(vec![
         m(
-            "Ready to main, median",
+            "First build to main, median",
             lead.map_or("-".into(), mins),
             "2 h or less",
             lead.map(|l| l <= 2 * HOUR),
             was["lead_ms"].as_i64().map_or("-".into(), mins),
         ),
         m(
-            "Ready to main, slowest 10%",
-            p90(&lc).map_or("-".into(), mins),
+            "First build to main, slowest 10%",
+            lc.map_or("-".into(), mins),
             "8 h or less",
-            p90(&lc).map(|l| l <= 8 * HOUR),
-            "-".into(),
+            lc.map(|l| l <= 8 * HOUR),
+            lc_was.map_or("-".into(), mins),
         ),
         m(
-            "Your actions per publish",
-            if pubs > 0 {
-                format!("{:.1}", owner as f64 / pubs as f64)
-            } else {
-                "-".into()
-            },
-            "falling",
+            "Your answers per 10 publishes",
+            answers(from, now, &cur)?,
+            "1 or fewer",
             None,
-            "-".into(),
+            answers(prev, from, &was)?,
         ),
         m(
-            "Tokens per publish",
-            cur["tokens_per_publish"]
-                .as_i64()
-                .map_or("-".into(), |t| t.to_string()),
-            "30% fewer",
-            match (
-                cur["tokens_per_publish"].as_f64(),
-                was["tokens_per_publish"].as_f64(),
-            ) {
-                (Some(a), Some(b)) if b > 0.0 => Some(a <= b * 0.7),
-                _ => None,
-            },
-            was["tokens_per_publish"]
-                .as_i64()
-                .map_or("-".into(), |t| t.to_string()),
+            "New tokens per publish",
+            cur["new_tokens_per_publish"]
+                .as_f64()
+                .map_or("-".into(), |t| format!("{:.2}M", t / 1e6)),
+            &before.map_or(
+                "30% fewer than before aiq (set baseline tokens_m)".into(),
+                |b| format!("{:.2}M or less (30% under before aiq)", b * 0.7 / 1e6),
+            ),
+            new_now.zip(before).map(|(a, b)| a <= b * 0.7),
+            was["new_tokens_per_publish"]
+                .as_f64()
+                .map_or("-".into(), |t| format!("{:.2}M", t / 1e6)),
         ),
         m(
             "Money per publish",
@@ -206,14 +220,10 @@ fn goal_measures(repo: &Repo, cfg: &Config, window: i64) -> Result<Vec<Value>> {
         ),
         m(
             "Idle slots with work ready",
-            if slot_h > 0.0 {
-                format!("{:.0}%", idle_ready * 100.0 / slot_h)
-            } else {
-                "-".into()
-            },
-            "10% or less",
-            (idle_ready + idle_none > 0.0).then(|| idle_ready * 100.0 / slot_h <= 10.0),
-            "-".into(),
+            share(idle),
+            "10% or less of scheduled slot-hours",
+            idle.map(|v| v <= 10.0),
+            share(idle_was),
         ),
     ])
 }
@@ -356,7 +366,7 @@ pub fn bridge_ait(repo: &Repo, cfg: &Config) -> Result<Value> {
 /// ait's `wip.in_progress` is a ceiling aiq reports, not a second throttle:
 /// a warning while this project's `workers` is above it.
 pub fn wip_warning(cfg: &Config, ov: &Value) -> Result<Option<String>> {
-    let workers = cfg.number("workers", 2)?;
+    let workers = cfg.num("workers")?;
     Ok(ov["wip"]["in_progress"]["limit"]
         .as_u64()
         .filter(|limit| workers > *limit)
@@ -402,7 +412,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    let workers = cfg.number("workers", 2)?;
+    let workers = cfg.num("workers")?;
     let builds = lanes
         .iter()
         .filter(|l| l["kind"] == "build" && l["state"] != "paused")
@@ -410,7 +420,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let breaker = crate::breaker::open(repo, cfg)?;
     let last_open = log(p, 0, "AND kind = 'breaker' AND to_state = 'open'", 1)?;
     let (jobs24, pubs24) = crate::breaker::ceremony(&c, p, now - DAY)?;
-    let ceremony_max = cfg.number("ceremony_max", 6)?;
+    let ceremony_max = cfg.num("ceremony_max")?;
     let ratio = jobs24 as f64 / pubs24.max(1) as f64;
     let (train, train_note) = ship_train(p)?;
     let tile = |label: &str, value: String, note: String, tone: &str| json!({"label": label, "value": value, "note": note, "tone": tone});
@@ -456,24 +466,10 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
             if red.is_none() { "ok" } else { "bad" },
         ),
         json!({"label": "Gate", "value": "", "note": "", "tone": "plain", "loading": true}),
-        tile(
-            "Machines",
-            if run["stale"] == true {
-                "Stopped".into()
-            } else {
-                "Ticking".into()
-            },
-            format!(
-                "{}, {}",
-                crate::telemetry::host(),
-                run["minutes_ago"]
-                    .as_u64()
-                    .map_or("aiq run never ticked".to_string(), |m| format!(
-                        "last tick {m} min ago"
-                    ))
-            ),
-            if run["stale"] == true { "bad" } else { "ok" },
-        ),
+        {
+            let (value, note, tone) = crate::installed::machines_tile(&run);
+            tile("Machines", value, note, tone)
+        },
         tile(
             "Ceremony",
             format!("{jobs24} wasted"),
@@ -489,19 +485,20 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     ];
     let day = now - DAY;
     let n24 = crate::measures::numbers(repo, cfg, day)?;
-    let (idle_ready, idle_none) = crate::measures::idle_hours(p, day)?;
+    let slots = crate::measures::idle_hours(p, day)?;
     let last24 = json!({"money": n24["money"], "money_per_publish": n24["money_per_publish"], "shipped": n24["published"], "median": n24["lead_ms"].as_i64().map(mins),
-        "redone": n24["refused_issues"], "jobs": n24["jobs"],
-        "idle_ready_h": (idle_ready * 10.0).round() / 10.0, "idle_none_h": (idle_none * 10.0).round() / 10.0,
+        "redone": n24["redone"], "jobs": n24["jobs"],
+        "idle_ready_h": (slots.idle_ready * 10.0).round() / 10.0, "idle_none_h": (slots.idle_none * 10.0).round() / 10.0,
         "split": crate::measures::time_split(p, day)?});
     let n7 = crate::measures::numbers(repo, cfg, now - 7 * DAY)?;
     let plan =
         db::kv_get(&c, "*", "plan_usage")?.and_then(|v| serde_json::from_str::<Value>(&v).ok());
     Ok(
         json!({"project": p, "range": r, "tiles": tiles, "links": [], "waits": null,
-        "measures": goal_measures(repo, cfg, window.max(7 * DAY))?,
+        "measures": goal_measures(repo, cfg, window.max(7 * DAY))?, "measures_days": window.max(7 * DAY) / DAY,
+        "owner_touches": crate::touches::bridge(p, now - window.max(7 * DAY), now, crate::measures::numbers(repo, cfg, now - window.max(7 * DAY))?["published"].as_i64().unwrap_or(0))?,
         "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r)?, "last24": last24, "dora": n7["dora"],
-        "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "paused": paused,
+        "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "settings_changed": crate::settings_view::changed(cfg), "paused": paused,
         "stalled": [], "idle": null, "plan_usage": plan,
         "breaker": breaker, "workers": workers}),
     )
@@ -574,7 +571,7 @@ pub fn job(repo: &Repo, id: i64) -> Result<Value> {
         "engine": d["engine"], "model": d["model"], "elapsed": mins(end - started),
         "engine_session": d["engine_session"], "reason": d["why"], "log": d["log"],
         "boot_tokens": d["boot_tokens"], "digest": digest, "dir": d["dir"],
-        "cost_usd": digest["result"]["cost_usd"], "subagent_tokens_in": d["engine_result"]["subagent_tokens"]["in"],
+        "cost_usd": digest["result"]["cost_usd"], "run_cost_usd": crate::costs::run_cost(repo, id, started)?, "subagent_tokens_in": d["engine_result"]["subagent_tokens"]["in"],
         "steps": crate::digest::steps(std::path::Path::new(d["log"].as_str().unwrap_or("")), 400),
         "stoppable": kind == "build" && (state == "running" || state == "starting")}),
     )

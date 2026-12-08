@@ -82,7 +82,7 @@ pub fn launch(
     let prefix = cfg.get("session_prefix", "aiq-");
     let session = format!("{prefix}build-{id}");
     let me = ait.as_session(&session);
-    let timeout = cfg.number("timeout.build", 150)?;
+    let timeout = cfg.num("timeout.build")?;
     let claim = me.claim(id, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
     let branch = reconcile::task_branch(cfg, id);
@@ -102,7 +102,7 @@ pub fn launch(
     let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
     let clean = clean_room(repo)?;
     // Resume or start fresh, by what a resume would cost: every request of
-    // a resume re-reads the whole earlier context (CORE-7-05's rework read
+    // a resume re-reads the whole earlier context (APP-7-05's rework read
     // 430k tokens per request, 12.6M in one job). A fresh session gets the
     // same brief, with the handoff, the exact failure and the branch's diff.
     let choice = match resume.and_then(|r| r.from) {
@@ -113,9 +113,15 @@ pub fn launch(
         None => None,
     };
     let heavy = choice.as_ref().is_some_and(|c| !c.0);
-    // Only a known session is resumed: the resume command with a new id
-    // fails at once ("No conversation found", src/aiq_errors.rs).
-    let known = resume.is_some_and(|r| !r.engine_session.is_empty());
+    // Only a session whose first turn aiq saw, on this engine and model,
+    // is resumed: another fails at once (src/faults.rs).
+    let known = match resume {
+        Some(r) if !r.engine_session.is_empty() => match r.from {
+            Some(from) => crate::faults::resumable(from, engine, model)?,
+            None => true,
+        },
+        _ => false,
+    };
     let (template, resumed) = template(cfg, engine, tier, clean, known && !heavy)?;
     // Without a resume command the engine starts a new session.
     let reused = resume.filter(|r| resumed && !r.engine_session.is_empty());
@@ -171,7 +177,7 @@ pub fn launch(
         })
         .collect::<Vec<_>>()
         .join(" ");
-    let budget = cfg.number("budget.build", 0)?;
+    let budget = cfg.num("budget.build")?;
     let ceiling = match resume {
         Some(r) if r.rework => ceiling_from(first_builds(&repo.project)?),
         _ => 0,
@@ -191,8 +197,8 @@ pub fn launch(
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
         "timeout_min": timeout,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "tool_stall_min": cfg.number("stall_tool_minutes", 90)?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "tool_stall_min": cfg.num("stall_tool_minutes")?,
         "budget": budget,
         "engine": engine,
         "model": model,
@@ -439,43 +445,13 @@ pub fn budget_handoff(
 /// A review child for `id` (design §3); a risk-low issue's review is closed
 /// at once by aiq (no review beyond the gate, §16 item 4).
 pub fn add_review(ait: &Ait, cfg: &Config, id: &str, show: &Value) -> Result<(Value, bool)> {
-    let prefix = id.split('-').next().unwrap_or(id);
     let title = show["issue"]["title"].as_str().unwrap_or("");
     let title = format!("Review {id}: {title}");
     let tier = crate::review::review_tier(cfg, &show["issue"]);
-    // An ait with `group-auto` places the review itself when the parent's
-    // group is full; an older one refuses and aiq picks the group below.
-    let auto = crate::overview::has(ait, "group-auto");
-    let add = |spec: &str| {
-        let mut a = vec![
-            "add", spec, &title, "--type", "review", "--parent", id, "--agent", &tier,
-        ];
-        if auto {
-            a.extend(["--group", "auto"]);
-        }
-        ait.call(&a)
-    };
-    let rev = match add(prefix) {
-        // ait numbers a child in its parent's group; when that group has no
-        // free number left, the review goes to the prefix's newest group
-        // with room (a new one when that is full too).
-        Err(e)
-            if e.details
-                .as_ref()
-                .is_some_and(|d| d["code"] == "GROUP_FULL") =>
-        {
-            let v = ait.call(&["list", "--prefix", prefix, "--all", "--limit", "100000"])?;
-            let ids: Vec<&str> = v["issues"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|i| i["id"].as_str())
-                .collect();
-            add(&format!("{prefix}-{}", group_with_room(&ids)))?
-        }
-        r => r?,
-    };
-    let low = crate::dispatch::risk_low(show);
+    let rev = crate::ait::add_child(ait, id, &title, &["--type", "review", "--agent", &tier])?;
+    // A criterion only the reviewer can prove keeps its review.
+    let low = crate::dispatch::risk_low(show)
+        && !crate::proofkinds::needs_review(&crate::integrate::criteria(show));
     if low && let Some(r) = rev["issue"]["id"].as_str() {
         let g = ait.claim(r, 1)?["claim"]["generation"].to_string();
         ait.call(&[
@@ -488,27 +464,6 @@ pub fn add_review(ait: &Ait, cfg: &Config, id: &str, show: &Value) -> Result<(Va
         ])?;
     }
     Ok((rev, low))
-}
-
-/// The newest id group (`PREFIX-<group>-NN`) among `ids` with a free
-/// number, or the one after it when it is full.
-pub fn group_with_room(ids: &[&str]) -> u32 {
-    let mut used: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
-    for i in ids {
-        let mut parts = i.split('-').skip(1);
-        if let (Some(Ok(g)), Some(Ok(n))) = (
-            parts.next().map(str::parse::<u32>),
-            parts.next().map(str::parse::<u32>),
-        ) {
-            let e = used.entry(g).or_insert(0);
-            *e = (*e).max(n);
-        }
-    }
-    match used.iter().next_back() {
-        None => 1,
-        Some((g, n)) if *n < 99 => *g,
-        Some((g, _)) => g + 1,
-    }
 }
 
 /// What must hold before aiq submits a build (a worker's or an interactive
@@ -543,7 +498,7 @@ pub fn submit_checks(
             "it stopped before its criteria were proven: {why}"
         )));
     }
-    if !rechecked && let Some(why) = crate::repairs::no_progress(repo, show, &tip)? {
+    if !rechecked && let Some(why) = crate::repairs::no_progress(repo, cfg, show, &tip)? {
         return Ok(Err(why));
     }
     if cfg.values.contains_key("evidence_check") {
@@ -570,21 +525,4 @@ pub fn submit_checks(
         }
     }
     Ok(Ok(tip))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_full_group_sends_the_review_to_the_newest_group_with_room() {
-        let full: Vec<String> = (0..100).map(|n| format!("FW-100-{n:02}")).collect();
-        let mut ids: Vec<&str> = full.iter().map(String::as_str).collect();
-        ids.extend(["FW-008-01", "FW-009-01"]);
-        assert_eq!(group_with_room(&ids), 101);
-        ids.push("FW-101-00");
-        assert_eq!(group_with_room(&ids), 101);
-        assert_eq!(group_with_room(&["FW-003-07"]), 3);
-        assert_eq!(group_with_room(&[]), 1);
-    }
 }

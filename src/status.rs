@@ -84,7 +84,12 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
     for l in &stalled {
         t.push_str(&format!("{l}\n"));
     }
-    let idle = crate::stalls::idle(repo, cfg).ok().flatten();
+    let idle_state = crate::stalls::idle_state(repo, cfg).ok().flatten();
+    let idle = idle_state.as_ref().map(|i| i.line.clone());
+    let idle_alarm = idle_state.and_then(|i| i.alarm);
+    if let Some(a) = &idle_alarm {
+        t.push_str(&format!("NEEDS YOU: {a}\n"));
+    }
     if let Some(i) = &idle {
         t.push_str(&format!("workers: {i}\n"));
     }
@@ -94,6 +99,9 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             t.push_str(&format!("AIQ RUN STOPPED: its last tick was {m} min ago\n"))
         }
         Some(m) => t.push_str(&format!("aiq run: last tick {m} min ago\n")),
+    }
+    if let Some(a) = run["aiq"]["alarm"].as_str() {
+        t.push_str(&format!("AIQ VERSION: {a}\n"));
     }
     for r in rows.iter().filter(|r| r["state"] == "held") {
         t.push_str(&format!(
@@ -154,7 +162,9 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             "queue": rows,
             "project": repo.project,
             "run": run,
-            "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m})).collect::<Vec<_>>(),
+            "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m}))
+                .chain(idle_alarm.iter().map(|m| json!({"kind": "idle", "reason": m})))
+                .collect::<Vec<_>>(),
             "clean_room": crate::launch::clean_room(repo)?,
             "paused": paused,
             "main_red": main_red,
@@ -212,6 +222,7 @@ pub fn cmd_line(repo: &Repo, cfg: &Config) -> Result<Output> {
                 "PAUSED",
                 "NEEDS YOU",
                 "AIQ RUN",
+                "AIQ VERSION",
                 "STALLED",
                 "HELD",
                 "WARNING",
@@ -250,12 +261,14 @@ pub fn heartbeat(cfg: &Config) -> Result<Value> {
     let last = std::fs::read_to_string(path)
         .ok()
         .and_then(|t| t.trim().parse::<i64>().ok());
-    let limit = cfg.number("stale_tick_minutes", 5)?;
-    Ok(match last {
+    let limit = cfg.num("stale_tick_minutes")?;
+    let mut v = match last {
         None => json!({"last_tick_ms": null, "minutes_ago": null, "stale": true}),
         Some(ms) => {
             let ago = u64::try_from((crate::events::now_i64() - ms).max(0) / 60_000).unwrap_or(0);
             json!({"last_tick_ms": ms, "minutes_ago": ago, "stale": ago >= limit})
         }
-    })
+    };
+    v["aiq"] = crate::installed::versions();
+    Ok(v)
 }

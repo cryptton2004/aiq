@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -59,13 +59,16 @@ listed:
 | `frame-when-idle` | `frame_when_idle` (default on): a worker slot left free after building plans from `ait next --frame` |
 | `issue-waits` | a worker's `wait: <ID>` note parks its issue until `<ID>` is done (row `waiting`), then its builder resumes |
 | `content-allow` | `aiq allow` approves the protected change itself, not the tip; the Protected path item has `advice` and recommends from the change |
+| `all-settings` | every config key on `/settings` (`all`), timed dashboard values (`set` with `for_hours`), `settings_changed` on the Bridge |
+| `publish-record` | every outcome after a green gate is one event (`integrate waiting`/`error`/`parked`, `publish queued` with `verdict`, `publish published` with `merge`, `batch`, `by`); `publish_retries`, `aiq unpark` and the `unpark` action; `AIQ_HOME/logs/run.log` |
+| `gate-times` | the `gate` event's `holdout_seconds`, `tests_timed`, `test_seconds` and `slowest` (from the gate's optional `test-times.txt`); the Gate page's per-day, Ships, Issues by gate time, red cause and Slowest tests tables |
 | `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice |
 
 Every new optional ability adds a name here and a changelog line.
 
 ## 2. Common shapes
 
-**Issue ids** are ait's (`CORE-1-00`). **Commits** are full 40-character
+**Issue ids** are ait's (`APP-1-00`). **Commits** are full 40-character
 hex SHAs. **Times** in `*_ms` fields are milliseconds since 1970 (UTC);
 ISO strings come from ait unchanged.
 
@@ -102,7 +105,7 @@ what to run.
 Every failure prints one object on stdout with `--json`:
 
 ```json
-{"error": {"code": "REFUSED", "message": "...", "retryable": false, "next": "aiq allow CORE-1-00"}}
+{"error": {"code": "REFUSED", "message": "...", "retryable": false, "next": "aiq allow APP-1-00"}}
 ```
 
 `next` (what to run next) and `details` are optional. Without `--json` the
@@ -157,11 +160,12 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
 | `update` | `{"from", "to", "exe", "previous"}`; with `--check`, or when nothing is newer: `{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`; `--rollback` answers like an update |
 | `regate <ID>` | `{"issue", "state": "in_review", "from", "tip"}`; `REFUSED` or `BUSY` saying why not |
+| `unpark <ID>` | `{"issue", "parked": false}`; `NOTHING_TO_DO` (exit 6) when it is not parked |
 | `marker add` / `marker list` | `{"markers": [{"name", "at_ms"}]}` |
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
 | `lint-prompts` | `{"prompts": [{"prohibitions": [...]}]}`, `CHECK_FAILED` when one breaks a rule |
-| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`) and `cache_read_pct`; its other fields are not part of the contract yet |
+| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`), `cache_read_pct`, `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone` and `redo_rate`; its other fields are not part of the contract yet |
 | `agent --check` | `{"host", "checks": [{"name", "ok", "detail", "fix"}], "projects_ok": [names], "ready": bool}`; `CHECK_FAILED` (exit 7) when no project can run here. Without `--check` it prints the checks, then runs until stopped |
 | `machines` | `{"machines": [{"name", "role": "host"\|"agent", "online": bool, "busy", "slots", "version", "seen", "missing": [checks]}], "migrate": null or {"to", "state"}}`; `machines forget <name>`: `{"forgotten"}` |
 | `migrate` | `--to <agent>`: `{"to", "state": "draining", "started", "from"}`; `--cancel`: `{"migrate": null}`; alone: `{"migrate": null or {"to", "state": "draining"\|"ready"\|"done"\|"failed", ...}}` |
@@ -184,12 +188,12 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
 | `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits", "delegated", "wip_warning"}`; `queued` lists your delegations first (`kind: "delegated"`), then ait's queue (`kind: "queued"`); `wip_warning` is text while `workers` is above ait's `wip.in_progress`, else null |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
-| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`) |
+| `/api/<p>/waits`, `/work`, `/settings` | the pages' data (`waits`: `{"items": [{"kind", "id", "headline", "facts", "findings", "ask", "options": [{"label", "do"} or {"label", "job"} or {"label", "link"}], ...}]}`; `work`: issues in ait's board order with `chips` and `group`; `settings`: also `overridden`, `config_file`, `protected_paths`, `baseline`, `for_hours` (the lengths a value may be set for), and `all`: one object per key, `{"key", "group", "kind", "choices", "help", "default", "file", "dashboard", "until_ms", "value", "edit", "timed", "lan"}`, where a missing layer is null, `value` is the value in force, `edit` is `live`, `local` (a command or path), `identity` (names branches, folders or sessions) or `restart`, `timed` says whether it may be set for a while and `lan` whether the LAN dashboard may change it). `bridge` and `bridge_core` gain `settings_changed`: `[{"key", "value", "until_ms"}]`, the keys the dashboard has changed now |
 | `/api/<p>/measures` | goal measures week by week: `{"weeks": [monday_ms], "questions": [{"name", "series": [{"key", "label", "unit", "better", "points": [number or null per week], "baseline": [{"week_ms", "value"}], "note"}]}], "markers", "baseline", "measured_from"}`; `null` is "not measured" |
-| `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `time`, `builders`, `ship`, `gate`, `machines`, `agents`, `cost`, `health`, `dora` |
+| `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `builders` (`time` answers with it), `ship`, `gate`, `machines`, `agents`, `cost`, `dora` |
 | `/api/version` | `{"version", "api", "schema", "exe", "pid", "previous"}` (`previous`: the version a rollback brings back, or null) |
 | `/api/update/latest` | `{"tag", "newer": bool, "zip", "sha256"}` |
-| `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree), `stoppable`, `cost_usd` (as its engine reported) and `subagent_tokens_in` |
+| `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree), `stoppable`, `cost_usd` (as its engine reported: the running total of its engine session), `run_cost_usd` (this run alone, by your prices else the engine's figure, as every page counts it) and `subagent_tokens_in` |
 
 ### Writing (POST `/api/<p>/action`)
 
@@ -198,8 +202,13 @@ dashboard page itself: the `X-Aiq: 1` header, and an `Origin` that is
 absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`.
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
 `refuse`, `drop`, `allow`, `promote` (`id`, `text`), `regate` (`id`; answers
-like `aiq regate`), `fix_link`, `set`
-(`key`, `value`; a value it refuses answers `USAGE`), `stop` (`id`: a job;
+like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
+(`key`, `value`: text, a number or true/false, `""` going back to the file;
+optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
+`{"key", "value", "until_ms"}`; any config key aiq knows, family keys
+included; a value it refuses, a missing or non-text value, or a timed
+`identity`/`restart` key answers `USAGE`; an `identity` key while a job of
+the project runs answers `REFUSED`), `stop` (`id`: a job;
 only a running build, else `REFUSED`), `unqueue` (`id`: a commit or its
 start; 404 when not queued), `push` (`id`: a commit on main, or empty), and
 the delegation actions the pages use. `POST /api/update` (`{}`: the latest
@@ -219,7 +228,7 @@ API, plus `GET /login` (the sign-in form) and `POST /login` (form body
 valid `aiq_device` cookie, a page answers 303 to `/login` and `/api/...`
 answers 401 `UNAUTHORIZED`. A POST's `Origin`, if sent, must be
 `https://<Host>`. `POST /api/update` and `/api/update/upload` answer 403
-`REFUSED`. `aiq remote add <name> --json` answers `{"device", "token"}`;
+`REFUSED`. A `set` of a key whose `lan` is false answers `REFUSED`. `aiq remote add <name> --json` answers `{"device", "token"}`;
 `list`: `{"devices": [{"name"}]}`; `remove`: `{"removed"}`.
 
 ### Other PCs (`aiq agent`)
@@ -243,6 +252,190 @@ handover goes to. These routes are for aiq itself; their bodies are not
 part of the contract yet.
 
 ## 6. Changelog
+
+- **2026-12-08, api 1 (latest)**: frame jobs file their children with
+  `--group auto` on an ait that has `group-auto` (on an older ait, once more
+  in the newest group with room after `GROUP_FULL`), as reviews already
+  did, and file them `planned`, moving them to `ready` once all children
+  and links are in. A plan whose filing fails no longer stops the tick or
+  gets planned again: the children filed so far are dropped, the issue is
+  blocked for the owner (frame row `blocked`, or the new row state
+  `not_filed` when the block itself failed), and a new event `frame`
+  `not_filed` (`job`, `reason`, `code`, `dropped`, `version`) is written.
+  Idle planning skips such an issue until its ait `version` changes, and
+  no longer counts dropped children as framing it.
+
+- **2026-12-08, api 1 (earlier)**: a gate may write `test-times.txt`
+  (`<key><TAB><seconds>` per line) in `GATE_RESULTS_DIR`. A `gate` `green`
+  or `red` event gains `holdout_seconds` (when a holdout ran) and, when
+  the gate or holdout reported times, `tests_timed`, `test_seconds` and
+  `slowest` (`[[key, seconds]]`, the 20 slowest, holdout keys as
+  `holdout:<key>`). A passing holdout's time now counts in the run's
+  `seconds` (it used to count only when it failed), and a holdout aiq
+  stopped keeps that reason (hung or timed out) instead of exit 1. The
+  `gate` page's cards, series and tables change (see docs/COMMANDS.md);
+  its runs table shows a cache hit as `cached`, no longer as red. The
+  Cost page's per-issue gate minutes keep fractions of a batch run's
+  share. Feature `gate-times`.
+
+- **2026-12-07, api 1 (earlier)**: a red gate whose failing lines name a
+  path the change touched is class `branch` (never `suspect` or `flake`):
+  charged at once, no extra gate, and not compared for a main-red probe.
+  The `flaky` item under `needs_you` needs the same failure text (first
+  error lines, numbers that start a word folded) on `flaky_issues`
+  different issues, not only the same test. The notice is kept under a new
+  kv key, so a notice raised by aiq 0.8.3 or older is no longer shown.
+
+- **2026-12-06, api 1 (earlier)**: a red gate's reason (`gate red at
+  <step>: <first error>`, the `gate`/`red` event's `errors`) no longer
+  takes a line that reports a pass, and `0 errors` no longer counts as an
+  error while `10 errors` and `N failed` (N above zero) do. When the
+  failing step's block has no error line, the first error is the block's
+  last line before the step table. A `=== <step>: FAIL` header alone names
+  the step. A red whose reason changed this way can count once more as a
+  new failure rather than a repeat.
+
+- **2026-12-05, api 1 (earlier)**: one aiq per PC. `run`, `serve`, `agent`
+  and `update` (not `--check`) from a copy other than the one recorded in
+  `AIQ_HOME/installed`, or from a copy inside a registered project, answer
+  `REFUSED` (exit 4) with `next` naming the recorded aiq. `aiq run` writes
+  `AIQ_HOME/run.json` (`version`, `exe`, `pid`, `started_ms`) and restarts
+  when its exe file is replaced; `aiq serve` restarts on the same port. The
+  `run` object of `aiq status --json` and of the Bridge gains `aiq`
+  (`this`, `run`, `installed`, `update_waiting`, `alarm`); status text
+  gains the line `AIQ VERSION: ...`. `features` gains `one-copy` and
+  `follow-exe`.
+
+- **2026-12-05, api 1 (earlier)**: reds the machine caused. A red gate
+  whose failing step's output says the runtime or the OS ran out of memory
+  is class `environment` (cause `gate-environment`, not charged). A gate
+  stopped at `gate_timeout_minutes` with no failing step or test named is
+  class `timeout`: the first time on a merged commit, row `waiting` with
+  cause `gate-timeout` and event `integrate`/`waiting` (cause
+  `gate-timeout`), not charged; the second time, charged with a reason
+  starting `the gate ran out of time twice on the same commit`. New
+  optional config key `memory_hold` (85, 0 is off): a new build-hold reason
+  `memory in use is N% (memory_hold = M); no new build starts until it
+  drops`, in the tick's idle row and `aiq status`. The machine sample no
+  longer has `worktrees_mb` (the walk over the worktrees could stall the
+  sampler for 40 minutes), and the Bridge's Worktrees tile is gone. An
+  agent's `check` answer gains `hung`. `features` gains `memory-hold` and
+  `gate-timeout-retry`.
+
+- **2026-12-05, api 1 (earlier)**: new config keys `stop_advice`,
+  `stop_retries` and `idle_alarm_minutes`. New event `build`/`advised` (a
+  build stopped twice started once more in a fresh session with the
+  advice). New worker row state `note` (a reason, no issue: builds start
+  although ait's review lane is full, because it holds only queued or held
+  work), and a ready issue with an open question is a `skipped` row.
+  `aiq status --json` `needs_you` may hold an entry of kind `idle`; Waits
+  on me may hold an item of kind `Idle with ready work`. Feature
+  `idle-reasons`.
+
+- **2026-12-05, api 1 (earlier)**: a green gate's outcome is always
+  written down. New events `integrate`/`waiting`, `error` and `parked`
+  (`reason`, `next`, `merge`, `tries`) and `publish`/`queued` (`reason`,
+  `merge`, `verdict`: the queue's answer) for members of a green gate,
+  each written once while it stays the same; `owner`/`unparked`. Every
+  `publish`/`published` event now comes from the merge found on main and
+  carries `merge`, `batch` (members published together) and `by` (`gate`,
+  `tick` or `land`), also for a merge the owner lands with `aiq land`.
+  Integration rows gain the state `parked` (with `next`). New optional
+  config key `publish_retries` (2). New command `aiq unpark <ID>` and
+  action `unpark`; Waits on me gains the item kind `Parked publish`; the
+  aiq errors tile counts parked issues. `AIQ_HOME/logs/run.log` keeps
+  `aiq run`'s rows. `features` gains `publish-record`.
+
+- **2026-12-05, api 1 (earlier)**: triage. New optional config keys
+  `triage_jobs` (default `off`), `triage_max` (2), `tier.triage`
+  (`claude:opus`), `timeout.triage` (15) and `budget.triage` (300000);
+  `skills.triage` is a valid key. New job kind `triage` and its rows
+  (`kind: "triage"`, states `started`, `triaging`, `skipped`, `lost`,
+  `stale`, `owner`, `applied`, with `action`). New events `triage`/
+  `started`, `skipped`, `stale`, `owner`, `applied`, `regate`, and
+  `owner`/`overruled`. `/api/<p>/waits` gains `decided` (`[{"id", "job",
+  "at_ms", "action", "headline", "facts", "to", "change", "options",
+  "cmd"}]`), `suggest` (`[{"id", "at_ms", "line", "from"}]`) and
+  `triage` (bool); an item triage left with the owner gains the fact
+  `aiq's triage`. New action `overrule` (`id`: the triage job's number;
+  `NOT_FOUND`, `REFUSED` when already overruled, `BUSY` while a worker
+  holds the issue). `features` gains `triage-jobs`.
+
+- **2026-12-05, api 1 (earlier)**: Waits on me lists a `Protected path`
+  item only while integration would still hold the change (an allowed one
+  leaves at once; one aiq cannot check again stays, its `change` saying
+  why). A Work row's `will` may read `allowed past its protected path: the
+  next gate takes it`. `bridge` and `bridge_core` gain `owner_touches`:
+  `total`, `published`, `per_publish` (null when nothing was published),
+  `by_cause` (`cause`, `n`) and `unmeasured`. Feature `owner-touches`.
+
+- **2026-12-05, api 1 (earlier)**: new optional config key
+  `fault_retries` (default 2). A build or review whose worker vanished
+  gets `data.aiq_error` and an `aiq-error` event (`verify`/`aiq-error` is
+  new) and is restarted uncharged; a job not found once stays `building`
+  or `reviewing` (its data gains `gone_seen`) until a second look. New row
+  states `parked` (the issue is blocked with a reason starting `aiq
+  fault: `) and `lost` (a planning job whose worker vanished). Waits on me
+  gains items of kind `aiq fault` with the option action `retry`; the
+  `retry` action makes the issue ready and writes an `owner`/`retried`
+  event. A review job's data gains `supplied` (files shown whole because
+  an earlier run left them unread). A build's "no progress" reason may be
+  followed, once per refusal, by an uncharged `resumed` row; a `rework:`
+  note lets such a rework through. The loop stop's reason now reads `the
+  same <tool> call 3 times with the same answer and no commit`. Feature
+  `worker-faults`.
+
+- **2026-12-05, api 1**: a review's verdict file may carry
+  `earlier: <id> | holds|fixed|withdrawn` lines; a `verdict:` that is
+  neither `pass` nor `fail` is refused as no verdict. A fail naming a
+  `<file>:<line>` finding is acted on even when the reviewer left listed
+  files unread; a pass still needs every listed file read, now proven by
+  the tool results in the engine log (a `diff --git` header with its
+  change, or a read of the file). The `verify` `failed` event gains `held`
+  (earlier finding ids that still hold) and `unread` (files the fail left
+  unread). A review refusal is a repeat only when it upholds an earlier
+  finding (its reason then ends `; earlier findings still hold: <ids>`);
+  new optional config key `review_rounds` (default 3) bounds failed
+  reviews. The review brief gains "The owner's rulings on this issue" and
+  batched read commands. Feature `review-findings`.
+
+- **2026-12-04, api 1 (later)**: the dashboard's numbers agree. Money
+  counts each run once: the engine reports its session's running total, so
+  a resumed session's earlier runs are taken off. `stats` gains
+  `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone`
+  and `until_ms`; `redo_rate` is now `redone` (publishes refused at least
+  once before they were published) over publishes, and `escape_rate`
+  is capped at 100% like DORA's change failure. A job's
+  `engine_result.subagent_tokens` gains `input`, `cache_write` and
+  `cache_read` (older jobs get them from their logs). `/api/<p>/job/<n>`
+  gains `run_cost_usd`; `cost_usd` stays the engine's own (session)
+  figure. `bridge_core` gains `measures_days`; its goal measures compare
+  with the window before, not with a window that includes the current one.
+  The page `time` answers with the Builders page, which gains the time
+  split and idle slot hours. The page `health` (a copy of `gate`) is gone.
+
+- **2026-12-04, api 1 (later)**: criteria evidence may use `file:<path>`
+  and `review:` (or `review:<words>`) beside `test:` and `commit:`. The
+  `held` reason "no acceptance criterion names a test" is gone; new `held`
+  reasons: `criterion <n> names no proof (test:, file:, commit: or
+  review:)`, `criterion <n>: file <path> is not added or edited by <ID>'s
+  branch` and `criterion <n>'s review proof changed after its review; NEXT:
+  resubmit it for review`. A `risk-low` issue whose criteria rely on
+  `review:` keeps its review. `aiq run` over the registry starts serving
+  projects registered while it runs, with a new event `run` `added`
+  (`reason`). A rework that only re-points a cited test the gate could
+  not find is no longer "no progress". New features `proof-kinds` and
+  `late-projects`.
+
+- **2026-12-04, api 1 (later)**: every config key can be set on the
+  dashboard. `/settings` gains `all` and `for_hours`; `bridge` and
+  `bridge_core` gain `settings_changed`; the `set` action takes any key aiq
+  knows and an optional `for_hours`, refuses a missing or non-text value
+  (it used to mean "back to the file"), and over the LAN refuses commands,
+  paths, names and network keys (`gate` and `protected_paths` included,
+  which the LAN could change before). A `setting` event's data may carry
+  `until_ms` (set for a while) or `ended_ms` (a value whose time ended).
+  Feature `all-settings`.
 
 - **2026-12-04, api 1 (later)**: new optional config key `recheck` and
   feature `recheck`. A build job's data gains `recheck` (what to run) and

@@ -34,9 +34,12 @@ if (($user -split ';') -notcontains $dir) {
 }
 ```
 
-Open a new terminal, and `aiq version` answers from anywhere. Keep this
-the only copy: `aiq update` replaces the exe it runs from, so any other copy
-(for example one inside a project) would stay on its old version.
+Open a new terminal, and `aiq version` answers from anywhere. This is the
+PC's only aiq: the first copy that runs `aiq run`, `aiq serve` or
+`aiq update` is recorded in `AIQ_HOME\installed`, and any other copy is
+refused for those commands and told which file to use. A copy inside a
+project's repository is always refused for them. To move aiq, delete the
+recorded file (or run `"<recorded aiq>" update --from "<new copy>"`).
 
 ## 2. Add the config
 
@@ -52,6 +55,31 @@ gate = pwsh -NoProfile -File tools/aiq/gate.ps1
 # Everything the gate runs, so no worker can change the referee alone.
 protected_paths = tools/aiq/, scripts/gate/
 ```
+
+The gate runs with `GATE_RESULTS_DIR` (a fresh folder where it writes
+`passed-tests.txt` and, if it can, `failed-tests.txt`, one test key per
+line) and `GATE_CITED_TESTS` (the keys the issue's criteria cite,
+space-separated), and must always run the cited tests. A cited key may name
+a group: a class or any name before a `.`, standing for every test under
+it, so `CartTotalsTests` is satisfied by `CartTotalsTests.AddsTax`. A gate
+that checks cited keys itself should accept such a key when a test named
+`<key>.<rest>` ran. Keys hold no spaces; a gate whose test names have
+spaces writes them with `_` (or another fixed rule) in their place.
+
+When a test fails because of a file (a rules or allowlist test that scans
+the whole tree), let its failing line name that file by its path from the
+repository root, with `error:` or `violation` on the line (`new violation:
+src/Shop/Cart.cs has 1, the allowlist 0`). aiq then charges the red to the
+branch that changed that file at once, instead of gating it again and
+flagging the test as possibly flaky.
+
+If your gate can, let it also write `test-times.txt` to `GATE_RESULTS_DIR`:
+one line per test, its key (as in `passed-tests.txt`), a tab, and the
+seconds it took (`CartTotalsTests.AddsTax<TAB>1.5`). It is optional. With
+it, the dashboard's Gate page shows how many test-seconds each run reported
+and the slowest tests with their trend. Lines without a tab, an empty key,
+or a time that is not a number of zero or more are skipped. A holdout
+command may write one too; its tests show as `holdout:<key>`.
 
 Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
@@ -77,11 +105,24 @@ starting while it runs. A gate whose processes all sit at zero CPU for
 change again, charged to nobody. A gate that legitimately waits that long
 without using CPU (on a remote service, say) needs a higher value.
 
+A gate should leave nothing running when it ends. Build servers that
+outlive the gate (a compiler's or build tool's reusable worker
+processes, for example) keep their memory, and on a busy PC the next
+gates and builds run out of it. Have the gate shut down the servers it
+started, or turn server reuse off for its builds. aiq does not end them
+itself: it cannot tell a gate's leftover from a process that only looks
+like one. While memory in use stays at or above `memory_hold` (85%), aiq
+starts no new build, and a red whose output says memory ran out is
+charged to nobody.
+
 So that a red gate tells the builder what to fix, have the gate print a
 line `FAIL <step> (...)` for its failing step, followed by a block
 `=== <step>: FAIL ...` with that step's output (or write the step's name to
 `failed-steps.txt` in `GATE_RESULTS_DIR`). aiq puts the step and its first
-error in the refusal, and does not charge a red whose output names the
+error in the refusal: a line of the step's output with `error` or `FAIL:`
+in it, else the step's last line that is not a success line, so print the
+failure itself with `error:` (or as the step's last line) rather than only
+a count. aiq and does not charge a red whose output names the
 machine (a database that did not start, a full disk). Optionally set
 `pregate` to a quick check (a build and a size check) for builders to run
 before they stop, and `test_keys` to a command that prints the test keys
@@ -101,7 +142,7 @@ good values and `aiq status` says so until you fix it.
 From any folder:
 
 ```
-aiq project add D:\code\my-game --name game --ait D:\code\my-game\tools\ait\ait.exe
+aiq project add D:\code\my-demo --name demo --ait D:\code\my-demo\tools\ait\ait.exe
 aiq project list
 ```
 
@@ -114,18 +155,18 @@ change either later, run `aiq project add` on the same folder again;
 `--ait off` removes the link.
 
 To stop a project for a while (no builds, reviews, gates or publishes),
-`aiq project pause game --reason "trial over"`, and `aiq project resume
-game` later. To stop serving it altogether, `aiq project remove game`: its
+`aiq project pause demo --reason "trial over"`, and `aiq project resume
+demo` later. To stop serving it altogether, `aiq project remove demo`: its
 history and files are kept, and `aiq project add` brings it back. A
 running `aiq run` picks up both at its next tick, with no restart.
 
-From now on `--project game` reaches the project from any folder.
+From now on `--project demo` reaches the project from any folder.
 
 ## 4. Install
 
 ```
-aiq install --project game
-aiq status --project game
+aiq install --project demo
+aiq status --project demo
 ```
 
 `install` adds the gate worktree beside the repository
@@ -133,7 +174,8 @@ aiq status --project game
 prints the PowerShell line that starts `aiq run` at log-on through Task
 Scheduler, pointing at the aiq.exe you installed in step 1. Run that line
 once per PC, not once per project: the one `aiq run` serves every
-registered project, so a project registered later needs nothing more.
+registered project, so a project registered later needs nothing more: a
+running `aiq run` starts serving it within a minute, with no restart.
 
 ## 5. Workers (optional)
 
@@ -152,16 +194,39 @@ ait only when a worker starts on it, so ait's `wip.in_progress` should be at
 least `workers`; the dashboard warns when it is lower, and an issue ait
 refuses to let aiq claim just waits for the next slot. When nothing is ready
 to build, a free worker frames the next idea or feature ait offers with
-`ait next --frame` (set `frame_when_idle = off` to stop that).
+`ait next --frame` (set `frame_when_idle = off` to stop that). If ait
+refuses the plan's child issues, the issue waits for you on Waits on me
+with ait's reason; aiq does not plan it again until you change it in ait.
 
-aiq resumes only sessions it started. If the engine still cannot find one
-(`No conversation found`), or fails before its first turn, aiq starts a
-fresh session on the same branch at once, with the reason and the issue's
-notes in its brief; it is not charged to the work, does not open the
-breaker, and shows as an aiq error on the Bridge. If ait has a
+aiq resumes only sessions whose first turn it saw. If the engine still
+cannot find one (`No conversation found`), or fails before its first turn,
+aiq starts a fresh session on the same branch at once, with the reason and
+the issue's notes in its brief; it is not charged to the work, does not
+open the breaker, and shows as an aiq error on the Bridge. A worker that
+vanishes (a crash, a reboot, an aiq update) is treated the same way. After
+`fault_retries` (2) such faults on one issue, aiq parks it as an "aiq
+fault" on Waits on me with a Try again button, instead of retrying for
+ever.
+
+Triage (`triage_jobs = on`, off by default) lets a stop be settled before
+it waits on you. Keep a `decisions` file on main (`decisions =
+DECISIONS.md`), one decision per line, and pick a `tier.triage`
+(`claude:opus` by default) that differs from the model your builders use:
+triage does not start on the model that did the work. Each issue gets at
+most `triage_max` (2) triage jobs, each within `timeout.triage` (15
+minutes) and `budget.triage` (300,000 tokens), in free worker slots only.
+Its rulings show under "Decided for you" on Waits on me, with Overrule;
+they never count toward `needs_you_max`. When you answer a stop triage
+left with you, Waits on me offers a line for your decisions file to copy
+and edit; aiq never writes the file. If ait has a
 `wip.in_review` limit, aiq starts no new build while review is full and
 holds finished builds until there is room (`review_lane_hold = off` turns
-this off). A worker waiting on a long tool call (a pre-gate check) gets
+this off); a review lane full only of merges waiting to publish or issues
+held for you does not stop new builds. Set `stop_advice` to the words you
+would give a builder that aiq stopped twice (no output, a repeated call,
+its ceiling): aiq then tries once more in a fresh session with them before
+asking you. Ready work that has not started for `idle_alarm_minutes` (30)
+shows on Waits on me with the reason. A worker waiting on a long tool call (a pre-gate check) gets
 `stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).
 
 `--tools` loads only the built-in tools a worker needs and
@@ -200,7 +265,8 @@ skills differ. Set `boot_budget` a little above that, so the dashboard
 tells you if it grows. Only a build that starts a fresh session is
 compared: a resumed session replays its earlier conversation, and a
 review's brief carries the diff (whole files, up to `review_diff_lines`;
-the reviewer reads the rest with git), so neither counts as start-up. The brief
+the reviewer reads the rest with git, a folder at a time), so neither
+counts as start-up. The brief
 itself is taken off (counted at most, a token per two bytes), so a long
 rebuild brief does not raise the alarm. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
@@ -257,6 +323,13 @@ ever passes it.
 `aiq serve` opens the dashboard at http://127.0.0.1:7420/ (only this PC can
 reach it). Stop it with Ctrl+C. `--port <n>` picks another port.
 
+Every config key is also on its Project settings page, under All settings,
+with its default and the config file's value. To lift a limit for a while
+(a wide refactor needs a larger `review_diff_lines`, say), type the new
+value, pick "for 1 day" and Save: `aiq run` uses it from its next tick,
+the Bridge shows it, and it goes back by itself when the day is over.
+Reset goes back at once.
+
 To open it from another PC or a phone on your home network:
 
 1. Once: `powershell -File tools\make-cert.ps1` makes the certificate (it
@@ -302,7 +375,7 @@ On the laptop:
 2. Point the laptop's ait at the host's ait in remote mode (see ait's own
    install notes), so both PCs share one backlog.
 3. Clone each project and register it under the same name as on the host:
-   `aiq project add C:\src\game --name game`.
+   `aiq project add C:\src\demo --name demo`.
 4. Check, then start:
 
    ```
@@ -340,16 +413,19 @@ aiq serve                   # open http://127.0.0.1:7420/, see the Bridge, then 
 ```
 
 If `tick` answers `CONFIG`, the message says which key or tool is missing.
+On the Bridge, Goal measures end with "Your touches": how often you had
+to step in, by cause, over the same days. Answers you type into ait
+directly are not counted there.
 
 ## 11. Upgrading `aiq`
 
 1. Run `aiq update` (the latest release, checked against its sha256) or
    `aiq update --from <aiq.exe or zip>`; the owner can use the Update
    panel on the dashboard's Project settings instead. `aiq run` keeps
-   going and restarts on the new exe after its current tick.
-2. Restart an `aiq serve` started from a terminal (one updated from its
-   own panel restarts itself).
-3. Re-paste the block from step 6 into AGENTS.md if it changed.
+   going and restarts on the new exe after its current tick, and
+   `aiq serve` restarts itself on the same port, however the file was
+   replaced. `aiq status` says `AIQ VERSION: ...` until the run is on it.
+2. Re-paste the block from step 6 into AGENTS.md if it changed.
 
 `aiq update --rollback` puts the previous exe back. Neither runs while a
 gate runs: they answer `BUSY`; try again when the gate has ended.
@@ -400,6 +476,7 @@ not the one `build.ps1` leaves in this repository.
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |
 | `aiq allow <ID>` | lets an issue's change to protected paths land, as that change is now |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
+| `aiq unpark <ID>` | integrates again an issue parked because its green gate did not publish (see `AIQ_HOME/logs/run.log` for what `aiq run` saw) |
 | `aiq workers <n>\|off` | caps workers across every project on this PC |
 | `aiq start\|submit\|release <ID> --as <s>` | work an issue by hand through the same checks |
 | `aiq delegate <ID>...` | queues issues for the next free workers, ahead of the rest |

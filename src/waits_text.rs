@@ -278,13 +278,13 @@ mod tests {
     fn findings_split_into_kind_file_line_and_text() {
         let f = finding(
             "criteria | src/A/B.cs:414 | AggroBeat runs after every command",
-            Some(Path::new("E:\\work\\game")),
+            Some(Path::new("E:\\work\\demo")),
         );
         assert_eq!(f["kind"], "criteria");
         assert_eq!(f["file"], "src/A/B.cs");
         assert_eq!(f["line"], 414);
         assert_eq!(f["text"], "AggroBeat runs after every command");
-        assert_eq!(f["open"], "vscode://file/E:/work/game/src/A/B.cs:414");
+        assert_eq!(f["open"], "vscode://file/E:/work/demo/src/A/B.cs:414");
         let f = finding("scope | | also renames the API", Some(Path::new("/r")));
         assert_eq!(f["file"], "");
         assert!(f["open"].is_null());

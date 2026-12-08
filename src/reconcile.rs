@@ -163,7 +163,7 @@ fn cleanup(repo: &Repo, cfg: &Config, id: &str) -> Vec<String> {
     let full = format!("refs/heads/{branch}");
     let mut kept = Vec::new();
     // Once the work is on main, what the build left in the folder (its
-    // output, a game's assets) is not worth keeping it for.
+    // output, a large project's assets) is not worth keeping it for.
     let merged = match git::commit(&repo.root, &full) {
         Ok(Some(tip)) => git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg)).unwrap_or(false),
         Ok(None) => true,
@@ -206,7 +206,7 @@ fn cleanup(repo: &Repo, cfg: &Config, id: &str) -> Vec<String> {
     kept
 }
 
-/// Task worktrees left behind by earlier publishes (CORE-7-05's was kept:
+/// Task worktrees left behind by earlier publishes (APP-7-05's was kept:
 /// "Filename too long"): each tick removes the folder and branch of an
 /// issue aiq closed since its last build. Rows only for what it touched.
 pub fn sweep_worktrees(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {

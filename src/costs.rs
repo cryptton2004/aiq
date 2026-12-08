@@ -1,0 +1,385 @@
+//! What a job cost, computed one way for every page: its own engine cost
+//! (a resumed session reports its running total, so the earlier runs are
+//! taken off), its tokens split into new tokens and cache reads (the main
+//! session's and its subagents'), and the money by the owner's prices.
+
+use crate::db::{self, Db};
+use crate::error::Result;
+use crate::measures::{DAY, Job, jobs};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+
+/// The subagents' requests in a log, each counted once by its message id.
+#[derive(Debug, Default, PartialEq)]
+pub struct Sub {
+    pub input: i64,
+    pub cache_write: i64,
+    pub cache_read: i64,
+    pub out: i64,
+}
+
+impl Sub {
+    /// Every input token: fresh, cache writes and cache reads.
+    pub fn tokens_in(&self) -> i64 {
+        self.input + self.cache_write + self.cache_read
+    }
+
+    /// The form kept in a job's `engine_result.subagent_tokens`.
+    pub fn json(&self) -> Value {
+        json!({"in": self.tokens_in(), "out": self.out, "input": self.input,
+            "cache_write": self.cache_write, "cache_read": self.cache_read})
+    }
+}
+
+pub fn subagents(text: &str) -> Sub {
+    let mut seen = std::collections::HashSet::new();
+    let mut s = Sub::default();
+    for v in text
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+    {
+        if v["type"] != "assistant" || !v["parent_tool_use_id"].is_string() {
+            continue;
+        }
+        let u = &v["message"]["usage"];
+        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
+        if !u.is_object() || (!id.is_empty() && !seen.insert(id)) {
+            continue;
+        }
+        let n = |k: &str| u[k].as_i64().unwrap_or(0);
+        s.input += n("input_tokens");
+        s.cache_write += n("cache_creation_input_tokens");
+        s.cache_read += n("cache_read_input_tokens");
+        s.out += n("output_tokens");
+    }
+    s
+}
+
+/// Each job's own engine cost, from (job id, engine session, the cost the
+/// engine reported) in job order. The engine reports the running total of
+/// its session, so a resumed session's figure includes its earlier runs:
+/// the figure the session's previous job reported is taken off. A figure
+/// below that means the total started again, so it is kept whole. A job
+/// with no session id is never grouped with another.
+pub fn own_costs(rows: &[(i64, Option<String>, Option<f64>)]) -> HashMap<i64, f64> {
+    let mut before: HashMap<&str, f64> = HashMap::new();
+    let mut out = HashMap::new();
+    for (id, session, cost) in rows {
+        let Some(c) = cost else { continue };
+        let own = match session.as_deref().filter(|s| !s.is_empty()) {
+            Some(s) => {
+                let prev = before.insert(s, *c).unwrap_or(0.0);
+                if *c >= prev { c - prev } else { *c }
+            }
+            None => *c,
+        };
+        out.insert(*id, own);
+    }
+    out
+}
+
+/// [`own_costs`] for every job of a project, all time (a window never
+/// cuts a session's chain).
+pub fn project_own_costs(project: &str) -> Result<HashMap<i64, f64>> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT id, json_extract(data, '$.engine_result.session_id'),
+                    json_extract(data, '$.digest.result.cost_usd')
+             FROM jobs WHERE project = ?1 ORDER BY id",
+        )
+        .db()?;
+    let rows = st
+        .query_map(params![project], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<String>>(1).ok().flatten(),
+                r.get::<_, Option<f64>>(2).ok().flatten(),
+            ))
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    Ok(own_costs(&rows))
+}
+
+/// The money a job cost: by the owner's price for its model when one
+/// matches (the subagents' requests priced too, when their split is
+/// known), else the engine's own figure for this run; `None` when neither
+/// is known. Subagents are priced at the job's model.
+pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
+    let model = j.data["model"].as_str().unwrap_or("");
+    let er = &j.data["engine_result"];
+    let Some(main) = crate::telemetry::job_cost(prices, model, &er["usage"]) else {
+        return j.own_cost;
+    };
+    let sub = &er["subagent_tokens"];
+    if sub["in"].as_i64().unwrap_or(0) + sub["out"].as_i64().unwrap_or(0) == 0 {
+        return Some(main);
+    }
+    if sub["cache_read"].is_i64() {
+        let usage = json!({"input_tokens": sub["input"], "cache_creation_input_tokens": sub["cache_write"],
+            "cache_read_input_tokens": sub["cache_read"], "output_tokens": sub["out"]});
+        return Some(main + crate::telemetry::job_cost(prices, model, &usage).unwrap_or(0.0));
+    }
+    j.own_cost.or(Some(main))
+}
+
+/// What one job cost, the same way every page counts it (see
+/// [`crate::costs::money`]).
+pub fn run_cost(repo: &crate::config::Repo, id: i64, started: i64) -> Result<Option<f64>> {
+    let prices = crate::telemetry::prices()?;
+    Ok(
+        crate::measures::jobs_between(&repo.project, started, started + 1)?
+            .iter()
+            .find(|j| j.id == id)
+            .and_then(|j| crate::costs::money(&prices, j)),
+    )
+}
+
+/// How many log bytes one call of [`backfill`] reads at most.
+const BACKFILL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Jobs whose subagents' split was not recorded (older aiq): read it from
+/// the job's log while the log still exists, a few per call (at most
+/// `limit` jobs and [`BACKFILL_BYTES`]). A job recorded before aiq counted
+/// subagents at all gets their tokens added to its totals too. A job whose
+/// log is gone is marked so it is not tried again: its subagents' tokens
+/// then all count as new tokens (an upper bound). A log that exists but
+/// cannot be read now (Windows sharing) is tried again next time.
+pub fn backfill(project: &str, limit: i64) -> Result<usize> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT id, json_extract(data, '$.log'),
+                    json_type(data, '$.engine_result.subagent_tokens') IS NULL
+             FROM jobs WHERE project = ?1 AND state = 'exited'
+               AND json_type(data, '$.engine_result.usage') = 'object'
+               AND json_extract(data, '$.engine_result.subagent_tokens.cache_read') IS NULL
+               AND json_extract(data, '$.engine_result.subagent_tokens.no_log') IS NULL
+               AND (json_type(data, '$.engine_result.subagent_tokens') IS NULL
+                    OR json_extract(data, '$.engine_result.subagent_tokens.in') > 0)
+             ORDER BY id LIMIT ?2",
+        )
+        .db()?;
+    let todo = st
+        .query_map(params![project, limit], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    let mut read: u64 = 0;
+    let mut done = 0;
+    for (id, log, legacy) in &todo {
+        if read >= BACKFILL_BYTES {
+            break;
+        }
+        let path = std::path::Path::new(log.as_deref().unwrap_or(""));
+        let text = if log.is_some() && path.is_file() {
+            // Unreadable now (Windows sharing): try again next time.
+            let Ok(t) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            read += t.len() as u64;
+            Some(t)
+        } else {
+            None
+        };
+        let (key, value, add) = fill(*legacy, text.as_deref());
+        db::write(&c, |c| {
+            c.execute(
+                "UPDATE jobs SET data = json_set(data, ?1, json(?2)),
+                        tokens_in = COALESCE(tokens_in, 0) + ?3, tokens_out = COALESCE(tokens_out, 0) + ?4
+                 WHERE id = ?5",
+                params![key, value.to_string(), add.tokens_in(), add.out, id],
+            )
+            .db()?;
+            Ok(())
+        })?;
+        done += 1;
+    }
+    Ok(done)
+}
+
+/// What [`backfill`] writes for one job: the JSON path, its value, and
+/// the tokens to add to the job's totals. `log` is `None` when the log is
+/// gone.
+fn fill(legacy: bool, log: Option<&str>) -> (&'static str, Value, Sub) {
+    match (log, legacy) {
+        (None, true) => (
+            "$.engine_result.subagent_tokens",
+            json!({"no_log": true}),
+            Sub::default(),
+        ),
+        (None, false) => (
+            "$.engine_result.subagent_tokens.no_log",
+            json!(true),
+            Sub::default(),
+        ),
+        (Some(t), _) => {
+            let s = subagents(t);
+            let v = s.json();
+            (
+                "$.engine_result.subagent_tokens",
+                v,
+                if legacy { s } else { Sub::default() },
+            )
+        }
+    }
+}
+
+/// Tokens and money per day (UTC days), and the costliest jobs and issues
+/// (the Cost page).
+pub fn cost(project: &str, from: i64) -> Result<Value> {
+    let prices = crate::telemetry::prices()?;
+    let mut days: BTreeMap<i64, (i64, f64)> = BTreeMap::new();
+    let mut top: Vec<Value> = Vec::new();
+    // Per issue: a review's jobs and every gate the issue was in are
+    // charged to the issue reviewed or gated (owner, 2026-11-30).
+    let mut issues: BTreeMap<String, (i64, f64, i64, f64)> = BTreeMap::new();
+    for j in jobs(project, from)? {
+        let m = money(&prices, &j);
+        let charged = j.data["parent"]
+            .as_str()
+            .filter(|_| j.kind == "verify")
+            .map(str::to_string)
+            .or_else(|| j.issue.clone());
+        if let Some(i) = charged {
+            let e = issues.entry(i).or_default();
+            e.0 += j.tokens;
+            e.1 += m.unwrap_or(0.0);
+            e.2 += 1;
+        }
+        let d = days.entry(j.started / DAY * DAY).or_default();
+        d.0 += j.tokens;
+        d.1 += m.unwrap_or(0.0);
+        top.push(
+            json!({"job": j.id, "kind": j.kind, "issue": j.issue, "tokens": j.tokens,
+            "new_tokens": j.new_tokens(), "money": m, "boot": j.data["boot_tokens"], "model": j.data["model"]}),
+        );
+    }
+    top.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
+    top.truncate(20);
+    // A batch's gate time is shared out between its members (one rule
+    // with the Gate page).
+    let gates = crate::gate_times::gate_events(project, from)?;
+    for (i, (secs, _, _)) in crate::gate_times::issue_shares(&gates) {
+        issues.entry(i).or_default().3 += secs;
+    }
+    let mut per_issue: Vec<Value> = issues
+        .into_iter()
+        .map(|(i, (t, m, n, g))| {
+            json!({"issue": i, "tokens": t, "money": (m > 0.0).then_some(m), "jobs": n, "gate_seconds": g})
+        })
+        .collect();
+    per_issue.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
+    per_issue.truncate(20);
+    Ok(json!({
+        "issues": per_issue,
+        "days": days.into_iter().map(|(d, (t, m))| json!({"day_ms": d, "tokens": t, "money": m})).collect::<Vec<_>>(),
+        "top": top, "prices": prices,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_resumed_session_is_charged_only_for_its_own_run() {
+        // A rework session resumed five times (2026-12-04): the engine
+        // reported 31.37, 38.54, 42.48, 42.84, 42.84 (a run that read
+        // nothing) and 44.79, its running total each time.
+        let s = Some("s1".to_string());
+        let rows = vec![
+            (1, s.clone(), Some(31.37)),
+            (2, Some("other".into()), Some(2.0)),
+            (3, s.clone(), Some(38.54)),
+            (4, s.clone(), Some(42.48)),
+            (5, s.clone(), Some(42.84)),
+            (6, s.clone(), Some(42.84)),
+            (7, None, Some(1.5)),
+            (8, s.clone(), Some(44.79)),
+            (9, Some("other".into()), Some(0.5)),
+        ];
+        let own = own_costs(&rows);
+        let s1: f64 = [1, 3, 4, 5, 6, 8].iter().map(|i| own[i]).sum();
+        assert!((s1 - 44.79).abs() < 1e-9, "{own:?}");
+        assert_eq!(own[&6], 0.0);
+        assert_eq!(own[&7], 1.5);
+        // Lower than before: the total started again, kept whole; the run
+        // after that is charged from the new total.
+        assert_eq!(own[&9], 0.5);
+        let reset = own_costs(&[
+            (1, s.clone(), Some(10.0)),
+            (2, s.clone(), Some(2.0)),
+            (3, s.clone(), Some(3.0)),
+        ]);
+        assert_eq!((reset[&2], reset[&3]), (2.0, 1.0));
+    }
+
+    #[test]
+    fn older_jobs_get_their_subagents_from_the_log_once() {
+        let log = r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"s1","usage":{"input_tokens":1,"cache_creation_input_tokens":10,"cache_read_input_tokens":100,"output_tokens":5}}}"#;
+        // Recorded before subagents were counted: totals grow by them.
+        let (k, v, add) = fill(true, Some(log));
+        assert_eq!(k, "$.engine_result.subagent_tokens");
+        assert_eq!(
+            (v["in"].clone(), v["cache_read"].clone()),
+            (json!(111), json!(100))
+        );
+        assert_eq!((add.tokens_in(), add.out), (111, 5));
+        // Counted already, split missing: only the split is written.
+        let (_, v, add) = fill(false, Some(log));
+        assert_eq!(v["cache_read"], 100);
+        assert_eq!(add, Sub::default());
+        // The log is gone: marked, so it is not tried again.
+        assert_eq!(
+            fill(false, None).0,
+            "$.engine_result.subagent_tokens.no_log"
+        );
+        assert_eq!(fill(true, None).1, json!({"no_log": true}));
+    }
+
+    #[test]
+    fn a_publish_is_redone_only_when_refused_before_it_was_published() {
+        let pubs = vec![
+            (100, "A".to_string()),
+            (200, "B".to_string()),
+            (300, "C".to_string()),
+        ];
+        let refusals = vec![
+            (50, "A".to_string()),
+            (250, "B".to_string()),
+            (10, "Z".to_string()),
+        ];
+        // A was refused before its publish; B only after; Z never shipped.
+        assert_eq!(crate::measures::redone(&pubs, &refusals), 1);
+    }
+
+    #[test]
+    fn subagent_requests_split_into_new_tokens_and_cache_reads() {
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","usage":{"input_tokens":5,"cache_read_input_tokens":80000,"output_tokens":10}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"s1","usage":{"input_tokens":5,"cache_creation_input_tokens":1000,"cache_read_input_tokens":300000,"output_tokens":20}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t","message":{"id":"s1","usage":{"input_tokens":5,"cache_creation_input_tokens":1000,"cache_read_input_tokens":300000,"output_tokens":20}}}"#,
+        ];
+        let s = subagents(&lines.join("\n"));
+        assert_eq!(
+            s,
+            Sub {
+                input: 5,
+                cache_write: 1000,
+                cache_read: 300_000,
+                out: 20
+            }
+        );
+        assert_eq!(s.json()["in"], 301_005);
+    }
+}

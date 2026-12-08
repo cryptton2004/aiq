@@ -96,13 +96,15 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     rows.extend(crate::guard::cap_ideas(&ait, repo, cfg)?);
     let (evidence, evidencing) = crate::evidence::collect(&ait, repo, cfg)?;
     rows.extend(evidence);
-    let (frames, framing) = crate::frame::collect(&ait, repo)?;
+    let (frames, framing) = crate::frame::collect(&ait, repo, cfg)?;
     rows.extend(frames);
     let (refines, refining) = crate::refine::collect(&ait, repo, cfg)?;
     rows.extend(refines);
     let (retros, reflecting) = crate::retro::collect(&ait, repo, cfg)?;
     rows.extend(retros);
-    let verifying = verifying + evidencing + framing + refining + reflecting;
+    let (triages, triaging) = crate::triage::collect(&ait, repo, cfg)?;
+    rows.extend(triages);
+    let verifying = verifying + evidencing + framing + refining + reflecting + triaging;
     rows.extend(crate::slots::start(
         &ait, repo, cfg, &running, &paused, verifying,
     )?);
@@ -201,16 +203,17 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     }
     let why = if j.state == "exited" {
         None
-    } else if j
-        .pid
-        .is_some_and(|p| jobs::is_ours(p, &j.token, &j.program))
-        || (j.pid.is_none() && now_i64() - j.started < 60_000)
-    {
-        let minutes = (now_i64() - j.started) / 60_000;
-        return Ok(json!({"issue": id, "job": j.id, "state": "building",
-            "attempt": j.attempt, "minutes": minutes, "engine": j.data["engine"], "model": j.data["model"]}));
     } else {
-        Some("the worker process is gone (a crash or a reboot)".to_string())
+        let alive = j
+            .pid
+            .is_some_and(|p| jobs::is_ours(p, &j.token, &j.program))
+            || (j.pid.is_none() && now_i64() - j.started < 60_000);
+        if crate::faults::look(j.id, alive, &j.data)? != crate::faults::Seen::Gone {
+            let minutes = (now_i64() - j.started) / 60_000;
+            return Ok(json!({"issue": id, "job": j.id, "state": "building",
+                "attempt": j.attempt, "minutes": minutes, "engine": j.data["engine"], "model": j.data["model"]}));
+        }
+        Some(GONE.to_string())
     };
     if j.state == "exited" {
         crate::canary::boot_cost(repo, cfg, j.id, &j.issue, &j.data)?;
@@ -264,6 +267,10 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         set_state(j.id, "interrupted")?;
         return Ok(json!({"issue": id, "job": j.id, "state": "released", "reason": why}));
     }
+    if j.state != "exited" {
+        // The worker vanished (a crash, a reboot, an update): not the work.
+        return lost(ait, &me, repo, cfg, j, &resume(&why, stops));
+    }
     if let Some(b) = why.strip_prefix("budget: ") {
         // Over its token budget: paused, not charged; resumed later (§11).
         // aiq leaves the handoff, bound to the commits it was written at.
@@ -275,7 +282,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             j.data["dir"].as_str().unwrap_or("."),
             b,
         )?;
-        let wait = cfg.number("budget_pause_minutes", 60)? * worker::minute_ms();
+        let wait = cfg.num("budget_pause_minutes")? * worker::minute_ms();
         let c = db::open()?;
         c.execute(
             "UPDATE jobs SET state = 'paused', data = json_set(data, '$.resume_after', ?1) WHERE id = ?2",
@@ -299,6 +306,44 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     {
         // aiq's own error, not the work's: no stop charged, never blocked.
         return crate::aiq_errors::after(ait, repo, cfg, &failed(j, stops), e);
+    }
+    if why.starts_with("no progress:")
+        && let Some(said) = crate::repairs::clarify(repo, id, &show, &why)?
+    {
+        // Once per refusal, uncharged: the builder changes what the refusal
+        // named or says why the fix is elsewhere.
+        set_state(j.id, "failed")?;
+        events::append(
+            repo,
+            Some(id),
+            "build",
+            "resumed",
+            json!({"job": j.id, "reason": why}),
+        )?;
+        let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(&said, stops)))?;
+        r["state"] = json!("resumed");
+        r["reason"] = json!(said);
+        return Ok(r);
+    }
+    if stops >= 1
+        && let Some(said) = crate::advice::retry(repo, cfg, id, &why)?
+    {
+        set_state(j.id, "failed")?;
+        events::append(
+            repo,
+            Some(id),
+            "build",
+            "advised",
+            json!({"job": j.id, "reason": why}),
+        )?;
+        let fresh = Resume {
+            engine_session: String::new(),
+            ..resume(&said, stops)
+        };
+        let mut r = launch(ait, repo, cfg, id, lane, Some(&fresh))?;
+        r["state"] = json!("resumed");
+        r["reason"] = json!(said);
+        return Ok(r);
     }
     if stops >= 1 {
         set_state(j.id, "failed")?;
@@ -332,6 +377,35 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
+}
+
+/// Why a build whose worker vanished stopped.
+const GONE: &str = "the worker process is gone (a crash, a reboot or an aiq update)";
+
+/// A build whose worker vanished: marked as aiq's fault, uncharged, and
+/// restarted with the same stops, until `fault_retries` such faults park
+/// the issue ([`crate::faults`]).
+fn lost(ait: &Ait, me: &Ait, repo: &Repo, cfg: &Config, j: &Open, r: &Resume) -> Result<Value> {
+    let id = j.issue.as_str();
+    crate::faults::mark(j.id, "interrupted", GONE)?;
+    events::append(
+        repo,
+        Some(id),
+        "build",
+        "aiq-error",
+        json!({"job": j.id, "reason": GONE}),
+    )?;
+    let n = crate::faults::count(repo, "build", id)?;
+    if n > cfg.num("fault_retries")? as i64 {
+        let reason = crate::faults::parked_reason("build", n, GONE);
+        me.state(id, "blocked", &reason)?;
+        return Ok(json!({"issue": id, "job": j.id, "state": "parked", "reason": reason}));
+    }
+    let lane = j.data["lane"].as_i64().unwrap_or(0);
+    let mut row = launch(ait, repo, cfg, id, lane, Some(r))?;
+    row["state"] = json!("resumed");
+    row["reason"] = json!(format!("{GONE}; not charged to the work"));
+    Ok(row)
 }
 
 fn failed(j: &Open, stops: i64) -> crate::aiq_errors::Failed<'_> {
@@ -396,7 +470,7 @@ fn submittable(
 
 /// The service submits (design §3): the note, `in_review`, a review child.
 /// Each step is done once: a tick that failed half-way (ait refused the
-/// review child) does not write the note again (FRM-105-25 got the same
+/// review child) does not write the note again (WEB-105-25 got the same
 /// `submitted <sha>` note once a minute for 10 minutes). While ait's review
 /// lane is full the build is held (`crate::backpressure`).
 fn submit(

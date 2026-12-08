@@ -127,6 +127,24 @@ fn killed_after_the_publish_the_next_tick_closes_the_issue() {
     assert_eq!(t.issue(&id)["issue"]["state"], "done");
     assert_eq!(t.git(&["branch", "--list", &format!("task/{id}")]), "");
     assert_eq!(t.gate_calls().len(), 1);
+    assert_eq!(t.events(&id, "publish", "published").len(), 1);
+
+    // Killed after main moved but before the landing was written down: the
+    // next tick writes it once, from the record left before the move.
+    let (e, _) = t.reviewed("Record me", &[("e.txt", "e\n")], &["test:E"]);
+    let o = t.aiq_env(&["tick"], &[("AIQ_FAULT", "before_record")]);
+    assert_eq!(o.code, 9, "{}", o.stdout);
+    let msg = t.git(&["log", "-1", "--format=%B", "main"]);
+    assert!(msg.trim_end().ends_with(&format!("Issue-ID: {e}")), "{msg}");
+    assert!(t.events(&e, "publish", "published").is_empty());
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    assert_eq!(t.issue(&e)["issue"]["state"], "done");
+    let ev = t.events(&e, "publish", "published");
+    assert_eq!(ev.len(), 1, "{ev:?}");
+    assert_eq!(ev[0]["by"], "gate");
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.events(&e, "publish", "published").len(), 1);
 }
 
 #[test]
@@ -181,6 +199,71 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
         o.stdout
     );
 
+    // aiq run writes which aiq it is; `aiq status` (and the Bridge) says
+    // when an update waits for the run to restart.
+    let run_json = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(home.join("run.json")).unwrap_or_default())
+            .unwrap_or_default()
+    };
+    assert_eq!(run_json()["version"], env!("CARGO_PKG_VERSION"));
+    std::fs::write(&restart, "updated to 9.9.9\n").unwrap();
+    let s = t.aiq(&["status"]);
+    assert!(
+        s.json["run"]["aiq"]["alarm"]
+            .as_str()
+            .unwrap_or("")
+            .contains("9.9.9"),
+        "{}",
+        s.stdout
+    );
+    std::fs::remove_file(&restart).unwrap();
+
+    // Any replacement of the run's exe file restarts the run on it, with no
+    // restart file: an update made some other way still reaches the run
+    // (2026-12-05: a run kept an old version for 12 hours).
+    std::fs::remove_file(home.join("installed")).unwrap();
+    let x = std::env::consts::EXE_SUFFIX;
+    let bin = t.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join(format!("aiq{x}"));
+    std::fs::copy(common::BIN, &exe).unwrap();
+    let _ = std::fs::remove_file(&beat);
+    let run = t
+        .exe_cmd(
+            &exe,
+            &t.repo,
+            &["run", "--interval", "1", "--ticks", "12"],
+            &[],
+        )
+        .spawn()
+        .unwrap();
+    wait_for("the bin copy's run", || {
+        beat.exists()
+            && run_json()["exe"]
+                .as_str()
+                .is_some_and(|e| e.contains("bin"))
+    });
+    let pid = run_json()["pid"].clone();
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::rename(&exe, bin.join(format!("aiq.previous{x}"))).unwrap();
+    std::fs::copy(common::BIN, &exe).unwrap();
+    // A new build has its own modified time (a copy keeps the source's on
+    // Windows, and this one is the same build).
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&exe)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now())
+        .unwrap();
+    wait_for("the run to restart on the new file", || {
+        let p = run_json()["pid"].clone();
+        !p.is_null() && p != pid
+    });
+    let o = common::wait(run);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    // The test's own aiq is this PC's aiq again for the rest.
+    std::fs::remove_file(home.join("installed")).unwrap();
+
     // aiq run reads its config again each tick: a file that stops reading
     // raises a standing alarm (the run keeps its last good values), and the
     // fixed file clears it, with no restart.
@@ -202,6 +285,25 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
     wait_for("the config alarm", alarm);
     std::fs::write(&live, "tick_seconds = 1\nboot_budget = 5000\n").unwrap();
     wait_for("the alarm to clear", || !alarm());
+    // A value saved on the dashboard (aiq.db) reaches the running run the
+    // same way, with no restart: it logs the reload naming the key.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let project = t.repo.file_name().unwrap().to_string_lossy().to_string();
+    db.execute(
+        "INSERT INTO kv(project, key, value) VALUES (?1, 'setting:review_diff_lines', '5000')",
+        [&project],
+    )
+    .unwrap();
+    wait_for("the run to reload the dashboard's value", || {
+        db.query_row(
+            "SELECT COUNT(*) FROM events WHERE kind = 'config' AND to_state = 'reloaded'
+             AND data LIKE '%review_diff_lines%'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            > 0
+    });
     let _ = run.kill();
     let _ = run.wait();
 

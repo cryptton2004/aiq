@@ -9,6 +9,9 @@ overwrites anything in your own checkout. You watch and steer from a local
 dashboard; agents and scripts use a CLI that always answers in JSON.
 Everything runs on your PC: no server, no account.
 
+What aiq is for, and the test every change to it must pass, is in
+[NORTH-STAR.md](NORTH-STAR.md).
+
 ![The Bridge: tiles, the link to ait, goal measures and the lanes](docs/screenshots/bridge.png)
 
 ## Why not a plain merge queue?
@@ -21,7 +24,7 @@ work in between, and keeps your own checkout usable while it does.
 | Who opens the work | People | aiq starts headless workers on ready issues, up to the number of slots you set |
 | Your own checkout on `main` | You pull, stash, rebase | aiq fast-forwards it. Your edits never block a publish unless they are on the same paths, and are never touched |
 | Review | Someone has to | Another model reviews only the outcome, the criteria and the diff, never the builder's notes |
-| A red gate | Often everyone waits, and someone reads the log | The oldest issue of a batch is gated alone. The reason names the failing step and its first error, and goes to the builder as rework. A red that was the machine's (a database that did not start), a known flaky test, or the tracker check failing on other issues is gated again later and charged to nobody. A test that passes on main and that the change does not touch is gated once more before it is charged, and one that does this on two changes is flagged as possibly flaky. A gate that hangs (no CPU use for 10 minutes) is stopped and gated again, charged to nobody. These numbers, like the size of protected change aiq recommends landing, are cfg keys with aiq's defaults that a project's cfg can change |
+| A red gate | Often everyone waits, and someone reads the log | The oldest issue of a batch is gated alone. The reason names the failing step and its first error (or, when no line says error, the step's last line, where a check prints its verdict, never a line that reports a pass), and goes to the builder as rework. A red that was the machine's (a database that did not start, memory running out), a known flaky test, or the tracker check failing on other issues is gated again later and charged to nobody. A test that passes on main and that the change does not touch is gated once more before it is charged, and one that fails the same way on two changes is flagged as possibly flaky. A red whose failing lines name a file the change touched (a test that scans the whole tree and refuses a file the branch added) is the branch's at once: no extra gate, no flaky flag, and never a reason to suspect main. A gate that hangs (no CPU use for 10 minutes) is stopped and gated again, charged to nobody. A gate that runs out of time with nothing named as failing is gated once more, alone, before it is charged. While the PC's memory stays nearly full (85% by default), no new build starts. These numbers, like the size of protected change aiq recommends landing, are cfg keys with aiq's defaults that a project's cfg can change |
 | A worker that needs another change first | It asks a person to tell it when that merged | It leaves a `wait:` note naming the issue. aiq parks it, holding no claim, and resumes the same session once that issue is done |
 | Main itself is red | Blame lands on the next PR | aiq files a P0 bug, builds it first, and charges nobody |
 | A crash or reboot | The run is lost | Gate results are kept by tree. The queue lives in git. The next tick finishes what was left |
@@ -35,10 +38,10 @@ work in between, and keeps your own checkout usable while it does.
 | Integration | Reviewed issues are merged with main, gated, and published with their proof (criteria, evidence, reviews, `Issue-ID`), up to `batch_max` per gate. The gate runs beside the scheduling loop, so builders keep starting while it runs |
 | Workers | Headless builds in their own worktrees: briefs, time limits, a no-progress stop (a worker waiting on a long tool call, such as a pre-gate check, gets longer), token budgets, one resume, rework in the builder's own session. When the engine cannot resume a session or fails before its first turn, aiq carries on in a fresh session on the same branch, never charging the work, and the Bridge counts these as aiq errors. While ait's review lane is full, finished builds wait quietly and no new build starts. `workers` is the one number for how much runs at once: aiq claims an issue only when a worker starts it, and the Bridge warns when ait's WIP limit is lower |
 | Reviews | Blind review by another model, a second pass for `risk-high`, optional holdout checks, evidence jobs, and an optional recheck that runs a red gate's failing tests on the rework before its review |
-| Planning | A worker with nothing ready to build frames the next idea or feature you approved for framing in ait (`frame_when_idle`, on by default). Optional frame jobs answer workers' questions. Agents' ideas wait for you |
-| Safety rails | Protected paths wait for `aiq allow`, which approves that protected change as it is: a rerun or rebase with the same change needs no new allow, a different change asks again. Waits on me recommends landing only a small change that leaves the gate and aiq's config alone, and otherwise says to read the diff. A red gate that was not the change's fault is gated again by itself, or with `aiq regate` (no rebuild). While the engine's plan usage limit holds, no job starts, and a job it stopped resumes after the reset instead of waiting for you. The breaker stops new builds on main red, repeated failures, a plan limit or too much wasted work (jobs on tickets refused again for the same cause; jobs aiq or the engine caused do not count), and says what would close it. Rework starts a fresh session with a tight brief when resuming would drag a large one along, and stops at three times a first build's tokens; `aiq stats` shows first-build vs rework tokens. Pause and peak hours too. A gate canary checks the gate still fails what it must. Workers start lean (no MCP servers, a short tool list, no subagents unless `subagents = on`, and only their own role's skills, named in their brief: `skills.<kind>`), and a build whose exit cut a subagent short is resumed, not submitted. The start-up cost alarm warns but never stops new builds |
-| Dashboard | `aiq serve`: the Bridge, Waits on me (each decision with its buttons), Work (delegate any issue: it joins your queue and starts at the next free worker, nothing claimed before), and pages for time, builders, shipping, gate, machines, agents, cost, code health and DORA. The Bridge shows what the last 24 h cost (the engine's own figure when you set no prices) and, for each plan window, when it resets (day and time) and how many hours are left |
-| Several projects | One `aiq run` serves every registered project. Free slots go to the project with the least recent worker time for its weight. `aiq project pause`, `resume` and `remove` stop one project, serve it again or take it out, and the running `aiq run` follows at its next tick |
+| Planning | A worker with nothing ready to build frames the next idea or feature you approved for framing in ait (`frame_when_idle`, on by default). Optional frame jobs answer workers' questions. Agents' ideas wait for you. A plan aiq cannot file in ait is never planned again in a loop: it waits for you with ait's reason, and none of it is built |
+| Safety rails | Protected paths wait for `aiq allow`, which approves that protected change as it is: a rerun or rebase with the same change needs no new allow, a different change asks again. Waits on me recommends landing only a small change that leaves the gate and aiq's config alone, and otherwise says to read the diff. An allowed change leaves Waits on me at once. A red gate that was not the change's fault is gated again by itself, or with `aiq regate` (no rebuild). While the engine's plan usage limit holds, no job starts, and a job it stopped resumes after the reset instead of waiting for you. The breaker stops new builds on main red, repeated failures, a plan limit or too much wasted work (jobs on tickets refused again for the same cause; jobs aiq or the engine caused do not count), and says what would close it. Rework starts a fresh session with a tight brief when resuming would drag a large one along, and stops at three times a first build's tokens; `aiq stats` shows first-build vs rework tokens. Pause and peak hours too. A gate canary checks the gate still fails what it must. Workers start lean (no MCP servers, a short tool list, no subagents unless `subagents = on`, and only their own role's skills, named in their brief: `skills.<kind>`), and a build whose exit cut a subagent short is resumed, not submitted. The start-up cost alarm warns but never stops new builds. A builder aiq stopped twice can get one more fresh try with your standing advice (`stop_advice`) before it asks you; a review column full only of merges waiting to publish or issues waiting on you does not stop new builds; ready work that does not start for 30 minutes shows on Waits on me with the reason |
+| Dashboard | `aiq serve`: the Bridge, Waits on me (each decision with its buttons), Work (delegate any issue: it joins your queue and starts at the next free worker, nothing claimed before), and pages for builders (with where the time went), shipping, gate (gate time per day, per ship, per issue and per test), machines, agents, cost and DORA. The Bridge shows what the last 24 h cost (the engine's own figure for each run when you set no prices; a resumed session is not counted twice) and, for each plan window, when it resets (day and time) and how many hours are left |
+| Several projects | One `aiq run` serves every registered project. Free slots go to the project with the least recent worker time for its weight. `aiq project pause`, `resume` and `remove` stop one project, serve it again or take it out, and the running `aiq run` follows at its next tick; a project registered while it runs is served within a minute, with no restart |
 | Several PCs | `aiq agent` on a second PC checks it (git, claude, ait, clones, tools), then takes builds, reviews and gates from the host over HTTPS. The host keeps the only aiq.db. "Migrate host to this agent" hands the host role over |
 | Machine contract | `--json` everywhere, stable error and exit codes, a versioned HTTP API ([API.md](docs/API.md)) |
 
@@ -54,14 +57,14 @@ aiq is one program per PC, not a copy per project. Download the latest
 register each repository that already uses ait, with its ait:
 
 ```
-aiq project add D:\code\game --ait D:\code\game\tools\ait\ait.exe
-aiq install --project game  # adds the gate worktree beside the repository
+aiq project add D:\code\demo --ait D:\code\demo\tools\ait\ait.exe
+aiq install --project demo  # adds the gate worktree beside the repository
 aiq run                     # every registered project, a tick a minute until stopped
 aiq serve                   # the dashboard on http://127.0.0.1:7420/
 aiq serve --lan             # ...and on https://<this PC>:7421/ for your other devices
 aiq agent --host <host>:7421 --token <t> --fingerprint <f>   # on a second PC: take some of the work
-aiq status --project game   # what is held, and why
-aiq land task/FW-12         # (from inside a repository) queue a commit and publish it
+aiq status --project demo   # what is held, and why
+aiq land task/OPS-12         # (from inside a repository) queue a commit and publish it
 ```
 
 [INSTALL.md](INSTALL.md) walks through it step by step: the config, the
@@ -78,14 +81,28 @@ gate, workers, and a smoke test.
    command when the config names them (`review_rules`, `review_facts`).
    It may search the codebase for reuse but runs nothing. A diff too
    large for the brief is shown whole file by whole file, and every file
-   left out is listed with the command that shows it: aiq throws away a
-   verdict from a reviewer that did not read each of them and reviews
-   again. Files you mark as generated (`review_skip`, or
-   `linguist-generated` in `.gitattributes`) are left out of the review.
-   Findings send the issue back to its builder,
-   with the reasons, in the same model session. A re-review is told what
-   earlier rounds found and what the rework changed, and judges whether
-   those findings still hold rather than starting from scratch.
+   left out is listed with commands that show them a folder at a time:
+   aiq throws away a pass from a reviewer whose commands' output did not
+   show each of them and reviews again. A fail that names a file and line
+   goes back to the builder at once. Files you mark as generated
+   (`review_skip`, or `linguist-generated` in `.gitattributes`) are left
+   out of the review. Findings send the issue back to its builder, with
+   the reasons, in the same model session. A re-review is told what
+   earlier rounds found, what the rework changed and what you ruled on
+   the issue, and says of each earlier finding whether it still holds;
+   only a finding that still holds makes it a repeat that waits for you,
+   while new findings go back to the builder (up to `review_rounds`).
+   A worker lost to a crash, a reboot or an aiq update is restarted
+   without charging the work, and parked as an aiq fault after
+   `fault_retries`. With `triage_jobs = on` (off by default), a stop
+   that would wait on you (a build or review stopped twice, a finish
+   refused twice, an aiq fault, a question while planning jobs are off)
+   first goes to a triage worker on another model. It may only propose
+   one action aiq allows for that stop: start again, review or gate
+   again, a ruling taken from a line of your `decisions` file, a split
+   for you to decide, or "this is yours". aiq applies it once, as its
+   own answer; Waits on me lists it under "Decided for you", where you
+   can overrule it.
 3. **Reviewed work is gated and published.** aiq merges it with main,
    runs your gate (once per tree), and publishes it to `main` with its
    proof. A red gate or a conflict sends it back to its builder with the
@@ -97,7 +114,10 @@ gate, workers, and a smoke test.
    (`-` for `.`, spaces for dashes) and one passed test reads the same,
    aiq re-points the key itself. A green gate with only misnamed keys
    never wakes you: an evidence job or the builder picks from the gate's
-   candidates.
+   candidates. Work no test can prove (a document, a setting, a check
+   that already holds) is proven by `file:<path>`, a file the change
+   writes, or `review:`, which the blind reviewer checks; such an issue
+   always gets its review.
 4. **You decide what only you can.** Questions, protected paths, agents'
    ideas and the same failure twice wait for you on Waits on me. Nothing
    else does.
@@ -110,11 +130,20 @@ gate, workers, and a smoke test.
   under `AIQ_HOME`, never in the repository. The backlog stays in ait.
 - The publish queue is git refs, so a crash loses nothing. A crash loses at
   most one gate run.
+- Once a gate goes green, what happens next to each issue is written down:
+  waiting, queued (and why), an error, or published (by the gate, a tick or
+  your own `aiq land`). A publish that keeps failing is parked on Waits on
+  me after `publish_retries` tries instead of looping or going silent, and
+  `aiq unpark` lets it go again. `aiq run`'s console lines are also kept in
+  `AIQ_HOME/logs/run.log`, so they survive a run with no console.
 - The dashboard listens on `127.0.0.1` only, and accepts actions only from
   its own page. `aiq serve --lan` also opens it to your other devices over
   HTTPS, each with its own token (`aiq remote add <name>`); updating aiq
   stays on this PC. Settings, Stop, the publish queue and pushing are all
-  there; workers cannot change them.
+  there. Every config key is on Project settings, with its default, and
+  can be changed for a while (say, a larger review limit for a wide
+  refactor for one day) and goes back by itself; commands and paths
+  change only on this PC's own dashboard, never over the LAN.
 - Telemetry stays on your PC.
 - Issue text, commit messages and worker output are treated as data, never
   as instructions.
@@ -131,7 +160,12 @@ says so.
 The new aiq is tested before it replaces the old one, and the release zip
 is checked against its published sha256. Workers already running finish on
 the old exe, `aiq run` restarts on the new one after its current tick, and
-the dashboard restarts itself. aiq.db upgrades itself on first use; a
+the dashboard restarts itself. Both notice a replaced exe file however it
+was replaced. A PC has one aiq: a second copy (for example one inside a
+project) is refused for `run`, `serve` and `update` and told which file to
+use, so the dashboard and the run never sit on different versions. The
+Bridge's Machines tile shows the run's version, and says so when an update
+waits for the run to restart. aiq.db upgrades itself on first use; a
 rollback to an aiq that does not know the upgraded aiq.db is refused.
 
 Config changes need no restart: `aiq run` reads the config again before
@@ -184,8 +218,8 @@ cargo test --all-targets
 ```
 
 The scenarios drive a real ait through `AIT_EXE`. `build.ps1 -Gate` finds
-the sibling `..\issue-tracker` build by itself. CI builds the ait commit
-pinned in `tools/aiq/ait-version`. The code is written and maintained by
+the sibling `..\issue-tracker` build by itself. CI downloads the ait
+release pinned in `tools/aiq/ait-version` and checks its sha256. The code is written and maintained by
 AI agents under the rules in [AGENTS.md](AGENTS.md): no `unsafe`, no panics
 in normal code, tests for every behaviour, and no new dependencies without
 approval. Each change goes through its own pull request with green CI.

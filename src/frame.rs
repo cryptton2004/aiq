@@ -30,7 +30,7 @@ use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::{git, jobs, launch, review};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -52,12 +52,12 @@ pub fn open_question(show: &Value) -> Option<String> {
 }
 
 pub fn enabled(cfg: &Config) -> bool {
-    cfg.get("frame_jobs", "off") == "on"
+    cfg.on("frame_jobs")
 }
 
 /// Planning when a slot is idle is on unless `frame_when_idle = off`.
 pub fn idle_enabled(cfg: &Config) -> bool {
-    cfg.get("frame_when_idle", "on") != "off"
+    cfg.on("frame_when_idle")
 }
 
 /// Ready issues waiting on an answer: framed (or blocked for the owner when
@@ -120,12 +120,16 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
         if !issue["claim"].is_null() || crate::guard::unpromoted_idea(ait, cfg, id)?.is_some() {
             continue;
         }
-        // Framed once (by aiq or by hand): its children carry the work.
         let show = ait.show(id)?;
+        // Its last plan could not be filed: the owner looks first.
+        if not_filed_since(repo, id, &show)? {
+            continue;
+        }
+        // Framed once (by aiq or by hand): its children carry the work.
         if notes(&show).iter().any(|n| n.starts_with("framed into "))
             || ait.call(&["list", "--parent", id, "--all"])?["issues"]
                 .as_array()
-                .is_some_and(|a| !a.is_empty())
+                .is_some_and(|a| a.iter().any(|k| k["state"] != "dropped"))
         {
             continue;
         }
@@ -151,7 +155,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
     let template = launch::template(cfg, &engine, "frame", clean, false)?.0;
     let session = format!("{}frame-{id}", cfg.get("session_prefix", "aiq-"));
     let me = ait.as_session(&session);
-    let timeout = cfg.number("timeout.frame", 30)?;
+    let timeout = cfg.num("timeout.frame")?;
     let main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
         .trim()
         .to_string();
@@ -207,8 +211,8 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         "log": logs.join("engine.log").to_string_lossy(),
         "out": out.to_string_lossy(),
         "timeout_min": timeout,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "budget": cfg.number("budget.frame", 0)?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "budget": cfg.num("budget.frame")?,
         "engine": engine,
         "model": model,
         "mode": mode,
@@ -284,7 +288,7 @@ fn parse(text: &str) -> Plan {
 }
 
 /// Collects frame jobs; returns their rows and how many still run.
-pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
+pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usize)> {
     let c = db::open()?;
     let mut st = c
         .prepare(
@@ -324,10 +328,26 @@ pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
     let mut running = 0;
     for (job, id, state, pid, token, program, started, session, data) in open {
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        let alive = state != "exited"
-            && (pid
-                .is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                || (pid.is_none() && now_i64() - started < 60_000));
+        // A process not found is looked at again before it counts as gone.
+        let seen = if state == "exited" {
+            crate::faults::Seen::Gone
+        } else {
+            crate::faults::look(
+                job,
+                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
+                    || (pid.is_none() && now_i64() - started < 60_000),
+                &d,
+            )?
+        };
+        let alive = seen != crate::faults::Seen::Gone;
+        let lost = state != "exited" && !alive;
+        if lost {
+            crate::faults::mark(
+                job,
+                "running",
+                "the worker process is gone (a crash, a reboot or an aiq update)",
+            )?;
+        }
         if alive {
             running += 1;
             rows.push(json!({"issue": id, "kind": "frame", "job": job, "state": "framing"}));
@@ -339,24 +359,54 @@ pub fn collect(ait: &Ait, repo: &Repo) -> Result<(Vec<Value>, usize)> {
         let me = ait.as_session(&session);
         let g = d["generation"].as_str().unwrap_or("0").to_string();
         let _ = me.call(&["release", &id, "--gen", &g]);
+        if lost {
+            // aiq's fault, not the planner's: nothing to apply, and the
+            // question is framed again, until `fault_retries` park it.
+            c.execute(
+                "UPDATE jobs SET state = 'interrupted' WHERE id = ?1",
+                params![job],
+            )
+            .db()?;
+            let n = crate::faults::count(repo, "frame", &id)?;
+            let mut row = json!({"issue": id, "kind": "frame", "job": job, "state": "lost",
+                "reason": "the worker process is gone; not charged"});
+            if n > cfg.num("fault_retries")? as i64 {
+                let why = crate::faults::parked_reason("planning", n, "the worker process is gone");
+                ait.state(&id, "blocked", &why)?;
+                row["state"] = json!("parked");
+                row["reason"] = json!(why);
+            }
+            rows.push(row);
+            continue;
+        }
         c.execute(
             "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
             params![now_i64(), job],
         )
         .db()?;
-        rows.push(apply(
-            ait,
-            repo,
-            &id,
-            job,
-            d["mode"].as_str().unwrap_or(""),
-            &plan,
-        )?);
+        // A plan aiq could not file must not send the issue back to be
+        // planned again and again (2026-12-08: one issue was planned for
+        // 14 hours while ait refused each filing), nor stop the tick.
+        let mut filed = Vec::new();
+        let mode = d["mode"].as_str().unwrap_or("");
+        match apply(ait, repo, &id, job, mode, &plan, &mut filed) {
+            Ok(r) => rows.push(r),
+            Err(e) => rows.push(not_filed(ait, repo, &id, job, &e, &filed)?),
+        }
     }
     Ok((rows, running))
 }
 
-fn apply(ait: &Ait, repo: &Repo, id: &str, job: i64, mode: &str, plan: &Plan) -> Result<Value> {
+/// Files `plan`; each child id goes into `ids` as soon as ait gave it.
+fn apply(
+    ait: &Ait,
+    repo: &Repo,
+    id: &str,
+    job: i64,
+    mode: &str,
+    plan: &Plan,
+    ids: &mut Vec<String>,
+) -> Result<Value> {
     let row = |state: &str, why: &str| json!({"issue": id, "kind": "frame", "job": job, "state": state, "reason": why});
     let block = |why: &str| -> Result<Value> {
         ait.state(id, "blocked", &format!("{why} wake: owner"))?;
@@ -383,30 +433,24 @@ fn apply(ait: &Ait, repo: &Repo, id: &str, job: i64, mode: &str, plan: &Plan) ->
     if plan.children.is_empty() {
         return block("the planner proposed no child issue");
     }
-    let prefix = id.split('-').next().unwrap_or(id);
-    let mut ids = Vec::new();
+    // Children are filed planned and made ready only once all of them and
+    // their links are in: a half-filed plan never starts a build.
     for (title, outcome, crit) in &plan.children {
-        let v = ait.call(&[
-            "add",
-            prefix,
-            title,
-            "--parent",
-            id,
-            "--body",
-            outcome,
-            "--criteria",
-            &crit.join("\n"),
-            "--state",
-            "ready",
-        ])?;
-        let child = v["issue"]["id"].as_str().unwrap_or("").to_string();
-        ait.note(&child, &format!("origin: agent frame job {job}"))?;
-        ids.push(child);
+        let crit = crit.join("\n");
+        let more = ["--body", outcome, "--criteria", &crit, "--state", "planned"];
+        let v = crate::ait::add_child(ait, id, title, &more)?;
+        ids.push(v["issue"]["id"].as_str().unwrap_or("").to_string());
+    }
+    for child in ids.iter() {
+        ait.note(child, &format!("origin: agent frame job {job}"))?;
     }
     for (a, b) in &plan.needs {
         if let (Some(x), Some(y)) = (ids.get(a.wrapping_sub(1)), ids.get(b.wrapping_sub(1))) {
             ait.call(&["link", x, "needs", y])?;
         }
+    }
+    for child in ids.iter() {
+        ait.state(child, "ready", &format!("filed by frame job {job}"))?;
     }
     ait.note(
         id,
@@ -423,6 +467,84 @@ fn apply(ait: &Ait, repo: &Repo, id: &str, job: i64, mode: &str, plan: &Plan) ->
         json!({"job": job, "children": ids}),
     )?;
     Ok(json!({"issue": id, "kind": "frame", "job": job, "state": "framed", "children": ids}))
+}
+
+/// A plan aiq could not record in ait (2026-12-08: one issue was planned
+/// again and again for 14 hours while ait refused each filing). It is never
+/// planned again on its own: the issue is blocked for the owner with ait's
+/// reason, and the children filed so far are dropped, so none of a
+/// half-filed plan is built or planned. The event comes last, so it is
+/// newer than aiq's own block: [`not_filed_since`] keeps the issue from
+/// being planned again even when the block failed, until someone changes it.
+fn not_filed(
+    ait: &Ait,
+    repo: &Repo,
+    id: &str,
+    job: i64,
+    e: &crate::error::AiqError,
+    filed: &[String],
+) -> Result<Value> {
+    for child in filed {
+        let _ = ait.call(&[
+            "state",
+            child,
+            "dropped",
+            "--reason",
+            &format!("its plan (frame job {job}) could not be filed completely"),
+            "--force",
+        ]);
+    }
+    let why = format!(
+        "aiq could not record frame job {job}'s plan in ait: {}. Dropped the children \
+         it had filed: {}. NEXT: fix the cause, then set the issue back to planned \
+         to plan it again",
+        e.message,
+        if filed.is_empty() {
+            "none".to_string()
+        } else {
+            filed.join(", ")
+        }
+    );
+    let blocked = ait.state(id, "blocked", &format!("{why} wake: owner"));
+    let version = ait
+        .fresh(&["show", id, "--notes", "0"])
+        .map(|v| v["issue"]["version"].clone())
+        .unwrap_or(Value::Null);
+    events::append(
+        repo,
+        Some(id),
+        "frame",
+        "not_filed",
+        json!({"job": job, "reason": why, "code": e.code, "dropped": filed, "version": version}),
+    )?;
+    let mut row =
+        json!({"issue": id, "kind": "frame", "job": job, "state": "blocked", "reason": why});
+    if let Err(b) = blocked {
+        row["state"] = json!("not_filed");
+        row["reason"] = json!(format!("{why} (blocking it failed too: {})", b.message));
+    }
+    Ok(row)
+}
+
+/// Whether `id`'s last plan could not be filed and nobody changed the issue
+/// since (ait's `version` of it is the one aiq saw then): it is not planned
+/// again, even when blocking it failed.
+pub fn not_filed_since(repo: &Repo, id: &str, show: &Value) -> Result<bool> {
+    let c = db::open()?;
+    let data: Option<String> = c
+        .query_row(
+            "SELECT data FROM events WHERE project = ?1 AND issue = ?2
+             AND kind = 'frame' AND to_state = 'not_filed' ORDER BY at_ms DESC, rowid DESC LIMIT 1",
+            params![repo.project, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    let seen = data
+        .and_then(|d| serde_json::from_str::<Value>(&d).ok())
+        .map(|d| d["version"].clone())
+        .unwrap_or(Value::Null);
+    Ok(!seen.is_null() && seen == show["issue"]["version"])
 }
 
 #[cfg(test)]

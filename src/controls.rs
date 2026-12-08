@@ -3,88 +3,211 @@
 //! Each one is an action of `POST /api/<p>/action` (views_work::act), and
 //! each change is an event, so it shows under "Changes to this project".
 
-use crate::config::{Config, DASHBOARD, Repo};
+use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events;
 use crate::git;
-use rusqlite::params;
+use crate::settings::{self, Edit};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-/// `{"do": "set", "key", "value"}`: one setting, checked, stored in aiq.db
-/// (it wins over the config file). An empty value goes back to the file.
-pub fn set(repo: &Repo, body: &Value) -> Result<Value> {
-    let key = body["key"].as_str().unwrap_or("");
-    if !DASHBOARD.contains(&key) {
-        return Err(AiqError::usage(format!(
-            "'{key}' cannot be set from the dashboard"
-        )));
-    }
+/// The lengths of time a dashboard value may be set for, in hours.
+pub const FOR_HOURS: [i64; 4] = [4, 24, 72, 168];
+
+/// `{"do": "set", "key", "value", "for_hours"?}`: one setting, checked,
+/// stored in aiq.db (it wins over the config file), for good or for a
+/// while. An empty value goes back to the file. `lan`: the request came
+/// over the LAN dashboard, which may change limits but not commands,
+/// paths, names or the network.
+pub fn set(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> {
+    let key = body["key"].as_str().unwrap_or("").trim();
+    let setting = settings::find(key)
+        .filter(|s| s.edit != Edit::Unused)
+        .ok_or_else(|| {
+            AiqError::usage(format!("'{key}' is not a setting aiq knows"))
+                .next("pick a key from Project settings > All settings")
+        })?;
     let value = match &body["value"] {
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => (if *b { "on" } else { "off" }).to_string(),
-        v => v.as_str().unwrap_or("").trim().to_string(),
+        Value::String(v) => v.trim().to_string(),
+        _ => {
+            return Err(AiqError::usage(format!(
+                "{key}: the value must be text, a number or true/false"
+            ))
+            .next("send \"value\": \"\" to go back to the config file"));
+        }
+    };
+    let hours = match &body["for_hours"] {
+        Value::Null => 0,
+        v => v
+            .as_i64()
+            .filter(|h| *h == 0 || FOR_HOURS.contains(h))
+            .ok_or_else(|| AiqError::usage("for_hours is 4, 24, 72 or 168 (or 0: until reset)"))?,
     };
     let max = if key == "baseline" { 2000 } else { 500 };
-    if value.contains('\n') || value.contains('\r') || value.len() > max {
+    if value.len() > max {
         return Err(AiqError::usage(format!(
             "{key}: one line, at most {max} characters"
         )));
     }
+    if lan && setting.edit != Edit::Live {
+        return Err(AiqError::new(
+            "REFUSED",
+            format!("{key} names a command, a path, a branch or the network: change it on this PC's own dashboard"),
+        )
+        .next("open http://127.0.0.1:<port>/ on the host PC"));
+    }
+    if hours > 0 && !value.is_empty() && matches!(setting.edit, Edit::Identity | Edit::Restart) {
+        return Err(AiqError::usage(format!(
+            "{key} cannot be set for a while: it applies until you change it again"
+        )));
+    }
+    if setting.edit == Edit::Identity {
+        let running = running_jobs(repo)?;
+        if running > 0 {
+            return Err(AiqError::new(
+                "REFUSED",
+                format!("{key} names what {running} running job(s) of this project hold"),
+            )
+            .next("pause the project (New workers start: off), wait for its jobs to end, then save again"));
+        }
+    }
     if !value.is_empty() {
-        check(key, &value)?;
+        settings::check(key, &value).map_err(|m| {
+            AiqError::usage(m).next(format!("the default is '{}'", setting.default))
+        })?;
     }
-    let c = db::open()?;
-    db::kv_set(&c, &repo.project, &format!("setting:{key}"), &value)?;
-    let text = if value.is_empty() {
-        format!("{key}: back to the config file")
-    } else {
-        format!("{key} = {value}")
+    let until = (hours > 0 && !value.is_empty()).then(|| events::now_i64() + hours * 3_600_000);
+    let fallback = fallback(cfg, key);
+    let text = match (value.is_empty(), until) {
+        (true, _) => format!("{key}: back to {fallback}"),
+        (false, None) => format!("{key} = {value}"),
+        (false, Some(_)) => format!("{key} = {value} for {hours} h, then back to {fallback}"),
     };
-    events::append(repo, None, "setting", key, json!({"setting": text}))?;
-    Ok(json!({"key": key, "value": value}))
+    let c = db::open()?;
+    db::write(&c, |c| {
+        store(c, &repo.project, key, &value, until)?;
+        event(
+            c,
+            &repo.project,
+            key,
+            json!({"setting": text, "until_ms": until}),
+        )
+    })?;
+    Ok(json!({"key": key, "value": value, "until_ms": until}))
 }
 
-fn check(key: &str, v: &str) -> Result<()> {
-    let number = |lo: u64, hi: u64| -> Result<()> {
-        match v.parse::<u64>() {
-            Ok(n) if (lo..=hi).contains(&n) => Ok(()),
-            _ => Err(AiqError::usage(format!(
-                "{key} takes a whole number from {lo} to {hi}"
-            ))),
-        }
-    };
-    match key {
-        "workers" => number(0, 32),
-        "needs_you_max" => number(1, 100),
-        "gate_timeout_minutes" => number(1, 600),
-        "auto_promote" | "frame_when_idle" if v == "on" || v == "off" => Ok(()),
-        "auto_promote" | "frame_when_idle" => Err(AiqError::usage(format!("{key} is on or off"))),
-        "peak_hours" => crate::peak::check(v).map_err(AiqError::usage),
-        "gate" => crate::proc::split(v)
-            .map(|_| ())
-            .map_err(|e| AiqError::usage(format!("gate: {}", e.message))),
-        "baseline" => crate::weekly::baseline(v)
-            .map(|_| ())
-            .map_err(AiqError::usage),
-        "protected_paths" if v.split(',').all(|p| p.trim().is_empty()) => {
-            Err(AiqError::usage("protected_paths needs at least one path"))
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Which keys the dashboard has set, so the page can offer "Reset to file".
-pub fn overridden(repo: &Repo) -> Result<Vec<String>> {
-    let c = db::open()?;
-    let mut out = Vec::new();
-    for key in DASHBOARD {
-        if db::kv_get(&c, &repo.project, &format!("setting:{key}"))?.is_some_and(|v| !v.is_empty())
+/// What a key goes back to when the dashboard's value ends: the file's
+/// value, else the default, else "unset".
+fn fallback(cfg: &Config, key: &str) -> String {
+    match cfg.file_values.get(key) {
+        Some(v) => format!("{v} (config file)"),
+        None => match settings::find(key)
+            .map(|s| s.default)
+            .filter(|d| !d.is_empty())
         {
-            out.push((*key).to_string());
-        }
+            Some(d) => format!("{d} (default)"),
+            None => "unset".to_string(),
+        },
     }
-    Ok(out)
+}
+
+fn running_jobs(repo: &Repo) -> Result<i64> {
+    db::open()?
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND state IN ('starting', 'running')",
+            params![repo.project],
+            |r| r.get(0),
+        )
+        .db()
+}
+
+/// Writes a dashboard value and its end time (inside a transaction).
+pub fn store(
+    c: &Connection,
+    project: &str,
+    key: &str,
+    value: &str,
+    until: Option<i64>,
+) -> Result<()> {
+    db::kv_set(c, project, &format!("setting:{key}"), value)?;
+    let end = format!("setting_until:{key}");
+    match until {
+        Some(u) => db::kv_set(c, project, &end, &u.to_string()),
+        None => c
+            .execute(
+                "DELETE FROM kv WHERE project = ?1 AND key = ?2",
+                params![project, end],
+            )
+            .map(|_| ())
+            .db(),
+    }
+}
+
+fn event(c: &Connection, project: &str, key: &str, data: Value) -> Result<()> {
+    c.execute(
+        "INSERT INTO events(at_ms, project, issue, kind, to_state, data) VALUES (?1, ?2, NULL, 'setting', ?3, ?4)",
+        params![events::now_i64(), project, key, data.to_string()],
+    )
+    .map(|_| ())
+    .db()
+}
+
+/// Ends the dashboard values whose time is up: each is removed only if its
+/// stored end time is still the one that passed (a fresh extension wins),
+/// with exactly one event. Called by every tick of `aiq run`.
+pub fn expire(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
+    let now = events::now_i64();
+    let c = db::open()?;
+    db::write(&c, |c| {
+        let mut st = c
+            .prepare(
+                "SELECT key, value FROM kv WHERE project = ?1 AND key LIKE 'setting\\_until:%' ESCAPE '\\'",
+            )
+            .db()?;
+        let due: Vec<(String, String)> = st
+            .query_map(params![repo.project], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?
+            .into_iter()
+            .filter(|(_, v)| v.parse::<i64>().is_ok_and(|u| now >= u))
+            .collect();
+        let mut ended = Vec::new();
+        for (k, until) in due {
+            let key = k.trim_start_matches("setting_until:").to_string();
+            let value =
+                db::kv_get(c, &repo.project, &format!("setting:{key}"))?.unwrap_or_default();
+            c.execute(
+                "DELETE FROM kv WHERE project = ?1 AND key IN (?2, ?3)",
+                params![repo.project, k, format!("setting:{key}")],
+            )
+            .db()?;
+            if !value.is_empty() {
+                let text = format!(
+                    "{key}: the dashboard's {value} ended, back to {}",
+                    fallback(cfg, &key)
+                );
+                event(
+                    c,
+                    &repo.project,
+                    &key,
+                    json!({"setting": text, "ended_ms": until.parse::<i64>().ok()}),
+                )?;
+                ended.push(key);
+            }
+        }
+        Ok(ended)
+    })
+}
+
+/// Which keys the dashboard has set now, so the page can offer "Reset".
+pub fn overridden(cfg: &Config) -> Vec<String> {
+    cfg.dashboard.keys().cloned().collect()
 }
 
 /// The file a running job's worker watches: when it appears, the worker
@@ -141,6 +264,8 @@ pub fn stop(repo: &Repo, body: &Value) -> Result<Value> {
 /// commit stays in git; it only leaves the queue.
 pub fn unqueue(repo: &Repo, body: &Value) -> Result<Value> {
     let sha = body["id"].as_str().unwrap_or("");
+    // Under the publish lock: never between another caller's enqueue and drain.
+    let _held = crate::landed::lock_wait(repo, std::time::Duration::from_secs(10))?;
     let e = crate::queue::list(repo)?
         .into_iter()
         .find(|e| !sha.is_empty() && e.sha.starts_with(sha))

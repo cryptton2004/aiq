@@ -44,8 +44,7 @@ pub fn start(
     paused: &[String],
     verifying: usize,
 ) -> Result<Vec<Value>> {
-    let (workers, machine) =
-        crate::project::worker_slots(repo, cfg.number("workers", 2)? as usize)?;
+    let (workers, machine) = crate::project::worker_slots(repo, cfg.num("workers")? as usize)?;
     let mut running: Vec<(String, i64)> = running.to_vec();
     let mut others = verifying;
     if running.len() + others >= workers {
@@ -56,7 +55,7 @@ pub fn start(
     }
     let mut rows = Vec::new();
     // Reviews first (design §6): finished work lands before new work starts.
-    match crate::holds::launch_hold(repo, cfg, cfg.number("timeout.verify", 60)?)? {
+    match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.verify")?)? {
         Some(why) => rows.push(idle(&why)),
         None => {
             let v = crate::review::start(ait, repo, cfg, workers - running.len() - others)?;
@@ -68,6 +67,14 @@ pub fn start(
             let f = crate::frame::questions(ait, repo, cfg, workers - running.len() - others)?;
             others += f.iter().filter(|r| r["state"] == "started").count();
             rows.extend(f);
+            let t = crate::triage::start(
+                ait,
+                repo,
+                cfg,
+                workers.saturating_sub(running.len() + others),
+            )?;
+            others += t.iter().filter(|r| r["state"] == "started").count();
+            rows.extend(t);
             let r = crate::retro::start(
                 ait,
                 repo,
@@ -80,10 +87,13 @@ pub fn start(
     }
     // The owner's delegations next, in the order given; `--now` ones even
     // in peak hours or while paused.
-    let hold = crate::holds::launch_hold(repo, cfg, cfg.number("timeout.build", 150)?)?;
+    let hold = crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)?;
+    // Memory nearly full holds every new build, rework and main red's fix
+    // included; only `--now` delegations still start.
+    let memory = crate::holds::memory(cfg)?;
     let free = workers.saturating_sub(running.len() + others);
     let mut wip_full = false;
-    for r in crate::delegate::start(ait, repo, cfg, free, hold.as_deref())? {
+    for r in crate::delegate::start(ait, repo, cfg, free, hold.as_deref().or(memory.as_deref()))? {
         if r["state"] == "building" || r["state"] == "rework" {
             running.push((r["issue"].as_str().unwrap_or("").to_string(), -1));
         } else if r["state"] == "framing" {
@@ -120,7 +130,13 @@ pub fn start(
         };
     // A full review lane holds every build that would end in review
     // (`crate::backpressure`); main red's fix still goes first.
-    let lane_full = crate::backpressure::review_lane_full(ait, cfg)?;
+    let lane_full = match crate::backpressure::start_hold(ait, repo, cfg)? {
+        Ok(hold) => hold,
+        Err(why) => {
+            rows.push(json!({"state": "note", "reason": why}));
+            None
+        }
+    };
     // Rework first: issues sent back to ready while still claimed by their
     // builder's session go back to that session (deliver before new work).
     let prefix = cfg.get("session_prefix", "aiq-");
@@ -134,6 +150,7 @@ pub fn start(
             || paused.iter().any(|p| p == id)
             || running.len() >= workers
             || lane_full.is_some()
+            || memory.is_some()
         {
             continue;
         }
@@ -161,6 +178,7 @@ pub fn start(
     if let Some(red) = crate::mainred::current(repo)?
         && let Some(bug) = red["bug"].as_str().filter(|b| !b.is_empty())
         && running.len() < workers
+        && memory.is_none()
         && !running.iter().any(|(r, _)| r == bug)
         && !paused.iter().any(|p| p == bug)
     {
@@ -212,7 +230,12 @@ pub fn start(
                 if taken.iter().any(|t| t == id) {
                     continue;
                 }
-                if crate::frame::open_question(&ait.show(id)?).is_some() {
+                if let Some(q) = crate::frame::open_question(&ait.show(id)?) {
+                    // Said on the tick, so a ready issue that does not start
+                    // is never silent (2026-12-05).
+                    rows.push(json!({"issue": id, "state": "skipped",
+                        "reason": format!("an open question waits for its answer: {}", crate::output::line(&q, 200))}));
+                    taken.push(id.to_string());
                     continue;
                 }
                 if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {

@@ -12,7 +12,7 @@
 //! them (`ait criteria --check --force`) and notes it; the next integration
 //! uses the cached gate. The gate is green and only names are wrong, so a
 //! job that leaves nothing usable, writes back the evidence the criteria
-//! already have (CORE-7-05) or keys that still name no passed test sends
+//! already have (APP-7-05) or keys that still name no passed test sends
 //! the issue back to its builder with the candidates (cause
 //! `evidence-keys`), never straight to the owner; a repeat blocks it like
 //! any repeated refusal. A second hold of the same submission after the
@@ -167,9 +167,9 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
         "out": out.to_string_lossy(),
-        "timeout_min": cfg.number("timeout.evidence", 20)?,
-        "stall_min": cfg.number("stall_minutes", 20)?,
-        "budget": cfg.number("budget.evidence", 0)?,
+        "timeout_min": cfg.num("timeout.evidence")?,
+        "stall_min": cfg.num("stall_minutes")?,
+        "budget": cfg.num("budget.evidence")?,
         "engine": engine,
         "model": model,
         "hold": hold,
@@ -358,10 +358,26 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut running = 0;
     for (job, id, state, pid, token, program, started, data) in open {
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        let alive = state != "exited"
-            && (pid
-                .is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                || (pid.is_none() && now_i64() - started < 60_000));
+        // A process not found is looked at again before it counts as gone.
+        let seen = if state == "exited" {
+            crate::faults::Seen::Gone
+        } else {
+            crate::faults::look(
+                job,
+                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
+                    || (pid.is_none() && now_i64() - started < 60_000),
+                &d,
+            )?
+        };
+        let alive = seen != crate::faults::Seen::Gone;
+        let lost = state != "exited" && !alive;
+        if lost {
+            crate::faults::mark(
+                job,
+                "running",
+                "the worker process is gone (a crash, a reboot or an aiq update)",
+            )?;
+        }
         if alive {
             running += 1;
             rows.push(json!({"issue": id, "kind": "evidence", "job": job, "state": "working"}));
@@ -409,7 +425,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
         };
         if let Some(why) = failure {
             // The gate is green and only the names are wrong: never the
-            // owner's (CORE-7-05, FW-100-68/-69/-77). The builder gets the
+            // owner's (APP-7-05, OPS-100-68/-69/-77). The builder gets the
             // keys that do not hold and the gate's candidates for each; a
             // second time for the same cause goes to the owner (§14.1).
             end("failed")?;

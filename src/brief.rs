@@ -63,6 +63,10 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
          - When a criterion holds, check it with its proof: \
          `ait criteria {id} --check <n> --evidence \"test:<key>\" --gen {g}` \
          (a test that proves it; `commit:<sha>` names a commit).\n\
+         - When no test can prove a criterion (a document, a setting, something that already \
+         holds), use `file:<path>` for a file your change adds or edits, or `review:` for what only \
+         reading the change can show; the reviewer checks those. Prefer a test whenever one can \
+         prove it. If nothing needs to change, an empty commit is fine.\n\
          {keys}\
          - Your ait session is already set, so every ait call is recorded as yours.\n\
          - If you need an answer to go on, record it with `ait note {id} \"question: ...\"`, \
@@ -259,10 +263,10 @@ pub fn review(
     cfg: &Config,
     ait: &Ait,
     show: &Value,
-    base: &str,
-    tip: &str,
+    (base, tip): (&str, &str),
     verdict: &Path,
     dir: &Path,
+    supply: &[String],
 ) -> Result<(String, Vec<String>)> {
     let issue = &show["issue"];
     let id = issue["id"].as_str().unwrap_or("");
@@ -295,7 +299,7 @@ pub fn review(
         ));
     }
     let stat = git::ok(&repo.root, &["diff", "--stat", base, tip])?;
-    let split = crate::reviewdiff::split(&repo.root, dir, cfg, base, tip)?;
+    let split = crate::reviewdiff::split(&repo.root, dir, cfg, (base, tip), supply)?;
     t.push_str(&format!(
         "\n## The change\n\n\
          This folder is a checkout of the change at `{tip}`. Its base on main is `{base}`; \
@@ -305,6 +309,7 @@ pub fn review(
     ));
     t.push_str(&crate::reviewdiff::section(&split, base, tip));
     t.push_str(&crate::review_history::section(repo, cfg, id, tip)?);
+    t.push_str(&rulings(cfg, show));
     let tests = proof::cited_tests(&crit);
     if !tests.is_empty() {
         t.push_str(&format!(
@@ -312,6 +317,14 @@ pub fn review(
             tests.join(", ")
         ));
     }
+    let by_review = crate::proofkinds::reviewed(&crit);
+    if !by_review.is_empty() {
+        t.push_str("\n## Proved by your review\n\nNo test proves these: check that each holds in this change. One that does not hold is a `criteria` finding and fails the review.\n\n");
+        for (n, text, ev) in &by_review {
+            t.push_str(&format!("{n}. {text} (proof: {ev})\n"));
+        }
+    }
+    crate::proofkinds::remember(repo, id, &crit)?;
     let rules = crate::lenses::rules(repo, cfg, tip)?;
     t.push_str(rules.as_deref().unwrap_or(""));
     if let Some(logs) = verdict.parent() {
@@ -360,6 +373,42 @@ pub fn review(
         t.push('\n');
     }
     Ok((t, split.unshown))
+}
+
+/// The owner's rulings on the issue, for its review: each `answer:` or
+/// `owner:` note the owner wrote (not one an aiq session wrote, such as a
+/// planning job's answer), with the question it answers. A reviewer that
+/// never saw a ruling failed a change for following it (2026-12-04).
+/// Builder notes stay out: the review stays blind to how it was built.
+fn rulings(cfg: &Config, show: &Value) -> String {
+    let prefix = cfg.get("session_prefix", "aiq-");
+    let mut question = None;
+    let mut out = String::new();
+    for n in show["notes"].as_array().into_iter().flatten() {
+        let body = n["body"].as_str().unwrap_or("").trim();
+        if body.starts_with("question:") {
+            question = Some(body);
+            continue;
+        }
+        let by = n["session"].as_str().unwrap_or("");
+        let ruling = body.starts_with("answer:")
+            || (body.starts_with("owner:") && !body.starts_with("owner: gate again"));
+        if !ruling || by.starts_with(prefix.as_str()) {
+            continue;
+        }
+        if let Some(q) = question.take() {
+            out.push_str(&format!("- {q}\n  {body}\n"));
+        } else {
+            out.push_str(&format!("- {body}\n"));
+        }
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!(
+        "\n## The owner's rulings on this issue\n\nThese are part of the outcome: judge the change \
+         against them, not against wording they changed.\n\n{out}"
+    )
 }
 
 /// The refutation brief: the change and the findings, one by one.
@@ -506,4 +555,39 @@ fn notes(show: &Value) -> String {
             .collect::<Vec<_>>()
             .join("\n")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_review_sees_the_owners_rulings_and_no_one_elses_notes() {
+        let cfg = Config {
+            file: None,
+            values: Default::default(),
+            file_values: Default::default(),
+            dashboard: Default::default(),
+            main_branch: "main".into(),
+            worktrees: "w".into(),
+        };
+        let show = json!({"notes": [
+            {"session": "aiq-build-A-1", "body": "question: keep the three files?"},
+            {"session": "owner", "body": "answer: yes, they stay"},
+            {"session": "aiq-frame-A-1", "body": "answer: use blue (frame job 9)"},
+            {"session": "aiq-build-A-1", "body": "handoff: done it my way"},
+            {"session": "me", "body": "owner: send back: drop the cache"},
+            {"session": "owner", "body": "owner: gate again at abc"},
+        ]});
+        let t = rulings(&cfg, &show);
+        assert!(t.contains("## The owner's rulings"), "{t}");
+        assert!(
+            t.contains("- question: keep the three files?\n  answer: yes, they stay\n"),
+            "{t}"
+        );
+        assert!(t.contains("- owner: send back: drop the cache\n"), "{t}");
+        assert!(!t.contains("blue") && !t.contains("handoff") && !t.contains("gate again"));
+        assert!(rulings(&cfg, &json!({"notes": []})).is_empty());
+    }
 }

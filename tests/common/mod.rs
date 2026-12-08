@@ -81,10 +81,11 @@ fn git_env(c: &mut Command, home: &Path) {
         .env("AIQ_HOME", home.join("aiqhome"))
         .env("CLAUDE_CONFIG_DIR", home.join("claude"))
         .env_remove("AIQ_FAULT")
+        .env_remove("AIQ_FAULT_ERR")
         .env_remove("AIQ_CONFIG");
 }
 
-/// A temporary repository: `<dir>/game` is the main worktree (the owner's
+/// A temporary repository: `<dir>/demo` is the main worktree (the owner's
 /// checkout, on main), with one commit holding `a.txt` and `src/b.txt`.
 pub struct T {
     pub dir: PathBuf,
@@ -102,7 +103,7 @@ impl T {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("gitconfig"), "").unwrap();
-        let repo = dir.join("game");
+        let repo = dir.join("demo");
         std::fs::create_dir_all(&repo).unwrap();
         let t = T { dir, repo };
         t.git(&["init", "-q", "-b", "main"]);
@@ -293,7 +294,7 @@ fn example(name: &str) -> PathBuf {
 impl T {
     /// A ready issue with one criterion per line of `criteria`.
     pub fn ready(&self, title: &str, criteria: &str) -> String {
-        let id = self.ait_ok(&["add", "CORE", title, "--criteria", criteria])["issue"]["id"]
+        let id = self.ait_ok(&["add", "APP", title, "--criteria", criteria])["issue"]["id"]
             .as_str()
             .unwrap()
             .to_string();
@@ -440,11 +441,10 @@ impl T {
         let crit: Vec<String> = (1..=evidence.len())
             .map(|n| format!("criterion {n}"))
             .collect();
-        let id =
-            self.ait_ok(&["add", "CORE", title, "--criteria", &crit.join("\n")])["issue"]["id"]
-                .as_str()
-                .unwrap()
-                .to_string();
+        let id = self.ait_ok(&["add", "APP", title, "--criteria", &crit.join("\n")])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let wt = self.dir.join(format!("wt-task-{id}"));
         let w = wt.to_string_lossy().to_string();
         let branch = format!("task/{id}");
@@ -460,7 +460,7 @@ impl T {
         self.submit(&id, &sha, evidence);
         let rev = self.ait_ok(&[
             "add",
-            "CORE",
+            "APP",
             &format!("Review {id}"),
             "--type",
             "review",
@@ -506,5 +506,23 @@ impl T {
         }
         self.ait_ok(&["note", id, &format!("submitted {sha}"), "--as", "w1"]);
         self.ait_ok(&["state", id, "in_review", "--as", "w1"]);
+    }
+}
+
+impl T {
+    /// The data of every event aiq.db holds for `issue` with this kind and
+    /// state, oldest first.
+    pub fn events(&self, issue: &str, kind: &str, to: &str) -> Vec<Value> {
+        let db = rusqlite::Connection::open(self.dir.join("aiqhome").join("aiq.db")).unwrap();
+        let mut q = db
+            .prepare(
+                "SELECT data FROM events WHERE issue = ?1 AND kind = ?2 AND to_state = ?3
+                 ORDER BY seq",
+            )
+            .unwrap();
+        q.query_map([issue, kind, to], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(|d| serde_json::from_str(&d.unwrap()).unwrap())
+            .collect()
     }
 }

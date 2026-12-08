@@ -34,7 +34,7 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
             .unwrap()
             .contains("-AtLogOn")
     );
-    let gate = t.dir.join("game.worktrees").join("gate");
+    let gate = t.dir.join("demo.worktrees").join("gate");
     assert!(gate.join("a.txt").exists());
     // Detached at main; the owner's checkout is still on main.
     assert_eq!(t.git_in(&gate, &["rev-parse", "HEAD"]), t.main_sha());
@@ -67,7 +67,7 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert!(t.dir.join("wts").join("gate").join("a.txt").exists());
     let t = T::new("occupied");
-    std::fs::create_dir_all(t.dir.join("game.worktrees").join("gate")).unwrap();
+    std::fs::create_dir_all(t.dir.join("demo.worktrees").join("gate")).unwrap();
     let o = t.aiq(&["install"]);
     assert_eq!(o.code, 4);
     assert_eq!(o.json["error"]["code"], "REFUSED");
@@ -194,6 +194,72 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     assert_eq!(o.json["to"], version);
     assert!(exe.exists() && prev.exists());
     assert_eq!(up(&["version"], &[]).json["version"], version);
+
+    // One aiq per PC (2026-12-05: the dashboard ran one copy's new version
+    // while aiq run restarted on another copy's old one for 12 hours). The
+    // first copy that updated is the PC's aiq; a second copy is refused for
+    // update, serve and run, and is told which file to use instead.
+    let home = t.dir.join("aiqhome");
+    let recorded = std::fs::read_to_string(home.join("installed")).unwrap();
+    assert!(recorded.trim().ends_with(&format!("aiq{x}")), "{recorded}");
+    let other_dir = t.dir.join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let other = other_dir.join(format!("aiq{x}"));
+    std::fs::copy(common::BIN, &other).unwrap();
+    let by_other =
+        |args: &[&str]| common::wait(t.exe_cmd(&other, &t.repo, args, &[]).spawn().unwrap());
+    for args in [
+        vec!["update", "--from", cand.to_str().unwrap()],
+        vec!["serve", "--port", "0"],
+        vec!["run", "--ticks", "1"],
+    ] {
+        let o = by_other(&args);
+        assert_eq!(o.code, 4, "{args:?}: {}", o.stdout);
+        assert_eq!(o.json["error"]["code"], "REFUSED");
+        assert!(
+            o.json["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("this PC's aiq is"),
+            "{}",
+            o.stdout
+        );
+        assert!(
+            o.json["error"]["next"].as_str().unwrap().contains("bin"),
+            "{}",
+            o.stdout
+        );
+    }
+    assert!(!other_dir.join(format!("aiq.previous{x}")).exists());
+    // `--check` only looks, so any copy may ask.
+    assert_eq!(by_other(&["update", "--check"]).code, 0);
+    // A copy inside a registered project's repository is never the PC's
+    // aiq, whatever the record says.
+    let root = t.repo.to_string_lossy().to_string();
+    assert_eq!(t.aiq(&["project", "add", &root, "--name", "demo"]).code, 0);
+    let inner = t.repo.join("tools").join(format!("aiq{x}"));
+    std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
+    std::fs::copy(common::BIN, &inner).unwrap();
+    let o = common::wait(
+        t.exe_cmd(&inner, &t.repo, &["run", "--ticks", "1"], &[])
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(o.code, 4, "{}", o.stdout);
+    assert!(
+        o.json["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("inside project demo"),
+        "{}",
+        o.stdout
+    );
+    // Once the recorded file is gone, the next copy becomes the PC's aiq.
+    std::fs::remove_file(&exe).unwrap();
+    let o = by_other(&["update", "--from", cand.to_str().unwrap()]);
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
+    let recorded = std::fs::read_to_string(home.join("installed")).unwrap();
+    assert!(recorded.contains("other"), "{recorded}");
 }
 
 /// A file's sha256 in hex, from the tools every machine has.
@@ -258,18 +324,18 @@ fn bad_config_and_usage_exit_2() {
 fn projects_are_registered_and_reached_by_name() {
     let t = T::new("registry");
     let root = t.repo.to_string_lossy().to_string();
-    let o = t.aiq(&["project", "add", &root, "--name", "game", "--weight", "2"]);
+    let o = t.aiq(&["project", "add", &root, "--name", "demo", "--weight", "2"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     let o = t.aiq(&["project", "list"]);
-    assert_eq!(o.json["projects"][0]["name"], "game");
+    assert_eq!(o.json["projects"][0]["name"], "demo");
     assert_eq!(o.json["projects"][0]["weight"], 2);
     // From anywhere, by name; status names the project.
-    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    let o = t.aiq_in(&t.dir, &["status", "--project", "demo"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
-    assert_eq!(o.json["project"], "game");
+    assert_eq!(o.json["project"], "demo");
     // Silence is never success: with no aiq run ticking, other commands
     // in a registered project warn on stderr.
-    let o = t.aiq_in(&t.dir, &["marker", "list", "--project", "game"]);
+    let o = t.aiq_in(&t.dir, &["marker", "list", "--project", "demo"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert!(
         o.stderr.contains("WARNING: aiq run has never ticked"),
@@ -282,15 +348,15 @@ fn projects_are_registered_and_reached_by_name() {
     assert_eq!(o.code, 4, "{}", o.stdout);
 
     // One project is paused or removed without touching projects.cfg or
-    // restarting aiq run (petstore trial, 2026-12-04: undoing a tenant
-    // meant editing the registry by hand and restarting the run).
-    let o = t.aiq(&["project", "pause", "game", "--reason", "trial over"]);
+    // restarting aiq run (2026-12-04: undoing a project's trial meant
+    // editing the registry by hand and restarting the run).
+    let o = t.aiq(&["project", "pause", "demo", "--reason", "trial over"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     assert_eq!(
         t.aiq(&["project", "list"]).json["projects"][0]["paused"],
         "trial over"
     );
-    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    let o = t.aiq_in(&t.dir, &["status", "--project", "demo"]);
     assert!(
         o.json["paused"]
             .as_str()
@@ -303,7 +369,7 @@ fn projects_are_registered_and_reached_by_name() {
     let o = t.aiq_in(&t.dir, &["run", "--interval", "1", "--ticks", "2"]);
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert!(!o.stdout.contains("\"tick\":1"), "{}", o.stdout);
-    assert_eq!(t.aiq(&["project", "resume", "game"]).code, 0);
+    assert_eq!(t.aiq(&["project", "resume", "demo"]).code, 0);
     assert!(t.aiq(&["project", "list"]).json["projects"][0]["paused"].is_null());
     // Removed while aiq run serves it: the run stops serving it at its next
     // tick (here its only project, so the run ends by itself).
@@ -314,7 +380,7 @@ fn projects_are_registered_and_reached_by_name() {
         .spawn()
         .unwrap();
     std::thread::sleep(std::time::Duration::from_secs(2));
-    let o = t.aiq(&["project", "remove", "game"]);
+    let o = t.aiq(&["project", "remove", "demo"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
     let began = std::time::Instant::now();
     let ended = loop {
@@ -338,9 +404,63 @@ fn projects_are_registered_and_reached_by_name() {
             .unwrap()
             .is_empty()
     );
-    assert_eq!(t.aiq_in(&t.dir, &["status", "--project", "game"]).code, 3);
-    assert_eq!(t.aiq(&["project", "remove", "game"]).code, 3);
-    let o = t.aiq(&["project", "add", &root, "--name", "game", "--weight", "2"]);
+    assert_eq!(t.aiq_in(&t.dir, &["status", "--project", "demo"]).code, 3);
+    assert_eq!(t.aiq(&["project", "remove", "demo"]).code, 3);
+    let o = t.aiq(&["project", "add", &root, "--name", "demo", "--weight", "2"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+
+    // Registered while aiq run serves another project: the run starts
+    // serving it too, with no restart (2026-12-04: a project added while a
+    // run was going was never ticked until the run restarted).
+    let shop = t.dir.join("shop");
+    std::fs::create_dir_all(&shop).unwrap();
+    t.git_in(&shop, &["init", "-q", "-b", "main"]);
+    t.git_in(&shop, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let out = t.dir.join("run.out");
+    let mut run = t
+        .aiq_cmd(&t.dir, &["run", "--interval", "1", "--ticks", "60"], &[])
+        .stdout(std::fs::File::create(&out).unwrap())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let ticked = |name: &str| {
+        std::fs::read_to_string(&out)
+            .unwrap_or_default()
+            .contains(&format!("\"project\":\"{name}\""))
+    };
+    let wait_for = |what: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !what() && began.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        what()
+    };
+    assert!(wait_for(&|| ticked("demo")), "the run never ticked demo");
+    assert!(!ticked("shop"));
+    let o = t.aiq(&["project", "add", &shop.to_string_lossy(), "--name", "shop"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let served = wait_for(&|| ticked("shop"));
+    // Removing both ends the run by itself.
+    assert_eq!(t.aiq(&["project", "remove", "shop"]).code, 0);
+    assert_eq!(t.aiq(&["project", "remove", "demo"]).code, 0);
+    let began = std::time::Instant::now();
+    let ended = loop {
+        if let Some(s) = run.try_wait().unwrap() {
+            break Some(s);
+        }
+        if began.elapsed().as_secs() > 20 {
+            let _ = run.kill();
+            let _ = run.wait();
+            break None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    };
+    assert!(
+        served,
+        "a project registered while aiq run was going was never ticked"
+    );
+    assert!(ended.is_some_and(|s| s.success()), "aiq run kept going");
+    let o = t.aiq(&["project", "add", &root, "--name", "demo", "--weight", "2"]);
     assert_eq!(o.code, 0, "{}", o.stdout);
 
     // Reached from another device too (2026-12-02: the dashboard would not
@@ -395,7 +515,7 @@ fn projects_are_registered_and_reached_by_name() {
     let cookie = format!("Cookie: aiq_device={token}\r\n");
     let r = get("/api/projects", &cookie);
     assert_eq!(r.code, 200, "{}", r.body);
-    assert!(r.body.contains("\"game\""), "{}", r.body);
+    assert!(r.body.contains("\"demo\""), "{}", r.body);
     assert!(get("/", &cookie).body.contains("<html"));
     // Buttons work from the page itself, never from another site.
     let act = |origin: &str| {
@@ -403,7 +523,7 @@ fn projects_are_registered_and_reached_by_name() {
             port,
             &fp,
             "POST",
-            "/api/game/action",
+            "/api/demo/action",
             &format!("{cookie}X-Aiq: 1\r\nOrigin: {origin}\r\nContent-Type: application/json\r\n"),
             r#"{"do":"pause","reason":"from the laptop"}"#,
         )
@@ -411,8 +531,24 @@ fn projects_are_registered_and_reached_by_name() {
     assert_eq!(act("https://evil.example").code, 403);
     let r = act(&format!("https://127.0.0.1:{port}"));
     assert_eq!(r.code, 200, "{}", r.body);
-    let o = t.aiq_in(&t.dir, &["status", "--project", "game"]);
+    let o = t.aiq_in(&t.dir, &["status", "--project", "demo"]);
     assert!(o.stdout.contains("from the laptop"), "{}", o.stdout);
+    // Over the LAN a limit can be lifted, but a command cannot be changed:
+    // that stays on the host's own dashboard.
+    let set = |body: &str| {
+        https(
+            port,
+            &fp,
+            "POST",
+            "/api/demo/action",
+            &format!("{cookie}X-Aiq: 1\r\nContent-Type: application/json\r\n"),
+            body,
+        )
+    };
+    let r = set(r#"{"do":"set","key":"review_diff_lines","value":"5000","for_hours":4}"#);
+    assert_eq!(r.code, 200, "{}", r.body);
+    let r = set(r#"{"do":"set","key":"gate","value":"sh evil.sh"}"#);
+    assert!(r.body.contains("REFUSED"), "{} {}", r.code, r.body);
     // Updating aiq stays on the host.
     let r = https(
         port,

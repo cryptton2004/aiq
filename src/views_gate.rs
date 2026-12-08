@@ -1,0 +1,275 @@
+//! The dashboard's Gate page: gate time over time, per ship, per issue
+//! and per test (see [`crate::gate_times`]), the runs, and flaky tests.
+
+use crate::config::Config;
+use crate::error::Result;
+use crate::measures::{DAY, mins};
+use serde_json::{Value, json};
+
+/// `YYYY-MM-DD` of a UTC day.
+pub fn date(ms: i64) -> String {
+    // Days to a civil date (H. Hinnant's algorithm).
+    let z = ms.div_euclid(DAY) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Minutes to one decimal, `-` when there is no number.
+fn m1(v: &Value) -> Value {
+    v.as_f64()
+        .map_or(json!("-"), |m| json!(format!("{:.1}", m)))
+}
+
+type Page = (&'static str, Vec<Value>, Value, Vec<Value>);
+
+pub fn page(p: &str, cfg: &Config, from: i64) -> Result<Page> {
+    let card = |label: &str, value: String, note: String| -> Value {
+        json!({"label": label, "value": value, "note": note})
+    };
+    let table = |title: &str, columns: &[&str], rows: Vec<Vec<Value>>| -> Value {
+        json!({"title": title, "columns": columns, "rows": rows})
+    };
+    let g = crate::gate_times::gates(p, from)?;
+    let r = crate::gate_times::report(p, from)?;
+    let list = |k: &str| r[k].as_array().cloned().unwrap_or_default();
+    let days = list("days");
+    let secs = r["seconds"].as_f64().unwrap_or(0.0);
+    let causes = list("red_causes");
+    let mut cards = vec![
+        card(
+            "Gate time",
+            mins((secs * 1000.0) as i64),
+            format!("{} run(s), {} cached", r["runs"], r["cached"]),
+        ),
+        card(
+            "Per landed issue",
+            r["per_landed_minutes"]
+                .as_f64()
+                .map_or("-".into(), |m| format!("{m:.1} min")),
+            format!(
+                "gate minutes in the window / {} issue(s) landed in it",
+                r["landed"]
+            ),
+        ),
+        card(
+            "Red",
+            r["red_share"]
+                .as_f64()
+                .map_or("-".into(), |s| format!("{s:.0}%")),
+            "of gate time went to red runs".into(),
+        ),
+        card(
+            "Median",
+            g["median_seconds"]
+                .as_i64()
+                .map_or("-".into(), |s| mins(s * 1000)),
+            "per gate run".into(),
+        ),
+        card(
+            "Flaky tests",
+            g["flaky"].as_array().map_or(0, Vec::len).to_string(),
+            "failed, then passed on the same tree".into(),
+        ),
+        card(
+            "Gate",
+            cfg.get("gate", "not set"),
+            format!("resources: {}", cfg.get("gate_resources", "none")),
+        ),
+    ];
+    let timed = r["timed_runs"].as_i64().unwrap_or(0);
+    if timed > 0 {
+        cards.push(card(
+            "Test time reported",
+            mins((r["test_seconds"].as_f64().unwrap_or(0.0) * 1000.0) as i64),
+            format!(
+                "test-seconds from test-times.txt, {timed} of {} run(s) reported; tests run side by side can add up to more than the gate took",
+                r["runs"]
+            ),
+        ));
+    }
+    let pick = |k: &str| -> Vec<Value> {
+        days.iter()
+            .map(|d| json!(((d[k].as_f64().unwrap_or(0.0)) * 10.0).round() / 10.0))
+            .collect()
+    };
+    let series = json!({"series": [
+        {"name": "gate minutes per day (UTC days)", "values": pick("minutes")},
+        {"name": "red gate minutes per day", "values": pick("red_minutes")},
+        {"name": "gate minutes per landed issue, per day", "values": pick("per_landed")},
+    ]});
+    let mut tables = vec![table(
+        "Gate time per day (UTC)",
+        &[
+            "Day",
+            "Runs",
+            "Cached",
+            "Gate minutes",
+            "Red minutes",
+            "Landed",
+            "Minutes per landed",
+            "Median minutes",
+        ],
+        days.iter()
+            .rev()
+            .map(|d| {
+                let day = date(d["day_ms"].as_i64().unwrap_or(0));
+                vec![
+                    json!(if d["partial"] == true {
+                        format!("{day} (part)")
+                    } else {
+                        day
+                    }),
+                    d["runs"].clone(),
+                    d["cached"].clone(),
+                    m1(&d["minutes"]),
+                    m1(&d["red_minutes"]),
+                    d["landed"].clone(),
+                    m1(&d["per_landed"]),
+                    m1(&d["median_minutes"]),
+                ]
+            })
+            .collect(),
+    )];
+    let mut ships = table(
+        "Ships",
+        &[
+            "Landed",
+            "Issues",
+            "Gate runs",
+            "Gate minutes",
+            "Red minutes",
+            "First gate to landed",
+        ],
+        list("ships")
+            .iter()
+            .map(|s| {
+                vec![
+                    s["landed_ms"].clone(),
+                    s["issues"].clone(),
+                    s["runs"].clone(),
+                    json!(format!(
+                        "{:.1}{}",
+                        s["minutes"].as_f64().unwrap_or(0.0),
+                        if s["before_window"] == true {
+                            " (from before the window)"
+                        } else {
+                            ""
+                        }
+                    )),
+                    m1(&s["red_minutes"]),
+                    json!(mins(s["lead_ms"].as_i64().unwrap_or(0))),
+                ]
+            })
+            .collect(),
+    );
+    ships["note"] = json!(
+        "each issue's share of every gate run it was in since it last landed; a batch run is shared between its issues"
+    );
+    tables.push(ships);
+    let mut issues = table(
+        "Issues by gate time",
+        &[
+            "Issue",
+            "Gate minutes",
+            "Runs",
+            "Red runs",
+            "Landed in the window",
+        ],
+        list("issues")
+            .iter()
+            .map(|i| {
+                vec![
+                    i["issue"].clone(),
+                    m1(&i["minutes"]),
+                    i["runs"].clone(),
+                    i["reds"].clone(),
+                    json!(if i["landed"] == true { "yes" } else { "no" }),
+                ]
+            })
+            .collect(),
+    );
+    issues["note"] = json!("a batch run's time is shared evenly between its issues");
+    tables.push(issues);
+    tables.push(table(
+        "Red gate time by recorded cause",
+        &["Cause", "Runs", "Minutes"],
+        causes
+            .iter()
+            .map(|c| vec![c["cause"].clone(), c["runs"].clone(), m1(&c["minutes"])])
+            .collect(),
+    ));
+    if timed > 0 {
+        let mut slow = table(
+            "Slowest tests",
+            &[
+                "Test",
+                "Median seconds",
+                "Latest seconds",
+                "Runs seen",
+                "Change (newest third vs oldest)",
+            ],
+            list("slow_tests")
+                .iter()
+                .map(|t| {
+                    vec![
+                        t["test"].clone(),
+                        t["median"].clone(),
+                        t["latest"].clone(),
+                        t["runs"].clone(),
+                        t["change"].as_f64().map_or(json!("-"), |c| json!(c)),
+                    ]
+                })
+                .collect(),
+        );
+        slow["note"] = json!("seconds from the runs where the test was among the 20 slowest");
+        tables.push(slow);
+    }
+    tables.push(table(
+        "Flaky tests",
+        &["Test", "Times"],
+        g["flaky"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| vec![f["test"].clone(), f["times"].clone()])
+            .collect(),
+    ));
+    tables.push(table(
+        "Gate runs",
+        &["When", "Members", "Result", "Seconds", "Failed tests"],
+        g["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| {
+                vec![
+                    r["at_ms"].clone(),
+                    r["members"].clone(),
+                    r["result"].clone(),
+                    r["seconds"].clone(),
+                    r["failed"].clone(),
+                ]
+            })
+            .collect(),
+    ));
+    Ok(("Gate", cards, series, tables))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_utc_days() {
+        assert_eq!(date(0), "1970-01-01");
+        assert_eq!(date(1_796_060_007_000), "2026-11-30");
+        assert_eq!(date(951_868_801_000), "2000-03-01");
+    }
+}

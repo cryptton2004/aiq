@@ -24,13 +24,14 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 // The page is split to keep each file short: the main page, then the
-// machines panel, the plan usage and the charts.
+// machines panel, the plan usage, the charts and All settings.
 const PAGE: &str = concat!(
     include_str!("dashboard.html"),
     "<script>\n",
     include_str!("dashboard_machines.js"),
     include_str!("dashboard_plan.js"),
     include_str!("dashboard_charts.js"),
+    include_str!("dashboard_settings.js"),
     "</script>\n</body>\n</html>\n"
 );
 
@@ -89,6 +90,9 @@ pub struct LanOpts<'a> {
     pub lan: bool,
     pub lan_port: Option<&'a str>,
     pub bind: Option<&'a str>,
+    /// Restart on the new exe when this one's file is replaced (`aiq serve`
+    /// itself; not a dashboard started inside another command).
+    pub follow: bool,
 }
 
 pub fn cmd_serve(
@@ -152,10 +156,24 @@ pub fn cmd_serve(
     // Each request on its own thread: the page asks for its parts at once,
     // and a slow part does not hold up the others. At most 16 at a time.
     let busy = std::sync::atomic::AtomicUsize::new(0);
+    let file = crate::installed::Exe::now()?;
     std::thread::scope(|sc| {
         if let Some(lan) = &lan {
             let h = &h;
             sc.spawn(move || crate::lan::run(h, lan));
+        }
+        if o.follow {
+            // Any update (`aiq update`, a copied file, the panel) reaches
+            // this dashboard too: it starts the new exe on the same port.
+            let (h, file) = (&h, &file);
+            sc.spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(5));
+                    if file.replaced() {
+                        respawn(h);
+                    }
+                }
+            });
         }
         for s in l.incoming() {
             let Ok(s) = s else { continue };
@@ -179,6 +197,8 @@ pub struct Req {
     pub path: String,
     headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Read from the LAN listener (another device), not 127.0.0.1.
+    pub lan: bool,
 }
 
 impl Req {
@@ -234,6 +254,7 @@ pub fn read<S: Read>(s: &mut S, lan: bool) -> Option<Req> {
         path,
         headers,
         body,
+        lan,
     })
 }
 
@@ -403,7 +424,7 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
             let (repo, cfg) = open(h, p)?;
             let body: Value = serde_json::from_slice(&req.body)
                 .map_err(|e| AiqError::usage(format!("bad JSON: {e}")))?;
-            crate::views_work::act(&repo, &cfg, &body)
+            crate::views_work::act(&repo, &cfg, &body, req.lan)
         }
         _ => Err(AiqError::new("NOT_FOUND", "no such route")),
     }

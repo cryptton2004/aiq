@@ -7,7 +7,7 @@
 //! short line: the issue and its title, why it was refused, and the commit
 //! it landed in, which the worker can `git show` when it needs more.
 
-use crate::config::Repo;
+use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::{events, git, proof};
@@ -131,14 +131,15 @@ pub fn relevant(repo: &Repo, cause: &str, not: &str, files: &[String]) -> Result
 /// The "no progress" rule for rework (design §16, item 19): when a build
 /// that follows a refusal changed none of the files (or, for a red gate,
 /// none of the tests) the refusal named, why. `None` when there was no
-/// refusal, it named nothing aiq can check, the rework touched it, or the
-/// owner answered after the refusal.
-pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String>> {
-    let notes: Vec<&str> = show["notes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|n| n["body"].as_str())
+/// refusal, it named nothing aiq can check, the rework touched it, the
+/// owner ruled on the issue since the last submit (a note of the owner's
+/// own, not one an aiq session wrote), or the builder said why the fix is
+/// elsewhere (`rework: <why>`, after the refusal) and the branch moved.
+pub fn no_progress(repo: &Repo, cfg: &Config, show: &Value, tip: &str) -> Result<Option<String>> {
+    let all: Vec<&Value> = show["notes"].as_array().into_iter().flatten().collect();
+    let notes: Vec<&str> = all
+        .iter()
+        .map(|n| n["body"].as_str().unwrap_or(""))
         .collect();
     let Some(r) = notes
         .iter()
@@ -146,20 +147,31 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
     else {
         return Ok(None);
     };
-    let Some(prev) = notes[..r]
-        .iter()
-        .rev()
-        .find_map(|b| b.strip_prefix("submitted ").map(str::trim))
-    else {
+    let Some(s) = notes[..r].iter().rposition(|b| b.starts_with("submitted ")) else {
         return Ok(None);
     };
+    let prev = notes[s].trim_start_matches("submitted ").trim();
     let refusal = notes[r];
-    // The owner answered after the refusal: their answer settles it, and
-    // the rework may follow it anywhere.
-    if notes[r + 1..]
-        .iter()
-        .any(|b| b.starts_with("answer:") || b.starts_with("owner:"))
-    {
+    // The owner ruled since the last submit: the ruling settles it, and the
+    // rework may follow it anywhere (a ruling written before the refusal
+    // counts too: the reviewer may not have seen it).
+    let prefix = cfg.get("session_prefix", "aiq-");
+    if all[s + 1..].iter().any(|n| {
+        let b = n["body"].as_str().unwrap_or("");
+        (b.starts_with("answer:") || b.starts_with("owner:"))
+            && !n["session"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with(prefix.as_str())
+    }) {
+        return Ok(None);
+    }
+    // The builder said why the fix is elsewhere, and committed it.
+    let reasoned = notes[r + 1..].iter().any(|b| {
+        b.strip_prefix("rework:")
+            .is_some_and(|w| w.trim().len() >= 20)
+    });
+    if reasoned && prev != tip && !git::ok(&repo.root, &["diff", prev, tip])?.trim().is_empty() {
         return Ok(None);
     }
     let cause = proof::refusal_cause(refusal).unwrap_or_default();
@@ -194,8 +206,19 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
         .lines()
         .map(str::to_string)
         .collect();
-    let touched = paths.iter().any(|p| changed.contains(p))
-        || tests.iter().any(|t| crate::mainred::touches(t, &changed));
+    // A test the gate was told was cited, and that no criterion cites now,
+    // was fixed in the evidence: the rework re-pointed it.
+    let id = show["issue"]["id"].as_str().unwrap_or("");
+    let c = crate::db::open()?;
+    let gated =
+        crate::db::kv_get(&c, &repo.project, &format!("gated-cites:{id}"))?.unwrap_or_default();
+    let cited_now = proof::cited_tests(&crate::integrate::criteria(show));
+    let repointed =
+        |t: &String| gated.split_whitespace().any(|g| g == t) && !cited_now.iter().any(|k| k == t);
+    let touched = paths.iter().any(|p| touches_path(p, &changed))
+        || tests
+            .iter()
+            .any(|t| repointed(t) || crate::mainred::touches(t, &changed));
     if touched {
         return Ok(None);
     }
@@ -206,8 +229,58 @@ pub fn no_progress(repo: &Repo, show: &Value, tip: &str) -> Result<Option<String
     )))
 }
 
+/// The one uncharged chance a "no progress" rework gets per refusal: the
+/// words that resume the builder, or `None` when this refusal already had
+/// it (kept in aiq's database, so a restart does not give it twice).
+pub fn clarify(repo: &Repo, id: &str, show: &Value, why: &str) -> Result<Option<String>> {
+    let refusal = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["body"].as_str())
+        .rfind(|b| b.starts_with("finish refused ["))
+        .unwrap_or("");
+    let key = format!("clarified:{id}");
+    let c = db::open()?;
+    if db::kv_get(&c, &repo.project, &key)?.as_deref() == Some(refusal) {
+        return Ok(None);
+    }
+    db::kv_set(&c, &repo.project, &key, refusal)?;
+    Ok(Some(format!(
+        "{why}. Change what it named; or, if the fix belongs elsewhere, commit that fix and write \
+         `ait note {id} \"rework: <why the fix is elsewhere>\"`, and aiq submits it for review"
+    )))
+}
+
+/// Is `p` (a file or a folder) among the changed paths? A folder counts
+/// when a changed path lies under it, by whole path parts: `tests/unit/a.rs`
+/// is under `tests`, `tests-old/a.rs` is not.
+fn touches_path(p: &str, changed: &[String]) -> bool {
+    let p = p.trim_end_matches('/');
+    changed
+        .iter()
+        .any(|c| c == p || c.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_folder_is_touched_by_a_change_under_it_by_whole_parts() {
+        let changed = vec!["tests/unit/a.rs".to_string(), "src/b.rs".to_string()];
+        assert!(super::touches_path("tests", &changed));
+        assert!(super::touches_path("tests/", &changed));
+        assert!(super::touches_path("src/b.rs", &changed));
+        assert!(!super::touches_path("test", &changed));
+        assert!(!super::touches_path(
+            "tests-old",
+            &["tests-old2/a.rs".to_string()]
+        ));
+        assert!(!super::touches_path(
+            "tests",
+            &["tests-old/a.rs".to_string()]
+        ));
+    }
+
     use super::*;
 
     #[test]
@@ -215,19 +288,19 @@ mod tests {
         // As job 236's brief had them: thousands of changed paths and a long
         // refusal. The brief keeps the title, the reason and the commit.
         let files: Vec<String> = (0..400)
-            .map(|i| format!("src/Game/Systems/Feature{i}/Handler{i}.cs"))
+            .map(|i| format!("src/App/Systems/Feature{i}/Handler{i}.cs"))
             .collect();
-        let v = json!({"title": "Add the lore index", "files": files,
+        let v = json!({"title": "Add the docs index", "files": files,
             "refusal": format!("finish refused [review]: tests do not run the index; findings:\n{}", "x".repeat(250)),
             "merge": "0123456789abcdef0123456789abcdef01234567"});
-        let l = line("LOR-3", &v);
+        let l = line("DOC-3", &v);
         assert_eq!(
             l,
-            "- LOR-3 (Add the lore index): refused for tests do not run the index; findings:; \
+            "- DOC-3 (Add the docs index): refused for tests do not run the index; findings:; \
              it landed in 0123456789 (`git show --stat 0123456789`)"
         );
         // Three precedents stay well under a kilobyte together.
-        assert!(3 * line("LOR-3", &v).len() < 1000, "{l}");
+        assert!(3 * line("DOC-3", &v).len() < 1000, "{l}");
         let long = json!({"title": "t", "refusal": "y".repeat(400), "merge": ""});
         let l = line("A-1", &long);
         assert!(l.ends_with("...; it later landed") && l.len() < 220, "{l}");

@@ -9,7 +9,7 @@
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
 use crate::git;
-use crate::publish::{self, Verdict};
+use crate::publish::Verdict;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -116,49 +116,11 @@ pub fn verdict_json(v: &Verdict) -> Value {
     }
 }
 
-/// One pass over the queue, oldest first. Main is linear, so a held entry
-/// holds every entry behind it.
+/// One pass over the queue (see [`crate::landed::drain`]) by the start of
+/// an integration pass.
 pub fn tick(repo: &Repo, cfg: &Config) -> Result<Value> {
-    let _lock = lock(repo)?;
-    let mut results = Vec::new();
-    let mut blocked_by: Option<String> = None;
-    for e in list(repo)? {
-        let subject = git::subject(&repo.root, &e.sha).unwrap_or_default();
-        let mut row = json!({"sha": e.sha, "subject": subject, "ref": e.refname});
-        if let Some(b) = &blocked_by {
-            row["state"] = json!("behind");
-            row["behind"] = json!(b);
-            results.push(row);
-            continue;
-        }
-        match publish::publish(repo, cfg, &e.sha)? {
-            Ok(p) => {
-                remove(repo, &e)?;
-                row["state"] = json!("published");
-                row["from"] = json!(p.from);
-                row["to"] = json!(p.to);
-                row["how"] = json!(p.how);
-                if !p.missing.is_empty() {
-                    row["missing"] = json!(p.missing);
-                }
-            }
-            Err(Verdict::Done) => {
-                remove(repo, &e)?;
-                row["state"] = json!("done");
-            }
-            Err(v @ Verdict::Stale { .. }) => {
-                remove(repo, &e)?;
-                merge(&mut row, verdict_json(&v));
-                row["state"] = json!("dropped");
-            }
-            Err(v) => {
-                merge(&mut row, verdict_json(&v));
-                blocked_by = Some(e.sha.clone());
-            }
-        }
-        results.push(row);
-    }
-    Ok(json!({ "main": publish::main_sha(repo, cfg)?, "results": results }))
+    let held = lock(repo)?;
+    crate::landed::drain(repo, cfg, &held, "tick")
 }
 
 pub fn merge(into: &mut Value, from: Value) {

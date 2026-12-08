@@ -1,5 +1,5 @@
-//! Waits a machine settles (the 2026-12-03 KNT-9-15 incident: a worker
-//! finished all but a check that needs KNT-9-10 on main, and asked the
+//! Waits a machine settles (the 2026-12-03 DOC-9-15 incident: a worker
+//! finished all but a check that needs DOC-9-10 on main, and asked the
 //! owner to answer once that merge landed).
 //!
 //! A worker that can finish only after another issue is done writes
@@ -30,7 +30,7 @@ fn notes(show: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The words of `text` shaped like issue ids (`KNT-9-10`, `CORE-12`),
+/// The words of `text` shaped like issue ids (`DOC-9-10`, `APP-12`),
 /// trailing punctuation taken off, in order.
 pub fn issue_ids(text: &str) -> Vec<String> {
     text.split_whitespace()
@@ -179,21 +179,21 @@ mod tests {
     #[test]
     fn a_wait_names_the_issue_it_waits_for() {
         assert_eq!(
-            target("wait: KNT-9-10 merged, its lore check needs it").as_deref(),
-            Some("KNT-9-10")
+            target("wait: DOC-9-10 merged, its docs check needs it").as_deref(),
+            Some("DOC-9-10")
         );
         assert_eq!(
-            target("wait: until 'Merge CORE-12' is on main").as_deref(),
-            Some("CORE-12")
+            target("wait: until 'Merge APP-12' is on main").as_deref(),
+            Some("APP-12")
         );
         assert_eq!(target("wait: a bit"), None);
         let show =
             |n: &[&str]| json!({"notes": n.iter().map(|b| json!({"body": b})).collect::<Vec<_>>()});
         assert_eq!(
-            open_wait(&show(&["wait: KNT-9-10 merged"])).map(|w| w.0),
-            Some("KNT-9-10".to_string())
+            open_wait(&show(&["wait: DOC-9-10 merged"])).map(|w| w.0),
+            Some("DOC-9-10".to_string())
         );
-        assert!(open_wait(&show(&["wait: KNT-9-10", "submitted abc"])).is_none());
-        assert!(open_wait(&show(&["wait: KNT-9-10", "answer: go on"])).is_none());
+        assert!(open_wait(&show(&["wait: DOC-9-10", "submitted abc"])).is_none());
+        assert!(open_wait(&show(&["wait: DOC-9-10", "answer: go on"])).is_none());
     }
 }

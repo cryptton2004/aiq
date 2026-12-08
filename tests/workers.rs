@@ -24,7 +24,7 @@ fn state(o: &common::Out, id: &str) -> String {
 fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let t = T::tenant("build");
     t.with_engine(
-        "workers = 1\nneeds_you_max = 1\ngoal = Ship the game\nideas_per_day = 1\n\
+        "workers = 1\nneeds_you_max = 1\ngoal = Ship the demo\nideas_per_day = 1\n\
          impact = git show --stat --format= HEAD\npolicy = oldest\n\
          review_rules = built.txt\nreview_facts = git diff --stat {base} {tip}\n",
     );
@@ -54,14 +54,14 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let filed = |title: &str, state: &str| {
         t.ait_ok(&[
             "add",
-            "CORE",
+            "APP",
             title,
             "--criteria",
             "x",
             "--state",
             state,
             "--as",
-            "aiq-build-CORE-9-99",
+            "aiq-build-APP-9-99",
         ])["issue"]["id"]
             .as_str()
             .unwrap()
@@ -132,7 +132,7 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
         "{calls:?}"
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{a}.1"))).unwrap();
-    assert!(brief.contains("Project goal: Ship the game"), "{brief}");
+    assert!(brief.contains("Project goal: Ship the demo"), "{brief}");
     assert!(brief.contains("1. A is built"), "{brief}");
     // No green gate yet and no `test_keys`: keys as the gate names them.
     assert!(
@@ -267,7 +267,7 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
             std::fs::write(t.cfg(), cfg).unwrap();
         }
         if n == 2 {
-            // The project prints its own keys for builders (FW-101-18).
+            // The project prints its own keys for builders (OPS-101-18).
             let cfg = std::fs::read_to_string(t.cfg()).unwrap();
             std::fs::write(t.cfg(), format!("{cfg}test_keys = tools/test-keys\n")).unwrap();
         }
@@ -319,6 +319,17 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     assert!(n["published"].as_i64().unwrap_or(0) >= 1, "{}", s.stdout);
     assert!(n["tokens"].as_i64().unwrap_or(0) > 0, "{}", s.stdout);
     assert!(n["money"].as_f64().unwrap_or(0.0) > 0.0, "{}", s.stdout);
+    // New tokens leave the cache reads out, and the parts add up.
+    let (all, new, cached) = (
+        n["tokens"].as_i64().unwrap_or(0),
+        n["new_tokens"].as_i64().unwrap_or(-1),
+        n["cache_read_tokens"].as_i64().unwrap_or(-1),
+    );
+    assert!(
+        new >= 0 && cached >= 0 && new + cached == all,
+        "{}",
+        s.stdout
+    );
     // Each trial reports its measures; every pick can be replayed.
     let tr = t.aiq_cfg(&["trial"]);
     assert!(
@@ -389,7 +400,7 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let c = t.ready("Build C on the laptop", "C is built");
     t.tick_until(&[], |_| t.issue(&c)["issue"]["state"] == "done");
     assert_eq!(t.read("laptop.txt"), "yes\n");
-    let wts = laptop.clone_dir().parent().unwrap().join("game.worktrees");
+    let wts = laptop.clone_dir().parent().unwrap().join("demo.worktrees");
     assert!(
         wts.join(format!("task-{c}")).is_dir(),
         "built on the laptop"
@@ -566,6 +577,47 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let needs = o.json["needs_you"].as_array().unwrap();
     assert!(!needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
 
+    // With standing advice (2026-12-05: six of eleven waits were builders
+    // aiq had stopped, all answered with the same words), a second stop
+    // starts the build once more in a fresh session with the advice, and
+    // only the stop after that waits on the owner.
+    let plain = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        format!("{plain}stop_advice = Run the tests in the foreground, filtered.\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
+    )
+    .unwrap();
+    let v = t.ready("Advised", "it is done");
+    t.tick_until(&fast, |o| state(o, &v) == "resumed");
+    let o = t.tick_until(&fast, |o| {
+        state(o, &v) == "resumed"
+            && worker(o, &v).unwrap()["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("Advice: Run the tests in the foreground"))
+    });
+    assert_ne!(t.issue(&v)["issue"]["state"], "blocked", "{}", o.stdout);
+    t.tick_until(&fast, |o| state(o, &v) == "blocked");
+    let calls: Vec<String> = t
+        .engine_calls()
+        .into_iter()
+        .filter(|c| c.starts_with(&format!("issue={v} ")))
+        .collect();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    // The advised run is a fresh session, told the stop and the advice.
+    assert!(!calls[2].contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.3"))).unwrap();
+    assert!(brief.contains("This is a new session"), "{brief}");
+    assert!(brief.contains("Run the tests in the foreground"), "{brief}");
+    t.ait_ok(&["state", &v, "dropped", "--reason", "test", "--force"]);
+    std::fs::write(t.cfg(), plain).unwrap();
+    // Its three stopped runs would open the breaker for what follows.
+    t.aiq_cfg(&["resume"]);
+
     // The plan usage limit (the 2026-12-02 overnight stall): a build that
     // dies on it is paused until the reset, not counted as a stop and not
     // sent to the owner; while the limit holds nothing is launched and
@@ -598,7 +650,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         "{calls:?}"
     );
     // Its session had grown to 200,000 tokens of context, more than a
-    // resume should replay on every request (CORE-7-05 read 430,000 per
+    // resume should replay on every request (APP-7-05 read 430,000 per
     // request): it carries on in a new session, told so by its brief.
     assert!(!last.contains("--resume"), "{calls:?}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{u}.2"))).unwrap();
@@ -625,7 +677,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(!idle.contains("usage limit"), "{}", o.stdout);
     t.ait_ok(&["state", &r, "dropped", "--reason", "test", "--force"]);
 
-    // A run that exits 0 while its subagent is still working (CORE-6-10's
+    // A run that exits 0 while its subagent is still working (APP-6-10's
     // job 70: "the subagent is still working", recorded as done) is not
     // finished: it is resumed and told to finish the work itself.
     std::fs::write(
@@ -666,7 +718,10 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     let q = t.ready("Colour", "the colour is set");
     t.ait_ok(&["note", &q, "question: which colour?"]);
-    let p = t.ait_ok(&["add", "CORE", "Big feature", "--state", "planned"])["issue"]["id"]
+    // The planned issue is the last number of its id group, so ait has no
+    // number left for a child there (2026-12-08: such an issue was planned
+    // again and again for 14 hours, each filing refused as group full).
+    let p = t.ait_ok(&["add", "APP-9-99", "Big feature", "--state", "planned"])["issue"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -685,6 +740,11 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
     let kids = kids["issues"].as_array().unwrap();
     assert!(kids.iter().all(|k| k["state"] != "idea"), "{}", o.stdout);
+    assert!(
+        kids.iter()
+            .all(|k| !k["id"].as_str().unwrap().starts_with("APP-9-")),
+        "{kids:?}"
+    );
     let first = kids[0]["id"].as_str().unwrap();
     let notes = t.issue(first)["notes"].to_string();
     assert!(notes.contains("origin: agent frame job"), "{notes}");
@@ -698,11 +758,72 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
     assert_eq!(kids["issues"].as_array().unwrap().len(), 2, "{kids}");
 
-    // A worker that repeats the same tool call 3 times with no commit
-    // makes no progress: stopped and resumed once with the reason.
+    // A plan ait refuses to file (a title over its limit) is planned once:
+    // the issue waits for the owner with ait's reason, the child filed
+    // before the refusal is dropped unbuilt, and later ticks plan nothing.
+    // Once the owner sets it back to planned it is planned again.
+    let long = "x".repeat(400);
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "build tool Bash ls\nbuild tool Bash ls\nbuild tool Bash ls\nbuild sleep 30\n",
+        format!("frame plan child: Fine | ok | ok works\nframe plan child: {long} | o | c\n"),
+    )
+    .unwrap();
+    let r = t.ait_ok(&["add", "APP", "Refused plan", "--state", "planned"])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The tick goes on: no aiq error, at most nothing left to do.
+    let calm = |o: &common::Out| o.code == 0 || o.json["error"]["code"] == "NOTHING_TO_DO";
+    let o = t.tick_until(&fast, |_| t.issue(&r)["issue"]["state"] == "blocked");
+    assert!(calm(&o), "{}", o.stdout);
+    let why = t.issue(&r)["issue"]["reason"].to_string();
+    assert!(
+        why.contains("could not record") && why.contains("300"),
+        "{why}"
+    );
+    let filed = t.ait_ok(&["list", "--parent", &r, "--all"]);
+    let filed = filed["issues"].as_array().unwrap();
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(filed[0]["state"], "dropped", "{filed:?}");
+    for _ in 0..2 {
+        let o = t.aiq_env(&["tick"], &fast);
+        assert!(calm(&o), "{}", o.stdout);
+    }
+    assert_eq!(t.issue(&r)["issue"]["state"], "blocked");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "frame plan child: Fine | ok | ok works\n",
+    )
+    .unwrap();
+    t.ait_ok(&[
+        "state",
+        &r,
+        "planned",
+        "--reason",
+        "owner fixed it",
+        "--force",
+    ]);
+    t.tick_until(&fast, |_| {
+        t.ait_ok(&["list", "--parent", &r])["issues"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1)
+    });
+    for k in t.ait_ok(&["list", "--parent", &r])["issues"]
+        .as_array()
+        .unwrap()
+    {
+        let k = k["id"].as_str().unwrap();
+        t.ait_ok(&["state", k, "dropped", "--reason", "test", "--force"]);
+    }
+
+    // A worker that repeats the same tool call 3 times with no commit and
+    // gets the same answer each time makes no progress: stopped and
+    // resumed once with the reason. (A poll whose answer changes is not a
+    // loop: builders polling a test run were stopped that way, 2026-12-04.)
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build tool Bash git status\nbuild tool Bash git status\nbuild tool Bash git status\n\
+         build sleep 30\n",
     )
     .unwrap();
     for k in kids["issues"].as_array().unwrap() {
@@ -714,13 +835,13 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
     assert!(why.contains("the same Bash call 3 times"), "{why}");
 
-    // The owner delegates (PenAndPaperPOC, 2026-12-03: a delegation of 26
+    // The owner delegates (2026-12-03: a delegation of 26
     // ids claimed them all at once and dropped the rest at ait's WIP
     // limit). The ids are queued and nothing is claimed; the next free
     // workers start them in order: the ready issue is built, the idea
     // framed. The blocked issue shows its question instead.
     let d = t.ready("Delegated", "it is done");
-    let idea = t.ait_ok(&["add", "CORE", "An idea", "--state", "idea"])["issue"]["id"]
+    let idea = t.ait_ok(&["add", "APP", "An idea", "--state", "idea"])["issue"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -774,9 +895,114 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
     }
 
+    // Triage (triage_jobs = on): with planning jobs off, a builder's
+    // question would wait on the owner. A triage worker on another model
+    // settles it from a line of the decisions file on main; aiq applies it
+    // as its own answer, lists it under "Decided for you" (not counted as
+    // open), and the owner can overrule it, which gives the stop back.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        cfg.replace("frame_jobs = on\n", "frame_jobs = off\n") + "triage_jobs = on\n",
+    )
+    .unwrap();
+    t.git(&["add", "DECISIONS.md"]);
+    t.git(&["commit", "-q", "-m", "owner decisions"]);
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "triage plan action: decided\ntriage plan why: the palette rule settles it\n\
+         triage plan rule: Colours come from the palette file.\ntriage plan answer: Use the palette's red.\n",
+    )
+    .unwrap();
+    let q = t.ready("Shade", "the shade is set");
+    t.ait_ok(&["note", &q, "question: which shade?"]);
+    let triage = |o: &common::Out| {
+        o.json["workers"].as_array().and_then(|a| {
+            a.iter()
+                .find(|r| r["issue"] == q.as_str() && r["kind"] == "triage")
+                .cloned()
+        })
+    };
+    let o = t.tick_until(&fast, |o| {
+        triage(o).is_some_and(|r| r["state"] == "started")
+    });
+    assert_eq!(triage(&o).unwrap()["model"], "opus", "{}", o.stdout);
+    // Paused, so nothing builds it once triage has answered.
+    t.aiq_cfg(&["pause", "--reason", "triage scene"]);
+    let o = t.tick_until(&fast, |o| {
+        triage(o).is_some_and(|r| r["state"] == "applied")
+    });
+    let notes = t.issue(&q)["notes"].to_string();
+    assert!(
+        notes.contains("answer: Use the palette's red. (triage job")
+            && notes.contains("from the decisions file"),
+        "{notes}"
+    );
+    assert_eq!(t.issue(&q)["issue"]["state"], "ready", "{}", o.stdout);
+    let job = triage(&o).unwrap()["job"].as_i64().unwrap();
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{q}.1"))).unwrap();
+    assert!(
+        brief.starts_with("# Triage") && brief.contains("palette file"),
+        "{brief}"
+    );
+    {
+        let s = t.serve();
+        let p = s.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let w = s.json(&format!("/api/{p}/waits"));
+        let d = w["decided"].as_array().unwrap();
+        assert!(
+            d.iter().any(|i| i["id"] == q.as_str() && i["job"] == job),
+            "{w}"
+        );
+        assert!(
+            !w["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["id"] == q.as_str()),
+            "{w}"
+        );
+        let (code, r) = s.act(&p, &format!(r#"{{"do":"overrule","id":"{job}"}}"#));
+        assert_eq!(code, 200, "{r}");
+        let w = s.json(&format!("/api/{p}/waits"));
+        assert!(w["decided"].as_array().unwrap().is_empty(), "{w}");
+        assert!(
+            w["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|i| i["id"] == q.as_str()),
+            "{w}"
+        );
+    }
+    let issue = t.issue(&q);
+    assert_eq!(issue["issue"]["state"], "blocked", "{issue}");
+    assert!(
+        issue["issue"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("overruled triage job"),
+        "{issue}"
+    );
+    // Once overruled, it stays the owner's: no triage takes it again.
+    t.aiq_cfg(&["resume"]);
+    let o = t.aiq_env(&["tick"], &fast);
+    assert!(triage(&o).is_none(), "{}", o.stdout);
+    t.ait_ok(&["state", &q, "dropped", "--reason", "test", "--force"]);
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        cfg.replace("triage_jobs = on\n", "")
+            .replace("frame_jobs = off\n", "frame_jobs = on\n"),
+    )
+    .unwrap();
+
     // A worker that can finish only once another issue is done says so
-    // with a `wait:` note (KNT-9-15, 2026-12-03, asked the owner to answer
-    // once KNT-9-10 was on main). aiq gives its claim back and ait keeps it
+    // with a `wait:` note (DOC-9-15, 2026-12-03, asked the owner to answer
+    // once DOC-9-10 was on main). aiq gives its claim back and ait keeps it
     // out of `next`; it never waits on the owner. Once the other issue is
     // done, its builder resumes in the same session.
     let x = t.ready("Merge first", "it is merged");
@@ -881,6 +1107,21 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .find(|r| r[0]["job"] == job)
         .unwrap_or_else(|| panic!("{running}"));
     assert_eq!(row[4]["do"], "stop", "{running}");
+    // The old Time page's address shows Builders, which holds the time
+    // split too (the two pages showed the same charts).
+    let time = srv.json(&format!("/api/{p}/page/time"));
+    assert_eq!(time["title"], "Builders", "{time}");
+    assert!(
+        builders["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["title"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("Where the time went")),
+        "{builders}"
+    );
     let view = srv.json(&format!("/api/{p}/job/{job}"));
     assert_eq!(view["stoppable"], true, "{view}");
     assert!(view["steps"].is_array(), "{view}");
@@ -907,7 +1148,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(view["dir"].is_string(), "{view}");
     assert!(view["steps"].to_string().contains("Bash ls"), "{view}");
 
-    // A `test:` key with spaces is criterion text, not a test (FW-100-76:
+    // A `test:` key with spaces is criterion text, not a test (OPS-100-76:
     // aiq read it as `test:a`). It goes straight back to the builder at
     // submit: no review, no gate.
     let t = T::tenant("spaced");
@@ -937,7 +1178,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 
     // The gate runs beside scheduling in `aiq run`: a ready issue starts
-    // building while a slow gate is still running (PenAndPaperPOC,
+    // building while a slow gate is still running (seen
     // 2026-12-03: builders waited out every 45-minute gate).
     std::fs::write(t.ctl(), "sleep 12\n").unwrap();
     std::fs::write(
@@ -970,9 +1211,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     common::agent::wait_for(|| t.issue(&g)["issue"]["state"] == "done");
     drop(run);
 
-    // aiq's own engine errors (PenAndPaperPOC, 2026-12-04: 18 of 29 failed
+    // aiq's own engine errors (2026-12-04: 18 of 29 failed
     // builds died in 0 ms on "No conversation found", tripped the breaker
-    // and blocked FRM-105-20, 21 and 25). The scripted engine, like the
+    // and blocked WEB-105-20, 21 and 25). The scripted engine, like the
     // real one, fails at once on a session it never started. One failed
     // job opens this project's breaker, so any that counts would show.
     let t = T::tenant("lost");
@@ -983,7 +1224,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
          verify verdict pass\n",
     )
     .unwrap();
-    // FRM-105-21's job 420: a ready issue still claimed by its builder's
+    // WEB-105-21's job 420: a ready issue still claimed by its builder's
     // session with no earlier job to resume. It starts a new session, not
     // a resume of a session id nobody made.
     let k = t.ready("Claimed", "it builds");
@@ -1012,7 +1253,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let o = t.aiq_env(&["tick"], &lane);
     assert_eq!(state(&o, &n), "started", "{}", o.stdout);
     // Another issue takes the one place in review, its review not done.
-    let x = t.ait_ok(&["add", "CORE", "In review", "--criteria", "criterion 1"])["issue"]["id"]
+    let x = t.ait_ok(&["add", "APP", "In review", "--criteria", "criterion 1"])["issue"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1032,12 +1273,11 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.git_in(&wt, &["commit", "-q", "-m", "build x"]);
     let sha = t.git_in(&wt, &["rev-parse", "HEAD"]);
     t.submit(&x, &sha, &["test:X.Works"]);
-    let rev = t.ait_ok(&[
-        "add", "CORE", "Review x", "--type", "review", "--parent", &x,
-    ])["issue"]["id"]
-        .as_str()
-        .unwrap()
-        .to_string();
+    let rev =
+        t.ait_ok(&["add", "APP", "Review x", "--type", "review", "--parent", &x])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
     t.ait_ok(&["claim", &rev, "--as", "r1"]);
     let o = t.tick_until(&lane, |o| state(o, &n) == "held");
     let why = worker(&o, &n).unwrap()["reason"].as_str().unwrap();
@@ -1050,6 +1290,17 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             r["state"] == "idle" && r["reason"].to_string().contains("review lane is full")
         });
     assert!(idle, "{}", o.stdout);
+    // Ready work that does not start is an alarm that says why (2026-12-05:
+    // four idle slots and ready work for four hours, and nothing said so).
+    // A minute lasts 1 ms here, so idle_alarm_minutes = 30 is 30 ms.
+    let mut env = lane.to_vec();
+    env.push(("AIQ_TEST_MINUTE_MS", "1"));
+    let st = t.aiq_env(&["status"], &env);
+    let alarm =
+        st.json["needs_you"].as_array().unwrap().iter().any(|a| {
+            a["kind"] == "idle" && a["reason"].to_string().contains("review lane is full")
+        });
+    assert!(alarm, "{}", st.stdout);
     assert!(
         !t.engine_calls()
             .iter()
@@ -1095,6 +1346,29 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             .count();
         assert_eq!(held, 1, "one event for the hold: {}", b["log"]);
     }
+    // A lane full only of work no gate can move is not gate pressure
+    // (2026-12-05: 8/8 in review, all queued for publish or held for the
+    // owner, and four slots idle for four hours): with N held at a
+    // protected path, the next ready issue starts, and the tick says why.
+    let plain = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(t.cfg(), format!("{plain}protected_paths = n.txt\n")).unwrap();
+    t.tick_until(&lane, |o| {
+        o.json["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| r["issue"] == n.as_str() && r["state"] == "held")
+    });
+    let m2 = t.ready("Next while held", "it starts");
+    let o = t.tick_until(&lane, |o| state(o, &m2) == "started");
+    let note = o.json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["state"] == "note" && r["reason"].to_string().contains("no gate can move"));
+    assert!(note, "{}", o.stdout);
+    t.ait_ok(&["state", &m2, "dropped", "--reason", "test", "--force"]);
+    std::fs::write(t.cfg(), plain).unwrap();
     t.tick_until(&lane, |_| t.issue(&n)["issue"]["state"] == "done");
 
     // The builder's session is gone when the review sends the work back:
@@ -1120,6 +1394,14 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         })
     });
     assert_eq!(state(&o, &l), "resumed", "{}", o.stdout);
+    // The tick only starts the fresh session's worker: wait for its engine.
+    common::agent::wait_for(|| {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={l} attempt=")))
+            .count()
+            >= 3
+    });
     let calls: Vec<String> = t
         .engine_calls()
         .into_iter()
@@ -1207,15 +1489,48 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(!blind.contains("+beta-unshown"), "{blind}");
     assert!(!blind.contains("+gamma-skipped"), "{blind}");
     assert!(blind.contains("## Files not shown above"), "{blind}");
-    assert!(blind.contains("-- \"b.txt\"`"), "{blind}");
+    assert!(blind.contains(" -- 'b.txt'`"), "{blind}");
     assert!(!blind.contains("- `a.txt`"), "{blind}");
     assert!(blind.contains("## Files left out\n"), "{blind}");
     assert!(blind.contains("- `deps.lock`\n"), "{blind}");
     assert!(blind.contains("Every changed file must be read"), "{blind}");
     assert!(!blind.contains("Judge from the diff above"), "{blind}");
-    // The second review's session reads b.txt with git: the change lands.
+    // The review runs again, uncharged, with b.txt's diff in its brief
+    // (four passing reviews were thrown away for reading by folder,
+    // 2026-12-04): it reads it and the change lands.
+    assert!(
+        why.contains("reviewed again with their diff in the brief"),
+        "{why}"
+    );
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
     assert_eq!(t.issue(&rev)["issue"]["state"], "done");
+    let again = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.2"))).unwrap();
+    assert!(again.contains("+beta-unshown"), "{again}");
+    assert!(!again.contains("## Files not shown above"), "{again}");
+
+    // A fail that names a file and line it read goes back to the builder
+    // even though the reviewer left a file unread: five fails naming one
+    // real defect were refused that way, and it reached the builder four
+    // hours late (2026-12-04).
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write c.txt gamma-inline
+build write d.txt delta-unshown
+build commit
+         build check test:Read.Works
+verify verdict fail tests c.txt:1 nothing runs it
+",
+    )
+    .unwrap();
+    let c = t.ready("Large again", "it is large again");
+    t.tick_until(&[], |_| {
+        t.issue(&c)["issue"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("finish refused [review]: "))
+    });
+    let reason = t.issue(&c)["issue"]["reason"].as_str().unwrap().to_string();
+    assert!(reason.contains("c.txt:1 | nothing runs it"), "{reason}");
+    assert!(!reason.contains("wake: owner"), "{reason}");
 }
 
 #[test]
@@ -1364,6 +1679,8 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
             && why.contains("built.txt"),
         "{why}"
     );
+    // The first time, uncharged, it is told how to say the fix is elsewhere.
+    assert!(why.contains("rework: <why the fix is elsewhere>"), "{why}");
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "blocked");
     let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
     assert!(
@@ -1371,19 +1688,25 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         "{reason}"
     );
     // The blocked issue keeps its builder's claim. The owner drops it in
-    // ait itself: the next tick releases aiq's claim, and ait's own check
-    // has nothing left to report about it.
+    // ait itself: no claim is left on it, and ait's own check has nothing
+    // to report about it. A recent ait (v0.3.5 does) frees the claim on
+    // `dropped`; with an older ait the next tick releases aiq's claim.
     assert_eq!(t.issue(&a)["claim"]["session"], format!("aiq-build-{a}"));
     t.ait_ok(&["state", &a, "dropped", "--reason", "not wanted", "--force"]);
     let o = t.aiq_cfg(&["tick"]);
-    assert_eq!(o.code, 0, "{}", o.stdout);
-    let row = o.json["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["issue"] == a.as_str() && r["state"] == "released")
-        .unwrap_or_else(|| panic!("no released row: {}", o.stdout));
-    assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+    if t.issue(&a)["claim"]["session"].is_null() && o.code != 0 {
+        // ait freed it: the tick has nothing to release.
+        assert_eq!(o.json["error"]["code"], "NOTHING_TO_DO", "{}", o.stdout);
+    } else {
+        assert_eq!(o.code, 0, "{}", o.stdout);
+        let row = o.json["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["issue"] == a.as_str() && r["state"] == "released")
+            .unwrap_or_else(|| panic!("no released row: {}", o.stdout));
+        assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+    }
     assert!(t.issue(&a)["claim"]["session"].is_null(), "{}", t.issue(&a));
     let check = t.ait(&["check"]);
     assert!(
@@ -1420,10 +1743,18 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let brief = second().unwrap();
     assert!(brief.contains("This is review round 2"), "{brief}");
     assert!(
-        brief.contains("- round 1: tests | built.txt:1 | nothing runs it"),
+        brief.contains("- R1.1: tests | built.txt:1 | nothing runs it"),
         "{brief}"
     );
+    assert!(brief.contains("`earlier: <id> | holds`"), "{brief}");
     assert!(brief.contains("## How to judge a re-review"), "{brief}");
+    // It also sees the owner's ruling, as part of the outcome: a reviewer
+    // that never saw one failed a change for following it (2026-12-04).
+    assert!(
+        brief.contains("## The owner's rulings on this issue")
+            && brief.contains("- answer: built.txt is right as it is"),
+        "{brief}"
+    );
 
     // With `recheck`, the rework of a red gate runs the tests that failed
     // again before its review (one issue went red on the same test seven
@@ -1474,6 +1805,52 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     // touched nothing named Built.Works ("no progress" would have refused it).
     t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
     assert_eq!(t.gate_calls().len(), gates + 1);
+
+    // Proof only a reviewer can give (2026-12-04: a check that already held
+    // could not finish, as no test proves it). Even at risk-low its review
+    // runs, and the blind brief asks the reviewer to check it.
+    std::fs::write(t.ctl(), "").unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write d.txt d\nbuild commit\nbuild check review:\nverify verdict pass\n",
+    )
+    .unwrap();
+    let d = t.ready("Build D", "D already holds");
+    t.ait_ok(&["edit", &d, "--labels", "risk-low"]);
+    t.tick_until(&[], |_| t.issue(&d)["issue"]["state"] == "done");
+    let revs = t.ait_ok(&["list", "--parent", &d, "--type", "review", "--all"]);
+    let rev = revs["issues"][0]["id"].as_str().unwrap().to_string();
+    assert!(
+        t.engine_calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("issue={rev} "))),
+        "a review only a reviewer can prove was skipped"
+    );
+    let blind = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{rev}.1"))).unwrap();
+    assert!(
+        blind.contains("## Proved by your review")
+            && blind.contains("1. D already holds (proof: review:)"),
+        "{blind}"
+    );
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{d}.1"))).unwrap();
+    assert!(brief.contains("`review:` for what only"), "{brief}");
+
+    // A red that only the evidence caused is fixed in the evidence
+    // (2026-12-04: the gate found no test by a cited name, the builder
+    // re-pointed its evidence, and aiq blocked that as "no progress").
+    std::fs::write(t.ctl(), "nocite Cart.Group\n").unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write e.txt e\non 1 build commit\non 1 build check test:Cart.Group\n\
+         on 2 build write e2.txt e\non 2 build commit\non 2 build check test:Cart.Works\n\
+         verify verdict pass\n",
+    )
+    .unwrap();
+    let e = t.ready("Build E", "E is built");
+    t.tick_until(&[], |_| t.issue(&e)["issue"]["state"] == "done");
+    let notes = t.issue(&e)["notes"].to_string();
+    assert!(notes.contains("no such test: Cart.Group"), "{notes}");
+    assert!(!notes.contains("no progress"), "{notes}");
 }
 
 #[test]

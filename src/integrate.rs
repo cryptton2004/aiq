@@ -39,7 +39,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         "gate.lock",
         "another aiq is integrating in this repository",
     )?;
-    let max = cfg.number("batch_max", 3)?.max(1) as usize;
+    let max = cfg.num("batch_max")?.max(1) as usize;
     let queued = reconcile::queued_ids(repo, cfg)?;
     let mut rows = jobs::recover(repo)?;
     let mut members: Vec<Member> = Vec::new();
@@ -48,9 +48,19 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             continue;
         };
         match prepare(&ait, repo, cfg, id, &queued) {
-            Ok(Prep::Row(r)) => rows.push(r),
+            Ok(Prep::Row(r)) => {
+                // A member of a green gate left out again: written once.
+                if crate::outcome::is_green(repo, id)? {
+                    crate::outcome::row(repo, cfg, &r)?;
+                }
+                rows.push(r);
+            }
             Ok(Prep::Ready(m)) => members.push(m),
-            Err(e) => rows.push(error_row(id, &e)),
+            Err(e) => {
+                let r = error_row(id, &e);
+                crate::outcome::row(repo, cfg, &r)?;
+                rows.push(r);
+            }
         }
     }
     if !members.is_empty()
@@ -91,7 +101,14 @@ pub struct Member {
 
 fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
     if let Some(merge) = reconcile::merged_on_main(repo, cfg, id)? {
-        return Ok(Prep::Row(reconcile::complete(ait, repo, cfg, id, &merge)?));
+        let r = reconcile::complete(ait, repo, cfg, id, &merge)?;
+        crate::outcome::settled(repo, id)?;
+        return Ok(Prep::Row(r));
+    }
+    if let Some(why) = crate::outcome::parked(repo, id)? {
+        let mut r = waiting(id, "parked", &why);
+        r["next"] = json!(format!("aiq unpark {id}"));
+        return Ok(Prep::Row(r));
     }
     if queued.iter().any(|q| q == id) {
         return Ok(Prep::Row(waiting(
@@ -123,12 +140,31 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
         let msg = format!("{id}'s evidence cannot hold: {}", bad.join("; "));
         return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
     }
+    let bad = crate::proofkinds::bad_file_keys(repo, id, &repo.main_ref(cfg), &auth.tip, &crit)?;
+    if !bad.is_empty() {
+        let msg = format!("{id}'s evidence cannot hold: {}", bad.join("; "));
+        return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
+    }
+    if let Some(why) = crate::proofkinds::changed_since_review(repo, id, &crit)? {
+        let msg = format!("{id} is not proven: {why}");
+        return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
+    }
     if let Some(msg) = crate::protected::check(repo, cfg, id, &auth.tip)? {
         return Ok(Prep::Row(hold(ait, repo, id, &msg, false)?));
     }
+    let cited = proof::cited_tests(&crit);
+    // What the gate is told it must run: a red that names one of these,
+    // re-pointed later, was fixed in the evidence (repairs::no_progress).
+    let c = crate::db::open()?;
+    crate::db::kv_set(
+        &c,
+        &repo.project,
+        &format!("gated-cites:{id}"),
+        &cited.join(" "),
+    )?;
     Ok(Prep::Ready(Member {
         id: id.to_string(),
-        cited: proof::cited_tests(&crit),
+        cited,
         auth,
     }))
 }
@@ -480,8 +516,8 @@ fn refuse(
 ) -> Result<Value> {
     let show = ait.show(id)?;
     let notes = show["notes"].as_array().cloned().unwrap_or_default();
-    let same = cfg.number("refuse_blocked_same", 2)? as usize;
-    let total = cfg.number("refuse_blocked_total", 3)? as usize;
+    let same = cfg.num("refuse_blocked_same")? as usize;
+    let total = cfg.num("refuse_blocked_total")? as usize;
     let known = match red {
         Some(_) => crate::repeat::earlier(repo, id)?,
         None => Default::default(),
@@ -491,7 +527,12 @@ fn refuse(
         (_, Some((f, _))) => f.clone(),
         _ => crate::repeat::red_tests(m),
     };
-    let (state, is_same) = proof::rework_state(&notes, cause, msg, &tests, same, total);
+    let (state, is_same) = if cause == "review" {
+        let rounds = cfg.num("review_rounds")? as usize;
+        crate::review_history::review_state(&notes, msg, same, total, rounds)
+    } else {
+        proof::rework_state(&notes, cause, msg, &tests, same, total)
+    };
     let mut full = msg.to_string();
     if let Some(r) = red
         && is_same
