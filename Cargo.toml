@@ -1,6 +1,6 @@
 [package]
 name = "aiq"
-version = "0.8.4"
+version = "0.8.5"
 edition = "2024"
 publish = false
 description = "Standalone merge queue and worker dispatch for an ait-tracked repository"
