@@ -1102,6 +1102,14 @@ protected path, the breaker, approvals or spend.
 - The planner writes `child: <title> | <outcome> | <criterion>; ...`,
   `needs: <n> <m>`, `answer: <text>` or `owner: <question>` lines to
   `AIQ_PLAN`. `owner:`, or nothing usable, blocks the issue for you.
+- Children are filed in the parent's id group; when that group has no free
+  number left, ait places them in another (`--group auto`), as it does for
+  reviews. A plan aiq still cannot file is never planned again in a loop:
+  an error ait would give again blocks the issue for you at once
+  (`aiq could not file the planned child issues: <ait's message>. Filed so
+  far: <ids or none>. NEXT: ...`, row `blocked`); a passing one (ait busy
+  or slow) gives row `file_failed` and one more planning job, and a second
+  failure in a row blocks it. Children already filed stay.
 - A tick with nothing else to do still names issues it skipped, in the
   `NOTHING_TO_DO` message (`skipped <ID>: <reason>`).
 

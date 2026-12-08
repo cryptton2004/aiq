@@ -253,7 +253,17 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-08, api 1 (latest)**: a gate may write `test-times.txt`
+- **2026-12-08, api 1 (latest)**: frame jobs file their children with
+  `--group auto` on an ait that has `group-auto` (on an older ait, once more
+  in the newest group with room after `GROUP_FULL`), as reviews already
+  did. A plan whose filing fails no longer stops the tick or gets planned
+  again in a loop: a new event `frame` `file_failed` (`job`, `reason`,
+  `code`) is written, and the issue is blocked for the owner (row `blocked`,
+  plus a `frame` `owner` event) at once when ait's error is not retryable,
+  or at the second failure in a row; a retryable first failure gives the
+  new frame row state `file_failed`.
+
+- **2026-12-08, api 1 (earlier)**: a gate may write `test-times.txt`
   (`<key><TAB><seconds>` per line) in `GATE_RESULTS_DIR`. A `gate` `green`
   or `red` event gains `holdout_seconds` (when a holdout ran) and, when
   the gate or holdout reported times, `tests_timed`, `test_seconds` and

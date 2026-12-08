@@ -718,7 +718,10 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     let q = t.ready("Colour", "the colour is set");
     t.ait_ok(&["note", &q, "question: which colour?"]);
-    let p = t.ait_ok(&["add", "APP", "Big feature", "--state", "planned"])["issue"]["id"]
+    // The planned issue is the last number of its id group, so ait has no
+    // number left for a child there (2026-12-08: such an issue was planned
+    // again and again for 14 hours, each filing refused as group full).
+    let p = t.ait_ok(&["add", "APP-9-99", "Big feature", "--state", "planned"])["issue"]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -737,6 +740,11 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
     let kids = kids["issues"].as_array().unwrap();
     assert!(kids.iter().all(|k| k["state"] != "idea"), "{}", o.stdout);
+    assert!(
+        kids.iter()
+            .all(|k| !k["id"].as_str().unwrap().starts_with("APP-9-")),
+        "{kids:?}"
+    );
     let first = kids[0]["id"].as_str().unwrap();
     let notes = t.issue(first)["notes"].to_string();
     assert!(notes.contains("origin: agent frame job"), "{notes}");
