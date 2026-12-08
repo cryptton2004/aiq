@@ -1102,6 +1102,17 @@ protected path, the breaker, approvals or spend.
 - The planner writes `child: <title> | <outcome> | <criterion>; ...`,
   `needs: <n> <m>`, `answer: <text>` or `owner: <question>` lines to
   `AIQ_PLAN`. `owner:`, or nothing usable, blocks the issue for you.
+- Children are filed in the parent's id group; when that group has no free
+  number left, ait places them in another (`--group auto`), as it does for
+  reviews. They are filed planned and made ready only once all of them and
+  their `needs` links are in, so a half-filed plan never starts a build.
+- A plan aiq cannot record in ait is never planned again in a loop: the
+  issue is blocked for you (`aiq could not record frame job <n>'s plan in
+  ait: <ait's message>. Dropped the children it had filed: <ids or none>.
+  NEXT: ...`, row `blocked`), and the children it had filed are dropped.
+  Until the issue changes in ait (for example you set it back to planned),
+  aiq does not plan it again, even if blocking it failed (row `not_filed`).
+  An issue whose children are all dropped can be planned again.
 - A tick with nothing else to do still names issues it skipped, in the
   `NOTHING_TO_DO` message (`skipped <ID>: <reason>`).
 

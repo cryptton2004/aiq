@@ -194,7 +194,9 @@ ait only when a worker starts on it, so ait's `wip.in_progress` should be at
 least `workers`; the dashboard warns when it is lower, and an issue ait
 refuses to let aiq claim just waits for the next slot. When nothing is ready
 to build, a free worker frames the next idea or feature ait offers with
-`ait next --frame` (set `frame_when_idle = off` to stop that).
+`ait next --frame` (set `frame_when_idle = off` to stop that). If ait
+refuses the plan's child issues, the issue waits for you on Waits on me
+with ait's reason; aiq does not plan it again until you change it in ait.
 
 aiq resumes only sessions whose first turn it saw. If the engine still
 cannot find one (`No conversation found`), or fails before its first turn,
