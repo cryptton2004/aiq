@@ -758,6 +758,64 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
     assert_eq!(kids["issues"].as_array().unwrap().len(), 2, "{kids}");
 
+    // A plan ait refuses to file (a title over its limit) is planned once:
+    // the issue waits for the owner with ait's reason, the child filed
+    // before the refusal is dropped unbuilt, and later ticks plan nothing.
+    // Once the owner sets it back to planned it is planned again.
+    let long = "x".repeat(400);
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!("frame plan child: Fine | ok | ok works\nframe plan child: {long} | o | c\n"),
+    )
+    .unwrap();
+    let r = t.ait_ok(&["add", "APP", "Refused plan", "--state", "planned"])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The tick goes on: no aiq error, at most nothing left to do.
+    let calm = |o: &common::Out| o.code == 0 || o.json["error"]["code"] == "NOTHING_TO_DO";
+    let o = t.tick_until(&fast, |_| t.issue(&r)["issue"]["state"] == "blocked");
+    assert!(calm(&o), "{}", o.stdout);
+    let why = t.issue(&r)["issue"]["reason"].to_string();
+    assert!(
+        why.contains("could not record") && why.contains("300"),
+        "{why}"
+    );
+    let filed = t.ait_ok(&["list", "--parent", &r, "--all"]);
+    let filed = filed["issues"].as_array().unwrap();
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(filed[0]["state"], "dropped", "{filed:?}");
+    for _ in 0..2 {
+        let o = t.aiq_env(&["tick"], &fast);
+        assert!(calm(&o), "{}", o.stdout);
+    }
+    assert_eq!(t.issue(&r)["issue"]["state"], "blocked");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "frame plan child: Fine | ok | ok works\n",
+    )
+    .unwrap();
+    t.ait_ok(&[
+        "state",
+        &r,
+        "planned",
+        "--reason",
+        "owner fixed it",
+        "--force",
+    ]);
+    t.tick_until(&fast, |_| {
+        t.ait_ok(&["list", "--parent", &r])["issues"]
+            .as_array()
+            .is_some_and(|a| a.len() == 1)
+    });
+    for k in t.ait_ok(&["list", "--parent", &r])["issues"]
+        .as_array()
+        .unwrap()
+    {
+        let k = k["id"].as_str().unwrap();
+        t.ait_ok(&["state", k, "dropped", "--reason", "test", "--force"]);
+    }
+
     // A worker that repeats the same tool call 3 times with no commit and
     // gets the same answer each time makes no progress: stopped and
     // resumed once with the reason. (A poll whose answer changes is not a

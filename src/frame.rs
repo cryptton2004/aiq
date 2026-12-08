@@ -30,7 +30,7 @@ use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::{git, jobs, launch, review};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -120,12 +120,16 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
         if !issue["claim"].is_null() || crate::guard::unpromoted_idea(ait, cfg, id)?.is_some() {
             continue;
         }
-        // Framed once (by aiq or by hand): its children carry the work.
         let show = ait.show(id)?;
+        // Its last plan could not be filed: the owner looks first.
+        if not_filed_since(repo, id, &show)? {
+            continue;
+        }
+        // Framed once (by aiq or by hand): its children carry the work.
         if notes(&show).iter().any(|n| n.starts_with("framed into "))
             || ait.call(&["list", "--parent", id, "--all"])?["issues"]
                 .as_array()
-                .is_some_and(|a| !a.is_empty())
+                .is_some_and(|a| a.iter().any(|k| k["state"] != "dropped"))
         {
             continue;
         }
@@ -383,15 +387,26 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
         // A plan aiq could not file must not send the issue back to be
         // planned again and again (2026-12-08: one issue was planned for
         // 14 hours while ait refused each filing), nor stop the tick.
-        match apply(ait, repo, &id, job, d["mode"].as_str().unwrap_or(""), &plan) {
+        let mut filed = Vec::new();
+        let mode = d["mode"].as_str().unwrap_or("");
+        match apply(ait, repo, &id, job, mode, &plan, &mut filed) {
             Ok(r) => rows.push(r),
-            Err(e) => rows.push(not_filed(ait, repo, &id, job, &e)?),
+            Err(e) => rows.push(not_filed(ait, repo, &id, job, &e, &filed)?),
         }
     }
     Ok((rows, running))
 }
 
-fn apply(ait: &Ait, repo: &Repo, id: &str, job: i64, mode: &str, plan: &Plan) -> Result<Value> {
+/// Files `plan`; each child id goes into `ids` as soon as ait gave it.
+fn apply(
+    ait: &Ait,
+    repo: &Repo,
+    id: &str,
+    job: i64,
+    mode: &str,
+    plan: &Plan,
+    ids: &mut Vec<String>,
+) -> Result<Value> {
     let row = |state: &str, why: &str| json!({"issue": id, "kind": "frame", "job": job, "state": state, "reason": why});
     let block = |why: &str| -> Result<Value> {
         ait.state(id, "blocked", &format!("{why} wake: owner"))?;
@@ -418,19 +433,24 @@ fn apply(ait: &Ait, repo: &Repo, id: &str, job: i64, mode: &str, plan: &Plan) ->
     if plan.children.is_empty() {
         return block("the planner proposed no child issue");
     }
-    let mut ids = Vec::new();
+    // Children are filed planned and made ready only once all of them and
+    // their links are in: a half-filed plan never starts a build.
     for (title, outcome, crit) in &plan.children {
         let crit = crit.join("\n");
-        let more = ["--body", outcome, "--criteria", &crit, "--state", "ready"];
+        let more = ["--body", outcome, "--criteria", &crit, "--state", "planned"];
         let v = crate::ait::add_child(ait, id, title, &more)?;
-        let child = v["issue"]["id"].as_str().unwrap_or("").to_string();
-        ait.note(&child, &format!("origin: agent frame job {job}"))?;
-        ids.push(child);
+        ids.push(v["issue"]["id"].as_str().unwrap_or("").to_string());
+    }
+    for child in ids.iter() {
+        ait.note(child, &format!("origin: agent frame job {job}"))?;
     }
     for (a, b) in &plan.needs {
         if let (Some(x), Some(y)) = (ids.get(a.wrapping_sub(1)), ids.get(b.wrapping_sub(1))) {
             ait.call(&["link", x, "needs", y])?;
         }
+    }
+    for child in ids.iter() {
+        ait.state(child, "ready", &format!("filed by frame job {job}"))?;
     }
     ait.note(
         id,
@@ -449,61 +469,35 @@ fn apply(ait: &Ait, repo: &Repo, id: &str, job: i64, mode: &str, plan: &Plan) ->
     Ok(json!({"issue": id, "kind": "frame", "job": job, "state": "framed", "children": ids}))
 }
 
-/// A plan whose filing failed. An error ait would give again blocks the
-/// issue for the owner at once; a passing one (ait busy or slow) lets it be
-/// planned once more, and a second failure in a row blocks it. Children
-/// already filed stay: an issue with children is never planned again.
+/// A plan aiq could not record in ait (2026-12-08: one issue was planned
+/// again and again for 14 hours while ait refused each filing). It is never
+/// planned again on its own: the issue is blocked for the owner with ait's
+/// reason, and the children filed so far are dropped, so none of a
+/// half-filed plan is built or planned. The event comes last, so it is
+/// newer than aiq's own block: [`not_filed_since`] keeps the issue from
+/// being planned again even when the block failed, until someone changes it.
 fn not_filed(
     ait: &Ait,
     repo: &Repo,
     id: &str,
     job: i64,
     e: &crate::error::AiqError,
+    filed: &[String],
 ) -> Result<Value> {
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT kind, to_state FROM events WHERE project = ?1 AND issue = ?2
-             AND kind IN ('frame', 'owner') ORDER BY at_ms, rowid",
-        )
-        .db()?;
-    let past: Vec<(String, String)> = st
-        .query_map(params![repo.project, id], |r| {
-            Ok((
-                r.get(0)?,
-                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-            ))
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    events::append(
-        repo,
-        Some(id),
-        "frame",
-        "file_failed",
-        json!({"job": job, "reason": e.message, "code": e.code}),
-    )?;
-    if e.retryable && failed_in_a_row(&past) == 0 {
-        return Ok(
-            json!({"issue": id, "kind": "frame", "job": job, "state": "file_failed",
-            "reason": format!("aiq could not file the plan; it is planned once more: {}", e.message)}),
-        );
+    for child in filed {
+        let _ = ait.call(&[
+            "state",
+            child,
+            "dropped",
+            "--reason",
+            &format!("its plan (frame job {job}) could not be filed completely"),
+            "--force",
+        ]);
     }
-    let filed: Vec<String> = ait
-        .call(&["list", "--parent", id, "--all"])
-        .map(|v| {
-            v["issues"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|i| i["id"].as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
     let why = format!(
-        "aiq could not file the planned child issues: {}. Filed so far: {}. \
-         NEXT: fix the cause in ait, then set the issue back to planned",
+        "aiq could not record frame job {job}'s plan in ait: {}. Dropped the children \
+         it had filed: {}. NEXT: fix the cause, then set the issue back to planned \
+         to plan it again",
         e.message,
         if filed.is_empty() {
             "none".to_string()
@@ -511,25 +505,46 @@ fn not_filed(
             filed.join(", ")
         }
     );
-    ait.state(id, "blocked", &format!("{why} wake: owner"))?;
+    let blocked = ait.state(id, "blocked", &format!("{why} wake: owner"));
+    let version = ait
+        .fresh(&["show", id, "--notes", "0"])
+        .map(|v| v["issue"]["version"].clone())
+        .unwrap_or(Value::Null);
     events::append(
         repo,
         Some(id),
         "frame",
-        "owner",
-        json!({"job": job, "reason": why}),
+        "not_filed",
+        json!({"job": job, "reason": why, "code": e.code, "dropped": filed, "version": version}),
     )?;
-    Ok(json!({"issue": id, "kind": "frame", "job": job, "state": "blocked", "reason": why}))
+    let mut row =
+        json!({"issue": id, "kind": "frame", "job": job, "state": "blocked", "reason": why});
+    if let Err(b) = blocked {
+        row["state"] = json!("not_filed");
+        row["reason"] = json!(format!("{why} (blocking it failed too: {})", b.message));
+    }
+    Ok(row)
 }
 
-/// Filing failures since the issue was last framed or the owner last acted
-/// on it, from its `(kind, to_state)` events, oldest first.
-fn failed_in_a_row(past: &[(String, String)]) -> usize {
-    past.iter()
-        .rev()
-        .take_while(|(k, s)| k == "frame" && s != "framed" && s != "owner")
-        .filter(|(_, s)| s == "file_failed")
-        .count()
+/// Whether `id`'s last plan could not be filed and nobody changed the issue
+/// since (ait's `version` of it is the one aiq saw then): it is not planned
+/// again, even when blocking it failed.
+pub fn not_filed_since(repo: &Repo, id: &str, show: &Value) -> Result<bool> {
+    let c = db::open()?;
+    let data: Option<String> = c
+        .query_row(
+            "SELECT data FROM events WHERE project = ?1 AND issue = ?2
+             AND kind = 'frame' AND to_state = 'not_filed' ORDER BY at_ms DESC, rowid DESC LIMIT 1",
+            params![repo.project, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    let seen = data
+        .and_then(|d| serde_json::from_str::<Value>(&d).ok())
+        .map(|d| d["version"].clone())
+        .unwrap_or(Value::Null);
+    Ok(!seen.is_null() && seen == show["issue"]["version"])
 }
 
 #[cfg(test)]
@@ -557,30 +572,5 @@ mod tests {
         assert!(open_question(&show(&["question: red?"])).is_some());
         assert!(open_question(&show(&["question: red?", "answer: yes"])).is_none());
         assert!(open_question(&show(&["answer: yes", "question: blue?"])).is_some());
-    }
-
-    #[test]
-    fn filing_failures_in_a_row() {
-        let ev = |l: &[(&str, &str)]| -> Vec<(String, String)> {
-            l.iter()
-                .map(|(k, s)| (k.to_string(), s.to_string()))
-                .collect()
-        };
-        assert_eq!(failed_in_a_row(&ev(&[])), 0);
-        let once = ev(&[
-            ("frame", "started"),
-            ("frame", "file_failed"),
-            ("frame", "started"),
-        ]);
-        assert_eq!(failed_in_a_row(&once), 1);
-        // Framed in between, or the owner acted: the count starts again.
-        let framed = ev(&[
-            ("frame", "file_failed"),
-            ("frame", "framed"),
-            ("frame", "started"),
-        ]);
-        assert_eq!(failed_in_a_row(&framed), 0);
-        let owner = ev(&[("frame", "file_failed"), ("owner", "answered")]);
-        assert_eq!(failed_in_a_row(&owner), 0);
     }
 }
