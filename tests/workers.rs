@@ -1708,19 +1708,33 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     assert_eq!(t.issue(&a)["claim"]["session"], format!("aiq-build-{a}"));
     t.ait_ok(&["state", &a, "dropped", "--reason", "not wanted", "--force"]);
     let o = t.aiq_cfg(&["tick"]);
-    if t.issue(&a)["claim"]["session"].is_null() && o.code != 0 {
-        // ait freed it: the tick has nothing to release.
-        assert_eq!(o.json["error"]["code"], "NOTHING_TO_DO", "{}", o.stdout);
-    } else {
-        assert_eq!(o.code, 0, "{}", o.stdout);
-        let row = o.json["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
+    let released = o.json["issues"].as_array().and_then(|rows| {
+        rows.iter()
             .find(|r| r["issue"] == a.as_str() && r["state"] == "released")
-            .unwrap_or_else(|| panic!("no released row: {}", o.stdout));
-        assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+            .cloned()
+    });
+    match released {
+        Some(row) => {
+            assert_eq!(o.code, 0, "{}", o.stdout);
+            assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+        }
+        // ait freed it: the tick has no claim to release.
+        None => assert!(
+            o.code == 0 || o.json["error"]["code"] == "NOTHING_TO_DO",
+            "{}",
+            o.stdout
+        ),
     }
+    // Nothing comes back for a dropped issue: its worktree, clean but for
+    // what the builder committed, goes on that tick (issue #50).
+    assert!(
+        !t.dir
+            .join("demo.worktrees")
+            .join(format!("task-{a}"))
+            .exists(),
+        "{}",
+        o.stdout
+    );
     assert!(t.issue(&a)["claim"]["session"].is_null(), "{}", t.issue(&a));
     let check = t.ait(&["check"]);
     assert!(

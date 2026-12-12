@@ -145,6 +145,74 @@ fn killed_after_the_publish_the_next_tick_closes_the_issue() {
     assert_eq!(ev[0]["by"], "gate");
     t.aiq_cfg(&["tick"]);
     assert_eq!(t.events(&e, "publish", "published").len(), 1);
+
+    // Worktrees no job comes back for (one project kept 39, 2026-12-06):
+    // a frame worktree whose job died, a task worktree of an issue sent
+    // back to planned whose files differ only in line endings (Git for
+    // Windows' autocrlf; a plain `git worktree remove` refuses it), and
+    // one with a real uncommitted edit. A tick removes the first two and
+    // keeps the third, which status names with why.
+    let wts = t.dir.join("demo.worktrees");
+    let planned = |title: &str| {
+        t.ait_ok(&["add", "APP", title, "--state", "planned"])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (f, eol, edit) = (planned("Framed"), planned("Line ends"), planned("Edited"));
+    let frame = wts.join(format!("frame-{f}"));
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        frame.to_str().unwrap(),
+        "main",
+    ]);
+    for (id, text) in [(&eol, "a\r\n"), (&edit, "mine\n")] {
+        let dir = wts.join(format!("task-{id}"));
+        let branch = format!("task/{id}");
+        t.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            dir.to_str().unwrap(),
+            "main",
+        ]);
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+    }
+    assert!(
+        !t.git_in(&wts.join(format!("task-{eol}")), &["status", "--porcelain"])
+            .is_empty()
+    );
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &f)["state"], "cleaned", "{}", o.stdout);
+    assert_eq!(row(&o, &eol)["state"], "cleaned", "{}", o.stdout);
+    assert!(!frame.exists() && !wts.join(format!("task-{eol}")).exists());
+    // Its branch had nothing main lacks: gone too.
+    assert_eq!(t.git(&["branch", "--list", &format!("task/{eol}")]), "");
+    assert!(wts.join(format!("task-{edit}")).join("a.txt").exists());
+    let s = t.aiq_cfg(&["status"]);
+    let kept = s.json["cleanup"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["issue"] == edit.as_str())
+        .unwrap_or_else(|| panic!("{}", s.stdout))
+        .clone();
+    assert_eq!(kept["what"], "worktree kept");
+    assert!(
+        kept["why"]
+            .as_str()
+            .unwrap()
+            .contains("changes that are not committed"),
+        "{kept}"
+    );
+    // Said once a day, not every tick.
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.events(&edit, "cleanup", "kept").len(), 1);
 }
 
 #[test]

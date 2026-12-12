@@ -145,12 +145,24 @@ pub fn cmd_release(
     let ait = Ait::new(repo, cfg)?;
     let me = ait.as_session(&s);
     let show = ait.show(id)?;
-    let g = holds(&show, &s)
-        .map_err(|why| AiqError::new("REFUSED", format!("cannot release {id}: {why}")))?;
+    // A claim of this session whose lease ran out (its job died) is
+    // released too, rather than left for `ait claim --take` (issue #50).
+    let stale = show["claim"]["session"] == s.as_str() && show["claim"]["status"] == "stale";
+    let g = if stale {
+        None
+    } else {
+        Some(
+            holds(&show, &s)
+                .map_err(|why| AiqError::new("REFUSED", format!("cannot release {id}: {why}")))?,
+        )
+    };
     if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
         me.note(id, n)?;
     }
-    me.call(&["release", id, "--gen", &g])?;
+    match &g {
+        Some(g) => me.call(&["release", id, "--gen", g])?,
+        None => me.call(&["release", id])?,
+    };
     events::append(
         repo,
         Some(id),

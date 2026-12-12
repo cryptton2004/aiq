@@ -367,7 +367,10 @@ ago`). JSON: `{"line": ...}`.
 
 JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present"},
 "queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}],
-"stalled": [...], "idle": <text or null>, "warnings": [<text>]}`. Queue states:
+"stalled": [...], "idle": <text or null>, "warnings": [<text>],
+"cleanup": [{"what", "issue", "why"}]}`. `cleanup` lists, for the last
+24 hours, each worktree the tick kept (`what` `worktree kept`) and each
+stale claim it gave up (`claim released`), one text line each. Queue states:
 
 - `ready`: publishing now would fast-forward main.
 - `held`: `paths` lists local changes in the owner's checkout on paths this
@@ -431,7 +434,26 @@ One pass, then exit:
    a stopped `aiq run`), and the claim would refuse the owner's answer
    (`NOT_CLAIMANT`). The issue stays where it is; only the claim goes. The
    first tick after a restart does this, and so does answering the issue
-   on the dashboard.
+   on the dashboard. A claim of one of aiq's worker sessions whose lease
+   ran out (`stale`, on any issue) while no job of aiq's runs as that
+   session is given up as well, with a note on the issue naming the job
+   that ended: a review whose job died is then reviewed again, and a build
+   carries on from its branch (`released` row).
+   Then the worktrees nothing will come back for are removed. Only folders
+   directly in the worktrees folder whose name aiq gives (`task-`,
+   `frame-`, `verify-`, `evidence-`, `recheck-`, `triage-` and the issue)
+   are looked at, never `gate`, and never one whose issue has a job that
+   runs or waits to be collected. A `frame-`, `verify-`, `evidence-`,
+   `recheck-` or `triage-` worktree is removed (its job ended without its
+   collector removing it). A `task-` worktree is removed when its issue is
+   done, dropped or released, back in `idea` or `planned`, or gone from
+   ait, and nothing in it differs from its commit but line endings and
+   nothing is untracked (a done issue whose branch main has: with whatever
+   the build left in it); its branch goes too when main has all its
+   commits. Blocked and decision issues keep theirs (the builder carries on
+   there). A task worktree with real changes is kept and said once a day
+   (a `cleanup kept` event, and a line in `aiq status`). Records of
+   worktree folders that are gone are pruned.
 3. Workers (when an `engine.<name>` is set; see Workers): finished build
    jobs are collected, then ready issues are started (`workers`).
 4. The gate canary, when `canary_commit` is set and `canary_hours` have
@@ -445,10 +467,10 @@ JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}],
 Issue states:
 
 - `published`: merged, gated, on main, done in ait; its task worktree and
-  branch are removed (`cleanup` lists anything kept, and why). A task
-  worktree an earlier publish left behind is removed on a later tick
-  (`cleaned`, with `worktree`), with whatever the build left in it; one
-  that still cannot be removed is said once (a `cleanup kept` event).
+  branch are removed (`cleanup` lists anything kept, and why); a worktree
+  whose files differ only in line endings (Git for Windows' `autocrlf`)
+  is removed too. A leftover worktree (see 2) removed on a later tick is a
+  `cleaned` row, with `worktree`.
 - `queued`: gated green; its merge waits in the publish queue (`held` says
   why, e.g. your edit on a path it changes) and is closed once it lands.
 - `done`: its `Issue-ID` merge was already on main; aiq closed it in ait.
@@ -1000,7 +1022,8 @@ through aiq's own paths. `--as` defaults to `AIT_SESSION`.
   evidence, progress on what a refusal named, `evidence_check`). Then
   `submitted <sha>`, `in_review` and a review child, exactly as for a
   worker; aiq reviews and integrates it from there.
-- `release [--note t]` gives the issue back (the note first).
+- `release [--note t]` gives the issue back (the note first). A claim of
+  that session whose lease ran out is given back too.
 
 ### `aiq delegate <ID>... [--now]`
 
@@ -1928,6 +1951,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
+| `src/leftovers.rs` | worktrees nothing will come back for: removed each tick, or kept and named |
 | `src/delegate.rs` | `aiq delegate` and its queue |
 | `src/waits.rs` | a worker's `wait:` on another issue |
 | `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |

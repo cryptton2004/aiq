@@ -141,6 +141,15 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             "missing: run aiq install"
         }
     ));
+    let cleanup = crate::leftovers::recent(&repo.project)?;
+    for k in &cleanup {
+        t.push_str(&format!(
+            "{} {}: {}\n",
+            k["what"].as_str().unwrap_or(""),
+            k["issue"].as_str().unwrap_or(""),
+            line(k["why"].as_str().unwrap_or(""), 200)
+        ));
+    }
     if rows.is_empty() {
         t.push_str("queue: empty\n");
     } else {
@@ -171,6 +180,7 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             "stalled": stalled,
             "idle": idle,
             "warnings": warnings,
+            "cleanup": cleanup,
         }),
         t,
     ))
