@@ -871,12 +871,14 @@ workers; nobody needs to be at the PC.
   left out), and it is told not to explore again. Every
   rework brief lists a review's blocking findings in full (lens, file and
   line). The job's data says which was chosen and why (`session_choice`).
-- **Rework ceiling.** A rework job may read at most three times the
-  project's median first build (its last 20; at least 1,000,000 tokens;
-  5,000,000 until three first builds finished), counting cache reads and
-  subagents. Past it the job is stopped (`stopped at the rework ceiling:
-  ...`) and carried on once in a new session; a second stop blocks the
-  issue for the owner. Issues still claimed by their
+- **Token ceiling.** Every build job, the first build as well as rework
+  and any resume, may read at most three times the project's median first
+  build (its last 20 that finished; at least 1,000,000 tokens; 5,000,000
+  until three first builds finished), counting cache reads and subagents.
+  Past it the job is stopped (`stopped at the token ceiling: ...`; older
+  aiq wrote `stopped at the rework ceiling: ...`) and carried on once in a
+  new session on the same branch; a second stop goes to `stop_advice` or
+  blocks the issue for the owner. Issues still claimed by their
   builder's session are started before new work.
 - **Lean worker commands.** Every command aiq runs for a claude worker
   (any job kind, first run and resume alike, and what `aiq boot-cost`
@@ -1686,7 +1688,7 @@ publish) into `build` (first attempts), `rework` (later attempts),
 `verify`, `refine` and `other`; `build_tokens_by_attempt` gives, per
 build attempt (`1` is the first build, then `2`, `3`, `"4+"`), `jobs`,
 `tokens`, `median`, `resumed` (how many resumed the earlier session) and
-`at_ceiling` (how many the rework ceiling stopped), so you can see whether
+`at_ceiling` (how many the token ceiling stopped), so you can see whether
 rework got cheaper; `cache_read_pct` is the share of tokens
 read from the engine's prompt cache (a tenth of the price of fresh input);
 `new_tokens` (and `new_tokens_per_publish`) are the rest: fresh input,
@@ -1902,7 +1904,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |
 | `src/lenses.rs` | the project's rules and facts in each review brief (`review_rules`, `review_facts`) |
-| `src/rework.rs` | rework: resume or fresh, the rework ceiling, build tokens per attempt |
+| `src/rework.rs` | rework: resume or fresh, the token ceiling, build tokens per attempt |
 | `src/worker.rs` | `aiq worker`: the process around one headless model job |
 | `src/meter.rs` | what the watchdog reads from the engine's log: tokens, running tool calls, loops |
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |

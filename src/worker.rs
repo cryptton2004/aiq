@@ -293,8 +293,15 @@ fn kill_tree(child: &mut Child) {
 /// instead of resuming the old one.
 pub const RESUME_MAX_CONTEXT: i64 = 150_000;
 
-/// How a rework job stopped at its ceiling says why (see [`watch`]).
-pub const CEILING: &str = "stopped at the rework ceiling: ";
+/// How a build stopped at its token ceiling says why (see [`watch`]).
+pub const CEILING: &str = "stopped at the token ceiling: ";
+/// What older aiq wrote when only rework had a ceiling.
+const CEILING_OLD: &str = "stopped at the rework ceiling: ";
+
+/// A job's stop reason says it stopped at its ceiling (either wording).
+pub fn at_ceiling(why: &str) -> bool {
+    why.starts_with(CEILING) || why.starts_with(CEILING_OLD)
+}
 
 /// The context a job's session had at its last request: as recorded, else
 /// read from its log, else (a job that died before its first request,

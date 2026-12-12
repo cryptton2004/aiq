@@ -581,6 +581,10 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // aiq had stopped, all answered with the same words), a second stop
     // starts the build once more in a fresh session with the advice, and
     // only the stop after that waits on the owner.
+    // Its first build reads 6M tokens, over the 5M ceiling a project gets
+    // before it has three first builds to measure: a first build is held
+    // to the ceiling too (first builds ran unlimited until 2026-12-12), and
+    // the run after it is a fresh session.
     let plain = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(
         t.cfg(),
@@ -589,11 +593,16 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
+        "on 1 build usage 6000000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
     )
     .unwrap();
     let v = t.ready("Advised", "it is done");
-    t.tick_until(&fast, |o| state(o, &v) == "resumed");
+    let o = t.tick_until(&fast, |o| state(o, &v) == "resumed");
+    let why = worker(&o, &v).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.starts_with("stopped at the token ceiling: 6000") && why.contains("ceiling of 5000000"),
+        "{why}"
+    );
     let o = t.tick_until(&fast, |o| {
         state(o, &v) == "resumed"
             && worker(o, &v).unwrap()["reason"]
@@ -608,6 +617,11 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .filter(|c| c.starts_with(&format!("issue={v} ")))
         .collect();
     assert_eq!(calls.len(), 3, "{calls:?}");
+    // The run after the ceiling is a fresh session, told why.
+    assert!(!calls[1].contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.2"))).unwrap();
+    assert!(brief.contains("This is a new session"), "{brief}");
+    assert!(brief.contains("token ceiling"), "{brief}");
     // The advised run is a fresh session, told the stop and the advice.
     assert!(!calls[2].contains("--resume"), "{calls:?}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.3"))).unwrap();

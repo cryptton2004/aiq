@@ -163,7 +163,6 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         stops,
         from: Some(j.id),
         why: why.to_string(),
-        rework: j.data["ceiling"].as_i64().is_some_and(|c| c > 0),
     };
     if j.state == "paused" {
         let due = j.data["resume_after"].as_i64().unwrap_or(0);

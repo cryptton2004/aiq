@@ -20,7 +20,7 @@ pub struct Meter {
     pub boot: Option<i64>,
     pub used: i64,
     /// Every input token so far (cache reads too, subagents too), each
-    /// request counted once: what the rework ceiling measures.
+    /// request counted once: what the token ceiling measures.
     pub total_in: i64,
     pub seen: std::collections::HashSet<String>,
     /// The worker's folder, whose HEAD marks progress.

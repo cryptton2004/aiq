@@ -253,7 +253,12 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-08, api 1 (latest)**: frame jobs file their children with
+- **2026-12-12, api 1 (latest)**: every build job, not only rework, gets
+  `ceiling` (tokens) in its data, and a job stopped there ends with `why`
+  `stopped at the token ceiling: ...` (older jobs keep `stopped at the
+  rework ceiling: ...`; both count in `at_ceiling`).
+
+- **2026-12-08, api 1**: frame jobs file their children with
   `--group auto` on an ait that has `group-auto` (on an older ait, once more
   in the newest group with room after `GROUP_FULL`), as reviews already
   did, and file them `planned`, moving them to `ready` once all children
