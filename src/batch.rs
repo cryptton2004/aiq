@@ -227,7 +227,6 @@ fn rounds(
                 if class != crate::redgate::Class::Branch
                     && let Some(row) = crate::redgate::not_charged(
                         repo,
-                        cfg,
                         &m.id,
                         &m.auth.tip,
                         &last.tree,
@@ -258,6 +257,11 @@ fn rounds(
                 // The candidate by what was gated, not by its merge's sha.
                 let cand = format!("{joined}|{main}|{}", last.tree);
                 crate::outcome::green(repo, &ids, &cand, &last.merge)?;
+                let tips: Vec<(String, String)> = links
+                    .iter()
+                    .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))
+                    .collect();
+                crate::flaky::confirm(repo, cfg, &tips)?;
                 match crate::batch_finish::finish(
                     ait, repo, cfg, &links, &main, &passed, &mut seen,
                 )? {

@@ -35,6 +35,7 @@ mod events;
 mod evidence;
 mod faults;
 mod features;
+mod flaky;
 mod frame;
 mod gate;
 mod gate_times;

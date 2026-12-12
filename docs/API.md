@@ -256,7 +256,11 @@ part of the contract yet.
 - **2026-12-12, api 1 (latest)**: every build job, not only rework, gets
   `ceiling` (tokens) in its data, and a job stopped there ends with `why`
   `stopped at the token ceiling: ...` (older jobs keep `stopped at the
-  rework ceiling: ...`; both count in `at_ceiling`).
+  rework ceiling: ...`; both count in `at_ceiling`). The `flaky` item
+  under `needs_you` counts an issue only once its suspect (or known-flake)
+  red passed its retry on the same commit; its text reads `<test> (failed,
+  then passed on the same commit, on A and B)`. A red that repeats on the
+  retry is the branch's and is never counted.
 
 - **2026-12-08, api 1**: frame jobs file their children with
   `--group auto` on an ait that has `group-auto` (on an older ait, once more

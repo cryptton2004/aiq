@@ -333,7 +333,7 @@ fn red(
     // The failure names a file this change touched (a test whose input is
     // the whole tree, 2026-12-07): the branch's, never a flake.
     let named = crate::redgate::names_changed(&diag.evidence, &changed);
-    if class == crate::redgate::Class::Flake && named.is_some() {
+    if matches!(class, crate::redgate::Class::Flake(..)) && named.is_some() {
         class = crate::redgate::Class::Branch;
     }
     if class == crate::redgate::Class::Branch {

@@ -572,8 +572,9 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert_eq!(row(&o, &g1)["to"], "ready", "{}", o.stdout);
     assert_eq!(t.gate_calls().len(), gates + 1, "gated once more");
     // A red of its own in between, then the same test on another branch
-    // that does not touch it: a "possibly flaky" notice, which holds no
-    // build.
+    // that does not touch it, and the same red again on its retry: two
+    // branches whose reds repeat on their own commits are no flake, so no
+    // "possibly flaky" notice (2026-12-06: both were the branches' own).
     ctl(&t, "exit 1\nfail H.Works\n");
     let (h, _) = t.reviewed("Own red", &[("h.txt", "h\n")], &["test:H.Works"]);
     assert_eq!(row(&t.aiq_cfg(&["tick"]), &h)["to"], "ready");
@@ -581,19 +582,43 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     let (g2, _) = t.reviewed("Door two", &[("g2.txt", "g\n")], &["test:G2.Works"]);
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &g2)["state"], "waiting", "{}", o.stdout);
-    let s = t.aiq_cfg(&["status"]);
-    let flaky = s.json["needs_you"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["kind"] == "flaky")
-        .unwrap_or_else(|| panic!("{}", s.stdout))
-        .clone();
-    let text = flaky["reason"].as_str().unwrap();
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &g2)["to"], "ready", "{}", o.stdout);
+    let flaky_notice = || {
+        t.aiq_cfg(&["status"]).json["needs_you"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["kind"] == "flaky")
+            .map(|a| a["reason"].as_str().unwrap().to_string())
+    };
+    assert_eq!(flaky_notice(), None);
+    // The same red on two more branches, each passing its retry on the
+    // same commit: a flake twice, so the notice, which holds no build.
+    let mut flipped = Vec::new();
+    for title in ["Door three", "Door four"] {
+        ctl(&t, DOOR);
+        let (g, _) = t.reviewed(
+            title,
+            &[(&format!("{title}.txt"), "g\n")],
+            &["test:G.Works"],
+        );
+        let o = t.aiq_cfg(&["tick"]);
+        assert_eq!(row(&o, &g)["state"], "waiting", "{}", o.stdout);
+        ctl(&t, "passkey C.Works\n");
+        let o = t.aiq_cfg(&["tick"]);
+        assert_eq!(row(&o, &g)["state"], "published", "{}", o.stdout);
+        flipped.push(g);
+    }
+    let text = flaky_notice().unwrap();
     assert!(
-        text.contains(&format!("C.Works (failed on {g1} and {g2})")),
+        text.contains(&format!(
+            "C.Works (failed, then passed on the same commit, on {} and {})",
+            flipped[0], flipped[1]
+        )),
         "{text}"
     );
+    assert!(!text.contains(&g1) && !text.contains(&g2), "{text}");
 
     // A test that reads the whole tree (no TODO markers in comments, say)
     // fails on two branches, each output naming the file that branch added
