@@ -16,7 +16,9 @@
 //! the issue back to its builder with the candidates (cause
 //! `evidence-keys`), never straight to the owner; a repeat blocks it like
 //! any repeated refusal. A second hold of the same submission after the
-//! re-point blocks it too (§14.1, `finish held twice`).
+//! re-point blocks it too (§14.1, `finish held twice`). A re-point of the
+//! commit the review read that only moves criteria off review proof keeps
+//! the review's verdict.
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -173,6 +175,7 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         "engine": engine,
         "model": model,
         "hold": hold,
+        "tip": tip,
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
@@ -473,6 +476,26 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 "state": row["to"], "reason": row["reason"]}));
             continue;
         }
+        // A job for a submission that is no longer the issue's writes
+        // nothing: its keys were found against an older commit.
+        let tip = d["tip"].as_str().unwrap_or("");
+        let before = ait.fresh(&["show", &id])?;
+        if !tip.is_empty() && integrate::submitted(repo, &before)?.is_none_or(|s| s.sha != tip) {
+            end("stale")?;
+            events::append(
+                repo,
+                Some(&id),
+                "evidence",
+                "stale",
+                json!({"job": job, "tip": tip}),
+            )?;
+            rows.push(
+                json!({"issue": id, "kind": "evidence", "job": job, "state": "stale",
+                "reason": "the issue was submitted again while the job ran: nothing written"}),
+            );
+            continue;
+        }
+        let before = integrate::criteria(&before);
         for (n, ev) in &lines {
             ait.call(&[
                 "criteria",
@@ -492,13 +515,19 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 list.join("; ")
             ),
         )?;
+        // aiq's own re-point of the commit the review read keeps the
+        // review, when it only took criteria off review proof (onto a test
+        // the gate checks): it voided a review once (2026-12-13).
+        let after = integrate::criteria(&ait.fresh(&["show", &id])?);
+        let kept = !tip.is_empty()
+            && crate::proofkinds::keep_narrowed(repo, &id, &before, &lines, &after)?;
         end("ok")?;
         events::append(
             repo,
             Some(&id),
             "evidence",
             "repointed",
-            json!({"job": job, "keys": list}),
+            json!({"job": job, "keys": list, "review_kept": kept}),
         )?;
         rows.push(json!({"issue": id, "kind": "evidence", "job": job, "state": "re-pointed", "keys": list}));
     }

@@ -185,8 +185,11 @@ pub fn apply(
     let row = |state: &str, why: &str| json!({"issue": id, "kind": "triage", "job": job, "state": state, "action": p.action, "reason": why});
     let show = ait.fresh(&["show", id])?;
     let now_stop = show["issue"]["reason"].as_str().unwrap_or("");
+    // A stop triage may no longer take (a job started before the rules
+    // changed) stays with the owner.
     if show["issue"]["state"] != "blocked"
         || now_stop != stop
+        || crate::triage::cause(now_stop).is_none()
         || claim(&show) != d["claim"].as_str().unwrap_or("")
         || tip(repo, cfg, id)? != d["tip"].as_str().unwrap_or("")
     {

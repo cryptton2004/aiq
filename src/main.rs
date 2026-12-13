@@ -64,6 +64,7 @@ mod outcome;
 mod output;
 mod overview;
 mod peak;
+mod points;
 mod policy;
 mod proc;
 mod project;

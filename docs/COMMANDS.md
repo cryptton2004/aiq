@@ -120,7 +120,7 @@ own config.
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
 | `review_diff_lines` | `800` (diff lines a review brief shows, whole files only; changed files that do not fit are listed, and the reviewer must read each) |
-| `review_rounds` | `3`; failed reviews of one issue (since the owner last answered) before it waits for the owner. A fail that upholds an earlier round's finding waits sooner, at `refuse_blocked_same`; `refuse_blocked_total` still counts every refusal, and whichever is reached first blocks |
+| `review_rounds` | `2`; failed reviews of one issue (since the owner last answered) before it waits for the owner. A fail that upholds an earlier round's finding waits sooner, at `refuse_blocked_same`; `refuse_blocked_total` still counts every refusal, and whichever is reached first blocks. Triage jobs never take a failed-review block: it stays with the owner |
 | `review_skip` | none; comma-separated globs (as `protected_paths`) of changed files a review leaves out and need not read, such as lockfiles. Files `.gitattributes` marks `linguist-generated` are left out too |
 | `review_rules` / `review_rules_lines` | none / `200`; a file in the repository with the project's rules for every change. Its text as the reviewed change has it goes into every review brief under "Project rules", at most that many lines (the brief says when it was cut), with a sixth check ("the change follows the project's rules above") and a `rules` finding kind. Unset, or no such file in the change: nothing is said |
 | `review_facts` / `review_facts_lines` / `review_facts_seconds` | none / `100` / `120`; a command run in the review's checkout before each review (`{base}` and `{tip}` filled in, `AIQ_BASE` and `AIQ_TIP` set; it should only read). Its stdout goes into the brief under "Facts about this change", at most that many lines. If it fails, prints nothing or runs too long, the brief says the facts are missing and the review runs anyway |
@@ -1084,7 +1084,9 @@ inside a worker (`AIQ_JOB_TOKEN` set).
 With `triage_jobs = on` (off by default), a `blocked` issue whose reason
 is one of these stops gets one triage job before it waits on the owner:
 `build stopped twice: ...`, `review stopped twice: ...`, `finish refused
-[<cause>]: ...` (not a protected path), `aiq fault: ...`, and a
+[<cause>]: ...` (not a protected path, and not `[review]`: a failed-review
+block stays with the owner, as triage's ruling only sent it back for yet
+another round), `aiq fault: ...`, and a
 `question: ...` that blocked it because frame jobs are off (with them on,
 the planner takes the question; each question goes to one of the two).
 Never an owner stop, a wait on another issue, `finish held twice`, a
@@ -1311,14 +1313,28 @@ issue is in review is reviewed by a headless worker:
   `review_rules_lines` lines; the facts about 30 words plus at most
   `review_facts_lines` lines.
 - **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
-  `summary:`, `finding: <lens> | <where> | <what>` and `scope:` lines to
-  the file in `AIQ_VERDICT`. Pass: aiq closes the review as the reviewer
-  (`ait done --ran <model>`; findings are noted). Fail (at least one
+  `summary:`, `finding: <lens> | <where> | <what>`, `followup: <where> |
+  <what>` and `scope:` lines to the file in `AIQ_VERDICT`. Pass: aiq closes
+  the review as the reviewer (`ait done --ran <model>`; findings are
+  noted). Fail (at least one
   finding): the review is dropped and the issue goes back to ready with
   `finish refused [review]: <summary>; findings: ...`; its rework resumes
   the builder's session with the findings. A `verdict:` line that says
   neither `pass` nor `fail` is no verdict. Rows: `started`, `reviewing`,
   `passed`, `changes requested`.
+- **Points for later never block.** A point that breaks no criterion,
+  test, wiring or rule (style, naming, a smaller improvement) is a
+  `followup:` line, never a finding; when only such points are left the
+  verdict is `pass` (a `fail` that names only `followup:` lines is no
+  verdict, and the review runs again). The `followup:` lines of any
+  verdict, and the `finding:` lines of a passing one, are review points:
+  aiq files nothing itself. Waits on me shows them in "Review points", one
+  at a time (oldest first, "1 of N"), with three answers: **File it as an
+  issue** (`Review point on <ID>: <what>`, state `idea`, discovered from
+  the reviewed issue, `--group auto` on an ait that has it), **Later**
+  (asked again after those waiting then) and **Drop it**. A verdict's
+  points are recorded once, even if its collect is repeated. Points are not open
+  items: they never count toward `needs_you_max` or hold builds.
 - **When a failed review waits for the owner.** A second failed review is
   a repeat only when it upholds an earlier round's finding: then it is
   blocked at `refuse_blocked_same`, as before. A fail with only new
@@ -1364,8 +1380,9 @@ issue is in review is reviewed by a headless worker:
   a re-review": an earlier finding that still holds fails the change, and
   so does anything the rework broke (a failing criterion, a weakened test,
   unwired code, a broken rule); a new point about code the rework did not
-  touch is a `finding:` line on a `verdict: pass`, so each round no longer
-  starts from scratch (one issue took eight builds of fresh findings).
+  touch, or one that breaks none of those, is a `followup:` line, so each
+  round no longer starts from scratch (one issue took eight builds of
+  fresh findings, another four review refusals of new nits).
 - **The owner's rulings.** The brief has "The owner's rulings on this
   issue": every `answer:` or `owner:` note the owner wrote (not one an aiq
   session wrote, such as a planning job's answer, and not `owner: gate
@@ -1452,7 +1469,15 @@ project writes the script; aiq only runs it.
   `AIQ_EVIDENCE`. aiq reads them against the passed list as above, applies
   them (`ait criteria --check --force`), notes `evidence re-pointed by
   aiq`, and the next integration uses the cached green gate. No new
-  review. A job with nothing usable, that writes back the evidence the
+  review: when the submission is still the commit the job read and the
+  re-point only moved criteria off `review:`/`file:` proof (onto a test
+  the gate passed), the review's verdict stands. A re-point that adds a
+  `review:` or `file:` proof the reviewer never saw still holds the issue
+  (`review proof changed after its review`), as does one by anyone but
+  the job, or onto anything but a `test:` key. A job whose issue was
+  submitted again while it ran writes nothing (row `stale`). A planning
+  job's answer to a builder's question does not restart the count of
+  refusals; only the owner's does. A job with nothing usable, that writes back the evidence the
   criteria already have, or whose keys still name no passed test, does
   not wake the owner: the issue goes back to its builder (`finish refused
   [evidence-keys]: the gate is green but test keys name no passed test:

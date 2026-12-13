@@ -9,12 +9,14 @@
 //! with "No conversation found", 0 turns, exit 1). Then it follows the control file, line by line; a line
 //! `on <n> <step>` runs only on attempt n, and a step after `build` or
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
-//! `commit`, `check <evidence>` (checks every criterion, through ait),
+//! `commit`, `check <evidence>` (checks every criterion, through ait), `checkone <n> <evidence>` (checks criterion n),
 //! `question` (a question note and a release), `sleep <seconds>`,
 //! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
 //! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call; a `git` command also runs, its output the call's result),
-//! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass` or `verdict fail <lens> <where>
-//! <text>` (written to `AIQ_VERDICT`).
+//! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (a line added to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass`, `verdict fail <lens> <where>
+//! <text>`, `verdict new <lens> <where> <text>` (a fail that clears every earlier finding the
+//! brief lists and raises a new one) or `verdict followup <where> <text>` (a pass with a point
+//! for later), written to `AIQ_VERDICT`.
 
 #![forbid(unsafe_code)]
 
@@ -135,6 +137,18 @@ fn main() {
                     .args(["commit", "-q", "-m", &format!("build {issue}")])
                     .status();
             }
+            ["checkone", n, ev] => {
+                ait(&[
+                    "criteria",
+                    &issue,
+                    "--check",
+                    n,
+                    "--evidence",
+                    ev,
+                    "--gen",
+                    &generation,
+                ]);
+            }
             ["check", ev @ ..] if !ev.is_empty() => {
                 let ev: &str = &ev.join(" ");
                 let show = ait(&["show", &issue]);
@@ -201,11 +215,46 @@ fn main() {
             }
             ["repoint", n, ev] => {
                 let to = std::env::var("AIQ_EVIDENCE").unwrap_or_default();
-                let _ = std::fs::write(to, format!("{n}: {ev}\n"));
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(to)
+                {
+                    let _ = writeln!(f, "{n}: {ev}");
+                }
             }
             ["verdict", "pass"] => {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
                 let _ = std::fs::write(to, "verdict: pass\nsummary: looks right\nscope: none\n");
+            }
+            ["verdict", "followup", at, text @ ..] => {
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                let _ = std::fs::write(
+                    to,
+                    format!(
+                        "verdict: pass\nsummary: looks right\nfollowup: {at} | {}\nscope: none\n",
+                        text.join(" ")
+                    ),
+                );
+            }
+            ["verdict", "new", lens, at, text @ ..] => {
+                // A fail that clears every earlier finding the brief lists
+                // (`- R<n>.<m>: ...`) and raises a new one.
+                let earlier: String = brief
+                    .lines()
+                    .filter_map(|l| l.strip_prefix("- R"))
+                    .filter_map(|l| l.split_once(':'))
+                    .filter(|(id, _)| id.starts_with(|c: char| c.is_ascii_digit()))
+                    .map(|(id, _)| format!("earlier: R{id} | fixed\n"))
+                    .collect();
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                let _ = std::fs::write(
+                    to,
+                    format!(
+                        "verdict: fail\nsummary: changes needed\n{earlier}finding: {lens} | {at} | {}\nscope: none\n",
+                        text.join(" ")
+                    ),
+                );
             }
             ["verdict", "fail", lens, at, text @ ..] => {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();

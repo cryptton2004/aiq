@@ -55,4 +55,5 @@ pub const FEATURES: &[&str] = &[
     "first-build-ceiling",
     "leftover-sweep",
     "flake-pairs",
+    "review-followups",
 ];

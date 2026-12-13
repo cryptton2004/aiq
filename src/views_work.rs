@@ -213,6 +213,9 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
                 .map_err(|_| AiqError::usage("\"id\" must be the triage job's number"))?;
             crate::triage_apply::overrule(repo, cfg, job)
         }
+        k @ ("point_file" | "point_later" | "point_drop") => {
+            crate::points::answer(&ait, repo, s(body, "id")?, &k["point_".len()..])
+        }
         "allow" => {
             let id = s(body, "id")?;
             let r = crate::project::cmd_allow(repo, cfg, id)?.json;

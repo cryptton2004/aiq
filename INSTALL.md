@@ -273,7 +273,12 @@ counts as start-up. The brief
 itself is taken off (counted at most, a token per two bytes), so a long
 rebuild brief does not raise the alarm. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
-model.
+model. An issue's second failed review waits for you on Waits on me
+(`review_rounds`, 2 by default; triage never takes it), instead of being
+built a third time. Minor points a review leaves for later never block a
+merge: Waits on me shows them under "Review points", one at a time, with
+File it as an issue, Later and Drop it. They never count toward
+`needs_you_max`.
 
 To have reviews hold every change to your project's own rules, write them
 in a file in the repository and set `review_rules = <that file>`. To give

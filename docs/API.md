@@ -256,7 +256,25 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-12, api 1 (latest)**: every build job, not only rework, gets
+- **2026-12-13, api 1 (latest)**: `review_rounds` defaults to 2: the
+  second failed review of an issue (since the owner last answered) blocks
+  it for the owner, and triage jobs never take that block. A review
+  verdict may carry `followup: <where> | <what>` lines, which never fail
+  the change. They, and a passing
+  verdict's findings, become review points (event `review` `point`:
+  `point`, `parent`, `review`); the `verify` `passed` and `failed` events
+  and the `passed` row gain `followups` and `points` (how many). `GET
+  /api/<p>/waits` gains `points`: `{"waiting": n}` and, when n > 0, the
+  oldest point (`n`, `id`, `point`, `at_ms`, `headline`, `options`). New
+  actions `point_file`, `point_later` and `point_drop` (`id`: the point's
+  number); `point_file` answers `{"point", "state": "filed", "issue"}` and
+  files an `idea` discovered from the reviewed issue; each answer is an
+  `owner` event `point-filed`, `point-later` or `point-dropped`; error
+  `NOT_FOUND` for a point not waiting. A verdict of `fail` with only `followup:` lines is no verdict (the review runs again). A planning job's `answer: ... (frame job <n>)` no longer restarts the count of refusals. An evidence job whose issue was submitted again meanwhile writes nothing (row and event `stale`). An `evidence` `repointed` event gains `review_kept`:
+  aiq's own re-point of the reviewed commit that only moved criteria off
+  `review:`/`file:` proof keeps the review. Feature `review-followups`.
+
+- **2026-12-12, api 1 (earlier)**: every build job, not only rework, gets
   `ceiling` (tokens) and `ceiling_why` in its data (unless the new key
   `first_build_ceiling` is `off` for a first build), also when it runs on
   an agent, and a job stopped there ends with `why` `stopped at the token
@@ -283,7 +301,7 @@ part of the contract yet.
   only when it holds no work (else a `cleanup` `kept` event). `aiq release <ID> --as <s>` accepts a
   stale claim held by `s`.
 
-- **2026-12-08, api 1**: frame jobs file their children with
+- **2026-12-08, api 1 (earlier)**: frame jobs file their children with
   `--group auto` on an ait that has `group-auto` (on an older ait, once more
   in the newest group with room after `GROUP_FULL`), as reviews already
   did, and file them `planned`, moving them to `ready` once all children

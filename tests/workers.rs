@@ -1419,7 +1419,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     std::fs::write(
         t.dir.join("engine.ctl"),
         "on 1 build write l.txt l\non 1 build commit\non 1 build check test:L.Works\n\
-         verify verdict fail tests l.txt:1 nothing runs it\n\
+         verify verdict new tests l.txt:1 nothing runs it\n\
          on 3 build write l.txt fixed\non 3 build commit\n",
     )
     .unwrap();
@@ -1487,6 +1487,16 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     }
     t.tick_until(&[], |o| state(o, &l) == "submitted");
     assert_ne!(t.issue(&l)["issue"]["state"], "blocked");
+    // Its second review clears the first round's finding and raises a new
+    // one: a second failed review waits for the owner instead of another
+    // build (one issue was refused four times that way, 2026-12-13).
+    t.tick_until(&[], |_| t.issue(&l)["issue"]["state"] == "blocked");
+    let reason = t.issue(&l)["issue"]["reason"].as_str().unwrap().to_string();
+    assert!(
+        reason.starts_with("finish refused [review]: ") && reason.ends_with("wake: owner"),
+        "{reason}"
+    );
+    assert!(!reason.contains("earlier findings still hold"), "{reason}");
 
     // A diff larger than the brief holds (a review passed a change after
     // reading 800 of its 2,497 diff lines, 2026-12-03): whole files are
@@ -1866,12 +1876,49 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     std::fs::write(t.ctl(), "").unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "build write d.txt d\nbuild commit\nbuild check review:\nverify verdict pass\n",
+        "build write d.txt d\nbuild commit\nbuild check review:\n\
+         verify verdict followup d.txt:1 name it after what it holds\n",
     )
     .unwrap();
     let d = t.ready("Build D", "D already holds");
     t.ait_ok(&["edit", &d, "--labels", "risk-low"]);
     t.tick_until(&[], |_| t.issue(&d)["issue"]["state"] == "done");
+    // The review's point for later did not block the merge. aiq files
+    // nothing itself: Waits on me puts the point to the owner, one at a
+    // time and not counted as open, and the owner's "File it" files it as
+    // an idea discovered from D.
+    {
+        let srv = t.serve();
+        let p = srv.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let w = srv.json(&format!("/api/{p}/waits"));
+        let pt = w["points"].clone();
+        assert_eq!(pt["waiting"], 1, "{w}");
+        assert_eq!(pt["id"], d.as_str(), "{w}");
+        assert_eq!(pt["headline"], "name it after what it holds", "{w}");
+        assert!(
+            !w["items"].to_string().contains("name it after"),
+            "a point is not an open item: {w}"
+        );
+        let n = pt["options"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(pt["options"][0]["do"], "point_file", "{w}");
+        let (code, r) = srv.act(&p, &format!(r#"{{"do":"point_file","id":"{n}"}}"#));
+        assert_eq!(code, 200, "{r}");
+        let fid = r["issue"].as_str().unwrap().to_string();
+        let f = t.issue(&fid);
+        assert_eq!(f["links"]["discovered_from"][0]["id"], d.as_str(), "{f}");
+        assert!(
+            f.to_string()
+                .contains("d.txt:1 | name it after what it holds"),
+            "{f}"
+        );
+        assert_eq!(srv.json(&format!("/api/{p}/waits"))["points"]["waiting"], 0);
+        // Answered once: a second answer finds nothing waiting.
+        let (code, _) = srv.act(&p, &format!(r#"{{"do":"point_drop","id":"{n}"}}"#));
+        assert_ne!(code, 200);
+    }
     let revs = t.ait_ok(&["list", "--parent", &d, "--type", "review", "--all"]);
     let rev = revs["issues"][0]["id"].as_str().unwrap().to_string();
     assert!(
@@ -1888,6 +1935,31 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{d}.1"))).unwrap();
     assert!(brief.contains("`review:` for what only"), "{brief}");
+
+    // aiq's own evidence job re-points a reviewed criterion onto a test
+    // the gate passed, on the commit the review read: the review stands
+    // and it lands (2026-12-13: such a re-point voided a review, and the
+    // issue was held for "review proof changed after its review").
+    std::fs::write(t.ctl(), "nopass\npasskey Late.Works\n").unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write g.txt g\nbuild commit\nbuild checkone 1 test:Never.Ran\n\
+         build checkone 2 review:\nverify verdict pass\n\
+         evidence repoint 1 test:Late.Works\nevidence repoint 2 test:Late.Works\n",
+    )
+    .unwrap();
+    let g = t.ready("Build G", "G is built\nG reads well");
+    t.tick_until(&[], |_| t.issue(&g)["issue"]["state"] == "done");
+    let gn = t.issue(&g).to_string();
+    assert!(gn.contains("evidence re-pointed by aiq (job "), "{gn}");
+    assert!(!gn.contains("review proof changed"), "{gn}");
+    let grevs = t.ait_ok(&["list", "--parent", &g, "--type", "review", "--all"]);
+    assert_eq!(
+        grevs["issues"].as_array().unwrap().len(),
+        1,
+        "one review, kept across the re-point: {grevs}"
+    );
+    std::fs::write(t.ctl(), "").unwrap();
 
     // A red that only the evidence caused is fixed in the evidence
     // (2026-12-04: the gate found no test by a cited name, the builder

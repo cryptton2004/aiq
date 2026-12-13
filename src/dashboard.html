@@ -355,9 +355,21 @@ ${it.options.some(o => o.do === "answer" || o.do === "refuse") ? `<textarea rows
 ${pills()}<div style="margin-left:auto;display:flex;gap:18px"><div><div class="sub">Open</div><div style="font-size:22px;font-weight:700;color:${C.warn}">${d.items.length}</div></div>
 <div><div class="sub">Answered, 24 h</div><div style="font-size:22px;font-weight:700">${d.answered.length}</div></div></div></header>
 ${items || '<div class="panel sub">Nothing waits on you.</div>'}
+${points(d)}
 ${decided(d)}
 <section class="panel" aria-label="Answered"><div class="ph"><h2>Answered, last 24 h</h2><span class="sub">each answer is an event</span></div>
 ${d.answered.map(e => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(e.at_ms))}</span><span style="color:#C9D1D9">${esc(e.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
+}
+
+// Review points left for later, one at a time (not counted as open).
+function points(d) {
+  const p = d.points || {};
+  if (!p.waiting) return "";
+  return `<section class="panel" aria-label="Review points" style="display:grid;gap:12px"><div class="ph"><h2>Review points</h2><span class="sub">one at a time; not counted as open, never pause builds</span></div>
+<article class="card" style="display:grid;gap:8px"><div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span class="tag">Point 1 of ${+p.waiting}</span><span class="mono" style="color:${C.blue}">${esc(p.id)}</span><span class="sub" style="margin-left:auto">${esc(when(p.at_ms))}</span></div>
+<div style="font-weight:600">${esc(p.headline)}</div><div class="sub mono">${esc(p.point)}</div>
+<div class="sub">The review did not block ${esc(p.id)} for it. File it and it becomes an idea discovered from ${esc(p.id)}; Later asks again after the others; Drop forgets it.</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px">${p.options.map(o => `<button class="opt" data-do="${esc(o.do)}" data-id="${esc(o.id)}" data-label="${esc(o.label)}">${esc(o.label)}</button>`).join("")}</div></article></section>`;
 }
 
 // Triage's rulings (not counted as open), and decisions-file lines from

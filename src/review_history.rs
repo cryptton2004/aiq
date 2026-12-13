@@ -157,8 +157,9 @@ pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<Stri
          2. A problem the rework introduced (in what it changed) fails the change, as does any \
          criterion that does not hold, a weakened test, unwired code or a broken rule.\n\
          3. Anything else you notice in code the rework did not touch, which an earlier round \
-         could have raised, does not block: pass, and list it as `finding:` lines with \
-         `verdict: pass`, so it is recorded for later work.\n",
+         could have raised, does not block, nor does a new point that breaks no criterion, test, \
+         wiring or rule (style, naming, a smaller improvement): write each as a `followup:` line, \
+         and pass if nothing else fails. The owner decides whether to file them.\n",
     );
     Ok(t)
 }
@@ -214,5 +215,15 @@ mod tests {
         // The owner's answer starts the count afresh.
         let answered = [one[0].clone(), n("answer: fix x like this")];
         assert_eq!(review_state(&answered, &again, 2, 3, 3), ("ready", false));
+        // At the default of two rounds, a second fail with only new
+        // findings waits for the owner (one issue was refused four times,
+        // each round fixing the last and raising new points, 2026-12-13).
+        assert_eq!(review_state(&one, new, 2, 3, 2), ("blocked", false));
+        // Neither does a planning job's answer to a builder's question.
+        let planned = [one[0].clone(), n("answer: blue (frame job 3)")];
+        assert_eq!(review_state(&planned, new, 2, 9, 2), ("blocked", false));
+        // Triage's answer starts nothing afresh.
+        let triaged = [one[0].clone(), n("answer: do x (triage job 7, rule y)")];
+        assert_eq!(review_state(&triaged, new, 2, 9, 2), ("blocked", false));
     }
 }

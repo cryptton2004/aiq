@@ -91,12 +91,17 @@ gate, workers, and a smoke test.
    earlier rounds found, what the rework changed and what you ruled on
    the issue, and says of each earlier finding whether it still holds;
    only a finding that still holds makes it a repeat that waits for you,
-   while new findings go back to the builder (up to `review_rounds`).
+   while new findings go back to the builder; the second failed review
+   (`review_rounds`, default 2) waits for you instead of another build.
+   A reviewer's point that breaks nothing (style, naming, a smaller
+   improvement) is a `followup:` line: it never blocks the merge. Waits
+   on me puts each such point to you, one at a time: file it as an issue,
+   later, or drop it. Points never count as open items or pause builds.
    A worker lost to a crash, a reboot or an aiq update is restarted
    without charging the work, and parked as an aiq fault after
    `fault_retries`. With `triage_jobs = on` (off by default), a stop
    that would wait on you (a build or review stopped twice, a finish
-   refused twice, an aiq fault, a question while planning jobs are off)
+   refused twice for a cause other than review, an aiq fault, a question while planning jobs are off)
    first goes to a triage worker on another model. It may only propose
    one action aiq allows for that stop: start again, review or gate
    again, a ruling taken from a line of your `decisions` file, a split
