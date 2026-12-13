@@ -370,8 +370,10 @@ JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present
 "queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}],
 "stalled": [...], "idle": <text or null>, "warnings": [<text>],
 "cleanup": [{"what", "issue", "why"}]}`. `cleanup` lists, for the last
-24 hours, each worktree the tick kept (`what` `worktree kept`) and each
-stale claim it gave up (`claim released`), one text line each. Queue states:
+24 hours, each worktree aiq kept because it had work in it (`what`
+`worktree kept`, gone once the folder is removed), each branch git
+refused to delete (`branch kept`) and each stale claim it gave up (`claim
+released`), one text line each. Queue states:
 
 - `ready`: publishing now would fast-forward main.
 - `held`: `paths` lists local changes in the owner's checkout on paths this
@@ -439,22 +441,26 @@ One pass, then exit:
    ran out (`stale`, on any issue) while no job of aiq's runs as that
    session is given up as well, with a note on the issue naming the job
    that ended: a review whose job died is then reviewed again, and a build
-   carries on from its branch (`released` row).
+   carries on from its branch (`released` row). Only the claim aiq saw is
+   given up (by its generation): one renewed or taken over since is left.
    Then the worktrees nothing will come back for are removed. Only folders
    directly in the worktrees folder whose name aiq gives (`task-`,
    `frame-`, `verify-`, `evidence-`, `recheck-`, `triage-` and the issue)
    are looked at, never `gate`, and never one whose issue has a job that
-   runs or waits to be collected. A `frame-`, `verify-`, `evidence-`,
-   `recheck-` or `triage-` worktree is removed (its job ended without its
-   collector removing it). A `task-` worktree is removed when its issue is
-   done, dropped or released, back in `idea` or `planned`, or gone from
-   ait, and nothing in it differs from its commit but line endings and
-   nothing is untracked (a done issue whose branch main has: with whatever
-   the build left in it); its branch goes too when main has all its
-   commits. Blocked and decision issues keep theirs (the builder carries on
-   there). A task worktree with real changes is kept and said once a day
-   (a `cleanup kept` event, and a line in `aiq status`). Records of
-   worktree folders that are gone are pruned.
+   runs or waits to be collected, or a live claim (an `aiq start` session),
+   or that ait does not know. A folder goes only when nothing in it would
+   be lost: nothing staged or changed but line endings (Git for Windows'
+   `autocrlf` makes files look modified) and nothing untracked. That way
+   go a `frame-`, `verify-`, `evidence-`, `recheck-` or `triage-` worktree
+   whose job ended without its collector removing it, and a `task-`
+   worktree whose issue is done, dropped or released, back in `idea` or
+   `planned`, or `blocked` or `decision` with nothing on its branch that
+   main lacks. A done issue whose branch main has loses its folder with
+   whatever the build left in it, as after a landing. A branch goes too
+   when main has all its commits. A folder with work in it is kept, looked
+   at again at most once an hour, and said again only when the reason
+   changes (a `cleanup kept` event, and a line in `aiq status`). Records
+   of worktree folders that no longer exist are pruned.
 3. Workers (when an `engine.<name>` is set; see Workers): finished build
    jobs are collected, then ready issues are started (`workers`).
 4. The gate canary, when `canary_commit` is set and `canary_hours` have
@@ -468,10 +474,12 @@ JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}],
 Issue states:
 
 - `published`: merged, gated, on main, done in ait; its task worktree and
-  branch are removed (`cleanup` lists anything kept, and why); a worktree
-  whose files differ only in line endings (Git for Windows' `autocrlf`)
-  is removed too. A leftover worktree (see 2) removed on a later tick is a
-  `cleaned` row, with `worktree`.
+  branch are removed (`cleanup` lists anything kept, and why). aiq's own
+  folder goes with what the build left in it; any other checkout of the
+  branch (a builder's own folder) goes only when nothing in it would be
+  lost (see 2), else it is kept and `aiq status` names it. A leftover
+  worktree (see 2) removed on a later tick is a `cleaned` row, with
+  `worktree`.
 - `queued`: gated green; its merge waits in the publish queue (`held` says
   why, e.g. your edit on a path it changes) and is closed once it lands.
 - `done`: its `Issue-ID` merge was already on main; aiq closed it in ait.

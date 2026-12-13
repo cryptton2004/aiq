@@ -153,7 +153,19 @@ pub fn complete(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> 
         events::append(repo, Some(id), "done", "done", json!({"merge": merge}))?;
         crate::repairs::record(repo, &show, merge)?;
     }
-    row["cleanup"] = json!(cleanup(repo, cfg, id));
+    let kept = cleanup(repo, cfg, id, true);
+    let folders: Vec<&String> = kept.iter().filter(|k| k.starts_with("worktree ")).collect();
+    if !folders.is_empty() {
+        // Shown in `aiq status` (cleanup), as the tick's sweep does.
+        events::append(
+            repo,
+            Some(id),
+            "cleanup",
+            "kept",
+            json!({"worktree": "", "kept": folders}),
+        )?;
+    }
+    row["cleanup"] = json!(kept);
     Ok(row)
 }
 
@@ -173,26 +185,33 @@ pub fn merged(repo: &Repo, cfg: &Config, id: &str) -> bool {
 /// The worktree goes with `--force` once the branch is on main, or when
 /// nothing in it differs but line endings (`core.autocrlf` makes files
 /// look modified, and a plain remove refuses: issue #50).
-pub fn cleanup(repo: &Repo, cfg: &Config, id: &str) -> Vec<String> {
+pub fn cleanup(repo: &Repo, cfg: &Config, id: &str, landed: bool) -> Vec<String> {
     let branch = task_branch(cfg, id);
     let full = format!("refs/heads/{branch}");
     let mut kept = Vec::new();
-    let merged = merged(repo, cfg, id);
+    let merged = landed && merged(repo, cfg, id);
     if let Ok(wts) = git::worktrees(&repo.root) {
         let dir = std::fs::canonicalize(repo.worktrees_dir(cfg).join(format!("task-{id}"))).ok();
-        for w in wts.iter().filter(|w| {
-            w.branch.as_deref() == Some(full.as_str())
-                || (dir.is_some() && std::fs::canonicalize(&w.path).ok() == dir)
-        }) {
-            let p = w.path.to_string_lossy().to_string();
-            let mut args = vec!["worktree", "remove"];
-            if merged || crate::leftovers::clean_but_eol(&w.path) {
-                args.push("--force");
+        for w in &wts {
+            let at = std::fs::canonicalize(&w.path).ok();
+            let ours = dir.is_some() && at == dir;
+            if !ours && w.branch.as_deref() != Some(full.as_str()) {
+                continue;
             }
-            args.push(&p);
-            match git::run(&repo.root, &args) {
+            let p = w.path.to_string_lossy().to_string();
+            // aiq's own folder of a landed issue goes with what the build
+            // left in it; any other checkout of the branch (a builder's
+            // own folder) only when nothing in it would be lost.
+            let clean = crate::leftovers::clean_but_eol(&w.path);
+            if !(clean || (ours && merged)) {
+                kept.push(format!(
+                    "worktree {p} kept: it has changes that are not committed"
+                ));
+                continue;
+            }
+            match git::run(&repo.root, &["worktree", "remove", "--force", &p]) {
                 Ok(r) if r.ok => {}
-                Ok(r) => kept.push(format!("worktree {p} kept: {}", r.stderr)),
+                Ok(r) => kept.push(format!("worktree {p} kept: {}", r.stderr.trim())),
                 Err(e) => kept.push(format!("worktree {p} kept: {}", e.message)),
             }
         }

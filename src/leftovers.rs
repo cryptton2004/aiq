@@ -5,20 +5,21 @@
 //! (2026-12-06). Frame, review, evidence, recheck and triage worktrees go
 //! when their job is collected, so a job that died first left its own.
 //!
-//! Each tick looks at the worktrees directly in the project's worktrees
-//! folder whose name aiq gives (`<kind>-<issue>`), never the gate's and
-//! never anything else, and skips any whose issue has a job that runs or
-//! waits to be collected:
+//! Each tick looks only at folders directly in the project's worktrees
+//! folder whose name aiq gives (`<kind>-<issue>`), never the gate's, and
+//! skips any whose issue has a job that runs or waits to be collected, or
+//! a live claim (an interactive `aiq start` has no job). A folder goes only
+//! when nothing in it would be lost ([`clean_but_eol`]):
 //! - a scratch worktree (`frame-`, `verify-`, `evidence-`, `recheck-`,
-//!   `triage-`) is removed, as its collector would have;
-//! - a task worktree is removed when its issue is done, dropped or
-//!   released, or back in idea or planned (it left build without landing),
-//!   and nothing in it differs from its commit but line endings, or the
-//!   issue is done and main has its branch (what the build left there is
-//!   not worth keeping). One with real changes is kept and said once a day. Blocked and decision issues
-//!   keep theirs: the builder carries on there once the owner answers.
+//!   `triage-`);
+//! - a task worktree whose issue is done, dropped or released, back in idea
+//!   or planned, or blocked or decision with nothing main lacks on its
+//!   branch. A done issue whose branch main has goes with what the build
+//!   left there, as after a landing. An issue ait does not know: kept.
 //!
-//! The branch goes only when main has all its commits ([`crate::reconcile`]).
+//! One that is kept is looked at again at most once an hour and said again
+//! only when the reason changes. The branch goes only when main has all its
+//! commits ([`crate::reconcile::cleanup`]).
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -34,30 +35,45 @@ use std::path::Path;
 /// Worktrees aiq makes for a job and removes once it is collected.
 const SCRATCH: [&str; 5] = ["frame-", "verify-", "evidence-", "recheck-", "triage-"];
 
-/// Issue states that take no more work in a task worktree.
-const LEFT: [&str; 5] = ["done", "dropped", "released", "idea", "planned"];
+/// How often a kept folder is looked at again.
+const AGAIN_MS: i64 = 3_600_000;
 
-/// How often a kept worktree is looked at (and said) again.
-const KEPT_AGAIN_MS: i64 = 24 * 3_600_000;
+/// How long `aiq status` shows what the sweeps kept or released.
+const SHOWN_MS: i64 = 24 * 3_600_000;
 
-/// What to do with a worktree named `name` whose issue is `state`
-/// (`None`: ait does not know it), with no job open on that issue.
+/// What to do with a worktree named `name` whose issue is `state` (`None`:
+/// ait does not know it), with no job and no live claim on that issue.
 #[derive(Debug, PartialEq, Eq)]
 enum Plan {
-    Remove,
-    /// A task worktree: removed only when clean apart from line endings.
-    IfClean(String),
+    /// Removed when clean.
+    Scratch,
+    /// A task worktree, removed when clean; `landed`: done, so its folder
+    /// goes even with build output once main has its branch; `empty`:
+    /// only when its branch has nothing main lacks.
+    Task {
+        id: String,
+        landed: bool,
+        empty: bool,
+    },
     Keep,
 }
 
 fn plan(name: &str, state: Option<&str>) -> Plan {
     if SCRATCH.iter().any(|k| name.starts_with(k)) {
-        return Plan::Remove;
+        return Plan::Scratch;
     }
-    match name.strip_prefix("task-") {
-        Some(id) if !id.is_empty() && state.is_none_or(|s| LEFT.contains(&s)) => {
-            Plan::IfClean(id.to_string())
-        }
+    let Some(id) = name.strip_prefix("task-").filter(|i| !i.is_empty()) else {
+        return Plan::Keep;
+    };
+    let task = |landed, empty| Plan::Task {
+        id: id.to_string(),
+        landed,
+        empty,
+    };
+    match state {
+        Some("done" | "released") => task(true, false),
+        Some("dropped" | "idea" | "planned") => task(false, false),
+        Some("blocked" | "decision") => task(false, true),
         _ => Plan::Keep,
     }
 }
@@ -71,12 +87,15 @@ fn issue_of(name: &str) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-/// Nothing in `dir` differs from its commit but line endings, and nothing
-/// is untracked: removing it with `--force` loses nothing.
+/// Nothing in `dir` differs from its commit but line endings, in the index
+/// or in the files, and nothing is untracked: removing it with `--force`
+/// loses nothing. Any git error counts as not clean.
 pub fn clean_but_eol(dir: &Path) -> bool {
-    let diff = git::run(dir, &["diff", "HEAD", "--ignore-cr-at-eol", "--quiet"]);
-    let new = git::run(dir, &["ls-files", "--others", "--exclude-standard", "-z"]);
-    matches!((diff, new), (Ok(d), Ok(n)) if d.ok && n.ok && n.stdout.is_empty())
+    let quiet = |args: &[&str]| git::run(dir, args).is_ok_and(|r| r.ok);
+    quiet(&["diff", "--cached", "--quiet", "--ignore-cr-at-eol"])
+        && quiet(&["diff", "--quiet", "--ignore-cr-at-eol"])
+        && git::run(dir, &["ls-files", "--others", "--exclude-standard", "-z"])
+            .is_ok_and(|r| r.ok && r.stdout.is_empty())
 }
 
 /// The issues of this project with a job that runs or waits to be
@@ -96,16 +115,17 @@ fn busy(project: &str) -> Result<Vec<String>> {
 }
 
 /// One tick's sweep: rows for what it removed (state `cleaned`); what it
-/// kept is an event (`cleanup` `kept`) and shows in `aiq status`.
+/// kept is an event (`cleanup` `kept`, or `branch-kept`) and shows in `aiq
+/// status`.
 pub fn sweep(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let Ok(base) = std::fs::canonicalize(repo.worktrees_dir(cfg)) else {
         return Ok(Vec::new());
     };
-    // Records whose folder is gone.
+    // Drops only the records of worktree folders that no longer exist.
     let _ = git::run(&repo.root, &["worktree", "prune"]);
     let gate = std::fs::canonicalize(repo.gate_worktree(cfg)).ok();
     let busy = busy(&repo.project)?;
-    let mut states: Option<BTreeMap<String, String>> = None;
+    let mut issues: Option<BTreeMap<String, (String, bool)>> = None;
     let c = db::open()?;
     let mut rows = Vec::new();
     for w in git::worktrees(&repo.root)? {
@@ -122,46 +142,60 @@ pub fn sweep(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         if busy.iter().any(|b| b == id) {
             continue;
         }
-        if states.is_none() {
-            states = Some(issue_states(ait)?);
+        let key = format!("sweep_kept:{name}");
+        let was: Value = db::kv_get(&c, &repo.project, &key)?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or(Value::Null);
+        if now_i64() - was["at"].as_i64().unwrap_or(0) < AGAIN_MS {
+            continue;
         }
-        let state = states.as_ref().and_then(|s| s.get(id)).map(String::as_str);
-        let path = w.path.to_string_lossy().to_string();
-        let removed = match plan(&name, state) {
-            Plan::Keep => continue,
-            Plan::Remove => remove(repo, &path),
-            Plan::IfClean(task) => {
-                let key = format!("sweep_kept:{name}");
-                let last: i64 = db::kv_get(&c, &repo.project, &key)?
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0);
-                if now_i64() - last < KEPT_AGAIN_MS {
-                    continue;
-                }
-                let landed = matches!(state, Some("done" | "released"));
-                if (landed && crate::reconcile::merged(repo, cfg, &task)) || clean_but_eol(&w.path)
-                {
-                    let kept = crate::reconcile::cleanup(repo, cfg, &task);
-                    // A branch with commits main lacks stays: not a reason to say.
-                    let kept: Vec<String> = kept
-                        .into_iter()
-                        .filter(|k| !k.starts_with("branch "))
-                        .collect();
-                    if kept.is_empty() {
-                        Ok(())
-                    } else {
-                        Err(kept.join("; "))
-                    }
-                } else {
-                    Err(format!(
-                        "{task} is {} but its worktree has changes that are not committed",
-                        state.unwrap_or("gone from ait")
-                    ))
-                }
-            }
+        if issues.is_none() {
+            issues = Some(issue_states(ait)?);
+        }
+        let Some((state, live)) = issues.as_ref().and_then(|s| s.get(id)).cloned() else {
+            continue;
         };
+        if live {
+            continue;
+        }
+        let path = w.path.to_string_lossy().to_string();
+        let clean = clean_but_eol(&w.path);
+        let (removed, branch) = match plan(&name, Some(&state)) {
+            Plan::Keep => continue,
+            Plan::Task { empty: true, .. } if !crate::reconcile::merged(repo, cfg, id) => continue,
+            Plan::Scratch if clean => (remove(repo, &path), Vec::new()),
+            Plan::Task { id, landed, .. }
+                if clean || (landed && crate::reconcile::merged(repo, cfg, &id)) =>
+            {
+                let (b, wt): (Vec<String>, Vec<String>) =
+                    crate::reconcile::cleanup(repo, cfg, &id, landed)
+                        .into_iter()
+                        .partition(|k| k.starts_with("branch "));
+                let done = if wt.is_empty() {
+                    Ok(())
+                } else {
+                    Err(wt.join("; "))
+                };
+                (done, b)
+            }
+            _ => (
+                Err(format!(
+                    "{id} is {state} but its worktree has changes that are not committed"
+                )),
+                Vec::new(),
+            ),
+        };
+        // A branch kept for commits main lacks is expected; another reason
+        // (git refused) is said, apart from the folder.
+        for b in branch
+            .iter()
+            .filter(|b| !b.ends_with("it has commits main lacks"))
+        {
+            events::append(repo, Some(id), "cleanup", "branch-kept", json!({"kept": b}))?;
+        }
         match removed {
             Ok(()) => {
+                db::kv_set(&c, &repo.project, &key, "")?;
                 events::append(
                     repo,
                     Some(id),
@@ -172,19 +206,17 @@ pub fn sweep(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
                 rows.push(json!({"issue": id, "state": "cleaned", "worktree": path}));
             }
             Err(why) => {
-                db::kv_set(
-                    &c,
-                    &repo.project,
-                    &format!("sweep_kept:{name}"),
-                    &now_i64().to_string(),
-                )?;
-                events::append(
-                    repo,
-                    Some(id),
-                    "cleanup",
-                    "kept",
-                    json!({"worktree": path, "kept": [why]}),
-                )?;
+                if was["why"] != why.as_str() {
+                    events::append(
+                        repo,
+                        Some(id),
+                        "cleanup",
+                        "kept",
+                        json!({"worktree": path, "kept": [why]}),
+                    )?;
+                }
+                let now = json!({"at": now_i64(), "why": why});
+                db::kv_set(&c, &repo.project, &key, &now.to_string())?;
             }
         }
     }
@@ -199,71 +231,84 @@ fn remove(repo: &Repo, path: &str) -> std::result::Result<(), String> {
     }
 }
 
-/// Every issue's state, from one ait call.
-fn issue_states(ait: &Ait) -> Result<BTreeMap<String, String>> {
+/// Every issue's state, and whether a live claim holds it, from one ait
+/// call.
+fn issue_states(ait: &Ait) -> Result<BTreeMap<String, (String, bool)>> {
     let v = ait.call(&["list", "--all", "--limit", "100000"])?;
     Ok(v["issues"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|i| {
+            let live = i["claim"]["status"] == "live";
             Some((
                 i["id"].as_str()?.to_string(),
-                i["state"].as_str()?.to_string(),
+                (i["state"].as_str()?.to_string(), live),
             ))
         })
         .collect())
 }
 
 /// What the sweeps kept or released in the last day, newest first, for
-/// `aiq status`: `{"what", "issue", "why"}`.
+/// `aiq status`: `{"what", "issue", "why"}`, one per folder, branch or
+/// claim; a folder removed since it was kept is not shown.
 pub fn recent(project: &str) -> Result<Vec<Value>> {
     let c = db::open()?;
     let mut st = c
         .prepare(
-            "SELECT issue, kind, data FROM events WHERE project = ?1 AND at_ms >= ?2
-             AND ((kind = 'cleanup' AND to_state = 'kept')
+            "SELECT issue, kind, to_state, data FROM events WHERE project = ?1 AND at_ms >= ?2
+             AND ((kind = 'cleanup' AND to_state IN ('kept', 'branch-kept', 'removed'))
                OR (kind = 'claim' AND to_state = 'released' AND json_extract(data, '$.stale') = 1))
-             ORDER BY seq DESC LIMIT 50",
+             ORDER BY seq DESC LIMIT 200",
         )
         .db()?;
     let rows = st
-        .query_map(params![project, now_i64() - KEPT_AGAIN_MS], |r| {
+        .query_map(params![project, now_i64() - SHOWN_MS], |r| {
             Ok((
                 r.get::<_, Option<String>>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
             ))
         })
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
     let mut out: Vec<Value> = Vec::new();
-    for (issue, kind, data) in rows {
+    let mut seen: Vec<String> = Vec::new();
+    for (issue, kind, to, data) in rows {
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        let (what, why) = if kind == "cleanup" {
-            let why = d["kept"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join("; ");
-            (
-                "worktree kept",
-                format!("{}: {why}", d["worktree"].as_str().unwrap_or("")),
-            )
-        } else {
-            (
+        let kept = d["kept"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join("; ");
+        let folder = d["worktree"].as_str().unwrap_or("").to_string();
+        let (what, at, why) = match (kind.as_str(), to.as_str()) {
+            ("cleanup", "removed") => ("removed", folder, String::new()),
+            // After a landing: the kept lines name their folders.
+            ("cleanup", "kept") if folder.is_empty() => {
+                ("worktree kept", format!("landing {issue:?}"), kept)
+            }
+            ("cleanup", "kept") => ("worktree kept", folder.clone(), format!("{folder}: {kept}")),
+            ("cleanup", _) => (
+                "branch kept",
+                format!("branch {issue:?}"),
+                d["kept"].as_str().unwrap_or("").to_string(),
+            ),
+            _ => (
                 "claim released",
+                format!("claim {issue:?}"),
                 d["reason"].as_str().unwrap_or("").to_string(),
-            )
+            ),
         };
-        // One line per worktree or claim: the newest says it.
-        if !out
-            .iter()
-            .any(|o| o["what"] == what && o["issue"] == json!(issue))
-        {
+        if seen.contains(&at) {
+            continue;
+        }
+        seen.push(at);
+        if what != "removed" {
             out.push(json!({"what": what, "issue": issue, "why": why}));
         }
     }
@@ -276,22 +321,26 @@ mod tests {
 
     #[test]
     fn only_worktrees_nothing_comes_back_for_are_planned_away() {
-        assert_eq!(plan("frame-APP-1-01", Some("ready")), Plan::Remove);
-        assert_eq!(plan("verify-APP-1-02", None), Plan::Remove);
-        for s in ["done", "dropped", "released", "idea", "planned"] {
-            assert_eq!(
-                plan("task-APP-1-01", Some(s)),
-                Plan::IfClean("APP-1-01".into())
-            );
+        assert_eq!(plan("frame-APP-1-01", Some("ready")), Plan::Scratch);
+        assert_eq!(plan("verify-APP-1-02", None), Plan::Scratch);
+        let task = |landed, empty| Plan::Task {
+            id: "APP-1-01".into(),
+            landed,
+            empty,
+        };
+        for s in ["done", "released"] {
+            assert_eq!(plan("task-APP-1-01", Some(s)), task(true, false));
         }
-        // Gone from ait: nothing will come back for it either.
-        assert_eq!(
-            plan("task-APP-1-01", None),
-            Plan::IfClean("APP-1-01".into())
-        );
-        // The builder carries on there after the owner answers, or works now.
-        for s in ["blocked", "decision", "ready", "in_progress", "in_review"] {
-            assert_eq!(plan("task-APP-1-01", Some(s)), Plan::Keep);
+        for s in ["dropped", "idea", "planned"] {
+            assert_eq!(plan("task-APP-1-01", Some(s)), task(false, false));
+        }
+        // The builder may carry on there: only with nothing on its branch.
+        for s in ["blocked", "decision"] {
+            assert_eq!(plan("task-APP-1-01", Some(s)), task(false, true));
+        }
+        // Being worked, or unknown to ait: kept.
+        for s in [Some("ready"), Some("in_review"), None] {
+            assert_eq!(plan("task-APP-1-01", s), Plan::Keep);
         }
         // Not a name aiq gives.
         assert_eq!(plan("gate", None), Plan::Keep);

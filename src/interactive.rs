@@ -149,20 +149,15 @@ pub fn cmd_release(
     // released too, rather than left for `ait claim --take` (issue #50).
     let stale = show["claim"]["session"] == s.as_str() && show["claim"]["status"] == "stale";
     let g = if stale {
-        None
+        show["claim"]["generation"].to_string()
     } else {
-        Some(
-            holds(&show, &s)
-                .map_err(|why| AiqError::new("REFUSED", format!("cannot release {id}: {why}")))?,
-        )
+        holds(&show, &s)
+            .map_err(|why| AiqError::new("REFUSED", format!("cannot release {id}: {why}")))?
     };
     if let Some(n) = note.filter(|n| !n.trim().is_empty()) {
         me.note(id, n)?;
     }
-    match &g {
-        Some(g) => me.call(&["release", id, "--gen", g])?,
-        None => me.call(&["release", id])?,
-    };
+    me.call(&["release", id, "--gen", &g])?;
     events::append(
         repo,
         Some(id),

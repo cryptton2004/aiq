@@ -265,12 +265,14 @@ part of the contract yet.
   then passed on the same commit, on A and B)`. A red that repeats on the
   retry is the branch's and is never counted.
   `aiq status --json` gains `cleanup` (`[{"what", "issue", "why"}]`, the
-  last 24 hours: `worktree kept`, `claim released`). A tick gives up a
+  last 24 hours: `worktree kept`, `branch kept`, `claim released`). A tick gives up a
   stale claim of an aiq worker session that no job holds (an `issues` row
   `released`; event `claim` `released` with `stale: true`, `job`,
   `reason`) and removes leftover `frame-`, `verify-`, `evidence-`,
-  `recheck-`, `triage-` and `task-` worktrees (row `cleaned`; event
-  `cleanup` `removed` or `kept`). `aiq release <ID> --as <s>` accepts a
+  `recheck-`, `triage-` and `task-` worktrees that hold no work (row
+  `cleaned`; event `cleanup` `removed`, `kept` or `branch-kept`). After a
+  landing, a checkout of the task branch outside aiq's folder is removed
+  only when it holds no work (else a `cleanup` `kept` event). `aiq release <ID> --as <s>` accepts a
   stale claim held by `s`.
 
 - **2026-12-08, api 1**: frame jobs file their children with

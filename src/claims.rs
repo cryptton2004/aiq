@@ -150,11 +150,23 @@ pub fn sweep_stale(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             Some(j) => {
                 format!("{session}'s claim ran out after its job {j} ended without releasing it")
             }
-            None => format!("{session}'s claim ran out with no job of aiq's holding it"),
+            None => {
+                format!("{session}'s claim ran out and aiq has no job recorded as that session")
+            }
         };
+        // Fenced: only the claim seen, still stale, by its generation; one
+        // renewed or taken over since is left alone.
+        let now = ait.fresh(&["show", id])?;
+        let cl = &now["claim"];
+        if cl["session"] != session || cl["status"] != "stale" {
+            continue;
+        }
+        let g = cl["generation"].to_string();
         let me = ait.as_session(session);
         let _ = me.note(id, &format!("aiq released a stale claim: {reason}"));
-        me.call(&["release", id])?;
+        if me.call(&["release", id, "--gen", &g]).is_err() {
+            continue;
+        }
         events::append(
             repo,
             Some(id),
