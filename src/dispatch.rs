@@ -534,8 +534,7 @@ fn submit(
 }
 
 /// Owner-facing items that stop new builds at `needs_you_max` (§14.5).
-/// The start-up cost alarm and the possibly-flaky notice are shown but not
-/// counted. The start-up cost alarm is a cost warning,
+/// The start-up cost alarm is shown but not counted: it is a cost warning,
 /// not a decision, and only a new build can clear it (on 2026-12-02 it
 /// and four waits held both slots idle for 2.5 hours).
 pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
@@ -550,7 +549,7 @@ pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
         .count();
     let alarms = crate::canary::standing(repo)?
         .iter()
-        .filter(|(kind, _)| *kind != "boot" && *kind != "flaky")
+        .filter(|(kind, _)| *kind != "boot")
         .count();
     Ok(blocked + alarms)
 }

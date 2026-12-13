@@ -1,26 +1,65 @@
-//! Confirmed flakes and the "possibly flaky" notice (issue #51): a suspect
-//! red ([`crate::redgate`]) counts only once its retry on the same commit
-//! passed. Two branches that each broke a test reading the whole tree fail
-//! their retries too, so they never raise the notice.
+//! Confirmed flakes (issue #51). A suspect or known-flake red
+//! ([`crate::redgate`]) leaves a pending retry; the issue is then gated
+//! alone. Only when that retry is a real run of the same issue, tip and
+//! tree, is green, and passed each test that failed, is the pair recorded:
+//! a flake, with its red and green gate runs. A branch whose red repeats
+//! (a test that reads the whole tree and refuses what the branch added,
+//! 2026-12-06) is charged and never recorded. Confirmed flakes show on the
+//! Gate page; they never wait on the owner.
 
-use crate::config::{Config, Repo};
-use crate::db;
+use crate::config::Repo;
+use crate::db::{self, Db};
 use crate::error::Result;
-use crate::events::now_i64;
-use crate::redgate::{FLAKY, env_key};
+use crate::events::{self, now_i64};
+use crate::redgate::env_key;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
-/// A green gate of `members` (issue, tip): a member whose last red was a
-/// suspect on this same tip failed, then passed on the same commit, so its
-/// tests count as a flake ([`remember_suspects`]).
-pub fn confirm(repo: &Repo, cfg: &Config, members: &[(String, String)]) -> Result<()> {
+/// Where confirmed pairs are kept: `{test: [{issue, sig, red_job,
+/// green_job, at}]}`. Older aiq counted first reds under other keys; they
+/// are not read.
+const PAIRS: &str = "flake_pairs";
+
+/// The newest gate job of `project` (the run that just ended).
+pub fn last_gate_job(c: &Connection, project: &str) -> Result<Option<i64>> {
+    c.query_row(
+        "SELECT MAX(id) FROM jobs WHERE project = ?1 AND kind = 'gate'",
+        params![project],
+        |r| r.get(0),
+    )
+    .db()
+}
+
+fn pending_of(c: &Connection, project: &str, id: &str) -> Result<Value> {
+    Ok(db::kv_get(c, project, &env_key(id))?
+        .and_then(|v| serde_json::from_str::<Value>(&v).ok())
+        .map(|v| v["suspect"].clone())
+        .unwrap_or(Value::Null))
+}
+
+/// `id` waits for the retry of a suspect red: it is gated alone.
+pub fn pending(repo: &Repo, id: &str) -> Result<bool> {
+    let c = db::open()?;
+    Ok(!pending_of(&c, &repo.project, id)?.is_null())
+}
+
+/// A green gate of `members` (issue, tip) on `tree` that passed `passed`:
+/// a member whose pending suspect was on this tip and tree, and whose
+/// failed tests this run passed, failed and then passed the same commit.
+/// The pair is recorded per test.
+pub fn confirm(
+    repo: &Repo,
+    members: &[(String, String)],
+    tree: &str,
+    passed: &[String],
+) -> Result<()> {
     let c = db::open()?;
     for (id, tip) in members {
-        let v: Value = db::kv_get(&c, &repo.project, &env_key(id))?
-            .and_then(|v| serde_json::from_str(&v).ok())
+        let raw = db::kv_get(&c, &repo.project, &env_key(id))?
+            .and_then(|v| serde_json::from_str::<Value>(&v).ok())
             .unwrap_or(Value::Null);
-        let s = &v["suspect"];
-        if s.is_null() || v["tip"] != tip.as_str() {
+        let s = &raw["suspect"];
+        if s.is_null() {
             continue;
         }
         let tests: Vec<String> = s["tests"]
@@ -29,78 +68,79 @@ pub fn confirm(repo: &Repo, cfg: &Config, members: &[(String, String)]) -> Resul
             .flatten()
             .filter_map(|t| t.as_str().map(str::to_string))
             .collect();
-        remember_suspects(
-            &c,
-            cfg,
-            &repo.project,
-            id,
-            &tests,
-            s["sig"].as_str().unwrap_or(""),
-        )?;
+        let ran = raw["tip"] == tip.as_str()
+            && s["tree"] == tree
+            && !tests.is_empty()
+            && tests.iter().all(|t| passed.contains(t));
+        if ran {
+            let green = last_gate_job(&c, &repo.project)?;
+            record(&c, &repo.project, id, &tests, s, green)?;
+            events::append(
+                repo,
+                Some(id),
+                "flake",
+                "confirmed",
+                json!({"tests": tests, "red_job": s["red_job"], "green_job": green, "tree": tree}),
+            )?;
+        }
+        // Green either way: not charged, and nothing more to wait for.
         db::kv_set(&c, &repo.project, &env_key(id), "")?;
     }
     Ok(())
 }
 
-/// Where the suspects are kept: `{test: [{issue, sig}]}` (older aiq kept
-/// `suspect_tests`, by test only).
-const SUSPECTS: &str = "suspect_failures";
-/// Records the suspect tests of `id`'s red with its failure text (`sig`),
-/// once the retry on the same commit passed; a test that is now such a
-/// flake with that same text on `flaky_issues` issues (2 unless the cfg
-/// says) raises the "possibly flaky" notice, shown for `flaky_notice_days`
-/// (3). Different failures of one test on different branches are not one
-/// flake.
-fn remember_suspects(
-    c: &rusqlite::Connection,
-    cfg: &Config,
+fn record(
+    c: &Connection,
     project: &str,
     id: &str,
     tests: &[String],
-    sig: &str,
+    s: &Value,
+    green: Option<i64>,
 ) -> Result<()> {
-    let issues = cfg.num("flaky_issues")?.max(1) as usize;
-    let days = cfg.num("flaky_notice_days")? as i64;
-    let mut seen: serde_json::Map<String, Value> = db::kv_get(c, project, SUSPECTS)?
+    let mut all: serde_json::Map<String, Value> = db::kv_get(c, project, PAIRS)?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default();
-    let mut flagged = Vec::new();
     for t in tests {
-        let list = seen.entry(t.clone()).or_insert_with(|| json!([]));
+        let list = all.entry(t.clone()).or_insert_with(|| json!([]));
         if let Some(a) = list.as_array_mut() {
-            if !a.iter().any(|x| x["issue"] == id && x["sig"] == sig) {
-                a.push(json!({"issue": id, "sig": sig}));
-            }
-            let mut on: Vec<&str> = Vec::new();
-            for x in a.iter().filter(|x| x["sig"] == sig) {
-                if let Some(i) = x["issue"].as_str().filter(|i| !on.contains(i)) {
-                    on.push(i);
-                }
-            }
-            if on.len() >= issues {
-                flagged.push(format!(
-                    "{t} (failed, then passed on the same commit, on {})",
-                    on.join(" and ")
-                ));
-            }
+            a.push(
+                json!({"issue": id, "sig": s["sig"], "red_job": s["red_job"],
+                "green_job": green, "at": now_i64()}),
+            );
+            // The newest 20 pairs of a test are enough to show it.
+            let over = a.len().saturating_sub(20);
+            a.drain(..over);
         }
     }
-    db::kv_set(c, project, SUSPECTS, &Value::Object(seen).to_string())?;
-    if !flagged.is_empty() {
-        let text = format!(
-            "possibly flaky: {}; each passes on main, failed the same way, and none of those \
-             changes touched it. NEXT: look at the test (aiq gates such reds once more before \
-             charging them, so they cost a gate run each)",
-            flagged.join("; ")
-        );
-        crate::canary::raise(c, project, FLAKY, &text, &Value::Null)?;
-        // A notice, not a stop: it shows for a few days.
-        db::kv_set(
-            c,
-            project,
-            &format!("{FLAKY}_until"),
-            &(now_i64() + days * 24 * 3_600_000).to_string(),
-        )?;
-    }
-    Ok(())
+    db::kv_set(c, project, PAIRS, &Value::Object(all).to_string())
+}
+
+/// Confirmed flaky tests since `from`, most pairs first: `{test, pairs,
+/// issues, last: {issue, red_job, green_job, at}}`.
+pub fn confirmed(project: &str, from: i64) -> Result<Vec<Value>> {
+    let c = db::open()?;
+    let all: serde_json::Map<String, Value> = db::kv_get(&c, project, PAIRS)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let mut out: Vec<Value> = all
+        .into_iter()
+        .filter_map(|(t, v)| {
+            let pairs: Vec<Value> = v
+                .as_array()?
+                .iter()
+                .filter(|p| p["at"].as_i64().unwrap_or(0) >= from)
+                .cloned()
+                .collect();
+            let last = pairs.last()?.clone();
+            let mut issues: Vec<&str> = Vec::new();
+            for p in &pairs {
+                if let Some(i) = p["issue"].as_str().filter(|i| !issues.contains(i)) {
+                    issues.push(i);
+                }
+            }
+            Some(json!({"test": t, "pairs": pairs.len(), "issues": issues, "last": last}))
+        })
+        .collect();
+    out.sort_by_key(|v| std::cmp::Reverse(v["pairs"].as_u64().unwrap_or(0)));
+    Ok(out)
 }

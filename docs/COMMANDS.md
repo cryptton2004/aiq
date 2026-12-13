@@ -87,7 +87,7 @@ own config.
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
 | `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
-| `flaky_issues` / `flaky_notice_days` | `2` / `3`; a test that fails as a suspect, the same way, and then passes its retry on the same commit, on this many different issues is flagged possibly flaky, shown for this many days |
+| `flaky_issues` / `flaky_notice_days` | no longer used (confirmed flaky tests show on the Gate page); still accepted so existing configs load |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
 | `engine.<name>` | none: build dispatch is off until one is set |
@@ -629,14 +629,17 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    - **a suspect test** (every failing test passed on one of main's last
      `flaky_main_gates` (10) green gates, and the change touches no file the test names, by the
      same rule as "no progress" below): gated once more at once, not
-     charged; the same red again on the same tip is the branch's. Only a
-     suspect (or a known flake) whose retry **on the same commit passed**
-     counts as a flake: a test that did so on `flaky_issues` (2) different
-     issues **with the same failure text** raises a `flaky` item under
-     `needs_you` ("possibly flaky: <test> (failed, then passed on the same
-     commit, on A and B)") for `flaky_notice_days` (3) days; it holds no
-     build. Branches whose reds repeat on their retry (a test that reads the
-     whole tree, broken by each branch in its own way) never raise it. The failure text is the red's first error lines,
+     charged, and its retry is gated alone; the same tests failing the same
+     way again on the same tip is the branch's (a different red there gets
+     one more retry). A known flake's red is handled the same way. Only a
+     retry that is a real run of the same issue, commit and tree, is green
+     and passed each test that failed confirms a flake: the pair is an
+     event (`flake` `confirmed`, with both gate jobs) and a row of the Gate
+     page's **Confirmed flaky tests**. Nothing about flaky tests waits on
+     the owner, and the `flaky` item under `needs_you` is gone (one older
+     aiq raised is not shown). Branches whose reds repeat on their retry (a
+     test that reads the whole tree, broken by each branch in its own way)
+     are never recorded. The failure text is the red's first error lines,
      lower case, with every number that starts a word (a count, a time, a
      line and column) folded, so `Rule1.cs` and `CS1503` still tell two
      failures apart. A gate that prints no error line gives an empty text:
@@ -1618,7 +1621,8 @@ them. A page you open again shows its last answer at once, with a
   landing; **Issues by gate time**; red gate time by the cause recorded on
   each run; with `test-times.txt`, test time reported and the slowest
   tests with their median, latest and change; flaky tests: failed, then
-  green on the same tree; and the last 50 runs, a cache hit shown as
+  green on the same tree; confirmed flaky tests: pairs per test, the
+  issues, and the last red and green gate jobs; and the last 50 runs, a cache hit shown as
   `cached`. A batch run's time is shared evenly between its issues, here
   and on Cost; a gate of main alone counts in the totals and is no
   issue's. A ship's runs are each of its issues' runs since that issue

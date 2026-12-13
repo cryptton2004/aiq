@@ -62,7 +62,10 @@ listed:
 | `all-settings` | every config key on `/settings` (`all`), timed dashboard values (`set` with `for_hours`), `settings_changed` on the Bridge |
 | `publish-record` | every outcome after a green gate is one event (`integrate waiting`/`error`/`parked`, `publish queued` with `verdict`, `publish published` with `merge`, `batch`, `by`); `publish_retries`, `aiq unpark` and the `unpark` action; `AIQ_HOME/logs/run.log` |
 | `gate-times` | the `gate` event's `holdout_seconds`, `tests_timed`, `test_seconds` and `slowest` (from the gate's optional `test-times.txt`); the Gate page's per-day, Ships, Issues by gate time, red cause and Slowest tests tables |
-| `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice |
+| `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice (gone since `flake-pairs`) |
+| `first-build-ceiling` | the token ceiling on every build job, local or on an agent (`ceiling`, `ceiling_why` in job data), the `first_build_ceiling` key, tokens recorded for a job the watchdog stopped |
+| `leftover-sweep` | each tick removes leftover worktrees that hold no work and gives up stale claims of aiq's worker sessions; `status` `cleanup`; `aiq release --as` on a stale claim |
+| `flake-pairs` | the `flake` `confirmed` event and the Gate page's `Confirmed flaky tests` table; no `flaky` item under `needs_you` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -260,10 +263,15 @@ part of the contract yet.
   ceiling: ...` (older jobs keep `stopped at the rework ceiling: ...`; both
   count in `at_ceiling`). A job the watchdog stopped before the engine's
   final `result` gets `tokens_in`/`tokens_out` from what it counted. The `flaky` item
-  under `needs_you` counts an issue only once its suspect (or known-flake)
-  red passed its retry on the same commit; its text reads `<test> (failed,
-  then passed on the same commit, on A and B)`. A red that repeats on the
+  under `needs_you` counted an issue only once its suspect (or known-flake)
+  red passed its retry on the same commit. A red that repeats on the
   retry is the branch's and is never counted.
+  Since 2026-12-13 the `flaky` item under `needs_you` is gone altogether:
+  a confirmed pair (a retry of the same issue, tip and tree that passed
+  the failed tests) writes an event `flake` `confirmed` (`tests`,
+  `red_job`, `green_job`, `tree`) and shows in a new Gate page table
+  `Confirmed flaky tests`. `flaky_issues` and `flaky_notice_days` are no
+  longer used. A red's class `flake` and `suspect` retries are gated alone.
   `aiq status --json` gains `cleanup` (`[{"what", "issue", "why"}]`, the
   last 24 hours: `worktree kept`, `branch kept`, `claim released`). A tick gives up a
   stale claim of an aiq worker session that no job holds (an `issues` row

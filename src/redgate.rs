@@ -126,11 +126,6 @@ pub fn suspect(failed: &[String], main_passed: &[String], timed_out: bool) -> bo
     !timed_out && !failed.is_empty() && failed.iter().all(|t| main_passed.contains(t))
 }
 
-/// The notice a test that is a suspect on two issues raises. Its own key
-/// since 2026-12-07: a notice older aiq raised by test name alone (often
-/// the branches' own reds) is no longer read, so it is gone by itself.
-pub const FLAKY: &str = "possibly_flaky";
-
 /// The first path in `changed` (the change's files) that the failing
 /// step's `evidence` lines name, case-blind, as a whole path: not inside a
 /// longer one (`xsrc/a.cs`, `other/src/a.cs`, `src/a.cs.bak`); a position
@@ -232,15 +227,30 @@ pub fn not_charged(
     let was: Value = db::kv_get(&c, &repo.project, &env_key(id))?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or(Value::Null);
-    let n = if was["tip"] == tip {
+    let mut n = if was["tip"] == tip {
         was["n"].as_i64().unwrap_or(0) + 1
     } else {
         1
     };
     let flake = matches!(class, Class::Flake(..) | Class::Suspect(..));
+    let suspect = match class {
+        Class::Suspect(tests, sig) | Class::Flake(tests, sig) => {
+            Some(json!({"tests": tests, "sig": sig}))
+        }
+        _ => None,
+    };
     if flake && n > 1 {
-        db::kv_set(&c, &repo.project, &env_key(id), "")?;
-        return Ok(None);
+        // The same tests failing the same way on the retry: the branch's.
+        // A different red (the machine's before, or other tests) is a
+        // first one again, once.
+        let same = suspect.as_ref().is_some_and(|s| {
+            s["tests"] == was["suspect"]["tests"] && s["sig"] == was["suspect"]["sig"]
+        });
+        if same || was["replaced"] == true {
+            db::kv_set(&c, &repo.project, &env_key(id), "")?;
+            return Ok(None);
+        }
+        n = 1;
     }
     // A hung gate is gated again at once; a second hang on the same tip
     // waits like the machine's and asks the owner, never charged.
@@ -251,19 +261,27 @@ pub fn not_charged(
     };
     let until = now_i64() + wait;
     let mut pending = json!({"tip": tip, "n": n, "until": until, "why": msg});
-    // A suspect or a known flake counts toward the notice only once its
-    // retry on this same commit passes ([`crate::flaky::confirm`]); a red
-    // retry is the branch's.
-    if let Class::Suspect(tests, sig) | Class::Flake(tests, sig) = class {
-        pending["suspect"] = json!({"tests": tests, "sig": sig});
+    // A suspect or a known flake counts as a flake only once its retry, a
+    // real run of this same tree, passes those tests
+    // ([`crate::flaky::confirm`]); a red retry is the branch's.
+    if let Some(mut s) = suspect {
+        s["tree"] = json!(tree);
+        s["red_job"] = json!(crate::flaky::last_gate_job(&c, &repo.project)?);
+        pending["suspect"] = s;
+        pending["replaced"] = json!(flake && was["tip"] == tip && !was["suspect"].is_null());
     }
-    db::kv_set(&c, &repo.project, &env_key(id), &pending.to_string())?;
-    // The cached red would come back at once: the next gate runs afresh.
-    c.execute(
-        "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
-        params![repo.project, tree],
-    )
-    .db()?;
+    // The pending retry and the cached red go together, so a restart
+    // between them cannot count one red twice.
+    db::write(&c, |c| {
+        db::kv_set(c, &repo.project, &env_key(id), &pending.to_string())?;
+        // The cached red would come back at once: the next gate runs afresh.
+        c.execute(
+            "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
+            params![repo.project, tree],
+        )
+        .db()?;
+        Ok(())
+    })?;
     let why = match class {
         Class::Environment(w) => format!("the gate's environment failed, not {id} ({w})"),
         Class::Others(w) => format!("{w}, so it is not {id}'s fault"),

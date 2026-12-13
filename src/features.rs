@@ -52,4 +52,7 @@ pub const FEATURES: &[&str] = &[
     "one-copy",
     "follow-exe",
     "gate-times",
+    "first-build-ceiling",
+    "leftover-sweep",
+    "flake-pairs",
 ];

@@ -132,7 +132,8 @@ fn rounds(
     // each is gated alone, in its turn, and the rest batch without it.
     let mut alone: Vec<String> = Vec::new();
     for m in members {
-        if red_alone(repo, &m.id)? {
+        // A suspect red's retry runs alone, so it confirms what it ran.
+        if red_alone(repo, &m.id)? || crate::flaky::pending(repo, &m.id)? {
             alone.push(m.id.clone());
         }
     }
@@ -261,7 +262,7 @@ fn rounds(
                     .iter()
                     .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))
                     .collect();
-                crate::flaky::confirm(repo, cfg, &tips)?;
+                crate::flaky::confirm(repo, &tips, &last.tree, &passed)?;
                 match crate::batch_finish::finish(
                     ait, repo, cfg, &links, &main, &passed, &mut seen,
                 )? {
