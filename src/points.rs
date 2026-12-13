@@ -23,18 +23,44 @@ use crate::events::{self, now_i64};
 use rusqlite::params;
 use serde_json::{Value, json};
 
-/// Records `points` from the review `review` of `parent`; returns how many.
-pub fn record(repo: &Repo, parent: &str, review: &str, points: &[String]) -> Result<usize> {
-    for p in points {
-        events::append(
-            repo,
-            Some(parent),
-            "review",
-            "point",
-            json!({"point": p, "parent": parent, "review": review}),
-        )?;
+/// Records `points` from verdict job `job` (the review `review` of
+/// `parent`), all or none, once per job: a collect repeated after a
+/// tracker failure records nothing again. Returns how many it recorded.
+pub fn record(
+    repo: &Repo,
+    parent: &str,
+    review: &str,
+    job: i64,
+    points: &[String],
+) -> Result<usize> {
+    if points.is_empty() {
+        return Ok(0);
     }
-    Ok(points.len())
+    let c = db::open()?;
+    db::write(&c, |c| {
+        let seen: i64 = c
+            .query_row(
+                "SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = 'review'
+                 AND to_state = 'point' AND json_extract(data, '$.job') = ?2",
+                params![repo.project, job],
+                |r| r.get(0),
+            )
+            .db()?;
+        if seen > 0 {
+            return Ok(0);
+        }
+        for (i, p) in points.iter().enumerate() {
+            let d =
+                json!({"point": p, "parent": parent, "review": review, "job": job, "line": i + 1});
+            c.execute(
+                "INSERT INTO events(at_ms, project, issue, kind, to_state, data)
+                 VALUES (?1, ?2, ?3, 'review', 'point', ?4)",
+                params![now_i64(), repo.project, parent, d.to_string()],
+            )
+            .db()?;
+        }
+        Ok(points.len())
+    })
 }
 
 /// One point: its number, the reviewed issue, its text, when it was
@@ -73,8 +99,9 @@ fn open(repo: &Repo) -> Result<Vec<Point>> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    // Oldest first; one the owner put off goes behind the rest.
-    v.sort_by_key(|p| (p.later, p.at, p.n));
+    // Oldest first, by when it was raised or last put off: one put off
+    // goes behind those waiting then, not behind every later one.
+    v.sort_by_key(|p| (p.at.max(p.later), p.n));
     Ok(v)
 }
 
@@ -137,10 +164,16 @@ pub fn answer(ait: &Ait, repo: &Repo, n: &str, how: &str) -> Result<Value> {
             json!({"point": seq, "state": "dropped"})
         }
         "file" => {
+            // Claimed first: a second answer finds it taken. A filing that
+            // fails gives it back; the idea names the point's number, so a
+            // filing whose answer was lost can be told apart by hand.
+            let key = format!("point:{seq}");
+            db::kv_set(&c, &repo.project, &key, "filing")?;
             let prefix = p.parent.split('-').next().unwrap_or(&p.parent);
             let t = title(&p.parent, &p.text);
             let body = format!(
-                "The blind review of {} left this point for later; it did not block its merge:\n\n{}",
+                "The blind review of {} left this point for later; it did not block its merge \
+                 (review point {seq}):\n\n{}",
                 p.parent, p.text
             );
             let mut a = vec![
@@ -157,9 +190,19 @@ pub fn answer(ait: &Ait, repo: &Repo, n: &str, how: &str) -> Result<Value> {
             if crate::overview::has(ait, "group-auto") {
                 a.extend(["--group", "auto"]);
             }
-            let v = ait.call(&a)?;
+            let v = match ait.call(&a) {
+                Ok(v) => v,
+                Err(e) => {
+                    c.execute(
+                        "DELETE FROM kv WHERE project = ?1 AND key = ?2",
+                        params![repo.project, key],
+                    )
+                    .db()?;
+                    return Err(e);
+                }
+            };
             let id = v["issue"]["id"].as_str().unwrap_or("").to_string();
-            db::kv_set(&c, &repo.project, &format!("point:{seq}"), &id)?;
+            db::kv_set(&c, &repo.project, &key, &id)?;
             json!({"point": seq, "state": "filed", "issue": id})
         }
         _ => return Err(AiqError::usage("a point is filed, put off or dropped")),

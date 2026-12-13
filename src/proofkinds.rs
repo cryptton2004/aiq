@@ -130,21 +130,54 @@ fn narrowed(was: &str, now: &str) -> bool {
 }
 
 /// After aiq's own evidence job re-pointed the keys of the commit the
-/// review read: when the reviewed proof only narrowed, it is recorded as
-/// the reviewed one, so the review still stands. A re-point that adds a
-/// proof the reviewer never saw changes nothing here: the issue is held as
-/// before. Returns whether it kept the review.
-pub fn keep_narrowed(repo: &Repo, id: &str, criteria: &[Value]) -> Result<bool> {
+/// review read: the review still stands when its proof is as the review
+/// left it (`before`, read before the job wrote) and the only change is
+/// that criteria the job itself moved onto a `test:` key (`wrote`) left
+/// the reviewed list, their texts unchanged (`after`, read after it
+/// wrote). Then the new list is recorded as the reviewed one. Anything
+/// else (a proof edited by someone else, a criterion moved onto a commit,
+/// a proof the reviewer never saw) changes nothing here: the issue is held
+/// as before. Returns whether it kept the review.
+pub fn keep_narrowed(
+    repo: &Repo,
+    id: &str,
+    before: &[Value],
+    wrote: &[(u64, String)],
+    after: &[Value],
+) -> Result<bool> {
     let c = db::open()?;
     let Some(was) = db::kv_get(&c, &repo.project, &kv_key(id))? else {
         return Ok(false);
     };
-    let now = print(criteria);
-    if !narrowed(&was, &now) {
+    let now = print(after);
+    if was != print(before) || !narrowed(&was, &now) || !moved_to_tests(before, wrote, after) {
         return Ok(false);
     }
     db::kv_set(&c, &repo.project, &kv_key(id), &now)?;
     Ok(true)
+}
+
+/// Did every criterion that left the reviewed list leave it because the
+/// job wrote it a `test:` key, its text unchanged?
+fn moved_to_tests(before: &[Value], wrote: &[(u64, String)], after: &[Value]) -> bool {
+    let now: Vec<String> = reviewed(after).into_iter().map(|(n, _, _)| n).collect();
+    reviewed(before)
+        .iter()
+        .filter(|(n, _, _)| !now.contains(n))
+        .all(|(n, text, _)| {
+            let Some(a) = after
+                .iter()
+                .find(|c| c["n"].to_string().as_str() == n.as_str())
+            else {
+                return false;
+            };
+            let ev = evidence(a);
+            a["text"].as_str().unwrap_or("") == text
+                && has_kind(ev, "test")
+                && wrote
+                    .iter()
+                    .any(|(w, e)| w.to_string() == *n && e.trim() == ev.trim())
+        })
 }
 
 /// `file:` keys the task's own change does not add or edit, as reasons.
@@ -228,6 +261,29 @@ mod tests {
         assert!(!narrowed(&was, &added));
         let more = print(&[c(1, "file:docs/a.md"), c(2, "review:"), c(3, "review:")]);
         assert!(!narrowed(&was, &more));
+    }
+
+    #[test]
+    fn only_criteria_the_job_moved_onto_a_test_may_leave_the_list() {
+        let before = [c(1, "review:"), c(2, "test:Never.Ran")];
+        let wrote = [
+            (1, "test:A.Works".to_string()),
+            (2, "test:A.Works".to_string()),
+        ];
+        let after = [c(1, "test:A.Works"), c(2, "test:A.Works")];
+        assert!(moved_to_tests(&before, &wrote, &after));
+        // Moved onto a commit, or by someone other than the job: not kept.
+        let commit = [c(1, "commit:abc"), c(2, "test:A.Works")];
+        assert!(!moved_to_tests(
+            &before,
+            &[(1, "commit:abc".into())],
+            &commit
+        ));
+        assert!(!moved_to_tests(&before, &wrote[1..], &after));
+        // Its text changed: not kept.
+        let mut retext = after.clone();
+        retext[0]["text"] = json!("something else");
+        assert!(!moved_to_tests(&before, &wrote, &retext));
     }
 
     #[test]

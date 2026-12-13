@@ -476,6 +476,26 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 "state": row["to"], "reason": row["reason"]}));
             continue;
         }
+        // A job for a submission that is no longer the issue's writes
+        // nothing: its keys were found against an older commit.
+        let tip = d["tip"].as_str().unwrap_or("");
+        let before = ait.fresh(&["show", &id])?;
+        if !tip.is_empty() && integrate::submitted(repo, &before)?.is_none_or(|s| s.sha != tip) {
+            end("stale")?;
+            events::append(
+                repo,
+                Some(&id),
+                "evidence",
+                "stale",
+                json!({"job": job, "tip": tip}),
+            )?;
+            rows.push(
+                json!({"issue": id, "kind": "evidence", "job": job, "state": "stale",
+                "reason": "the issue was submitted again while the job ran: nothing written"}),
+            );
+            continue;
+        }
+        let before = integrate::criteria(&before);
         for (n, ev) in &lines {
             ait.call(&[
                 "criteria",
@@ -498,12 +518,9 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
         // aiq's own re-point of the commit the review read keeps the
         // review, when it only took criteria off review proof (onto a test
         // the gate checks): it voided a review once (2026-12-13).
-        let show = ait.fresh(&["show", &id])?;
-        let tip = d["tip"].as_str().unwrap_or("");
-        let same_tip =
-            !tip.is_empty() && integrate::submitted(repo, &show)?.is_some_and(|s| s.sha == tip);
-        let kept =
-            same_tip && crate::proofkinds::keep_narrowed(repo, &id, &integrate::criteria(&show))?;
+        let after = integrate::criteria(&ait.fresh(&["show", &id])?);
+        let kept = !tip.is_empty()
+            && crate::proofkinds::keep_narrowed(repo, &id, &before, &lines, &after)?;
         end("ok")?;
         events::append(
             repo,

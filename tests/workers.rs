@@ -1899,6 +1899,12 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let gn = t.issue(&g).to_string();
     assert!(gn.contains("evidence re-pointed by aiq (job "), "{gn}");
     assert!(!gn.contains("review proof changed"), "{gn}");
+    let grevs = t.ait_ok(&["list", "--parent", &g, "--type", "review", "--all"]);
+    assert_eq!(
+        grevs["issues"].as_array().unwrap().len(),
+        1,
+        "one review, kept across the re-point: {grevs}"
+    );
     std::fs::write(t.ctl(), "").unwrap();
 
     // A red that only the evidence caused is fixed in the evidence

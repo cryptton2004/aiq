@@ -56,14 +56,12 @@ pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
             _ => {}
         }
     }
-    let Some(mut pass) = pass else {
+    let Some(pass) = pass else {
         return Err("it wrote no `verdict:` line".to_string());
     };
-    // A fail that names only points for later is not a fail: they never
-    // block the merge.
-    if !pass && findings.is_empty() && !followups.is_empty() {
-        pass = true;
-    }
+    // Points for later never fail a change, but a fail that names only
+    // them is no verdict, never read as a pass: it may hide an earlier
+    // finding that still holds. The review runs again.
     if !pass && findings.is_empty() {
         return Err("it failed the change without naming a finding".to_string());
     }
@@ -164,8 +162,9 @@ mod tests {
         assert!(!v.pass);
         assert_eq!(v.findings, ["tests | a.rs:3 | asserts nothing"]);
         assert!(parse("verdict: fail\nscope: none\n").is_err());
-        // Points for later never fail the change, even under a fail.
-        let v = parse("verdict: fail\nfollowup: a.rs:3 | name it x\n").unwrap();
+        // A fail with only points for later is no verdict, never a pass.
+        assert!(parse("verdict: fail\nfollowup: a.rs:3 | name it x\n").is_err());
+        let v = parse("verdict: pass\nfollowup: a.rs:3 | name it x\n").unwrap();
         assert!(v.pass && v.findings.is_empty());
         assert_eq!(v.followups, ["a.rs:3 | name it x"]);
         let v =

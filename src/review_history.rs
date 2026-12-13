@@ -219,6 +219,9 @@ mod tests {
         // findings waits for the owner (one issue was refused four times,
         // each round fixing the last and raising new points, 2026-12-13).
         assert_eq!(review_state(&one, new, 2, 3, 2), ("blocked", false));
+        // Neither does a planning job's answer to a builder's question.
+        let planned = [one[0].clone(), n("answer: blue (frame job 3)")];
+        assert_eq!(review_state(&planned, new, 2, 9, 2), ("blocked", false));
         // Triage's answer starts nothing afresh.
         let triaged = [one[0].clone(), n("answer: do x (triage job 7, rule y)")];
         assert_eq!(review_state(&triaged, new, 2, 9, 2), ("blocked", false));

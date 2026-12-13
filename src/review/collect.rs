@@ -297,7 +297,7 @@ fn verdict_done(
     let points = if was == "done" || was == "dropped" {
         0
     } else {
-        crate::points::record(repo, parent, rid, &later)?
+        crate::points::record(repo, parent, rid, j.id, &later)?
     };
     if v.pass {
         if was != "done" {

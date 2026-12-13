@@ -1280,14 +1280,16 @@ issue is in review is reviewed by a headless worker:
   `passed`, `changes requested`.
 - **Points for later never block.** A point that breaks no criterion,
   test, wiring or rule (style, naming, a smaller improvement) is a
-  `followup:` line, never a finding; a fail whose only points are
-  `followup:` lines is read as a pass. The `followup:` lines of any
+  `followup:` line, never a finding; when only such points are left the
+  verdict is `pass` (a `fail` that names only `followup:` lines is no
+  verdict, and the review runs again). The `followup:` lines of any
   verdict, and the `finding:` lines of a passing one, are review points:
   aiq files nothing itself. Waits on me shows them in "Review points", one
   at a time (oldest first, "1 of N"), with three answers: **File it as an
   issue** (`Review point on <ID>: <what>`, state `idea`, discovered from
   the reviewed issue, `--group auto` on an ait that has it), **Later**
-  (asked again after the others) and **Drop it**. Points are not open
+  (asked again after those waiting then) and **Drop it**. A verdict's
+  points are recorded once, even if its collect is repeated. Points are not open
   items: they never count toward `needs_you_max` or hold builds.
 - **When a failed review waits for the owner.** A second failed review is
   a repeat only when it upholds an earlier round's finding: then it is
@@ -1427,7 +1429,11 @@ project writes the script; aiq only runs it.
   re-point only moved criteria off `review:`/`file:` proof (onto a test
   the gate passed), the review's verdict stands. A re-point that adds a
   `review:` or `file:` proof the reviewer never saw still holds the issue
-  (`review proof changed after its review`). A job with nothing usable, that writes back the evidence the
+  (`review proof changed after its review`), as does one by anyone but
+  the job, or onto anything but a `test:` key. A job whose issue was
+  submitted again while it ran writes nothing (row `stale`). A planning
+  job's answer to a builder's question does not restart the count of
+  refusals; only the owner's does. A job with nothing usable, that writes back the evidence the
   criteria already have, or whose keys still name no passed test, does
   not wake the owner: the issue goes back to its builder (`finish refused
   [evidence-keys]: the gate is green but test keys name no passed test:

@@ -267,7 +267,7 @@ part of the contract yet.
   number); `point_file` answers `{"point", "state": "filed", "issue"}` and
   files an `idea` discovered from the reviewed issue; each answer is an
   `owner` event `point-filed`, `point-later` or `point-dropped`; error
-  `NOT_FOUND` for a point not waiting. An `evidence` `repointed` event gains `review_kept`:
+  `NOT_FOUND` for a point not waiting. A verdict of `fail` with only `followup:` lines is no verdict (the review runs again). A planning job's `answer: ... (frame job <n>)` no longer restarts the count of refusals. An evidence job whose issue was submitted again meanwhile writes nothing (row and event `stale`). An `evidence` `repointed` event gains `review_kept`:
   aiq's own re-point of the reviewed commit that only moved criteria off
   `review:`/`file:` proof keeps the review. Feature `review-followups`.
 

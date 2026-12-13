@@ -264,9 +264,12 @@ pub fn refusal_cause(body: &str) -> Option<String> {
 
 /// Does this note start afresh (the owner answered, sent it back or had it
 /// gated again)? Refusals before it do not count any more. An answer aiq's
-/// triage gave (`... (triage job <n> ...)`) starts nothing afresh.
+/// triage or a planning job gave (`... (triage job <n> ...)`, `... (frame
+/// job <n>)`) starts nothing afresh.
 fn owner_reset(body: &str) -> bool {
-    (body.starts_with("answer: ") && !body.contains(crate::triage::MARK))
+    (body.starts_with("answer: ")
+        && !body.contains(crate::triage::MARK)
+        && !body.contains("(frame job "))
         || body.starts_with("owner: send back: ")
         || body.starts_with("owner: gate again")
 }
