@@ -253,7 +253,20 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-08, api 1 (latest)**: frame jobs file their children with
+- **2026-12-13, api 1 (latest)**: `review_rounds` defaults to 2: the
+  second failed review of an issue (since the owner last answered) blocks
+  it for the owner, and triage jobs never take that block. A review
+  verdict may carry `followup: <where> | <what>` lines, which never fail
+  the change (a fail with only followups is a pass). aiq files them, and a
+  passing verdict's findings, as one follow-up issue per reviewed issue
+  (`Follow up on <ID>: review points left for later`, state `idea`,
+  discovered from it); the `verify` `passed` and `failed` events and the
+  `passed` row gain `followups` and `filed` (`{"followup": <id>}`, or
+  `{"error": ...}`). An `evidence` `repointed` event gains `review_kept`:
+  aiq's own re-point of the reviewed commit that only moved criteria off
+  `review:`/`file:` proof keeps the review. Feature `review-followups`.
+
+- **2026-12-08, api 1 (earlier)**: frame jobs file their children with
   `--group auto` on an ait that has `group-auto` (on an older ait, once more
   in the newest group with room after `GROUP_FULL`), as reviews already
   did, and file them `planned`, moving them to `ready` once all children

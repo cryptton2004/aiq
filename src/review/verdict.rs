@@ -1,5 +1,5 @@
 //! A reviewer's verdict file, read back (`verdict:`, `summary:`,
-//! `finding:`, `scope:` and `read:` lines, or a refutation's `upheld:` and
+//! `finding:`, `followup:`, `scope:` and `read:` lines, or a refutation's `upheld:` and
 //! `refuted:` lines and a re-review's `earlier:` lines), and whether a
 //! fail names a concrete finding.
 
@@ -17,6 +17,8 @@ pub(super) struct Verdict {
     /// A re-review's word on each earlier finding (`earlier: R1.2 |
     /// holds`): its id and `holds`, `fixed` or `withdrawn`.
     pub(super) earlier: Vec<(String, String)>,
+    /// Points left for later (`followup:` lines): they never fail it.
+    pub(super) followups: Vec<String>,
 }
 
 pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
@@ -25,6 +27,7 @@ pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
     let mut findings = Vec::new();
     let mut read = Vec::new();
     let mut earlier = Vec::new();
+    let mut followups = Vec::new();
     for l in text.lines() {
         let Some((k, v)) = l.split_once(':') else {
             continue;
@@ -40,6 +43,7 @@ pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
             }
             "summary" => summary = v.to_string(),
             "finding" if !v.is_empty() => findings.push(v.to_string()),
+            "followup" if !v.is_empty() => followups.push(v.to_string()),
             "scope" if !v.is_empty() && !v.eq_ignore_ascii_case("none") => {
                 findings.push(format!("scope | | {v}"))
             }
@@ -52,9 +56,14 @@ pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
             _ => {}
         }
     }
-    let Some(pass) = pass else {
+    let Some(mut pass) = pass else {
         return Err("it wrote no `verdict:` line".to_string());
     };
+    // A fail that names only points for later is not a fail: they never
+    // block the merge.
+    if !pass && findings.is_empty() && !followups.is_empty() {
+        pass = true;
+    }
     if !pass && findings.is_empty() {
         return Err("it failed the change without naming a finding".to_string());
     }
@@ -64,6 +73,7 @@ pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
         findings,
         read,
         earlier,
+        followups,
     })
 }
 
@@ -137,6 +147,7 @@ pub(super) fn refuted(text: &str, findings: &Value) -> Verdict {
         findings: kept,
         read: Vec::new(),
         earlier: Vec::new(),
+        followups: Vec::new(),
     }
 }
 
@@ -153,6 +164,14 @@ mod tests {
         assert!(!v.pass);
         assert_eq!(v.findings, ["tests | a.rs:3 | asserts nothing"]);
         assert!(parse("verdict: fail\nscope: none\n").is_err());
+        // Points for later never fail the change, even under a fail.
+        let v = parse("verdict: fail\nfollowup: a.rs:3 | name it x\n").unwrap();
+        assert!(v.pass && v.findings.is_empty());
+        assert_eq!(v.followups, ["a.rs:3 | name it x"]);
+        let v =
+            parse("verdict: fail\nfinding: tests | a.rs:3 | x\nfollowup: b.rs:1 | y\n").unwrap();
+        assert!(!v.pass);
+        assert_eq!(v.followups, ["b.rs:1 | y"]);
         assert!(parse("looks good to me").is_err());
         let f = json!(["a", "b"]);
         assert!(refuted("refuted: 1 | no\nrefuted: 2 | no\n", &f).pass);

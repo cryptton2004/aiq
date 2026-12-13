@@ -52,4 +52,5 @@ pub const FEATURES: &[&str] = &[
     "one-copy",
     "follow-exe",
     "gate-times",
+    "review-followups",
 ];

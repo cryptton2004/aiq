@@ -4,7 +4,7 @@
 //!
 //! - **Which stops.** Only these, from a `blocked` issue's reason: a build
 //!   stopped twice, a review stopped twice, a finish refused twice (any cause
-//!   but a protected path), an issue parked as an aiq fault, and a builder's
+//!   but a protected path or a failed review), an issue parked as an aiq fault, and a builder's
 //!   question while planning jobs are off (with them on, the planner takes
 //!   it: each question goes to one of the two, once). Never an owner stop, a
 //!   wait on another issue, a repeated identical hold, a protected path, the
@@ -53,7 +53,9 @@ pub fn cause(reason: &str) -> Option<&'static str> {
         return Some("fault");
     }
     let r = r.strip_suffix("wake: owner")?.trim_end();
-    if r.contains("protected path") {
+    // A protected path is the owner's; so is a review loop: triage's answer
+    // sent it back to the builder for yet another round (2026-12-13).
+    if r.contains("protected path") || r.starts_with("finish refused [review]") {
         return None;
     }
     if r.starts_with("build stopped twice:") {
@@ -415,6 +417,11 @@ mod tests {
         assert_eq!(cause("aiq fault: lost twice"), Some("fault"));
         // Never the owner's own stops, waits, holds or protected paths.
         assert_eq!(cause("stopped by the owner (x) wake: owner"), None);
+        // A review loop is the owner's: triage never sends it back.
+        assert_eq!(
+            cause("finish refused [review]: changes needed; findings:\n- x wake: owner"),
+            None
+        );
         assert_eq!(
             cause("its builder waits for A-1, which was dropped wake: owner"),
             None

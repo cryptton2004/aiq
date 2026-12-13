@@ -122,6 +122,31 @@ pub fn changed_since_review(repo: &Repo, id: &str, criteria: &[Value]) -> Result
     )))
 }
 
+/// Is `now` the reviewed proof `was` with only lines taken away (criteria
+/// moved onto a test the gate checks)? Nothing taken away is not narrowed.
+fn narrowed(was: &str, now: &str) -> bool {
+    let old: Vec<&str> = was.lines().collect();
+    was != now && now.lines().all(|l| old.contains(&l))
+}
+
+/// After aiq's own evidence job re-pointed the keys of the commit the
+/// review read: when the reviewed proof only narrowed, it is recorded as
+/// the reviewed one, so the review still stands. A re-point that adds a
+/// proof the reviewer never saw changes nothing here: the issue is held as
+/// before. Returns whether it kept the review.
+pub fn keep_narrowed(repo: &Repo, id: &str, criteria: &[Value]) -> Result<bool> {
+    let c = db::open()?;
+    let Some(was) = db::kv_get(&c, &repo.project, &kv_key(id))? else {
+        return Ok(false);
+    };
+    let now = print(criteria);
+    if !narrowed(&was, &now) {
+        return Ok(false);
+    }
+    db::kv_set(&c, &repo.project, &kv_key(id), &now)?;
+    Ok(true)
+}
+
 /// `file:` keys the task's own change does not add or edit, as reasons.
 pub fn bad_file_keys(
     repo: &Repo,
@@ -185,6 +210,24 @@ mod tests {
         assert!(!has_kind("file:", "file"));
         assert!(has_kind("file:docs/a.md", "file"));
         assert!(!has_kind("reviewed by hand", "review"));
+    }
+
+    #[test]
+    fn only_a_proof_that_lost_lines_has_narrowed() {
+        let was = print(&[c(1, "file:docs/a.md"), c(2, "review:")]);
+        // Criterion 2 moved onto a test: narrowed, the review stands.
+        let now = print(&[c(1, "file:docs/a.md"), c(2, "test:A.Works")]);
+        assert!(narrowed(&was, &now));
+        assert!(narrowed(
+            &was,
+            &print(&[c(1, "test:A.b"), c(2, "test:A.c")])
+        ));
+        // Unchanged, or a proof the reviewer never saw: not narrowed.
+        assert!(!narrowed(&was, &was));
+        let added = print(&[c(1, "file:docs/b.md"), c(2, "test:A.Works")]);
+        assert!(!narrowed(&was, &added));
+        let more = print(&[c(1, "file:docs/a.md"), c(2, "review:"), c(3, "review:")]);
+        assert!(!narrowed(&was, &more));
     }
 
     #[test]

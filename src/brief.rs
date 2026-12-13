@@ -359,8 +359,11 @@ pub fn review(
          already exists.\n\
          \n## How to finish\n\n\
          Write your verdict to `{}`, one item per line:\n\n\
-         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse{kind}> | <file:line> | <what is wrong>\nscope: none\n{read}```\n\n\
+         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse{kind}> | <file:line> | <what is wrong>\nfollowup: <file:line> | <what could be better>\nscope: none\n{read}```\n\n\
          Use `verdict: fail` when the change must be reworked; a fail names at least one finding. \
+         A point that breaks no criterion, test, wiring or rule (style, naming, a smaller \
+         improvement) is a `followup:` line, not a finding: it never fails the change, and aiq \
+         files it as a follow-up issue. \
          `scope:` says what the diff does beyond the outcome, or `none`. \
          Changes you make in this folder are discarded. Then stop.\n",
         verdict.display()
