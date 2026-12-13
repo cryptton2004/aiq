@@ -70,7 +70,18 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         ),
     };
     let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
-    let usage = usage(&log);
+    let mut usage = usage(&log);
+    if usage.0.is_none() {
+        // Stopped before the engine wrote its final result (the ceiling,
+        // the time limit, a stall): what the watchdog measured, so the
+        // stopped job still counts in cost and at the ceiling.
+        let mut m = Meter::default();
+        m.feed(&log);
+        if m.total_in > 0 {
+            usage.0 = Some(m.total_in);
+            usage.1 = Some(m.total_out);
+        }
+    }
     let digest = crate::digest::of_log(&log);
     let why = match cut_short(&digest) {
         Some(cut) if code == Some(0) => cut,
@@ -170,6 +181,11 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
     let budget = d["budget"].as_i64().unwrap_or(0);
     let ceiling = d["ceiling"].as_i64().unwrap_or(0);
+    let ceiling_why = d["ceiling_why"]
+        .as_str()
+        .filter(|w| !w.is_empty())
+        .unwrap_or("three times this project's median first build")
+        .to_string();
     // A tool call still running (a long pre-gate or test run) writes no
     // output: it gets `stall_tool_minutes`, not `stall_minutes`.
     let tool_stall = Duration::from_millis(d["tool_stall_min"].as_u64().unwrap_or(90) * minute);
@@ -179,18 +195,21 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
         tool_stall: tool_stall.max(stall),
         budget,
         ceiling,
+        ceiling_why: &ceiling_why,
     };
     watch(child, &log, &dir, &limits)
 }
 
 /// When the watchdog stops the engine.
 #[derive(Clone, Copy)]
-struct Limits {
+struct Limits<'a> {
     timeout: Duration,
     stall: Duration,
     tool_stall: Duration,
     budget: i64,
     ceiling: i64,
+    /// Where the ceiling comes from, as the stop reason says it.
+    ceiling_why: &'a str,
 }
 
 fn watch(
@@ -205,6 +224,7 @@ fn watch(
         tool_stall,
         budget,
         ceiling,
+        ceiling_why,
     } = *l;
     let start = Instant::now();
     let mut size = 0u64;
@@ -240,8 +260,8 @@ fn watch(
             ))
         } else if ceiling > 0 && meter.total_in >= ceiling {
             Some(format!(
-                "{CEILING}{} tokens read, over its ceiling of {ceiling} (three times this project's \
-                 median first build); the rest goes to a new session with a tight brief",
+                "{CEILING}{} tokens read, over its ceiling of {ceiling} ({ceiling_why}); the rest \
+                 goes to a new session with a tight brief",
                 meter.total_in
             ))
         } else if start.elapsed() > timeout {

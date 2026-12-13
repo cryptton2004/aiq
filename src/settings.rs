@@ -182,6 +182,7 @@ pub const ALL: &[Setting] = &[
     s("timeout.refine", LIMITS, POS_MIN, "20", Live, "Minutes a refine job may run."),
     s("timeout.retro", LIMITS, POS_MIN, "30", Live, "Minutes a retro may run."),
     s("timeout.triage", LIMITS, POS_MIN, "15", Live, "Minutes a triage job may run."),
+    s("first_build_ceiling", LIMITS, Switch, "on", Live, "On: a first build stops once it has read three times this project's median first build (5M until three finished) and carries on in a fresh session. Rework always has this ceiling."),
     s("budget.build", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per build (0: none); at 85% it pauses."),
     s("budget.verify", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per review (0: none)."),
     s("budget.evidence", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per evidence job (0: none)."),

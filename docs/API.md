@@ -254,9 +254,12 @@ part of the contract yet.
 ## 6. Changelog
 
 - **2026-12-12, api 1 (latest)**: every build job, not only rework, gets
-  `ceiling` (tokens) in its data, and a job stopped there ends with `why`
-  `stopped at the token ceiling: ...` (older jobs keep `stopped at the
-  rework ceiling: ...`; both count in `at_ceiling`). The `flaky` item
+  `ceiling` (tokens) and `ceiling_why` in its data (unless the new key
+  `first_build_ceiling` is `off` for a first build), also when it runs on
+  an agent, and a job stopped there ends with `why` `stopped at the token
+  ceiling: ...` (older jobs keep `stopped at the rework ceiling: ...`; both
+  count in `at_ceiling`). A job the watchdog stopped before the engine's
+  final `result` gets `tokens_in`/`tokens_out` from what it counted. The `flaky` item
   under `needs_you` counts an issue only once its suspect (or known-flake)
   red passed its retry on the same commit; its text reads `<test> (failed,
   then passed on the same commit, on A and B)`. A red that repeats on the

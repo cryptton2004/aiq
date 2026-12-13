@@ -406,6 +406,21 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
         "built on the laptop"
     );
     assert!(wts.join("gate").is_dir(), "gated on the laptop");
+    // The laptop's build ran under the token ceiling too (0.8.6 dropped it
+    // on the way to an agent, rework included).
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let ceilings: Vec<i64> = db
+        .prepare(
+            "SELECT json_extract(value, '$.spec.ceiling') FROM kv WHERE project = '*tasks'
+             AND json_extract(value, '$.kind') = 'job'
+             AND json_extract(value, '$.spec.ceiling') IS NOT NULL",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(ceilings.iter().any(|c| *c >= 1_000_000), "{ceilings:?}");
     let calls = t.engine_calls();
     assert!(
         calls
@@ -600,9 +615,20 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let o = t.tick_until(&fast, |o| state(o, &v) == "resumed");
     let why = worker(&o, &v).unwrap()["reason"].as_str().unwrap();
     assert!(
-        why.starts_with("stopped at the token ceiling: 6000") && why.contains("ceiling of 5000000"),
+        why.starts_with("stopped at the token ceiling: 6000")
+            && why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
         "{why}"
     );
+    // Killed before its final result, the job still records what it read.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let read: i64 = db
+        .query_row(
+            "SELECT tokens_in FROM jobs WHERE issue = ?1 AND kind = 'build' AND attempt = 1",
+            [&v],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(read >= 6_000_000, "{read}");
     let o = t.tick_until(&fast, |o| {
         state(o, &v) == "resumed"
             && worker(o, &v).unwrap()["reason"]

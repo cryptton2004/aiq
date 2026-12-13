@@ -113,6 +113,7 @@ own config.
 | `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file). When they name `--tools`, they replace the command's own `--tools` (a second `--tools` would add to the first) |
 | `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` |
 | `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on |
+| `first_build_ceiling` | `on`; off: a first build has no token ceiling (rework keeps it) |
 | `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% |
 | `budget_pause_minutes` | `60` (how long a job paused at its budget waits) |
 | `boot_budget` | `0` (none); a build's start-up tokens over it (fresh sessions only) raise a Needs-you item |
@@ -897,13 +898,17 @@ workers; nobody needs to be at the PC.
   rework brief lists a review's blocking findings in full (lens, file and
   line). The job's data says which was chosen and why (`session_choice`).
 - **Token ceiling.** Every build job, the first build as well as rework
-  and any resume, may read at most three times the project's median first
-  build (its last 20 that finished; at least 1,000,000 tokens; 5,000,000
-  until three first builds finished), counting cache reads and subagents.
-  Past it the job is stopped (`stopped at the token ceiling: ...`; older
-  aiq wrote `stopped at the rework ceiling: ...`) and carried on once in a
-  new session on the same branch; a second stop goes to `stop_advice` or
-  blocks the issue for the owner. Issues still claimed by their
+  and any resume, on this PC or on an agent, may read at most three times
+  the project's median first build (its last 20 that finished; at least
+  1,000,000 tokens; 5,000,000 until three first builds finished), counting
+  cache reads and subagents. `first_build_ceiling = off` lifts it for first
+  builds only. It is a limit per job: past it the job is stopped
+  (`stopped at the token ceiling: N tokens read, over its ceiling of C
+  (<where C comes from>)`; older aiq wrote `stopped at the rework ceiling:
+  ...`) and carried on in a new session on the same branch, as after any
+  stop (a second stop goes to `stop_advice` or blocks the issue for the
+  owner). A job stopped before the engine wrote its final usage records
+  the tokens the watchdog counted. Issues still claimed by their
   builder's session are started before new work.
 - **Lean worker commands.** Every command aiq runs for a claude worker
   (any job kind, first run and resume alike, and what `aiq boot-cost`

@@ -131,11 +131,30 @@ pub const REWORK_CEILING_DEFAULT: i64 = 5_000_000;
 /// (at least a million tokens), so a rework that reads far more than a
 /// whole first build is stopped. APP-6-10's last rework read 29.7M where
 /// a first build reads about 1.1M.
-pub fn ceiling_from(first_builds: Vec<i64>) -> i64 {
+/// Also where it comes from, as a stop reason says it.
+pub fn ceiling(first_builds: Vec<i64>) -> (i64, String) {
+    let default = || {
+        (
+            REWORK_CEILING_DEFAULT,
+            format!(
+                "the {REWORK_CEILING_DEFAULT} default until three first builds of this project finish"
+            ),
+        )
+    };
     if first_builds.len() < 3 {
-        return REWORK_CEILING_DEFAULT;
+        return default();
     }
-    crate::measures::median(first_builds).map_or(REWORK_CEILING_DEFAULT, |m| (3 * m).max(1_000_000))
+    match crate::measures::median(first_builds) {
+        Some(m) if 3 * m >= 1_000_000 => (
+            3 * m,
+            format!("three times this project's median first build of {m}"),
+        ),
+        Some(m) => (
+            1_000_000,
+            format!("the 1000000 floor (this project's median first build is {m})"),
+        ),
+        None => default(),
+    }
 }
 
 /// Build tokens by attempt (1 is the first build; 2, 3 and "4+" are
@@ -188,9 +207,24 @@ mod tests {
             513_284, 589_650,
         ];
         // median() takes the upper of the middle pair: 1,549,335.
-        assert_eq!(ceiling_from(firsts), 4_648_005);
-        assert_eq!(ceiling_from(vec![100, 200]), REWORK_CEILING_DEFAULT);
-        assert_eq!(ceiling_from(vec![100, 200, 300]), 1_000_000);
+        assert_eq!(ceiling(firsts).0, 4_648_005);
+        assert_eq!(ceiling(vec![100, 200]).0, REWORK_CEILING_DEFAULT);
+        assert_eq!(ceiling(vec![100, 200, 300]).0, 1_000_000);
+        assert!(
+            ceiling(vec![100, 200, 300])
+                .1
+                .starts_with("the 1000000 floor")
+        );
+        assert!(
+            ceiling(vec![1])
+                .1
+                .contains("default until three first builds")
+        );
+        assert!(
+            ceiling(vec![1_000_000, 2_000_000, 3_000_000])
+                .1
+                .contains("median first build of 2000000")
+        );
     }
 
     fn build(attempt: i64, tokens: i64, data: Value) -> Job {
