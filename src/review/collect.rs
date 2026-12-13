@@ -281,8 +281,9 @@ fn verdict_done(
         .as_str()
         .unwrap_or("")
         .to_string();
-    // Points for later are filed once, whatever the verdict: the first
-    // collect of this verdict (the review is still open) files them.
+    // Points for later go to the owner once, whatever the verdict: the
+    // first collect of this verdict (the review is still open) records
+    // them.
     let later: Vec<String> = if v.pass {
         v.findings
             .iter()
@@ -293,10 +294,10 @@ fn verdict_done(
     } else {
         v.followups.clone()
     };
-    let filed = if was == "done" || was == "dropped" {
-        Value::Null
+    let points = if was == "done" || was == "dropped" {
+        0
     } else {
-        crate::followup::file(ait, repo, parent, &later)?
+        crate::points::record(repo, parent, rid, &later)?
     };
     if v.pass {
         if was != "done" {
@@ -321,12 +322,12 @@ fn verdict_done(
             "verify",
             "passed",
             json!({"job": j.id, "parent": parent, "findings": v.findings,
-                "followups": v.followups, "filed": filed}),
+                "followups": v.followups, "points": points}),
         )?;
         return Ok(
             json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,
             "state": "passed", "summary": summary, "findings": v.findings,
-            "followups": v.followups, "filed": filed}),
+            "followups": v.followups, "points": points}),
         );
     }
     // High risk (§16, item 5): a second blind pass tries to disprove each
@@ -381,7 +382,7 @@ fn verdict_done(
         "verify",
         "failed",
         json!({"job": j.id, "parent": parent, "summary": summary, "findings": v.findings,
-            "held": held, "unread": partial, "followups": v.followups, "filed": filed}),
+            "held": held, "unread": partial, "followups": v.followups, "points": points}),
     )?;
     Ok(
         json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,

@@ -257,12 +257,17 @@ part of the contract yet.
   second failed review of an issue (since the owner last answered) blocks
   it for the owner, and triage jobs never take that block. A review
   verdict may carry `followup: <where> | <what>` lines, which never fail
-  the change (a fail with only followups is a pass). aiq files them, and a
-  passing verdict's findings, as one follow-up issue per reviewed issue
-  (`Follow up on <ID>: review points left for later`, state `idea`,
-  discovered from it); the `verify` `passed` and `failed` events and the
-  `passed` row gain `followups` and `filed` (`{"followup": <id>}`, or
-  `{"error": ...}`). An `evidence` `repointed` event gains `review_kept`:
+  the change (a fail with only followups is a pass). They, and a passing
+  verdict's findings, become review points (event `review` `point`:
+  `point`, `parent`, `review`); the `verify` `passed` and `failed` events
+  and the `passed` row gain `followups` and `points` (how many). `GET
+  /api/<p>/waits` gains `points`: `{"waiting": n}` and, when n > 0, the
+  oldest point (`n`, `id`, `point`, `at_ms`, `headline`, `options`). New
+  actions `point_file`, `point_later` and `point_drop` (`id`: the point's
+  number); `point_file` answers `{"point", "state": "filed", "issue"}` and
+  files an `idea` discovered from the reviewed issue; each answer is an
+  `owner` event `point-filed`, `point-later` or `point-dropped`; error
+  `NOT_FOUND` for a point not waiting. An `evidence` `repointed` event gains `review_kept`:
   aiq's own re-point of the reviewed commit that only moved criteria off
   `review:`/`file:` proof keeps the review. Feature `review-followups`.
 

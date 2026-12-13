@@ -227,6 +227,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
         json!({"project": repo.project, "items": items, "answered": answered,
         "decided": crate::triage_view::decided(repo)?,
         "suggest": crate::triage_view::suggest(repo)?,
+        "points": crate::points::view(repo)?,
         "triage": crate::triage::enabled(cfg),
         "pause_at": cfg.num("needs_you_max")?}),
     )

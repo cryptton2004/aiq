@@ -1281,13 +1281,14 @@ issue is in review is reviewed by a headless worker:
 - **Points for later never block.** A point that breaks no criterion,
   test, wiring or rule (style, naming, a smaller improvement) is a
   `followup:` line, never a finding; a fail whose only points are
-  `followup:` lines is read as a pass. aiq files the `followup:` lines of
-  any verdict, and the `finding:` lines of a passing one, as one follow-up
-  issue per reviewed issue: `Follow up on <ID>: review points left for
-  later`, state `idea`, discovered from it (`--group auto` on an ait that
-  has it). A later review's points are added to that issue as a note. A
-  tracker that refuses the filing does not fail the review: the reason is
-  in the `verify` event's `filed`.
+  `followup:` lines is read as a pass. The `followup:` lines of any
+  verdict, and the `finding:` lines of a passing one, are review points:
+  aiq files nothing itself. Waits on me shows them in "Review points", one
+  at a time (oldest first, "1 of N"), with three answers: **File it as an
+  issue** (`Review point on <ID>: <what>`, state `idea`, discovered from
+  the reviewed issue, `--group auto` on an ait that has it), **Later**
+  (asked again after the others) and **Drop it**. Points are not open
+  items: they never count toward `needs_you_max` or hold builds.
 - **When a failed review waits for the owner.** A second failed review is
   a repeat only when it upholds an earlier round's finding: then it is
   blocked at `refuse_blocked_same`, as before. A fail with only new

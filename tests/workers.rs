@@ -1829,29 +1829,42 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let d = t.ready("Build D", "D already holds");
     t.ait_ok(&["edit", &d, "--labels", "risk-low"]);
     t.tick_until(&[], |_| t.issue(&d)["issue"]["state"] == "done");
-    // The review's point for later did not block the merge: it is filed as
-    // one follow-up issue (an idea, discovered from D; here a planning job
-    // takes it up, as it does any idea).
-    let all = t.ait_ok(&["list", "--all", "--limit", "1000"]);
-    let follow = all["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|i| {
-            i["title"]
-                .as_str()
-                .is_some_and(|x| x.starts_with(&format!("Follow up on {d}:")))
-        })
-        .unwrap_or_else(|| panic!("no follow-up issue: {all}"))
-        .clone();
-    let fid = follow["id"].as_str().unwrap().to_string();
-    let f = t.issue(&fid);
-    assert_eq!(f["links"]["discovered_from"][0]["id"], d.as_str(), "{f}");
-    assert!(
-        f.to_string()
-            .contains("d.txt:1 | name it after what it holds"),
-        "{f}"
-    );
+    // The review's point for later did not block the merge. aiq files
+    // nothing itself: Waits on me puts the point to the owner, one at a
+    // time and not counted as open, and the owner's "File it" files it as
+    // an idea discovered from D.
+    {
+        let srv = t.serve();
+        let p = srv.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let w = srv.json(&format!("/api/{p}/waits"));
+        let pt = w["points"].clone();
+        assert_eq!(pt["waiting"], 1, "{w}");
+        assert_eq!(pt["id"], d.as_str(), "{w}");
+        assert_eq!(pt["headline"], "name it after what it holds", "{w}");
+        assert!(
+            !w["items"].to_string().contains("name it after"),
+            "a point is not an open item: {w}"
+        );
+        let n = pt["options"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(pt["options"][0]["do"], "point_file", "{w}");
+        let (code, r) = srv.act(&p, &format!(r#"{{"do":"point_file","id":"{n}"}}"#));
+        assert_eq!(code, 200, "{r}");
+        let fid = r["issue"].as_str().unwrap().to_string();
+        let f = t.issue(&fid);
+        assert_eq!(f["links"]["discovered_from"][0]["id"], d.as_str(), "{f}");
+        assert!(
+            f.to_string()
+                .contains("d.txt:1 | name it after what it holds"),
+            "{f}"
+        );
+        assert_eq!(srv.json(&format!("/api/{p}/waits"))["points"]["waiting"], 0);
+        // Answered once: a second answer finds nothing waiting.
+        let (code, _) = srv.act(&p, &format!(r#"{{"do":"point_drop","id":"{n}"}}"#));
+        assert_ne!(code, 200);
+    }
     let revs = t.ait_ok(&["list", "--parent", &d, "--type", "review", "--all"]);
     let rev = revs["issues"][0]["id"].as_str().unwrap().to_string();
     assert!(

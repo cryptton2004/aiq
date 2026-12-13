@@ -94,8 +94,9 @@ gate, workers, and a smoke test.
    while new findings go back to the builder; the second failed review
    (`review_rounds`, default 2) waits for you instead of another build.
    A reviewer's point that breaks nothing (style, naming, a smaller
-   improvement) is a `followup:` line: it never blocks the merge, and aiq
-   files it as one follow-up issue (an idea) per reviewed issue.
+   improvement) is a `followup:` line: it never blocks the merge. Waits
+   on me puts each such point to you, one at a time: file it as an issue,
+   later, or drop it. Points never count as open items or pause builds.
    A worker lost to a crash, a reboot or an aiq update is restarted
    without charging the work, and parked as an aiq fault after
    `fault_retries`. With `triage_jobs = on` (off by default), a stop

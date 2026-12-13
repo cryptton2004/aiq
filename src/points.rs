@@ -1,0 +1,188 @@
+//! Review points left for later. A reviewer writes a point that breaks no
+//! criterion, test, wiring or rule (style, naming, a could-be-better) on a
+//! `followup:` line; it never fails the change. Review after review raised
+//! a new nit each round, and one issue was refused four times while every
+//! earlier finding was fixed (2026-12-13).
+//!
+//! Such points, and the `finding:` lines of a passing review, are put to
+//! the owner one at a time on Waits on me ("Review points"), each with
+//! three answers: file it as an issue (an idea, discovered from the
+//! reviewed issue), ask again later, or drop it. aiq files nothing by
+//! itself. The points never count toward the open items or
+//! `needs_you_max`, so they never hold builds.
+//!
+//! A point is a `review` `point` event (`point`, `parent`, `review`); its
+//! number is the event's. The owner's answer is kv `point:<n>`; "later"
+//! sets kv `point_later:<n>` to the time, which sends it to the back.
+
+use crate::ait::Ait;
+use crate::config::Repo;
+use crate::db::{self, Db};
+use crate::error::{AiqError, Result};
+use crate::events::{self, now_i64};
+use rusqlite::params;
+use serde_json::{Value, json};
+
+/// Records `points` from the review `review` of `parent`; returns how many.
+pub fn record(repo: &Repo, parent: &str, review: &str, points: &[String]) -> Result<usize> {
+    for p in points {
+        events::append(
+            repo,
+            Some(parent),
+            "review",
+            "point",
+            json!({"point": p, "parent": parent, "review": review}),
+        )?;
+    }
+    Ok(points.len())
+}
+
+/// One point: its number, the reviewed issue, its text, when it was
+/// raised and when the owner last said "later" (0 if never).
+struct Point {
+    n: i64,
+    parent: String,
+    text: String,
+    at: i64,
+    later: i64,
+}
+
+fn open(repo: &Repo) -> Result<Vec<Point>> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT e.seq, COALESCE(e.issue, ''), COALESCE(json_extract(e.data, '$.point'), ''),
+                    e.at_ms, CAST(COALESCE(l.value, '0') AS INTEGER)
+             FROM events e
+             LEFT JOIN kv d ON d.project = e.project AND d.key = 'point:' || e.seq
+             LEFT JOIN kv l ON l.project = e.project AND l.key = 'point_later:' || e.seq
+             WHERE e.project = ?1 AND e.kind = 'review' AND e.to_state = 'point'
+             AND d.key IS NULL",
+        )
+        .db()?;
+    let mut v = st
+        .query_map(params![repo.project], |r| {
+            Ok(Point {
+                n: r.get(0)?,
+                parent: r.get(1)?,
+                text: r.get(2)?,
+                at: r.get(3)?,
+                later: r.get(4)?,
+            })
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    // Oldest first; one the owner put off goes behind the rest.
+    v.sort_by_key(|p| (p.later, p.at, p.n));
+    Ok(v)
+}
+
+/// The short words of a point: its last `|` part (what to change).
+fn what(point: &str) -> &str {
+    point.rsplit('|').next().unwrap_or(point).trim()
+}
+
+fn title(parent: &str, point: &str) -> String {
+    let w = what(point);
+    let short: String = w.chars().take(70).collect();
+    let more = if w.chars().count() > 70 { "..." } else { "" };
+    format!("Review point on {parent}: {short}{more}")
+}
+
+/// The point to put to the owner now (one at a time) and how many wait in
+/// all, for Waits on me. Only `{"waiting": 0}` when none waits.
+pub fn view(repo: &Repo) -> Result<Value> {
+    let v = open(repo)?;
+    let Some(p) = v.first() else {
+        return Ok(json!({"waiting": 0}));
+    };
+    let n = p.n.to_string();
+    Ok(json!({
+        "waiting": v.len(),
+        "n": p.n,
+        "id": p.parent,
+        "point": p.text,
+        "at_ms": p.at,
+        "headline": what(&p.text),
+        "options": [
+            {"label": "File it as an issue", "do": "point_file", "id": n},
+            {"label": "Later", "do": "point_later", "id": n},
+            {"label": "Drop it", "do": "point_drop", "id": n},
+        ],
+    }))
+}
+
+/// The owner's answer to point `n`: `file`, `later` or `drop`.
+pub fn answer(ait: &Ait, repo: &Repo, n: &str, how: &str) -> Result<Value> {
+    let seq: i64 = n
+        .trim()
+        .parse()
+        .map_err(|_| AiqError::usage("\"id\" must be the review point's number"))?;
+    let Some(p) = open(repo)?.into_iter().find(|p| p.n == seq) else {
+        return Err(AiqError::new(
+            "NOT_FOUND",
+            format!("review point {seq} is not waiting for an answer"),
+        ));
+    };
+    let c = db::open()?;
+    let out = match how {
+        "later" => {
+            let key = format!("point_later:{seq}");
+            db::kv_set(&c, &repo.project, &key, &now_i64().to_string())?;
+            json!({"point": seq, "state": "later"})
+        }
+        "drop" => {
+            db::kv_set(&c, &repo.project, &format!("point:{seq}"), "dropped")?;
+            json!({"point": seq, "state": "dropped"})
+        }
+        "file" => {
+            let prefix = p.parent.split('-').next().unwrap_or(&p.parent);
+            let t = title(&p.parent, &p.text);
+            let body = format!(
+                "The blind review of {} left this point for later; it did not block its merge:\n\n{}",
+                p.parent, p.text
+            );
+            let mut a = vec![
+                "add",
+                prefix,
+                &t,
+                "--body",
+                &body,
+                "--state",
+                "idea",
+                "--discovered-from",
+                &p.parent,
+            ];
+            if crate::overview::has(ait, "group-auto") {
+                a.extend(["--group", "auto"]);
+            }
+            let v = ait.call(&a)?;
+            let id = v["issue"]["id"].as_str().unwrap_or("").to_string();
+            db::kv_set(&c, &repo.project, &format!("point:{seq}"), &id)?;
+            json!({"point": seq, "state": "filed", "issue": id})
+        }
+        _ => return Err(AiqError::usage("a point is filed, put off or dropped")),
+    };
+    events::append(
+        repo,
+        Some(&p.parent),
+        "owner",
+        &format!("point-{}", out["state"].as_str().unwrap_or(how)),
+        json!({"reason": format!("review point {seq}: {}", what(&p.text)), "point": seq,
+            "issue": out["issue"]}),
+    )?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_point_is_named_by_what_it_asks() {
+        assert_eq!(super::what("a.rs:3 | name it x"), "name it x");
+        assert_eq!(super::what("reuse | a.rs:3 | use y"), "use y");
+        let t = super::title("APP-1-01", &format!("a.rs:1 | {}", "x".repeat(80)));
+        assert!(t.starts_with("Review point on APP-1-01: xxx"), "{t}");
+        assert!(t.ends_with("x..."), "{t}");
+    }
+}

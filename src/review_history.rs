@@ -159,7 +159,7 @@ pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<Stri
          3. Anything else you notice in code the rework did not touch, which an earlier round \
          could have raised, does not block, nor does a new point that breaks no criterion, test, \
          wiring or rule (style, naming, a smaller improvement): write each as a `followup:` line, \
-         and pass if nothing else fails. aiq files them as a follow-up issue.\n",
+         and pass if nothing else fails. The owner decides whether to file them.\n",
     );
     Ok(t)
 }
