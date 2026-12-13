@@ -155,7 +155,6 @@ pub fn fresh(ait: &Ait, repo: &Repo, cfg: &Config, f: &Failed) -> Result<Value> 
         stops: f.stops,
         from: Some(f.job),
         why,
-        rework: f.data["ceiling"].as_i64().is_some_and(|c| c > 0),
     };
     let mut r = launch(ait, repo, cfg, f.issue, f.lane, Some(&resume))?;
     if let Some(job) = r["job"].as_i64() {

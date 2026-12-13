@@ -62,7 +62,10 @@ listed:
 | `all-settings` | every config key on `/settings` (`all`), timed dashboard values (`set` with `for_hours`), `settings_changed` on the Bridge |
 | `publish-record` | every outcome after a green gate is one event (`integrate waiting`/`error`/`parked`, `publish queued` with `verdict`, `publish published` with `merge`, `batch`, `by`); `publish_retries`, `aiq unpark` and the `unpark` action; `AIQ_HOME/logs/run.log` |
 | `gate-times` | the `gate` event's `holdout_seconds`, `tests_timed`, `test_seconds` and `slowest` (from the gate's optional `test-times.txt`); the Gate page's per-day, Ships, Issues by gate time, red cause and Slowest tests tables |
-| `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice |
+| `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice (gone since `flake-pairs`) |
+| `first-build-ceiling` | the token ceiling on every build job, local or on an agent (`ceiling`, `ceiling_why` in job data), the `first_build_ceiling` key, tokens recorded for a job the watchdog stopped |
+| `leftover-sweep` | each tick removes leftover worktrees that hold no work and gives up stale claims of aiq's worker sessions; `status` `cleanup`; `aiq release --as` on a stale claim |
+| `flake-pairs` | the `flake` `confirmed` event and the Gate page's `Confirmed flaky tests` table; no `flaky` item under `needs_you` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -257,7 +260,7 @@ part of the contract yet.
   second failed review of an issue (since the owner last answered) blocks
   it for the owner, and triage jobs never take that block. A review
   verdict may carry `followup: <where> | <what>` lines, which never fail
-  the change (a fail with only followups is a pass). They, and a passing
+  the change. They, and a passing
   verdict's findings, become review points (event `review` `point`:
   `point`, `parent`, `review`); the `verify` `passed` and `failed` events
   and the `passed` row gain `followups` and `points` (how many). `GET
@@ -270,6 +273,33 @@ part of the contract yet.
   `NOT_FOUND` for a point not waiting. A verdict of `fail` with only `followup:` lines is no verdict (the review runs again). A planning job's `answer: ... (frame job <n>)` no longer restarts the count of refusals. An evidence job whose issue was submitted again meanwhile writes nothing (row and event `stale`). An `evidence` `repointed` event gains `review_kept`:
   aiq's own re-point of the reviewed commit that only moved criteria off
   `review:`/`file:` proof keeps the review. Feature `review-followups`.
+
+- **2026-12-12, api 1 (earlier)**: every build job, not only rework, gets
+  `ceiling` (tokens) and `ceiling_why` in its data (unless the new key
+  `first_build_ceiling` is `off` for a first build), also when it runs on
+  an agent, and a job stopped there ends with `why` `stopped at the token
+  ceiling: ...` (older jobs keep `stopped at the rework ceiling: ...`; both
+  count in `at_ceiling`). A job the watchdog stopped before the engine's
+  final `result` gets `tokens_in`/`tokens_out` from what it counted. The `flaky` item
+  under `needs_you` counted an issue only once its suspect (or known-flake)
+  red passed its retry on the same commit. A red that repeats on the
+  retry is the branch's and is never counted.
+  Since 2026-12-13 the `flaky` item under `needs_you` is gone altogether:
+  a confirmed pair (a retry of the same issue, tip and tree that passed
+  the failed tests) writes an event `flake` `confirmed` (`tests`,
+  `red_job`, `green_job`, `tree`) and shows in a new Gate page table
+  `Confirmed flaky tests`. `flaky_issues` and `flaky_notice_days` are no
+  longer used. A red's class `flake` and `suspect` retries are gated alone.
+  `aiq status --json` gains `cleanup` (`[{"what", "issue", "why"}]`, the
+  last 24 hours: `worktree kept`, `branch kept`, `claim released`). A tick gives up a
+  stale claim of an aiq worker session that no job holds (an `issues` row
+  `released`; event `claim` `released` with `stale: true`, `job`,
+  `reason`) and removes leftover `frame-`, `verify-`, `evidence-`,
+  `recheck-`, `triage-` and `task-` worktrees that hold no work (row
+  `cleaned`; event `cleanup` `removed`, `kept` or `branch-kept`). After a
+  landing, a checkout of the task branch outside aiq's folder is removed
+  only when it holds no work (else a `cleanup` `kept` event). `aiq release <ID> --as <s>` accepts a
+  stale claim held by `s`.
 
 - **2026-12-08, api 1 (earlier)**: frame jobs file their children with
   `--group auto` on an ait that has `group-auto` (on an older ait, once more

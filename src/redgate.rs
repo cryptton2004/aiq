@@ -23,10 +23,12 @@
 //!   gated again later, like the environment;
 //! - **suspect**: every failing test passed on main's recent green gates
 //!   and the change touches no file named after its test class: gated once
-//!   more at once, not charged; the same red again is the branch's. A test
-//!   that is a suspect on two different issues with the same failure text
-//!   raises a "possibly flaky" notice (the door test that failed on DOC-9-10
-//!   and APP-9-03). A red whose failing step names a path the change
+//!   more at once, not charged; the same red again is the branch's. Only a
+//!   suspect whose retry on the same commit passed counts as a flake: one
+//!   that did so on two different issues with the same failure text raises
+//!   a "possibly flaky" notice (the door test that failed on DOC-9-10 and
+//!   APP-9-03). Two branches that each broke a test reading the whole tree
+//!   fail their retries too, so they never raise it (2026-12-06). A red whose failing step names a path the change
 //!   touched is never a suspect or a flake: it is the branch's (a test that
 //!   reads the whole tree failed on a file each branch added, 2026-12-07);
 //! - **hung**: the gate used no CPU for `gate_hang_minutes` and aiq stopped
@@ -36,7 +38,7 @@
 //!   test named: gated once more, alone, not charged; the same merged tree
 //!   running out of time again is the branch's ([`crate::timeout`]).
 
-use crate::config::{Config, Repo};
+use crate::config::Repo;
 use crate::db::{self, Db};
 pub use crate::diagnose::{Diagnosis, diagnose};
 use crate::error::Result;
@@ -48,7 +50,9 @@ use serde_json::{Value, json};
 pub enum Class {
     Branch,
     Environment(String),
-    Flake,
+    /// Every failing test is a known flake: the tests and the red's
+    /// failure text folded ([`signature`]).
+    Flake(Vec<String>, String),
     /// The tracker check failed on other issues only (named here).
     Others(String),
     /// Tests that pass on main and that the change does not touch, and the
@@ -75,7 +79,7 @@ pub fn classify(d: &Diagnosis, failed: &[String], flaky: &[String], timed_out: b
         return Class::Environment(format!("the gate's output mentions \"{p}\""));
     }
     if !timed_out && !failed.is_empty() && failed.iter().all(|t| flaky.contains(t)) {
-        return Class::Flake;
+        return Class::Flake(failed.to_vec(), signature(&d.errors));
     }
     Class::Branch
 }
@@ -84,7 +88,7 @@ pub fn class_name(c: &Class) -> &'static str {
     match c {
         Class::Branch => "branch",
         Class::Environment(_) => "environment",
-        Class::Flake => "flake",
+        Class::Flake(..) => "flake",
         Class::Others(_) => "others",
         Class::Suspect(..) => "suspect",
         Class::Hung => "hung",
@@ -121,11 +125,6 @@ pub fn others(d: &Diagnosis, members: &[String]) -> Option<String> {
 pub fn suspect(failed: &[String], main_passed: &[String], timed_out: bool) -> bool {
     !timed_out && !failed.is_empty() && failed.iter().all(|t| main_passed.contains(t))
 }
-
-/// The notice a test that is a suspect on two issues raises. Its own key
-/// since 2026-12-07: a notice older aiq raised by test name alone (often
-/// the branches' own reds) is no longer read, so it is gone by itself.
-pub const FLAKY: &str = "possibly_flaky";
 
 /// The first path in `changed` (the change's files) that the failing
 /// step's `evidence` lines name, case-blind, as a whole path: not inside a
@@ -181,65 +180,6 @@ pub fn signature(errors: &[String]) -> String {
     out
 }
 
-/// Where the suspects are kept: `{test: [{issue, sig}]}` (older aiq kept
-/// `suspect_tests`, by test only).
-const SUSPECTS: &str = "suspect_failures";
-/// Records the suspect tests of `id`'s red with its failure text (`sig`);
-/// a test that is now a suspect with that same text on `flaky_issues`
-/// issues (2 unless the cfg says) raises the "possibly flaky" notice, shown
-/// for `flaky_notice_days` (3). Different failures of one test on different
-/// branches are not one flake.
-fn remember_suspects(
-    c: &rusqlite::Connection,
-    cfg: &Config,
-    project: &str,
-    id: &str,
-    tests: &[String],
-    sig: &str,
-) -> Result<()> {
-    let issues = cfg.num("flaky_issues")?.max(1) as usize;
-    let days = cfg.num("flaky_notice_days")? as i64;
-    let mut seen: serde_json::Map<String, Value> = db::kv_get(c, project, SUSPECTS)?
-        .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default();
-    let mut flagged = Vec::new();
-    for t in tests {
-        let list = seen.entry(t.clone()).or_insert_with(|| json!([]));
-        if let Some(a) = list.as_array_mut() {
-            if !a.iter().any(|x| x["issue"] == id && x["sig"] == sig) {
-                a.push(json!({"issue": id, "sig": sig}));
-            }
-            let mut on: Vec<&str> = Vec::new();
-            for x in a.iter().filter(|x| x["sig"] == sig) {
-                if let Some(i) = x["issue"].as_str().filter(|i| !on.contains(i)) {
-                    on.push(i);
-                }
-            }
-            if on.len() >= issues {
-                flagged.push(format!("{t} (failed on {})", on.join(" and ")));
-            }
-        }
-    }
-    db::kv_set(c, project, SUSPECTS, &Value::Object(seen).to_string())?;
-    if !flagged.is_empty() {
-        let text = format!(
-            "possibly flaky: {}; each passes on main, failed the same way, and none of those \
-             changes touched it. NEXT: look at the test (aiq gates such reds once more before \
-             charging them)",
-            flagged.join("; ")
-        );
-        crate::canary::raise(c, project, FLAKY, &text, &Value::Null)?;
-        // A notice, not a stop: it shows for a few days.
-        db::kv_set(
-            c,
-            project,
-            &format!("{FLAKY}_until"),
-            &(now_i64() + days * 24 * 3_600_000).to_string(),
-        )?;
-    }
-    Ok(())
-}
-
 /// `gate red at Size gate: SIZE GATE: grew: ... (exit 1)`: the reason a
 /// builder and the owner read. Failing tests are named after the step.
 pub fn red_text(d: &Diagnosis, code: Option<i32>, failed: &[String], minutes: u64) -> String {
@@ -259,7 +199,7 @@ pub fn red_text(d: &Diagnosis, code: Option<i32>, failed: &[String], minutes: u6
 /// The standing alarm a gate environment that keeps failing raises (kv).
 pub const ALARM: &str = "gate_alarm";
 
-fn env_key(id: &str) -> String {
+pub(crate) fn env_key(id: &str) -> String {
     format!("envred:{id}")
 }
 
@@ -272,7 +212,6 @@ fn env_key(id: &str) -> String {
 /// gate never is.
 pub fn not_charged(
     repo: &Repo,
-    cfg: &Config,
     id: &str,
     tip: &str,
     tree: &str,
@@ -288,18 +227,30 @@ pub fn not_charged(
     let was: Value = db::kv_get(&c, &repo.project, &env_key(id))?
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or(Value::Null);
-    let n = if was["tip"] == tip {
+    let mut n = if was["tip"] == tip {
         was["n"].as_i64().unwrap_or(0) + 1
     } else {
         1
     };
-    if let Class::Suspect(tests, sig) = class {
-        remember_suspects(&c, cfg, &repo.project, id, tests, sig)?;
-    }
-    let flake = matches!(class, Class::Flake | Class::Suspect(..));
+    let flake = matches!(class, Class::Flake(..) | Class::Suspect(..));
+    let suspect = match class {
+        Class::Suspect(tests, sig) | Class::Flake(tests, sig) => {
+            Some(json!({"tests": tests, "sig": sig}))
+        }
+        _ => None,
+    };
     if flake && n > 1 {
-        db::kv_set(&c, &repo.project, &env_key(id), "")?;
-        return Ok(None);
+        // The same tests failing the same way on the retry: the branch's.
+        // A different red (the machine's before, or other tests) is a
+        // first one again, once.
+        let same = suspect.as_ref().is_some_and(|s| {
+            s["tests"] == was["suspect"]["tests"] && s["sig"] == was["suspect"]["sig"]
+        });
+        if same || was["replaced"] == true {
+            db::kv_set(&c, &repo.project, &env_key(id), "")?;
+            return Ok(None);
+        }
+        n = 1;
     }
     // A hung gate is gated again at once; a second hang on the same tip
     // waits like the machine's and asks the owner, never charged.
@@ -309,18 +260,28 @@ pub fn not_charged(
         (15 * 60_000) << (n - 1).min(2)
     };
     let until = now_i64() + wait;
-    db::kv_set(
-        &c,
-        &repo.project,
-        &env_key(id),
-        &json!({"tip": tip, "n": n, "until": until, "why": msg}).to_string(),
-    )?;
-    // The cached red would come back at once: the next gate runs afresh.
-    c.execute(
-        "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
-        params![repo.project, tree],
-    )
-    .db()?;
+    let mut pending = json!({"tip": tip, "n": n, "until": until, "why": msg});
+    // A suspect or a known flake counts as a flake only once its retry, a
+    // real run of this same tree, passes those tests
+    // ([`crate::flaky::confirm`]); a red retry is the branch's.
+    if let Some(mut s) = suspect {
+        s["tree"] = json!(tree);
+        s["red_job"] = json!(crate::flaky::last_gate_job(&c, &repo.project)?);
+        pending["suspect"] = s;
+        pending["replaced"] = json!(flake && was["tip"] == tip && !was["suspect"].is_null());
+    }
+    // The pending retry and the cached red go together, so a restart
+    // between them cannot count one red twice.
+    db::write(&c, |c| {
+        db::kv_set(c, &repo.project, &env_key(id), &pending.to_string())?;
+        // The cached red would come back at once: the next gate runs afresh.
+        c.execute(
+            "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
+            params![repo.project, tree],
+        )
+        .db()?;
+        Ok(())
+    })?;
     let why = match class {
         Class::Environment(w) => format!("the gate's environment failed, not {id} ({w})"),
         Class::Others(w) => format!("{w}, so it is not {id}'s fault"),
@@ -479,7 +440,7 @@ E:\\W\\Shop.worktrees\\gate\\src\\Application\\Orders\\Pricing\\DiscountRules.cs
         let flaky = vec!["Checkout.Door_Pay".to_string()];
         assert_eq!(
             classify(&d, &["Checkout.Door_Pay".into()], &flaky, false),
-            Class::Flake
+            Class::Flake(vec!["Checkout.Door_Pay".into()], signature(&d.errors))
         );
         assert_eq!(
             classify(

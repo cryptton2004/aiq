@@ -9,6 +9,12 @@
 //! claim stays live, so the owner's answer is refused (`NOT_CLAIMANT`).
 //! Each tick (so also the first one after a restart), the dashboard's
 //! answer and its link repair release such orphaned claims.
+//!
+//! A claim whose lease ran out while its job was gone (a review whose
+//! verify job died with the machine out of memory, 2026-12-05) was never
+//! released or taken again, and the review sat for a day: each tick
+//! releases a stale claim of an aiq agent session that no job holds, on
+//! any issue, so it is offered again (issue #50).
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -127,6 +133,83 @@ fn orphan(ait: &Ait, repo: &Repo, id: &str, session: &str, state: &str) -> Resul
         "reason": format!("{session} held it with no worker running: released so the owner can answer")}))
 }
 
+/// Releases each stale claim one of aiq's agent sessions holds while no job
+/// of aiq's runs as that session, with a note naming the job that ended.
+/// One row per claim.
+pub fn sweep_stale(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
+    let v = ait.call(&["list", "--stale", "--all", "--limit", "100000"])?;
+    let mut rows = Vec::new();
+    if v["issues"].as_array().is_none_or(|a| a.is_empty()) {
+        return Ok(rows);
+    }
+    let open = open_sessions(repo)?;
+    for (id, session, state) in stale_unheld(&v, &open, |s| crate::guard::is_agent(cfg, s)) {
+        let (id, session) = (id.as_str(), session.as_str());
+        let job = last_job(repo, session)?;
+        let reason = match job {
+            Some(j) => {
+                format!("{session}'s claim ran out after its job {j} ended without releasing it")
+            }
+            None => {
+                format!("{session}'s claim ran out and aiq has no job recorded as that session")
+            }
+        };
+        // Fenced: only the claim seen, still stale, by its generation; one
+        // renewed or taken over since is left alone.
+        let now = ait.fresh(&["show", id])?;
+        let cl = &now["claim"];
+        if cl["session"] != session || cl["status"] != "stale" {
+            continue;
+        }
+        let g = cl["generation"].to_string();
+        let me = ait.as_session(session);
+        let _ = me.note(id, &format!("aiq released a stale claim: {reason}"));
+        if me.call(&["release", id, "--gen", &g]).is_err() {
+            continue;
+        }
+        events::append(
+            repo,
+            Some(id),
+            "claim",
+            "released",
+            json!({"session": session, "state": state, "reason": reason, "stale": true, "job": job}),
+        )?;
+        rows.push(json!({"issue": id, "state": "released", "reason": format!("{reason}: released, so it is offered again")}));
+    }
+    Ok(rows)
+}
+
+/// Of `ait list --stale` (`v`): (issue, session, state) of each stale claim
+/// an agent session holds while no open job runs as it.
+fn stale_unheld(
+    v: &Value,
+    open: &[String],
+    agent: impl Fn(&str) -> bool,
+) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for i in v["issues"].as_array().into_iter().flatten() {
+        let (Some(id), Some(session)) = (i["id"].as_str(), i["claim"]["session"].as_str()) else {
+            continue;
+        };
+        if i["claim"]["status"] == "stale" && agent(session) && !open.iter().any(|s| s == session) {
+            let state = i["state"].as_str().unwrap_or("").to_string();
+            out.push((id.to_string(), session.to_string(), state));
+        }
+    }
+    out
+}
+
+/// The newest job this project ran as `session`.
+fn last_job(repo: &Repo, session: &str) -> Result<Option<i64>> {
+    let c = db::open()?;
+    c.query_row(
+        "SELECT MAX(id) FROM jobs WHERE project = ?1 AND session = ?2",
+        params![repo.project, session],
+        |r| r.get(0),
+    )
+    .db()
+}
+
 /// The sessions of this project's jobs that run or wait to be collected.
 fn open_sessions(repo: &Repo) -> Result<Vec<String>> {
     let c = db::open()?;
@@ -155,4 +238,36 @@ fn release(ait: &Ait, repo: &Repo, id: &str, session: &str, state: &str) -> Resu
     )?;
     Ok(json!({"issue": id, "state": "released",
         "reason": format!("{session} no longer holds it: it is {state}")}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_stale_claim_no_job_holds_is_released() {
+        let v = json!({"issues": [
+            // A review whose verify job died (2026-12-05).
+            {"id": "APP-1-01", "state": "ready",
+             "claim": {"session": "aiq-verify-APP-1-01", "status": "stale"}},
+            // Its job still runs (a long tool call): kept.
+            {"id": "APP-1-02", "state": "ready",
+             "claim": {"session": "aiq-build-APP-1-02", "status": "stale"}},
+            // The owner's own session: never aiq's to release.
+            {"id": "APP-1-03", "state": "ready",
+             "claim": {"session": "owner", "status": "stale"}},
+            {"id": "APP-1-04", "state": "ready",
+             "claim": {"session": "aiq-build-APP-1-04", "status": "live"}},
+        ]});
+        let open = vec!["aiq-build-APP-1-02".to_string()];
+        let got = stale_unheld(&v, &open, |s| s.starts_with("aiq-"));
+        assert_eq!(
+            got,
+            vec![(
+                "APP-1-01".to_string(),
+                "aiq-verify-APP-1-01".to_string(),
+                "ready".to_string()
+            )]
+        );
+    }
 }

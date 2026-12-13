@@ -164,7 +164,6 @@ pub fn start(
             stops: 0,
             from: None,
             why: "the issue came back to ready; carry on from the branch".to_string(),
-            rework: false,
         });
         let Some(mut r) = try_launch(id, li, Some(&from), &mut rows)? else {
             return Ok(rows);

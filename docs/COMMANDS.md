@@ -87,7 +87,7 @@ own config.
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
 | `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
-| `flaky_issues` / `flaky_notice_days` | `2` / `3`; a test that fails as a suspect, the same way, on this many different issues is flagged possibly flaky, shown for this many days |
+| `flaky_issues` / `flaky_notice_days` | no longer used (confirmed flaky tests show on the Gate page); still accepted so existing configs load |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
 | `engine.<name>` | none: build dispatch is off until one is set |
@@ -113,6 +113,7 @@ own config.
 | `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file). When they name `--tools`, they replace the command's own `--tools` (a second `--tools` would add to the first) |
 | `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` |
 | `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on |
+| `first_build_ceiling` | `on`; off: a first build has no token ceiling (rework keeps it) |
 | `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% |
 | `budget_pause_minutes` | `60` (how long a job paused at its budget waits) |
 | `boot_budget` | `0` (none); a build's start-up tokens over it (fresh sessions only) raise a Needs-you item |
@@ -367,7 +368,12 @@ ago`). JSON: `{"line": ...}`.
 
 JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present"},
 "queue": [{"sha","subject","state", ...}], "needs_you": [{"kind","reason"}],
-"stalled": [...], "idle": <text or null>, "warnings": [<text>]}`. Queue states:
+"stalled": [...], "idle": <text or null>, "warnings": [<text>],
+"cleanup": [{"what", "issue", "why"}]}`. `cleanup` lists, for the last
+24 hours, each worktree aiq kept because it had work in it (`what`
+`worktree kept`, gone once the folder is removed), each branch git
+refused to delete (`branch kept`) and each stale claim it gave up (`claim
+released`), one text line each. Queue states:
 
 - `ready`: publishing now would fast-forward main.
 - `held`: `paths` lists local changes in the owner's checkout on paths this
@@ -431,7 +437,30 @@ One pass, then exit:
    a stopped `aiq run`), and the claim would refuse the owner's answer
    (`NOT_CLAIMANT`). The issue stays where it is; only the claim goes. The
    first tick after a restart does this, and so does answering the issue
-   on the dashboard.
+   on the dashboard. A claim of one of aiq's worker sessions whose lease
+   ran out (`stale`, on any issue) while no job of aiq's runs as that
+   session is given up as well, with a note on the issue naming the job
+   that ended: a review whose job died is then reviewed again, and a build
+   carries on from its branch (`released` row). Only the claim aiq saw is
+   given up (by its generation): one renewed or taken over since is left.
+   Then the worktrees nothing will come back for are removed. Only folders
+   directly in the worktrees folder whose name aiq gives (`task-`,
+   `frame-`, `verify-`, `evidence-`, `recheck-`, `triage-` and the issue)
+   are looked at, never `gate`, and never one whose issue has a job that
+   runs or waits to be collected, or a live claim (an `aiq start` session),
+   or that ait does not know. A folder goes only when nothing in it would
+   be lost: nothing staged or changed but line endings (Git for Windows'
+   `autocrlf` makes files look modified) and nothing untracked. That way
+   go a `frame-`, `verify-`, `evidence-`, `recheck-` or `triage-` worktree
+   whose job ended without its collector removing it, and a `task-`
+   worktree whose issue is done, dropped or released, back in `idea` or
+   `planned`, or `blocked` or `decision` with nothing on its branch that
+   main lacks. A done issue whose branch main has loses its folder with
+   whatever the build left in it, as after a landing. A branch goes too
+   when main has all its commits. A folder with work in it is kept, looked
+   at again at most once an hour, and said again only when the reason
+   changes (a `cleanup kept` event, and a line in `aiq status`). Records
+   of worktree folders that no longer exist are pruned.
 3. Workers (when an `engine.<name>` is set; see Workers): finished build
    jobs are collected, then ready issues are started (`workers`).
 4. The gate canary, when `canary_commit` is set and `canary_hours` have
@@ -445,10 +474,12 @@ JSON: `{"main", "results": [...], "issues": [{"issue", "state", "reason", ...}],
 Issue states:
 
 - `published`: merged, gated, on main, done in ait; its task worktree and
-  branch are removed (`cleanup` lists anything kept, and why). A task
-  worktree an earlier publish left behind is removed on a later tick
-  (`cleaned`, with `worktree`), with whatever the build left in it; one
-  that still cannot be removed is said once (a `cleanup kept` event).
+  branch are removed (`cleanup` lists anything kept, and why). aiq's own
+  folder goes with what the build left in it; any other checkout of the
+  branch (a builder's own folder) goes only when nothing in it would be
+  lost (see 2), else it is kept and `aiq status` names it. A leftover
+  worktree (see 2) removed on a later tick is a `cleaned` row, with
+  `worktree`.
 - `queued`: gated green; its merge waits in the publish queue (`held` says
   why, e.g. your edit on a path it changes) and is closed once it lands.
 - `done`: its `Issue-ID` merge was already on main; aiq closed it in ait.
@@ -598,11 +629,17 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    - **a suspect test** (every failing test passed on one of main's last
      `flaky_main_gates` (10) green gates, and the change touches no file the test names, by the
      same rule as "no progress" below): gated once more at once, not
-     charged; the same red again on the same tip is the branch's. A test
-     that is a suspect on `flaky_issues` (2) different issues **with the same
-     failure text** raises a `flaky` item under `needs_you` ("possibly
-     flaky: <test> (failed on A and B)") for `flaky_notice_days` (3) days;
-     it holds no build. The failure text is the red's first error lines,
+     charged, and its retry is gated alone; the same tests failing the same
+     way again on the same tip is the branch's (a different red there gets
+     one more retry). A known flake's red is handled the same way. Only a
+     retry that is a real run of the same issue, commit and tree, is green
+     and passed each test that failed confirms a flake: the pair is an
+     event (`flake` `confirmed`, with both gate jobs) and a row of the Gate
+     page's **Confirmed flaky tests**. Nothing about flaky tests waits on
+     the owner, and the `flaky` item under `needs_you` is gone (one older
+     aiq raised is not shown). Branches whose reds repeat on their retry (a
+     test that reads the whole tree, broken by each branch in its own way)
+     are never recorded. The failure text is the red's first error lines,
      lower case, with every number that starts a word (a count, a time, a
      line and column) folded, so `Rule1.cs` and `CS1503` still tell two
      failures apart. A gate that prints no error line gives an empty text:
@@ -871,12 +908,18 @@ workers; nobody needs to be at the PC.
   left out), and it is told not to explore again. Every
   rework brief lists a review's blocking findings in full (lens, file and
   line). The job's data says which was chosen and why (`session_choice`).
-- **Rework ceiling.** A rework job may read at most three times the
-  project's median first build (its last 20; at least 1,000,000 tokens;
-  5,000,000 until three first builds finished), counting cache reads and
-  subagents. Past it the job is stopped (`stopped at the rework ceiling:
-  ...`) and carried on once in a new session; a second stop blocks the
-  issue for the owner. Issues still claimed by their
+- **Token ceiling.** Every build job, the first build as well as rework
+  and any resume, on this PC or on an agent, may read at most three times
+  the project's median first build (its last 20 that finished; at least
+  1,000,000 tokens; 5,000,000 until three first builds finished), counting
+  cache reads and subagents. `first_build_ceiling = off` lifts it for first
+  builds only. It is a limit per job: past it the job is stopped
+  (`stopped at the token ceiling: N tokens read, over its ceiling of C
+  (<where C comes from>)`; older aiq wrote `stopped at the rework ceiling:
+  ...`) and carried on in a new session on the same branch, as after any
+  stop (a second stop goes to `stop_advice` or blocks the issue for the
+  owner). A job stopped before the engine wrote its final usage records
+  the tokens the watchdog counted. Issues still claimed by their
   builder's session are started before new work.
 - **Lean worker commands.** Every command aiq runs for a claude worker
   (any job kind, first run and resume alike, and what `aiq boot-cost`
@@ -995,7 +1038,8 @@ through aiq's own paths. `--as` defaults to `AIT_SESSION`.
   evidence, progress on what a refusal named, `evidence_check`). Then
   `submitted <sha>`, `in_review` and a review child, exactly as for a
   worker; aiq reviews and integrates it from there.
-- `release [--note t]` gives the issue back (the note first).
+- `release [--note t]` gives the issue back (the note first). A claim of
+  that session whose lease ran out is given back too.
 
 ### `aiq delegate <ID>... [--now]`
 
@@ -1602,7 +1646,8 @@ them. A page you open again shows its last answer at once, with a
   landing; **Issues by gate time**; red gate time by the cause recorded on
   each run; with `test-times.txt`, test time reported and the slowest
   tests with their median, latest and change; flaky tests: failed, then
-  green on the same tree; and the last 50 runs, a cache hit shown as
+  green on the same tree; confirmed flaky tests: pairs per test, the
+  issues, and the last red and green gate jobs; and the last 50 runs, a cache hit shown as
   `cached`. A batch run's time is shared evenly between its issues, here
   and on Cost; a gate of main alone counts in the totals and is no
   issue's. A ship's runs are each of its issues' runs since that issue
@@ -1711,7 +1756,7 @@ publish) into `build` (first attempts), `rework` (later attempts),
 `verify`, `refine` and `other`; `build_tokens_by_attempt` gives, per
 build attempt (`1` is the first build, then `2`, `3`, `"4+"`), `jobs`,
 `tokens`, `median`, `resumed` (how many resumed the earlier session) and
-`at_ceiling` (how many the rework ceiling stopped), so you can see whether
+`at_ceiling` (how many the token ceiling stopped), so you can see whether
 rework got cheaper; `cache_read_pct` is the share of tokens
 read from the engine's prompt cache (a tenth of the price of fresh input);
 `new_tokens` (and `new_tokens_per_publish`) are the rest: fresh input,
@@ -1927,7 +1972,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |
 | `src/lenses.rs` | the project's rules and facts in each review brief (`review_rules`, `review_facts`) |
-| `src/rework.rs` | rework: resume or fresh, the rework ceiling, build tokens per attempt |
+| `src/rework.rs` | rework: resume or fresh, the token ceiling, build tokens per attempt |
 | `src/worker.rs` | `aiq worker`: the process around one headless model job |
 | `src/meter.rs` | what the watchdog reads from the engine's log: tokens, running tool calls, loops |
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
@@ -1948,6 +1993,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
+| `src/leftovers.rs` | worktrees nothing will come back for: removed each tick, or kept and named |
 | `src/delegate.rs` | `aiq delegate` and its queue |
 | `src/waits.rs` | a worker's `wait:` on another issue |
 | `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |
@@ -1959,6 +2005,7 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/holds.rs` | why no job or build may start (shared by dispatch and status); the plan usage limit |
 | `src/diagnose.rs` | a red gate's failing step and the lines that explain it |
 | `src/redgate.rs` | whose fault a red gate was |
+| `src/flaky.rs` | confirmed flakes (a red that passed its retry on the same commit) and the possibly-flaky notice |
 | `src/redwords.rs` | the words in a red gate's output that mean the machine failed |
 | `src/timeout.rs` | a gate stopped at its time limit: one retry, then charged |
 | `src/stalls.rs` | the stall checks and why slots are idle |

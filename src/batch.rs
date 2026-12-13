@@ -132,7 +132,8 @@ fn rounds(
     // each is gated alone, in its turn, and the rest batch without it.
     let mut alone: Vec<String> = Vec::new();
     for m in members {
-        if red_alone(repo, &m.id)? {
+        // A suspect red's retry runs alone, so it confirms what it ran.
+        if red_alone(repo, &m.id)? || crate::flaky::pending(repo, &m.id)? {
             alone.push(m.id.clone());
         }
     }
@@ -227,7 +228,6 @@ fn rounds(
                 if class != crate::redgate::Class::Branch
                     && let Some(row) = crate::redgate::not_charged(
                         repo,
-                        cfg,
                         &m.id,
                         &m.auth.tip,
                         &last.tree,
@@ -258,6 +258,11 @@ fn rounds(
                 // The candidate by what was gated, not by its merge's sha.
                 let cand = format!("{joined}|{main}|{}", last.tree);
                 crate::outcome::green(repo, &ids, &cand, &last.merge)?;
+                let tips: Vec<(String, String)> = links
+                    .iter()
+                    .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))
+                    .collect();
+                crate::flaky::confirm(repo, &tips, &last.tree, &passed)?;
                 match crate::batch_finish::finish(
                     ait, repo, cfg, &links, &main, &passed, &mut seen,
                 )? {

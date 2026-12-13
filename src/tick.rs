@@ -85,7 +85,8 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
         let ait = crate::ait::Ait::new(repo, cfg)?;
         rows.extend(crate::claims::sweep(&ait, repo, cfg)?);
         rows.extend(crate::claims::sweep_orphans(&ait, repo, cfg)?);
-        rows.extend(crate::reconcile::sweep_worktrees(repo, cfg)?);
+        rows.extend(crate::claims::sweep_stale(&ait, repo, cfg)?);
+        rows.extend(crate::leftovers::sweep(&ait, repo, cfg)?);
         // Older jobs' subagent split, from their logs, a few per tick.
         crate::costs::backfill(&repo.project, 25)?;
     }
