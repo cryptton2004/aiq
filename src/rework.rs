@@ -1,7 +1,8 @@
 //! Rework (design §11): a refused or held issue goes back to its builder.
 //! Whether that resumes the builder's session or starts a fresh one is
-//! chosen by what a resume would cost, and a rework job runs under a token
-//! ceiling (three times the project's median first build).
+//! chosen by what a resume would cost. Every build job, the first one too,
+//! runs under a token ceiling (three times the project's median first
+//! build).
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -43,7 +44,6 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
             stops: 0,
             from: Some(job),
             why,
-            rework: false,
         }));
     }
     let hours = cfg.num("resume_hours")?;
@@ -66,7 +66,6 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
         stops: 0,
         from: Some(job),
         why: format!("your work was sent back: {note}"),
-        rework: true,
     }))
 }
 
@@ -75,7 +74,7 @@ pub fn choose_session(context: Option<i64>, after_ceiling: bool) -> (bool, Strin
     match context {
         _ if after_ceiling => (
             false,
-            "the last run stopped at its rework ceiling: a fresh session with a tight brief"
+            "the last run stopped at its token ceiling: a fresh session with a tight brief"
                 .to_string(),
         ),
         Some(n) if n > RESUME_MAX_CONTEXT => (
@@ -106,9 +105,7 @@ pub fn stopped_at_ceiling(job: i64) -> Result<bool> {
         )
         .optional()
         .db()?;
-    Ok(why
-        .flatten()
-        .is_some_and(|w| w.starts_with(crate::worker::CEILING)))
+    Ok(why.flatten().is_some_and(|w| crate::worker::at_ceiling(&w)))
 }
 
 /// Input tokens of the project's last 20 first builds that finished.
@@ -126,24 +123,43 @@ pub fn first_builds(project: &str) -> Result<Vec<i64>> {
         .db()
 }
 
-/// Until a project has three first builds to measure, a rework may read
+/// Until a project has three first builds to measure, a build may read
 /// this many tokens.
 pub const REWORK_CEILING_DEFAULT: i64 = 5_000_000;
 
-/// A rework job's ceiling: three times the median first build's input
+/// A build job's ceiling: three times the median first build's input
 /// (at least a million tokens), so a rework that reads far more than a
 /// whole first build is stopped. APP-6-10's last rework read 29.7M where
 /// a first build reads about 1.1M.
-pub fn ceiling_from(first_builds: Vec<i64>) -> i64 {
+/// Also where it comes from, as a stop reason says it.
+pub fn ceiling(first_builds: Vec<i64>) -> (i64, String) {
+    let default = || {
+        (
+            REWORK_CEILING_DEFAULT,
+            format!(
+                "the {REWORK_CEILING_DEFAULT} default until three first builds of this project finish"
+            ),
+        )
+    };
     if first_builds.len() < 3 {
-        return REWORK_CEILING_DEFAULT;
+        return default();
     }
-    crate::measures::median(first_builds).map_or(REWORK_CEILING_DEFAULT, |m| (3 * m).max(1_000_000))
+    match crate::measures::median(first_builds) {
+        Some(m) if 3 * m >= 1_000_000 => (
+            3 * m,
+            format!("three times this project's median first build of {m}"),
+        ),
+        Some(m) => (
+            1_000_000,
+            format!("the 1000000 floor (this project's median first build is {m})"),
+        ),
+        None => default(),
+    }
 }
 
 /// Build tokens by attempt (1 is the first build; 2, 3 and "4+" are
 /// rework): jobs, total and median tokens, and for rework how many resumed
-/// the earlier session and how many stopped at the rework ceiling. It shows
+/// the earlier session and how many stopped at the token ceiling. It shows
 /// whether rework got cheaper.
 pub fn build_attempts(all: &[Job]) -> Vec<Value> {
     let mut by: BTreeMap<i64, Vec<&Job>> = BTreeMap::new();
@@ -160,7 +176,7 @@ pub fn build_attempts(all: &[Job]) -> Vec<Value> {
                 "median": median(tokens),
                 "resumed": js.iter().filter(|j| j.data["resumed_session"] == true).count(),
                 "at_ceiling": js.iter().filter(|j| j.data["why"].as_str()
-                    .is_some_and(|w| w.starts_with(crate::worker::CEILING))).count(),
+                    .is_some_and(crate::worker::at_ceiling)).count(),
             })
         })
         .collect()
@@ -191,9 +207,24 @@ mod tests {
             513_284, 589_650,
         ];
         // median() takes the upper of the middle pair: 1,549,335.
-        assert_eq!(ceiling_from(firsts), 4_648_005);
-        assert_eq!(ceiling_from(vec![100, 200]), REWORK_CEILING_DEFAULT);
-        assert_eq!(ceiling_from(vec![100, 200, 300]), 1_000_000);
+        assert_eq!(ceiling(firsts).0, 4_648_005);
+        assert_eq!(ceiling(vec![100, 200]).0, REWORK_CEILING_DEFAULT);
+        assert_eq!(ceiling(vec![100, 200, 300]).0, 1_000_000);
+        assert!(
+            ceiling(vec![100, 200, 300])
+                .1
+                .starts_with("the 1000000 floor")
+        );
+        assert!(
+            ceiling(vec![1])
+                .1
+                .contains("default until three first builds")
+        );
+        assert!(
+            ceiling(vec![1_000_000, 2_000_000, 3_000_000])
+                .1
+                .contains("median first build of 2000000")
+        );
     }
 
     fn build(attempt: i64, tokens: i64, data: Value) -> Job {
@@ -223,7 +254,13 @@ mod tests {
                 json!({"resumed_session": false,
                 "why": format!("{}5000000 tokens read", crate::worker::CEILING)}),
             ),
-            build(5, 7_000, json!({"resumed_session": true})),
+            // Older aiq's wording still counts.
+            build(
+                5,
+                7_000,
+                json!({"resumed_session": true,
+                "why": "stopped at the rework ceiling: 9000000 tokens read"}),
+            ),
         ];
         let a = build_attempts(&all);
         assert_eq!(a.len(), 3);
@@ -234,5 +271,6 @@ mod tests {
         assert_eq!(a[1]["resumed"], 1);
         assert_eq!(a[1]["at_ceiling"], 1);
         assert_eq!(a[2]["attempt"], "4+");
+        assert_eq!(a[2]["at_ceiling"], 1);
     }
 }

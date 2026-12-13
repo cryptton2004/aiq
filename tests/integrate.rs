@@ -572,8 +572,9 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert_eq!(row(&o, &g1)["to"], "ready", "{}", o.stdout);
     assert_eq!(t.gate_calls().len(), gates + 1, "gated once more");
     // A red of its own in between, then the same test on another branch
-    // that does not touch it: a "possibly flaky" notice, which holds no
-    // build.
+    // that does not touch it, and the same red again on its retry: two
+    // branches whose reds repeat on their own commits are no flake, so no
+    // "possibly flaky" notice (2026-12-06: both were the branches' own).
     ctl(&t, "exit 1\nfail H.Works\n");
     let (h, _) = t.reviewed("Own red", &[("h.txt", "h\n")], &["test:H.Works"]);
     assert_eq!(row(&t.aiq_cfg(&["tick"]), &h)["to"], "ready");
@@ -581,19 +582,68 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     let (g2, _) = t.reviewed("Door two", &[("g2.txt", "g\n")], &["test:G2.Works"]);
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &g2)["state"], "waiting", "{}", o.stdout);
-    let s = t.aiq_cfg(&["status"]);
-    let flaky = s.json["needs_you"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["kind"] == "flaky")
-        .unwrap_or_else(|| panic!("{}", s.stdout))
-        .clone();
-    let text = flaky["reason"].as_str().unwrap();
-    assert!(
-        text.contains(&format!("C.Works (failed on {g1} and {g2})")),
-        "{text}"
-    );
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &g2)["to"], "ready", "{}", o.stdout);
+    let flaky_kind = || {
+        t.aiq_cfg(&["status"]).json["needs_you"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["kind"] == "flaky")
+    };
+    assert!(!flaky_kind());
+    // The same red on three more branches. The first retry is green but
+    // never ran the test: nothing is confirmed. The other two pass it on
+    // the same commit: each is a confirmed pair, shown on the Gate page
+    // with its runs, and nothing waits on the owner (issue #51).
+    let mut flipped = Vec::new();
+    for (title, retry) in [
+        ("Door three", ""),
+        ("Door four", "passkey C.Works\n"),
+        ("Door five", "passkey C.Works\n"),
+    ] {
+        ctl(&t, DOOR);
+        let (g, _) = t.reviewed(
+            title,
+            &[(&format!("{title}.txt"), "g\n")],
+            &["test:G.Works"],
+        );
+        let o = t.aiq_cfg(&["tick"]);
+        assert_eq!(row(&o, &g)["state"], "waiting", "{}", o.stdout);
+        ctl(&t, retry);
+        let o = t.aiq_cfg(&["tick"]);
+        assert_eq!(row(&o, &g)["state"], "published", "{}", o.stdout);
+        flipped.push(g);
+    }
+    assert!(!flaky_kind());
+    assert!(t.events(&flipped[0], "flake", "confirmed").is_empty());
+    for g in &flipped[1..] {
+        let ev = t.events(g, "flake", "confirmed");
+        assert_eq!(ev.len(), 1, "{g}");
+        assert!(
+            ev[0]["red_job"].is_i64() && ev[0]["green_job"].is_i64(),
+            "{ev:?}"
+        );
+        assert_ne!(ev[0]["red_job"], ev[0]["green_job"]);
+    }
+    {
+        let s = t.serve();
+        let p = s.json("/api/projects")["projects"][0]["name"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let v = s.json(&format!("/api/{p}/page/gate?range=24h"));
+        let rows = v["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["title"] == "Confirmed flaky tests")
+            .unwrap_or_else(|| panic!("{v}"))["rows"]
+            .clone();
+        assert_eq!(rows[0][0], "C.Works", "{rows}");
+        assert_eq!(rows[0][1], 2, "{rows}");
+        assert_eq!(rows[0][2], serde_json::json!([flipped[1], flipped[2]]));
+    }
 
     // A test that reads the whole tree (no TODO markers in comments, say)
     // fails on two branches, each output naming the file that branch added
@@ -659,27 +709,24 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
     assert!(!needs.contains("Rules.NoTodoMarkers"), "{needs}");
     assert!(!needs.contains("D.Works"), "{needs}");
-    assert!(needs.contains("C.Works"), "the notice stands: {needs}");
+    assert!(!needs.contains("C.Works"), "{needs}");
     assert!(
         t.aiq_cfg(&["status"]).json["main_red"].is_null(),
         "two branches' own reds are not main's"
     );
-    // A notice an older aiq raised by test name alone (2026-12-07: both
-    // reds were the branches' own) is gone without a step; a notice raised
-    // since stands.
+    // A notice an older aiq raised from first reds alone is gone without
+    // a step.
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
     db.execute(
         "INSERT OR REPLACE INTO kv(project, key, value)
          SELECT project, k, v FROM kv,
-           (SELECT 'flaky_notice' AS k, 'possibly flaky: X.Works (failed on APP-1-01 and APP-1-02)' AS v
-            UNION ALL SELECT 'flaky_notice_until', '99999999999999')
-         WHERE key = 'suspect_failures'",
+           (SELECT 'possibly_flaky' AS k, 'possibly flaky: X.Works (failed on APP-1-01 and APP-1-02)' AS v
+            UNION ALL SELECT 'possibly_flaky_until', '99999999999999')
+         WHERE key = 'flake_pairs'",
         [],
     )
     .unwrap();
-    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
-    assert!(!needs.contains("X.Works"), "{needs}");
-    assert!(needs.contains("C.Works"), "{needs}");
+    assert!(!flaky_kind());
     for id in differ.iter().chain(&charged) {
         t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
     }

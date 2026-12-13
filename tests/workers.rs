@@ -406,6 +406,21 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
         "built on the laptop"
     );
     assert!(wts.join("gate").is_dir(), "gated on the laptop");
+    // The laptop's build ran under the token ceiling too (0.8.6 dropped it
+    // on the way to an agent, rework included).
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let ceilings: Vec<i64> = db
+        .prepare(
+            "SELECT json_extract(value, '$.spec.ceiling') FROM kv WHERE project = '*tasks'
+             AND json_extract(value, '$.kind') = 'job'
+             AND json_extract(value, '$.spec.ceiling') IS NOT NULL",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(ceilings.iter().any(|c| *c >= 1_000_000), "{ceilings:?}");
     let calls = t.engine_calls();
     assert!(
         calls
@@ -581,6 +596,10 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // aiq had stopped, all answered with the same words), a second stop
     // starts the build once more in a fresh session with the advice, and
     // only the stop after that waits on the owner.
+    // Its first build reads 6M tokens, over the 5M ceiling a project gets
+    // before it has three first builds to measure: a first build is held
+    // to the ceiling too (first builds ran unlimited until 2026-12-12), and
+    // the run after it is a fresh session.
     let plain = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(
         t.cfg(),
@@ -589,11 +608,27 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
+        "on 1 build usage 6000000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
     )
     .unwrap();
     let v = t.ready("Advised", "it is done");
-    t.tick_until(&fast, |o| state(o, &v) == "resumed");
+    let o = t.tick_until(&fast, |o| state(o, &v) == "resumed");
+    let why = worker(&o, &v).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.starts_with("stopped at the token ceiling: 6000")
+            && why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
+        "{why}"
+    );
+    // Killed before its final result, the job still records what it read.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let read: i64 = db
+        .query_row(
+            "SELECT tokens_in FROM jobs WHERE issue = ?1 AND kind = 'build' AND attempt = 1",
+            [&v],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(read >= 6_000_000, "{read}");
     let o = t.tick_until(&fast, |o| {
         state(o, &v) == "resumed"
             && worker(o, &v).unwrap()["reason"]
@@ -608,6 +643,11 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .filter(|c| c.starts_with(&format!("issue={v} ")))
         .collect();
     assert_eq!(calls.len(), 3, "{calls:?}");
+    // The run after the ceiling is a fresh session, told why.
+    assert!(!calls[1].contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.2"))).unwrap();
+    assert!(brief.contains("This is a new session"), "{brief}");
+    assert!(brief.contains("token ceiling"), "{brief}");
     // The advised run is a fresh session, told the stop and the advice.
     assert!(!calls[2].contains("--resume"), "{calls:?}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.3"))).unwrap();
@@ -1694,19 +1734,33 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     assert_eq!(t.issue(&a)["claim"]["session"], format!("aiq-build-{a}"));
     t.ait_ok(&["state", &a, "dropped", "--reason", "not wanted", "--force"]);
     let o = t.aiq_cfg(&["tick"]);
-    if t.issue(&a)["claim"]["session"].is_null() && o.code != 0 {
-        // ait freed it: the tick has nothing to release.
-        assert_eq!(o.json["error"]["code"], "NOTHING_TO_DO", "{}", o.stdout);
-    } else {
-        assert_eq!(o.code, 0, "{}", o.stdout);
-        let row = o.json["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
+    let released = o.json["issues"].as_array().and_then(|rows| {
+        rows.iter()
             .find(|r| r["issue"] == a.as_str() && r["state"] == "released")
-            .unwrap_or_else(|| panic!("no released row: {}", o.stdout));
-        assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+            .cloned()
+    });
+    match released {
+        Some(row) => {
+            assert_eq!(o.code, 0, "{}", o.stdout);
+            assert!(row["reason"].as_str().unwrap().contains("dropped"), "{row}");
+        }
+        // ait freed it: the tick has no claim to release.
+        None => assert!(
+            o.code == 0 || o.json["error"]["code"] == "NOTHING_TO_DO",
+            "{}",
+            o.stdout
+        ),
     }
+    // Nothing comes back for a dropped issue: its worktree, clean but for
+    // what the builder committed, goes on that tick (issue #50).
+    assert!(
+        !t.dir
+            .join("demo.worktrees")
+            .join(format!("task-{a}"))
+            .exists(),
+        "{}",
+        o.stdout
+    );
     assert!(t.issue(&a)["claim"]["session"].is_null(), "{}", t.issue(&a));
     let check = t.ait(&["check"]);
     assert!(

@@ -145,6 +145,155 @@ fn killed_after_the_publish_the_next_tick_closes_the_issue() {
     assert_eq!(ev[0]["by"], "gate");
     t.aiq_cfg(&["tick"]);
     assert_eq!(t.events(&e, "publish", "published").len(), 1);
+
+    // Worktrees no job comes back for (one project kept 39, 2026-12-06):
+    // a frame worktree whose job died, a task worktree of an issue sent
+    // back to planned whose files differ only in line endings (Git for
+    // Windows' autocrlf; a plain `git worktree remove` refuses it), and
+    // one with a real uncommitted edit. A tick removes the first two and
+    // keeps the third, which status names with why. Nothing that could be
+    // the only copy of work goes: a staged edit, a dead review's folder
+    // with a new file in it, and a builder's own checkout of a landed
+    // branch with a file of theirs are all kept.
+    let wts = t.dir.join("demo.worktrees");
+    let planned = |title: &str| {
+        t.ait_ok(&["add", "APP", title, "--state", "planned"])["issue"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (f, eol, edit) = (planned("Framed"), planned("Line ends"), planned("Edited"));
+    let (staged, rv) = (planned("Staged"), planned("Reviewed"));
+    let verify = wts.join(format!("verify-{rv}"));
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        verify.to_str().unwrap(),
+        "main",
+    ]);
+    std::fs::write(verify.join("only-copy.txt"), "x\n").unwrap();
+    let (mine, _) = t.reviewed("Mine too", &[("m.txt", "m\n")], &["test:M"]);
+    let own = t.dir.join(format!("wt-task-{mine}"));
+    std::fs::write(own.join("notes.txt"), "mine\n").unwrap();
+    let frame = wts.join(format!("frame-{f}"));
+    t.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        frame.to_str().unwrap(),
+        "main",
+    ]);
+    for (id, text) in [(&eol, "a\r\n"), (&edit, "mine\n"), (&staged, "staged\n")] {
+        let dir = wts.join(format!("task-{id}"));
+        let branch = format!("task/{id}");
+        t.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            &branch,
+            dir.to_str().unwrap(),
+            "main",
+        ]);
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+    }
+    assert!(
+        !t.git_in(&wts.join(format!("task-{eol}")), &["status", "--porcelain"])
+            .is_empty()
+    );
+    t.git_in(&wts.join(format!("task-{staged}")), &["add", "a.txt"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &f)["state"], "cleaned", "{}", o.stdout);
+    assert_eq!(row(&o, &eol)["state"], "cleaned", "{}", o.stdout);
+    assert!(!frame.exists() && !wts.join(format!("task-{eol}")).exists());
+    // Its branch had nothing main lacks: gone too.
+    assert_eq!(t.git(&["branch", "--list", &format!("task/{eol}")]), "");
+    assert!(wts.join(format!("task-{edit}")).join("a.txt").exists());
+    assert!(wts.join(format!("task-{staged}")).join("a.txt").exists());
+    assert!(verify.join("only-copy.txt").exists());
+    assert_eq!(t.issue(&mine)["issue"]["state"], "done", "{}", o.stdout);
+    assert!(own.join("notes.txt").exists(), "{}", o.stdout);
+    let s = t.aiq_cfg(&["status"]);
+    for id in [&staged, &rv, &mine] {
+        assert!(
+            s.json["cleanup"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k["issue"] == id.as_str() && k["what"] == "worktree kept"),
+            "{id}: {}",
+            s.stdout
+        );
+    }
+    let kept = s.json["cleanup"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["issue"] == edit.as_str())
+        .unwrap_or_else(|| panic!("{}", s.stdout))
+        .clone();
+    assert_eq!(kept["what"], "worktree kept");
+    assert!(
+        kept["why"]
+            .as_str()
+            .unwrap()
+            .contains("changes that are not committed"),
+        "{kept}"
+    );
+    // Said once, not every tick.
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.events(&edit, "cleanup", "kept").len(), 1);
+
+    // A claim whose lease ran out while no job of aiq's held it (a review
+    // whose job died with the machine out of memory sat a day, 2026-12-05):
+    // the tick gives it up, so the issue is offered again, and `aiq
+    // release --as` gives up such a claim of that session too.
+    let (s1, s2) = (t.ready("Stale one", "done"), t.ready("Stale two", "done"));
+    for s in [&s1, &s2] {
+        t.ait_as(&format!("aiq-build-{s}"), &["claim", s, "--lease", "1m"]);
+    }
+    // ait's shortest lease is a minute.
+    let start = Instant::now();
+    while ![&s1, &s2]
+        .iter()
+        .all(|s| t.issue(s)["claim"]["status"] == "stale")
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(90),
+            "leases never ran out"
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let session = format!("aiq-build-{s2}");
+    let o = t.aiq_cfg(&["release", &s2, "--as", &session]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let o = t.aiq_cfg(&["tick"]);
+    let r = o.json["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["issue"] == s1.as_str() && r["state"] == "released")
+        .unwrap_or_else(|| panic!("{}", o.stdout))
+        .clone();
+    assert!(r["reason"].as_str().unwrap().contains("ran out"), "{r}");
+    for s in [&s1, &s2] {
+        assert!(t.issue(s)["claim"]["session"].is_null(), "{}", t.issue(s));
+    }
+    let next = t.ait_as("anyone", &["next"]).to_string();
+    assert!(next.contains(&s1), "{next}");
+    let s = t.aiq_cfg(&["status"]);
+    assert!(
+        s.json["cleanup"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k["issue"] == s1.as_str() && k["what"] == "claim released"),
+        "{}",
+        s.stdout
+    );
 }
 
 #[test]

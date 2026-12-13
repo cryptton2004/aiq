@@ -241,6 +241,35 @@ pub fn page(p: &str, cfg: &Config, from: i64) -> Result<Page> {
             .map(|f| vec![f["test"].clone(), f["times"].clone()])
             .collect(),
     ));
+    let mut confirmed = table(
+        "Confirmed flaky tests",
+        &[
+            "Test",
+            "Pairs",
+            "Issues",
+            "Last red run",
+            "Last green run",
+            "When",
+        ],
+        crate::flaky::confirmed(p, from)?
+            .iter()
+            .map(|f| {
+                vec![
+                    f["test"].clone(),
+                    f["pairs"].clone(),
+                    f["issues"].clone(),
+                    f["last"]["red_job"].clone(),
+                    f["last"]["green_job"].clone(),
+                    f["last"]["at"].clone(),
+                ]
+            })
+            .collect(),
+    );
+    confirmed["note"] = json!(
+        "a red that passed its retry on the same issue, commit and tree, the failed tests run \
+         again; gate job numbers (aiq log <n>)"
+    );
+    tables.push(confirmed);
     tables.push(table(
         "Gate runs",
         &["When", "Members", "Result", "Seconds", "Failed tests"],

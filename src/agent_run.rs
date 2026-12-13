@@ -251,6 +251,7 @@ fn job(host: &Host, t: &Value) -> Result<Value> {
     let d = json!({
         "words": words, "dir": dir, "env": env, "brief": brief, "log": log,
         "timeout_min": spec["timeout_min"], "stall_min": spec["stall_min"], "budget": spec["budget"],
+        "ceiling": spec["ceiling"], "ceiling_why": spec["ceiling_why"],
     });
     let (code, why, boot) = match crate::worker::run(&d) {
         Ok(r) => r,

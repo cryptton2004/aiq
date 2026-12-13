@@ -22,7 +22,7 @@ use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
 pub use crate::rework::rework;
-use crate::rework::{ceiling_from, choose_session, first_builds, stopped_at_ceiling};
+use crate::rework::{choose_session, first_builds, stopped_at_ceiling};
 use crate::{brief, git, proof, reconcile};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -40,9 +40,6 @@ pub struct Resume {
     pub from: Option<i64>,
     /// Why, as the brief says it.
     pub why: String,
-    /// Rework after a refusal or a hold (or a run that carries one on): it
-    /// runs under the rework ceiling.
-    pub rework: bool,
 }
 
 pub fn clean_room(repo: &Repo) -> Result<bool> {
@@ -178,9 +175,14 @@ pub fn launch(
         .collect::<Vec<_>>()
         .join(" ");
     let budget = cfg.num("budget.build")?;
-    let ceiling = match resume {
-        Some(r) if r.rework => ceiling_from(first_builds(&repo.project)?),
-        _ => 0,
+    // Every build, the first one too, stops once it has read three times
+    // the project's median first build (first builds of 200k to 465k
+    // context ran with no limit until 2026-12-12).
+    let first = resume.is_none_or(|r| r.attempt <= 1);
+    let (ceiling, ceiling_why) = if first && !cfg.on("first_build_ceiling") {
+        (0, String::new())
+    } else {
+        crate::rework::ceiling(first_builds(&repo.project)?)
     };
     let data = json!({
         "words": words,
@@ -215,7 +217,8 @@ pub fn launch(
         "resume_why": resume.map(|r| r.why.as_str()),
         "resumes": resume.and_then(|r| r.from),
         "session_choice": choice.map(|(resume, why)| json!({"resume": resume && reused.is_some(), "why": why})),
-        "ceiling": (ceiling > 0).then_some(ceiling),
+        "ceiling": ceiling,
+        "ceiling_why": ceiling_why,
         "recheck": crate::recheck::spec(repo, cfg, id, &show)?,
     });
     c.execute(
