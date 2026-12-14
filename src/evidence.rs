@@ -196,7 +196,7 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
     let mut t = format!(
         "# Evidence for {id}: {}\n\n\
          The change is reviewed and its gate is green, but its proof does not hold:\n\n> {}\n\n\
-         Point each criterion at the test (or commit) that proves it. The code is not changed.\n\n## Criteria\n\n",
+         Point each criterion at the test that proves it. The code is not changed.\n\n## Criteria\n\n",
         issue["title"].as_str().unwrap_or(""),
         hold.trim_start_matches("finish held: ")
     );
@@ -252,7 +252,8 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
          list, never from memory.{cmd} \
          aiq checks every key you write against the gate's passed list; keys that still name no \
          passed test send the work back to its builder. \
-         (`commit:<sha>` names a commit of the change.) Then stop.\n",
+         A criterion that cites a test keeps a `test:` key: aiq refuses a line that swaps it for \
+         a commit or other proof. Then stop.\n",
         out.display()
     ));
     if let Some(file) = cfg.values.get("prompt.evidence")
@@ -398,7 +399,27 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             .db()?;
             Ok(())
         };
-        let crit = integrate::criteria(&ait.show(&id)?);
+        // A job for a submission that is no longer the issue's writes
+        // nothing and refuses nothing: its keys were found against an
+        // older commit.
+        let tip = d["tip"].as_str().unwrap_or("");
+        let before = ait.fresh(&["show", &id])?;
+        if !tip.is_empty() && integrate::submitted(repo, &before)?.is_none_or(|s| s.sha != tip) {
+            end("stale")?;
+            events::append(
+                repo,
+                Some(&id),
+                "evidence",
+                "stale",
+                json!({"job": job, "tip": tip}),
+            )?;
+            rows.push(
+                json!({"issue": id, "kind": "evidence", "job": job, "state": "stale",
+                "reason": "the issue was submitted again while the job ran: nothing written"}),
+            );
+            continue;
+        }
+        let crit = integrate::criteria(&before);
         let (passed, _) = passed(repo, &id)?;
         let hold = d["hold"].as_str().unwrap_or("");
         let list: Vec<String> = lines.iter().map(|(n, e)| format!("{n}: {e}")).collect();
@@ -413,8 +434,15 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             *ev = crate::ait_limits::fit_evidence(&r.evidence, crate::ait_limits::TEXT_MAX);
         }
         let same = !lines.is_empty() && unchanged(&crit, &lines);
+        let dropped = crate::listkeys::dropped_tests(&crit, &lines);
         let failure = if lines.is_empty() {
             Some("an evidence job could not re-point its proof".to_string())
+        } else if !dropped.is_empty() {
+            Some(format!(
+                "an evidence job took the test proof off criteria {}; a test is never swapped \
+                 for weaker proof",
+                dropped.join(", ")
+            ))
         } else if same {
             Some(format!(
                 "an evidence job wrote back the evidence it already had ({})",
@@ -438,6 +466,9 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             if bad.is_empty() {
                 bad = still;
             }
+            let mut ns: Vec<String> = bad.iter().map(|u| u.n.clone()).collect();
+            ns.extend(dropped.iter().cloned());
+            crate::listkeys::remember(repo, &id, &ns)?;
             let keys: Vec<String> = bad
                 .iter()
                 .map(|u| {
@@ -476,25 +507,6 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             )?;
             rows.push(json!({"issue": id, "kind": "evidence", "job": job,
                 "state": row["to"], "reason": row["reason"]}));
-            continue;
-        }
-        // A job for a submission that is no longer the issue's writes
-        // nothing: its keys were found against an older commit.
-        let tip = d["tip"].as_str().unwrap_or("");
-        let before = ait.fresh(&["show", &id])?;
-        if !tip.is_empty() && integrate::submitted(repo, &before)?.is_none_or(|s| s.sha != tip) {
-            end("stale")?;
-            events::append(
-                repo,
-                Some(&id),
-                "evidence",
-                "stale",
-                json!({"job": job, "tip": tip}),
-            )?;
-            rows.push(
-                json!({"issue": id, "kind": "evidence", "job": job, "state": "stale",
-                "reason": "the issue was submitted again while the job ran: nothing written"}),
-            );
             continue;
         }
         let before = integrate::criteria(&before);

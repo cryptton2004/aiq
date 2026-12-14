@@ -129,7 +129,7 @@ own config.
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
-| `test_keys` | none; a command, run by builders, that prints the keys of the tests they ran exactly as the gate's `passed-tests.txt` writes them. The build and rework briefs say to cite `test:` keys as it prints them; without it they say "as the gate's passed list names them" and show one line of the project's last green gate |
+| `test_keys` | none; a command that prints, one per line, the names of the project's tests exactly as the gate's `passed-tests.txt` writes them. Builders cite `test:` keys as it prints them, and aiq runs it at submit: a key that is not a printed name (or a whole class of one) goes back to the builder at once, and after the gate names are matched exactly, never guessed. Without it the briefs say "as the gate's passed list names them" and show one line of the project's last green gate |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) |
@@ -1026,6 +1026,29 @@ workers; nobody needs to be at the PC.
   (`test:a green gate copies`, criterion text that aiq would read as
   `test:a`) goes straight back to the builder, before any review or gate:
   `a test key has no spaces; ...`.
+- **Exact test names.** With `test_keys` set, aiq runs it at submit in the
+  build's folder (so a test only the branch has is listed; at most 10
+  minutes, or the gate's limit if lower) whenever a criterion cites a
+  test. Each `test:` key must be, exactly, a name it printed, a printed
+  name without a parameterised row's arguments (`C.M` for `C.M(1,"a")`,
+  which is how to cite a row), or the whole class of one (everything
+  before the test's last `.`: `Ns.C` for `Ns.C.M`). Anything else (a
+  namespace above a class, more namespace than the list, a name cut off,
+  another case or separator) goes straight back to the builder before any
+  review or gate: `criterion 2: test:<key> is not a name `test_keys`
+  printed; names like it: ...`. The names like it are only shown, never
+  applied. A listing that fails, runs out of time or prints nothing
+  refuses nothing (event `test_keys` `failed`, with its last error line),
+  and the gate decides. A listing that passed is not run again for the
+  same tip and keys. After the gate the same rule holds against its passed
+  list (and for reusing a cached gate), with no re-point: a key that does
+  not hold goes back to the builder (`finish refused [evidence-keys]`),
+  not to an evidence job.
+- **A test stays a test.** For every project, a criterion whose `test:`
+  key did not hold (at submit, after the gate or in an evidence job) must
+  cite a test again: a later submit that cites none there, a commit
+  instead, is refused: `criteria <n> cited a test that did not hold and
+  now cite none; ...`.
 - **Token budget.** With `budget.build` set, the worker counts the tokens
   of each engine request; at 85% it stops the engine and the job is
   `paused` for `budget_pause_minutes`, then resumed in the same session. A
@@ -1524,7 +1547,7 @@ project writes the script; aiq only runs it.
   the job, or onto anything but a `test:` key. A job whose issue was
   submitted again while it ran writes nothing (row `stale`). A planning
   job's answer to a builder's question does not restart the count of
-  refusals; only the owner's does. A job with nothing usable, that writes back the evidence the
+  refusals; only the owner's does. An evidence job never trades a test for weaker proof: a line that leaves a criterion that cited a test with no `test:` key sends the issue back to its builder (`an evidence job took the test proof off criteria ...`) and writes nothing. A job whose issue was submitted again refuses nothing either. A job with nothing usable, that writes back the evidence the
   criteria already have, or whose keys still name no passed test, does
   not wake the owner: the issue goes back to its builder (`finish refused
   [evidence-keys]: the gate is green but test keys name no passed test:

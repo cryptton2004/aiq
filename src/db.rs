@@ -6,6 +6,8 @@ use crate::error::{AiqError, Result};
 use crate::home;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// Numbered migrations. Never edit a released entry: append a new one.
@@ -119,8 +121,54 @@ impl<T> Db<T> for rusqlite::Result<T> {
     }
 }
 
-/// Opens (creating if needed) and migrates `<AIQ_HOME>/aiq.db`.
-pub fn open() -> Result<Connection> {
+thread_local! {
+    /// Inside [`shared`]: `None` until the first open, then the connection.
+    static SHARED: RefCell<Option<Option<Rc<Connection>>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with one aiq.db connection for every [`open`] on this thread:
+/// a dashboard read calls many helpers that each open aiq.db, and an open
+/// (file, WAL, migration check) is the costly part on Windows. The
+/// connection closes when `f` returns. Outside it every open is its own.
+pub fn shared<T>(f: impl FnOnce() -> T) -> T {
+    if SHARED.with(|s| s.borrow().is_some()) {
+        return f();
+    }
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            SHARED.with(|s| *s.borrow_mut() = None);
+        }
+    }
+    SHARED.with(|s| *s.borrow_mut() = Some(None));
+    let _close = Close;
+    f()
+}
+
+/// Opens (creating if needed) and migrates `<AIQ_HOME>/aiq.db`; inside
+/// [`shared`], the one connection of the scope.
+pub fn open() -> Result<Rc<Connection>> {
+    if let Some(c) = SHARED.with(|s| s.borrow().clone().flatten()) {
+        return Ok(c);
+    }
+    let c = Rc::new(open_new()?);
+    SHARED.with(|s| {
+        if let Some(slot) = s.borrow_mut().as_mut() {
+            *slot = Some(c.clone());
+        }
+    });
+    Ok(c)
+}
+
+/// An empty aiq.db in memory, migrated, for unit tests.
+#[cfg(test)]
+pub fn memory() -> Result<Connection> {
+    let c = Connection::open_in_memory().db()?;
+    migrate(&c)?;
+    Ok(c)
+}
+
+fn open_new() -> Result<Connection> {
     let path = home::dir()?.join("aiq.db");
     let conn = Connection::open(&path).db()?;
     conn.busy_timeout(Duration::from_secs(10)).db()?;

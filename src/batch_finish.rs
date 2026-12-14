@@ -56,6 +56,35 @@ pub fn finish(
             stopped.push(id.clone());
             continue;
         }
+        // With `test_keys` set, names were checked exactly at submit: no
+        // guessing here, and a key the gate did not pass goes straight back
+        // to its builder (no evidence job, which could trade a test for a
+        // weaker proof).
+        if crate::listkeys::command(cfg).is_some() {
+            let held = crate::listkeys::unheld(&crit, passed, "this gate passed");
+            let ns: Vec<String> = held.iter().map(|(n, _)| n.clone()).collect();
+            crate::listkeys::remember(repo, id, &ns)?;
+            let mut bad: Vec<String> = held.into_iter().map(|(_, t)| t).collect();
+            bad.extend(integrate::bad_commit_keys(repo, id, &l.m.auth.tip, &crit)?);
+            if !bad.is_empty() {
+                let msg = format!(
+                    "the evidence does not hold after the gate: {}. Cite each test exactly as \
+                     the gate's passed list writes it; main is unchanged",
+                    bad.join("; ")
+                );
+                rows.push(integrate::rework(
+                    ait,
+                    repo,
+                    cfg,
+                    id,
+                    "evidence-keys",
+                    &msg,
+                    true,
+                )?);
+                stopped.push(id.clone());
+            }
+            continue;
+        }
         let mut bad: Vec<String> = Vec::new();
         let mut fixes: Vec<(String, crate::testkeys::Resolved)> = Vec::new();
         for c in &crit {

@@ -1320,6 +1320,64 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     );
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 
+    // With `test_keys` set, a cited test must be a name it prints, exactly
+    // (a project's builders cited namespace + class, or a name cut off,
+    // 2026-12-13): refused at submit with the names like it, before any
+    // review or gate, and never guessed. The listing runs in the build's
+    // folder, so a test only the branch has is listed.
+    let set_keys = |list: &str| {
+        let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+        let mut cfg: String = cfg
+            .lines()
+            .filter(|l| !l.starts_with("test_keys"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        cfg.push_str(&format!(
+            "test_keys = \"{}\" --list {list}\n",
+            common::testgate().display()
+        ));
+        std::fs::write(t.cfg(), cfg).unwrap();
+    };
+    set_keys("keys.txt");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write keys.txt Listed.Works\non 1 build commit\n\
+         on 1 build check test:Ns.Listed.Works\n\
+         on 2 build check commit:HEAD\n",
+    )
+    .unwrap();
+    let gates = t.gate_calls().len();
+    let l = t.ready("Listed", "it works");
+    let o = t.tick_until(&[], |o| state(o, &l) == "resumed");
+    let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.contains("criterion 1: test:Ns.Listed.Works is not a name `test_keys` printed")
+            && why.contains("names like it: Listed.Works"),
+        "{why}"
+    );
+    // The builder may not trade the test for a commit: refused again (a
+    // second refusal in the session blocks it, as any would).
+    let o = t.tick_until(&[], |o| {
+        worker(o, &l).is_some_and(|w| {
+            w["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("cited a test that did not hold and now cite none")
+        })
+    });
+    assert_eq!(state(&o, &l), "blocked");
+    assert_eq!(t.gate_calls().len(), gates);
+    // A listing that fails is not the builder's fault: the work goes on
+    // and the gate decides.
+    set_keys("missing.txt");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write m.txt m\nbuild commit\nbuild check test:Unlisted.Works\nverify verdict pass\n",
+    )
+    .unwrap();
+    let m = t.ready("Unlisted", "it works");
+    t.tick_until(&[], |_| t.issue(&m)["issue"]["state"] == "done");
+
     // The gate runs beside scheduling in `aiq run`: a ready issue starts
     // building while a slow gate is still running (seen
     // 2026-12-03: builders waited out every 45-minute gate).

@@ -89,12 +89,22 @@ pub fn mismatches(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Vec<Value>> {
         out.push(json!({"id": id, "kind": "orphan",
             "text": format!("{state} for you, but still claimed by {by}, whose worker is gone")}));
     }
-    for i in crate::overview::issues(&ov, "in_review") {
+    // Every branch in one git call, not one call per issue in review
+    // (the repair asks git again for the one it would send back).
+    let review: Vec<&Value> = crate::overview::issues(&ov, "in_review")
+        .filter(|i| i["type"] != "review")
+        .collect();
+    let heads = if review.is_empty() {
+        String::new()
+    } else {
+        let refs = ["for-each-ref", "--format=%(refname)", "refs/heads"];
+        git::ok(&repo.root, &refs)?
+    };
+    for i in review {
         let id = i["id"].as_str().unwrap_or("");
         let branch = crate::reconcile::task_branch(cfg, id);
-        if i["type"] != "review"
-            && git::commit(&repo.root, &format!("refs/heads/{branch}"))?.is_none()
-        {
+        let head = format!("refs/heads/{branch}");
+        if !heads.lines().any(|l| l.trim() == head) {
             out.push(json!({"id": id, "kind": "branch",
                 "text": format!("in review, but {branch} is gone")}));
         }
@@ -104,11 +114,11 @@ pub fn mismatches(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Vec<Value>> {
 
 /// Goal measures (the targets the owner confirmed on the goal page) over
 /// the last `window`, and over the window before it ("was").
-fn goal_measures(repo: &Repo, cfg: &Config, window: i64) -> Result<Vec<Value>> {
+/// `cur`: this window's numbers, which the Bridge has already.
+fn goal_measures(repo: &Repo, cfg: &Config, window: i64, cur: &Value) -> Result<Vec<Value>> {
     use crate::measures::{idle_hours_between, lead_times_between};
-    let now = now_i64();
+    let now = cur["until_ms"].as_i64().unwrap_or_else(now_i64);
     let (from, prev) = (now - window, now - 2 * window);
-    let cur = crate::measures::numbers_between(repo, cfg, from, now)?;
     let was = crate::measures::numbers_between(repo, cfg, prev, from)?;
     let p = repo.project.as_str();
     let p90 = |mut v: Vec<i64>| {
@@ -167,7 +177,7 @@ fn goal_measures(repo: &Repo, cfg: &Config, window: i64) -> Result<Vec<Value>> {
         ),
         m(
             "Your answers per 10 publishes",
-            answers(from, now, &cur)?,
+            answers(from, now, cur)?,
             "1 or fewer",
             None,
             answers(prev, from, &was)?,
@@ -484,19 +494,27 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         ),
     ];
     let day = now - DAY;
-    let n24 = crate::measures::numbers(repo, cfg, day)?;
+    let n24 = crate::measures::numbers_between(repo, cfg, day, now)?;
     let slots = crate::measures::idle_hours(p, day)?;
     let last24 = json!({"money": n24["money"], "money_per_publish": n24["money_per_publish"], "shipped": n24["published"], "median": n24["lead_ms"].as_i64().map(mins),
         "redone": n24["redone"], "jobs": n24["jobs"],
         "idle_ready_h": (slots.idle_ready * 10.0).round() / 10.0, "idle_none_h": (slots.idle_none * 10.0).round() / 10.0,
         "split": crate::measures::time_split(p, day)?});
-    let n7 = crate::measures::numbers(repo, cfg, now - 7 * DAY)?;
+    // The measures window is 7 days or longer: its numbers are computed
+    // once, and are the 7-day numbers too when it is 7 days.
+    let wide = window.max(7 * DAY);
+    let nw = crate::measures::numbers_between(repo, cfg, now - wide, now)?;
+    let n7 = if wide == 7 * DAY {
+        nw.clone()
+    } else {
+        crate::measures::numbers_between(repo, cfg, now - 7 * DAY, now)?
+    };
     let plan =
         db::kv_get(&c, "*", "plan_usage")?.and_then(|v| serde_json::from_str::<Value>(&v).ok());
     Ok(
         json!({"project": p, "range": r, "tiles": tiles, "links": [], "waits": null,
-        "measures": goal_measures(repo, cfg, window.max(7 * DAY))?, "measures_days": window.max(7 * DAY) / DAY,
-        "owner_touches": crate::touches::bridge(p, now - window.max(7 * DAY), now, crate::measures::numbers(repo, cfg, now - window.max(7 * DAY))?["published"].as_i64().unwrap_or(0))?,
+        "measures": goal_measures(repo, cfg, wide, &nw)?, "measures_days": wide / DAY,
+        "owner_touches": crate::touches::bridge(p, now - wide, now, nw["published"].as_i64().unwrap_or(0))?,
         "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r)?, "last24": last24, "dora": n7["dora"],
         "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "settings_changed": crate::settings_view::changed(cfg), "paused": paused,
         "stalled": [], "idle": null, "plan_usage": plan,
