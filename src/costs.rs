@@ -82,6 +82,10 @@ pub fn own_costs(rows: &[(i64, Option<String>, Option<f64>)]) -> HashMap<i64, f6
 /// [`own_costs`] for every job of a project, all time (a window never
 /// cuts a session's chain).
 pub fn project_own_costs(project: &str) -> Result<HashMap<i64, f64>> {
+    db::remember(&format!("own_costs|{project}"), || own_costs_now(project))
+}
+
+fn own_costs_now(project: &str) -> Result<HashMap<i64, f64>> {
     let c = db::open()?;
     let mut st = c
         .prepare(

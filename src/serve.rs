@@ -18,10 +18,12 @@ use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
 use crate::output::Output;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 // The page is split to keep each file short: the main page, then the
 // machines panel, the plan usage, the charts and All settings.
@@ -78,11 +80,31 @@ fn open(h: &Here, name: &str) -> Result<(Repo, Config)> {
         .into_iter()
         .find(|(n, _)| n == name)
         .ok_or_else(|| AiqError::new("NOT_FOUND", format!("no project '{name}'")))?;
-    let repo = Repo::discover(&path)?;
+    let repo = discover(&path)?;
     // Loaded again for each request: dashboard settings apply at once.
     let explicit = if name == here.project { h.config } else { None };
     let cfg = Config::load(&repo, explicit)?;
     Ok((repo, cfg))
+}
+
+/// A project's repository, asked of git at most once a minute: the page
+/// asks for two or more views of the same project at once, and each git
+/// start costs tens of ms on Windows.
+fn discover(path: &std::path::Path) -> Result<Repo> {
+    type Found = HashMap<PathBuf, (Instant, Repo)>;
+    static FOUND: OnceLock<Mutex<Found>> = OnceLock::new();
+    let found = FOUND.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(m) = found.lock()
+        && let Some((at, r)) = m.get(path)
+        && at.elapsed() < Duration::from_secs(60)
+    {
+        return Ok(r.clone());
+    }
+    let r = Repo::discover(path)?;
+    if let Ok(mut m) = found.lock() {
+        m.insert(path.to_path_buf(), (Instant::now(), r.clone()));
+    }
+    Ok(r)
 }
 
 /// The options of `aiq serve` past `--port`.

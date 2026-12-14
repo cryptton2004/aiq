@@ -321,29 +321,7 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
     let restore = median(recoveries(p, from, until)?);
     let pct = |a: i64, b: i64| (b > 0).then(|| (a * 100) as f64 / b as f64);
     // A revert on main counts as a failed change too (design §13).
-    let reverts = {
-        let since = format!("--since=@{}", from / 1000);
-        let before = format!("--until=@{}", until.min(now_i64() + DAY) / 1000);
-        let main = cfg.main_branch.as_str();
-        crate::git::run(
-            &repo.root,
-            &[
-                "log",
-                main,
-                "--first-parent",
-                &since,
-                &before,
-                "--format=%s",
-            ],
-        )
-        .map(|r| {
-            String::from_utf8_lossy(&r.stdout)
-                .lines()
-                .filter(|l| l.starts_with("Revert "))
-                .count() as i64
-        })
-        .unwrap_or(0)
-    };
+    let reverts = crate::mainred::reverts(repo, cfg, from, until);
     let fail_pct = pct((reds + reverts).min(published), published);
     let dora = vec![
         json!({"name": "Deploy frequency", "value": format!("{:.1}/day", published as f64 / days),

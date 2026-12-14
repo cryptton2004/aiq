@@ -377,6 +377,13 @@ fn gate_steps_that_test_the_wrong_thing_or_the_size_are_named() {
     t.aiq_cfg(&["tick"]);
     assert_eq!(t.issue(&id)["issue"]["state"], "blocked");
     ctl(&t, "");
+    // main moves on past the blocked branch's base, as the owner's fix
+    // did there.
+    let before = t.main_sha();
+    let fix = t.branch_commit("fix", &[("fix.txt", "f\n")]);
+    t.aiq_cfg(&["land", &fix]);
+    t.aiq_cfg(&["tick"]);
+    assert_ne!(t.main_sha(), before, "main moved");
 
     // Incident 2026-12-01 (OPS-100-66 and OPS-100-67): a gate step ran an
     // ait.exe without the project's ait config, so every old done issue

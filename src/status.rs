@@ -13,17 +13,10 @@ pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
     status(repo, cfg, true)
 }
 
-/// `stalls`: run the stall checks, which ask ait (the Bridge has its own).
-pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
-    let main = publish::main_sha(repo, cfg)?;
-    let main_subject = git::subject(&repo.root, &main).unwrap_or_default();
-    let checkout = publish::main_checkout(repo, cfg)?;
-    let gate = repo.gate_worktree(cfg);
-    let gate_present = git::worktrees(&repo.root)?.iter().any(|w| {
-        std::fs::canonicalize(&w.path).ok() == std::fs::canonicalize(&gate).ok() && gate.exists()
-    });
-
-    let run = heartbeat(cfg)?;
+/// The publish queue, each entry with its verdict (`held`, `behind`, ...);
+/// a boot alarm the config has since outgrown is cleared on the way, as
+/// every page that shows the queue does. Waits on me needs only this.
+pub fn queue_rows(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let mut rows: Vec<Value> = Vec::new();
     let mut blocked_by: Option<String> = None;
     for e in queue::list(repo)? {
@@ -41,9 +34,22 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
         }
         rows.push(row);
     }
-
-    // A boot alarm the config has since outgrown is not shown.
     let _ = crate::canary::recheck_boot(repo, cfg);
+    Ok(rows)
+}
+
+/// `stalls`: run the stall checks, which ask ait (the Bridge has its own).
+pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
+    let main = publish::main_sha(repo, cfg)?;
+    let main_subject = git::subject(&repo.root, &main).unwrap_or_default();
+    let checkout = publish::main_checkout(repo, cfg)?;
+    let gate = repo.gate_worktree(cfg);
+    let gate_present = git::worktrees(&repo.root)?.iter().any(|w| {
+        std::fs::canonicalize(&w.path).ok() == std::fs::canonicalize(&gate).ok() && gate.exists()
+    });
+
+    let run = heartbeat(cfg)?;
+    let rows = queue_rows(repo, cfg)?;
     let alarms = crate::canary::standing(repo)?;
     let paused = crate::peak::paused(repo)?;
     let main_red = crate::mainred::current(repo)?;

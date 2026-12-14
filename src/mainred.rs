@@ -264,6 +264,39 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
     )))
 }
 
+/// Reverts on main (first parent) committed in `from..=until`. A dashboard
+/// read asks git once, for the last 62 days (twice the widest window), and
+/// counts each window from that; outside a read, git is asked per window.
+pub fn reverts(repo: &Repo, cfg: &Config, from: i64, until: i64) -> i64 {
+    let now = crate::events::now_i64();
+    let lookback = from.min(now - 62 * 86_400_000);
+    let main = cfg.main_branch.clone();
+    let key = format!(
+        "reverts|{}|{main}|{}",
+        repo.root.display(),
+        lookback / 60_000
+    );
+    let fetch = || -> crate::error::Result<(i64, Vec<i64>)> {
+        let since = format!("--since=@{}", lookback / 1000);
+        let r = crate::git::run(
+            &repo.root,
+            &["log", &main, "--first-parent", &since, "--format=%ct %s"],
+        )?;
+        let at = String::from_utf8_lossy(&r.stdout)
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(_, s)| s.starts_with("Revert "))
+            .filter_map(|(t, _)| t.parse::<i64>().ok())
+            .collect();
+        Ok((lookback, at))
+    };
+    let Ok((since, at)) = crate::db::remember(&key, fetch) else {
+        return 0;
+    };
+    let (lo, hi) = (from.max(since) / 1000, until.min(now + 86_400_000) / 1000);
+    at.iter().filter(|t| **t >= lo && **t <= hi).count() as i64
+}
+
 #[cfg(test)]
 mod tests {
     use super::touches;
