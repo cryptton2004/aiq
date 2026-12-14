@@ -94,15 +94,32 @@ pub fn page(p: &str, cfg: &Config, from: i64) -> Result<Page> {
             ),
         ));
     }
-    let pick = |k: &str| -> Vec<Value> {
-        days.iter()
+    // The chart in hours for the last day, else in UTC days, with its
+    // window so the page can draw a time axis and a value per bar.
+    let chart = list("chart");
+    let step = r["chart_bucket_ms"]
+        .as_i64()
+        .unwrap_or(crate::measures::DAY);
+    let per = if step < crate::measures::DAY {
+        "hour"
+    } else {
+        "day (UTC)"
+    };
+    let bars = |k: &str| -> Vec<Value> {
+        chart
+            .iter()
             .map(|d| json!(((d[k].as_f64().unwrap_or(0.0)) * 10.0).round() / 10.0))
             .collect()
     };
-    let series = json!({"series": [
-        {"name": "gate minutes per day (UTC days)", "values": pick("minutes")},
-        {"name": "red gate minutes per day", "values": pick("red_minutes")},
-        {"name": "gate minutes per landed issue, per day", "values": pick("per_landed")},
+    let start = chart
+        .first()
+        .and_then(|d| d["day_ms"].as_i64())
+        .unwrap_or(from);
+    let series = json!({"from_ms": start, "to_ms": start + step * chart.len() as i64,
+        "step_ms": step, "series": [
+        {"name": format!("gate minutes per {per}"), "unit": "min", "values": bars("minutes")},
+        {"name": format!("red gate minutes per {per}"), "unit": "min", "values": bars("red_minutes")},
+        {"name": format!("gate minutes per landed issue, per {per}"), "unit": "min", "values": bars("per_landed")},
     ]});
     let mut tables = vec![table(
         "Gate time per day (UTC)",

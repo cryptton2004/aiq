@@ -1717,6 +1717,11 @@ them. A page you open again shows its last answer at once, with a
   changes yellow, delegations teal, breaker red) with a legend, numbers
   each one on a tag above the charts, lights it up on hover and lists the
   window's markers under the chart (number, time, kind, name).
+  Every Over time chart shows its scale (the top and zero values, with
+  the unit: builders, issues, minutes, %, tokens) and the latest value;
+  hovering a bar or bucket shows its time span and value. A window of
+  two days or less is drawn per hour; a chart with only one or two
+  buckets lists the values instead of drawing a single step.
 - **Waits on me**: blocked issues that wake the owner (one blocked by red
   gates also offers **Gate it again**, `aiq regate`), holds on a protected
   path, held publishes, open questions on ready issues, agent ideas not yet

@@ -259,7 +259,18 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-14, api 1 (latest)**: tooling work waits for the owner's go.
+- **2026-12-14, api 1 (latest)**: every Over time series (Bridge
+  `charts`, `page/gate`, `page/machines`, `page/cost`) gains `unit`
+  (`builders`, `issues`, `share`, `min`, `%`, `processes`, `ms`,
+  `tokens`), and the Gate, Machines and Cost series objects gain
+  `from_ms`/`to_ms` so the page can draw a time axis. Machines series
+  are renamed `memory`, `commit` and `tick` (were `memory %`, `commit %`,
+  `tick ms`; the unit carries the sign). `page/gate` buckets its chart by
+  hour when the window is two days or less (`chart`, `chart_bucket_ms`
+  and the series' `step_ms`); its per-day table is unchanged. A project
+  added again under a new name shows under that name at once (the
+  dashboard re-reads the registry on every request).
+- **2026-12-14, api 1**: tooling work waits for the owner's go.
   New config key `tooling_label` (default `tooling`; empty or `off`: off).
   An issue with that label, or whose title, body or criteria name a path a
   protected glob matches (or a root file a glob names exactly), is not
