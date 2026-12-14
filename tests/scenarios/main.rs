@@ -6,6 +6,7 @@
 mod common;
 
 mod batch;
+mod dashboard;
 mod install;
 mod integrate;
 mod publish;

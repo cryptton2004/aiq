@@ -74,31 +74,37 @@ impl Here<'_> {
     }
 }
 
-fn open(h: &Here, name: &str) -> Result<(Repo, Config)> {
+/// `read`: a GET, which may use the repository's location from a minute
+/// ago; an action asks git again.
+fn open(h: &Here, name: &str, read: bool) -> Result<(Repo, Config)> {
     let here = h.repo;
     let (_, path) = projects(here)?
         .into_iter()
         .find(|(n, _)| n == name)
         .ok_or_else(|| AiqError::new("NOT_FOUND", format!("no project '{name}'")))?;
-    let repo = discover(&path)?;
+    let repo = discover(&path, read)?;
     // Loaded again for each request: dashboard settings apply at once.
     let explicit = if name == here.project { h.config } else { None };
     let cfg = Config::load(&repo, explicit)?;
     Ok((repo, cfg))
 }
 
-/// A project's repository, asked of git at most once a minute: the page
-/// asks for two or more views of the same project at once, and each git
-/// start costs tens of ms on Windows.
-fn discover(path: &std::path::Path) -> Result<Repo> {
+/// A project's repository. Where it is (two git starts) is asked of git
+/// at most once a minute for a read: the page asks for two or more views
+/// of the same project at once, and each git start costs tens of ms on
+/// Windows. Its registration (name, ait) is read again every time.
+fn discover(path: &std::path::Path, read: bool) -> Result<Repo> {
     type Found = HashMap<PathBuf, (Instant, Repo)>;
     static FOUND: OnceLock<Mutex<Found>> = OnceLock::new();
     let found = FOUND.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(m) = found.lock()
-        && let Some((at, r)) = m.get(path)
-        && at.elapsed() < Duration::from_secs(60)
-    {
-        return Ok(r.clone());
+    let kept = found.lock().ok().and_then(|m| {
+        m.get(path)
+            .filter(|(at, _)| read && at.elapsed() < Duration::from_secs(60))
+            .map(|(_, r)| r.clone())
+    });
+    if let Some(mut r) = kept {
+        r.register()?;
+        return Ok(r);
     }
     let r = Repo::discover(path)?;
     if let Ok(mut m) = found.lock() {
@@ -417,17 +423,17 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
         ("GET", ["api", "*", "bridge"]) => {
             let mut all = Vec::new();
             for (name, _) in projects(h.repo)? {
-                let (repo, cfg) = open(h, &name)?;
+                let (repo, cfg) = open(h, &name, req.method == "GET")?;
                 all.push(crate::views::bridge(&repo, &cfg, range)?);
             }
             Ok(json!({"all": all, "range": range}))
         }
         ("GET", ["api", p, "page", name]) => {
-            let (repo, cfg) = open(h, p)?;
+            let (repo, cfg) = open(h, p, req.method == "GET")?;
             crate::views_pages::page(&repo, &cfg, name, range)
         }
         ("GET", ["api", p, view]) => {
-            let (repo, cfg) = open(h, p)?;
+            let (repo, cfg) = open(h, p, req.method == "GET")?;
             match *view {
                 "bridge" => crate::views::bridge(&repo, &cfg, range),
                 // The page asks for the Bridge in two parts at once.
@@ -441,14 +447,14 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
             }
         }
         ("GET", ["api", p, "job", n]) => {
-            let (repo, _) = open(h, p)?;
+            let (repo, _) = open(h, p, req.method == "GET")?;
             let n: i64 = n
                 .parse()
                 .map_err(|_| AiqError::new("NOT_FOUND", "no such job"))?;
             crate::views::job(&repo, n)
         }
         ("POST", ["api", p, "action"]) => {
-            let (repo, cfg) = open(h, p)?;
+            let (repo, cfg) = open(h, p, req.method == "GET")?;
             let body: Value = serde_json::from_slice(&req.body)
                 .map_err(|e| AiqError::usage(format!("bad JSON: {e}")))?;
             crate::views_work::act(&repo, &cfg, &body, req.lan)
