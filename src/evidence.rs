@@ -196,7 +196,7 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
     let mut t = format!(
         "# Evidence for {id}: {}\n\n\
          The change is reviewed and its gate is green, but its proof does not hold:\n\n> {}\n\n\
-         Point each criterion at the test (or commit) that proves it. The code is not changed.\n\n## Criteria\n\n",
+         Point each criterion at the test that proves it. The code is not changed.\n\n## Criteria\n\n",
         issue["title"].as_str().unwrap_or(""),
         hold.trim_start_matches("finish held: ")
     );
@@ -252,7 +252,8 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
          list, never from memory.{cmd} \
          aiq checks every key you write against the gate's passed list; keys that still name no \
          passed test send the work back to its builder. \
-         (`commit:<sha>` names a commit of the change.) Then stop.\n",
+         A criterion that cites a test keeps a `test:` key: aiq refuses a line that swaps it for \
+         a commit or other proof. Then stop.\n",
         out.display()
     ));
     if let Some(file) = cfg.values.get("prompt.evidence")
@@ -411,8 +412,15 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             *ev = r.evidence;
         }
         let same = !lines.is_empty() && unchanged(&crit, &lines);
+        let dropped = crate::listkeys::dropped_tests(&crit, &lines);
         let failure = if lines.is_empty() {
             Some("an evidence job could not re-point its proof".to_string())
+        } else if !dropped.is_empty() {
+            Some(format!(
+                "an evidence job took the test proof off criteria {}; a test is never swapped \
+                 for weaker proof",
+                dropped.join(", ")
+            ))
         } else if same {
             Some(format!(
                 "an evidence job wrote back the evidence it already had ({})",

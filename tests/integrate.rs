@@ -1077,6 +1077,27 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     );
     assert_ne!(t.issue(&id4)["issue"]["state"], "blocked");
 
+    // A job never trades a criterion's test for weaker proof (a project's
+    // repairs cited a commit instead of the test on four issues,
+    // 2026-12-13): that goes back to the builder too, and nothing is
+    // written.
+    std::fs::write(t.dir.join("engine.ctl"), "evidence repoint 1 commit:abc\n").unwrap();
+    let (id5, _) = t.reviewed(
+        "Proof five",
+        &[("five.txt", "five\n")],
+        &["test:CartTotals.Works"],
+    );
+    t.tick_until(&[], |_| sent(&id5).is_some());
+    let why = sent(&id5).unwrap();
+    assert!(
+        why.contains("an evidence job took the test proof off criteria 1"),
+        "{why}"
+    );
+    assert_eq!(
+        t.issue(&id5)["criteria"][0]["evidence"],
+        "test:CartTotals.Works"
+    );
+
     // Proof that is not a test (2026-12-04: a docs change and a check that
     // already held could never finish, as no criterion named a test). A
     // file the branch writes and the reviewer's check are proof; words

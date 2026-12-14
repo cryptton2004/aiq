@@ -127,7 +127,7 @@ pub const ALL: &[Setting] = &[
     s("gate_resources", GATE, Text, "", Identity, "What the gate holds exclusively: two projects' gates naming one resource never run at once."),
     s("bug_prefix", GATE, Text, "BUG", Live, "Prefix of the P0 bug aiq files when main's own gate fails."),
     s("pregate", GATE, Command, "", Local, "A quick check builders run before they stop. Unset: none."),
-    s("test_keys", GATE, Command, "", Local, "Prints test keys as the gate writes them, so builders cite tests exactly. Unset: none."),
+    s("test_keys", GATE, Command, "", Local, "Prints test keys as the gate writes them. aiq runs it at submit and refuses a cited test not on its list. Unset: names are matched loosely."),
     s("workers", WORK, Num(0, 32), "2", Live, "Workers for this project's jobs."),
     s("lanes", WORK, Text, "", Identity, "Issue-prefix groups that never build at once in one lane, e.g. APP,WEB | DOC. Unset: one lane."),
     s("peak_hours", WORK, Window, "", Live, "Local time windows in which no worker starts, e.g. 14:00-20:00 Mon-Fri. Unset: none."),

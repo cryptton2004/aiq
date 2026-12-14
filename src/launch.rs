@@ -523,6 +523,13 @@ pub fn submit_checks(
             "it stopped before its criteria were proven: {why}"
         )));
     }
+    // With `test_keys` set, a test is cited by a name it prints, exactly:
+    // a wrong one goes back in seconds, not after a review and a gate.
+    if let Some(why) = crate::listkeys::refusal(repo, cfg, id, &crit, dir)? {
+        return Ok(Err(format!(
+            "it stopped before its criteria were proven: {why}"
+        )));
+    }
     if !rechecked && let Some(why) = crate::repairs::no_progress(repo, cfg, show, &tip)? {
         return Ok(Err(why));
     }

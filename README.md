@@ -119,7 +119,10 @@ gate, workers, and a smoke test.
    (`-` for `.`, spaces for dashes) and one passed test reads the same,
    aiq re-points the key itself. A green gate with only misnamed keys
    never wakes you: an evidence job or the builder picks from the gate's
-   candidates. Work no test can prove (a document, a setting, a check
+   candidates, and a repair never swaps a test for weaker proof. Set
+   `test_keys` and none of this guessing happens: aiq lists your tests at
+   submit and sends back any cited name that is not on the list, in
+   seconds. Work no test can prove (a document, a setting, a check
    that already holds) is proven by `file:<path>`, a file the change
    writes, or `review:`, which the blind reviewer checks; such an issue
    always gets its review.

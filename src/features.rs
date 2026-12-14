@@ -60,4 +60,5 @@ pub const FEATURES: &[&str] = &[
     "timeout-resume",
     "gate-memory-hold",
     "timeout-peak",
+    "exact-test-keys",
 ];

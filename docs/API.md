@@ -256,7 +256,21 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-14, api 1 (latest)**: a job's tokens are the whole job. A
+- **2026-12-14, api 1 (latest)**: exact test names with `test_keys`. When
+  a project sets `test_keys`, aiq runs it at submit in the build's folder;
+  a cited `test:` key that is not a printed name, a printed name without a
+  row's arguments, or a whole class or namespace of one is refused before
+  review and gate (`criterion <n>: test:<key> is not a name `test_keys`
+  printed; names like it: ...`). A listing that fails, runs out of time or
+  prints nothing refuses nothing and writes a `test_keys` `failed` event.
+  After the gate the same exact rule holds against its passed list: no
+  re-point, no evidence job; a key that does not hold goes back to the
+  builder (`finish refused [evidence-keys]`). For every project, an
+  evidence job whose line leaves a criterion that cited a test with no
+  `test:` key sends the issue back (`an evidence job took the test proof
+  off criteria ...`) and writes nothing. Feature `exact-test-keys`.
+
+- **2026-12-14, api 1**: a job's tokens are the whole job. A
   session that pauses and wakes writes one `result` per stretch; `tokens_in`
   and `tokens_out` now add every stretch and any requests after the last
   one (a stopped job), where they held only the last stretch. A job's

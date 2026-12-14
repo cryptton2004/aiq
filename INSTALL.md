@@ -130,7 +130,10 @@ a count. aiq and does not charge a red whose output names the
 machine (a database that did not start, a full disk). Optionally set
 `pregate` to a quick check (a build and a size check) for builders to run
 before they stop, and `test_keys` to a command that prints the test keys
-(as your gate's `passed-tests.txt` writes them) for builders to cite.
+(as your gate's `passed-tests.txt` writes them) for builders to cite. aiq
+runs it at each submit and refuses any cited test that is not on its list
+(or a whole class of one), so set it: a wrong name then costs seconds, not
+a review and a gate.
 
 Commit the config and the gate script through aiq itself: put them on a
 branch, then `aiq land <branch>` from the target repository. Copies of the
