@@ -231,8 +231,16 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
         );
     }
     assert!(!other_dir.join(format!("aiq.previous{x}")).exists());
-    // `--check` only looks, so any copy may ask.
-    assert_eq!(by_other(&["update", "--check"]).code, 0);
+    // `--check` only looks, so any copy may ask. It reads the same local
+    // release record as above: the live release API refuses unauthenticated
+    // callers past its rate limit, which turned a shared CI runner's main
+    // build red (2026-12-14).
+    let o = common::wait(
+        t.exe_cmd(&other, &t.repo, &["update", "--check"], &env)
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
     // A copy inside a registered project's repository is never the PC's
     // aiq, whatever the record says.
     let root = t.repo.to_string_lossy().to_string();
