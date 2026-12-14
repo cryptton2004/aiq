@@ -128,18 +128,27 @@ jobs:
       # keeps only the compiled dependencies: none of aiq's own binaries,
       # tests, examples, fingerprints or scenario folders.
       - name: Trim the build cache
+        # Keeping the cache must never turn a green gate red.
+        continue-on-error: true
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        # Cargo has two target layouts (aiq's own outputs in deps/ in the
+        # older one, in build/aiq/ in the newer): every path is optional.
         run: |
           rm -rf target/tmp target/*/incremental target/*/examples
           for p in target/debug target/release; do
             [ -d "$p" ] || continue
-            rm -f "$p"/aiq "$p"/aiq.exe "$p"/aiq.pdb "$p"/aiq.d
-            find "$p/deps" -maxdepth 1 \( -name 'aiq-*' -o -name 'aiq.*' -o -name 'scenarios-*' \
-              -o -name 'testgate*' -o -name 'testengine*' -o -name 'slowait*' \) -exec rm -rf {} +
-            find "$p/.fingerprint" "$p/build" -maxdepth 1 -name 'aiq-*' -exec rm -rf {} +
+            rm -rf "$p"/aiq "$p"/aiq.exe "$p"/aiq.pdb "$p"/aiq.d "$p/build/aiq"
+            for d in "$p/deps" "$p/.fingerprint" "$p/build"; do
+              [ -d "$d" ] || continue
+              find "$d" -maxdepth 1 \( -name 'aiq-*' -o -name 'aiq.*' -o -name 'scenarios-*' \
+                -o -name 'testgate*' -o -name 'testengine*' -o -name 'slowait*' \) -exec rm -rf {} +
+            done
           done
+          du -sh target || true
 
       - name: Save the build cache
+        # Keeping the cache must never turn a green gate red.
+        continue-on-error: true
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
