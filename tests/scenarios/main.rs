@@ -1,0 +1,13 @@
+//! aiq's behaviour scenarios, in one test binary so that they all run in
+//! parallel: the suite takes about as long as its slowest scenario, not the
+//! sum of all of them. Each scenario runs the real `aiq` binary against a
+//! temporary repository (see `common`).
+
+mod common;
+
+mod batch;
+mod install;
+mod integrate;
+mod publish;
+mod restart;
+mod workers;

@@ -36,7 +36,9 @@ fn not_handed_over() -> Result<()> {
 }
 
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
-    let mut out = integration(repo, cfg)?;
+    // Integration failing never skips scheduling: its error is a row.
+    let mut out =
+        integration(repo, cfg).or_else(|e| crate::isolate::integration_error(repo, &e))?;
     let s = scheduling(repo, cfg)?;
     if let (Some(a), Some(b)) = (out["issues"].as_array_mut(), s["issues"].as_array()) {
         a.extend(b.iter().cloned());
@@ -83,12 +85,9 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     let mut rows = Vec::new();
     if crate::migrate::holding()?.is_none() {
         let ait = crate::ait::Ait::new(repo, cfg)?;
-        rows.extend(crate::claims::sweep(&ait, repo, cfg)?);
-        rows.extend(crate::claims::sweep_orphans(&ait, repo, cfg)?);
-        rows.extend(crate::claims::sweep_stale(&ait, repo, cfg)?);
-        rows.extend(crate::leftovers::sweep(&ait, repo, cfg)?);
-        // Older jobs' subagent split and whole tokens, a few per tick.
-        crate::recount::pass(&repo.project)?;
+        // Claims and worktrees swept, older jobs counted again: each step
+        // on its own, so one error never stops the tick.
+        rows.extend(crate::isolate::sweeps(&ait, repo, cfg)?);
     }
     crate::trials::markers(repo, cfg)?;
     let workers = crate::dispatch::pass(repo, cfg)?;

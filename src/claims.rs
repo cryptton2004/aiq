@@ -38,13 +38,11 @@ pub fn sweep(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             continue;
         };
         if session.starts_with(&prefix) {
-            rows.push(release(
-                ait,
-                repo,
-                id,
-                session,
-                i["state"].as_str().unwrap_or(""),
-            )?);
+            let state = i["state"].as_str().unwrap_or("");
+            // One claim's error is that claim's: the sweep goes on.
+            rows.extend(crate::isolate::one(repo, "claims", id, || {
+                release(ait, repo, id, session, state).map(Some)
+            })?);
         }
     }
     Ok(rows)
@@ -95,7 +93,9 @@ pub fn orphans(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<(String, Stri
 pub fn sweep_orphans(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
     for (id, session, state) in orphans(ait, repo, cfg)? {
-        rows.push(orphan(ait, repo, &id, &session, &state)?);
+        rows.extend(crate::isolate::one(repo, "orphan-claims", &id, || {
+            orphan(ait, repo, &id, &session, &state).map(Some)
+        })?);
     }
     Ok(rows)
 }
@@ -145,6 +145,8 @@ pub fn sweep_stale(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let open = open_sessions(repo)?;
     for (id, session, state) in stale_unheld(&v, &open, |s| crate::guard::is_agent(cfg, s)) {
         let (id, session) = (id.as_str(), session.as_str());
+        // One claim's error is that claim's: the sweep goes on.
+        rows.extend(crate::isolate::one(repo, "stale-claims", id, || {
         let job = last_job(repo, session)?;
         let reason = match job {
             Some(j) => {
@@ -159,13 +161,13 @@ pub fn sweep_stale(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         let now = ait.fresh(&["show", id])?;
         let cl = &now["claim"];
         if cl["session"] != session || cl["status"] != "stale" {
-            continue;
+            return Ok(None);
         }
         let g = cl["generation"].to_string();
         let me = ait.as_session(session);
         let _ = me.note(id, &format!("aiq released a stale claim: {reason}"));
         if me.call(&["release", id, "--gen", &g]).is_err() {
-            continue;
+            return Ok(None);
         }
         events::append(
             repo,
@@ -174,7 +176,8 @@ pub fn sweep_stale(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             "released",
             json!({"session": session, "state": state, "reason": reason, "stale": true, "job": job}),
         )?;
-        rows.push(json!({"issue": id, "state": "released", "reason": format!("{reason}: released, so it is offered again")}));
+        Ok(Some(json!({"issue": id, "state": "released", "reason": format!("{reason}: released, so it is offered again")})))
+        })?);
     }
     Ok(rows)
 }

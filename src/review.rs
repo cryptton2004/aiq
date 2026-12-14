@@ -62,10 +62,15 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             break;
         }
         let parent = rev["parent"].as_str().unwrap_or("");
-        if ait.show(parent)?["issue"]["state"] != "in_review" {
-            continue;
-        }
-        rows.push(launch_one(ait, repo, cfg, &rev, 1, 0, None, &[])?);
+        let rid = rev["id"].as_str().unwrap_or("");
+        // One review's error is that review's: the next one still starts.
+        let row = crate::isolate::one(repo, "review-start", rid, || {
+            if ait.show(parent)?["issue"]["state"] != "in_review" {
+                return Ok(None);
+            }
+            launch_one(ait, repo, cfg, &rev, 1, 0, None, &[]).map(Some)
+        })?;
+        rows.extend(row);
     }
     Ok(rows)
 }

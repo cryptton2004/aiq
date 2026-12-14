@@ -34,6 +34,7 @@ mod dispatch;
 mod error;
 mod events;
 mod evidence;
+mod evidence_collect;
 mod faults;
 mod features;
 mod flaky;

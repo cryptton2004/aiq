@@ -199,6 +199,8 @@ pub fn apply(
             "the issue changed while triage ran: nothing applied",
         ));
     }
+    // From here its ruling is written: an error parks the issue at once.
+    crate::isolate::writing(job)?;
     let c = db::open()?;
     db::kv_set(&c, &repo.project, &key(id), stop)?;
     let rules = decisions(repo, cfg)?;

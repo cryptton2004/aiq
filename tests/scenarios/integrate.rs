@@ -2,8 +2,7 @@
 //! aiq binary and the real ait (AIT_EXE) against a temporary repository,
 //! with a scripted gate (examples/testgate.rs).
 
-mod common;
-use common::T;
+use crate::common::{self, T};
 
 fn ctl(t: &T, script: &str) {
     std::fs::write(t.ctl(), script).unwrap();
@@ -293,10 +292,6 @@ fn open_review_waits_and_writes_nothing() {
 
 #[test]
 fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() {
-    // A door test that fails the same way, wherever it fails.
-    const DOOR: &str = "exit 1\nfail C.Works\nsay   FAIL   Test (Web) (2:10, exit 1)\n\
-         say === Test (Web): FAIL; the last lines ===\n\
-         say error: C.Works: the door did not open within 5 s (took 7 s)\n";
     let t = T::tenant("red");
     ctl(&t, "exit 1\nfail Thing.Works\n");
     let (id, sha) = t.reviewed("Red", &[("r.txt", "r\n")], &["test:Thing.Works"]);
@@ -369,6 +364,19 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert_eq!(row(&o, &y)["state"], "published", "{}", o.stdout);
     assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
     assert_eq!(t.issue(&bug)["issue"]["state"], "dropped");
+}
+
+#[test]
+fn gate_steps_that_test_the_wrong_thing_or_the_size_are_named() {
+    let t = T::tenant("red");
+    // An issue blocked by the same red twice, as the scene above leaves it.
+    ctl(&t, "exit 1\nfail Thing.Works\n");
+    let (id, sha) = t.reviewed("Red", &[("r.txt", "r\n")], &["test:Thing.Works"]);
+    t.aiq_cfg(&["tick"]);
+    t.submit(&id, &sha, &["test:Thing.Works"]);
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.issue(&id)["issue"]["state"], "blocked");
+    ctl(&t, "");
 
     // Incident 2026-12-01 (OPS-100-66 and OPS-100-67): a gate step ran an
     // ait.exe without the project's ait config, so every old done issue
@@ -509,6 +517,11 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
         .unwrap();
     assert_eq!(d.json["state"], "failed", "{}", d.stdout);
     assert_eq!(d.json["step"], "Size gate", "{}", d.stdout);
+}
+
+#[test]
+fn a_red_that_is_the_machines_or_another_checks_is_not_charged() {
+    let t = T::tenant("red");
 
     // A red that is the machine's (LocalDB not starting) is not charged:
     // the issue stays in review and is gated again later, by itself.
@@ -553,6 +566,19 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
             .iter()
             .any(|n| n.starts_with("finish refused"))
     );
+}
+
+#[test]
+fn a_test_that_passed_on_main_and_fails_on_a_branch() {
+    // A door test that fails the same way, wherever it fails.
+    const DOOR: &str = "exit 1\nfail C.Works\nsay   FAIL   Test (Web) (2:10, exit 1)\n\
+         say === Test (Web): FAIL; the last lines ===\n\
+         say error: C.Works: the door did not open within 5 s (took 7 s)\n";
+    let t = T::tenant("red");
+    // A green gate on main first, as the scenes above leave it.
+    let (ok, _) = t.reviewed("Green", &[("ok.txt", "ok\n")], &["test:C.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &ok)["state"], "published", "{}", o.stdout);
 
     // A test that passed on main's recent gates fails on a branch that
     // does not touch it (a door test on DOC-9-10 and APP-9-03): gated
@@ -730,12 +756,14 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     for id in differ.iter().chain(&charged) {
         t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
     }
+}
+
+#[test]
+fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
+    let t = T::tenant("red");
 
     // A gate that hangs (no CPU for gate_hang_minutes; a minute is a
     // second here) is stopped, not charged, and gated again at once.
-    for id in [&e, &k, &g2] {
-        t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
-    }
     let cfg = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(t.cfg(), format!("{cfg}gate_hang_minutes = 1\n")).unwrap();
     let fast = [("AIQ_TEST_MINUTE_MS", "1000")];
@@ -1055,24 +1083,47 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     let crit = t.issue(&id5)["criteria"][0]["evidence"].clone();
     let ev = crit.as_str().unwrap();
     assert!(
-        ev.starts_with("test:CartTotalsTests.Works") && ev.chars().count() <= 500,
+        ev.starts_with("test:Works; aiq cut the rest") && ev.chars().count() <= 500,
         "{ev}"
     );
 
-    // An error while one job is collected stays that job's: the tick still
-    // ends well (new work starts), and a second such error ends the job and
-    // parks its issue as aiq's fault, with Try again on Waits on me.
-    std::fs::write(t.dir.join("engine.ctl"), "evidence repoint 9 test:Works\n").unwrap();
+    // An error while one job is collected stays that job's: the job read
+    // after it in the same tick lands and the tick ends well. An error once
+    // the job began writing its outcome ends the job and parks its issue
+    // at once as aiq's fault, with Try again on Waits on me (reading it
+    // again would replay the part written; 2026-12-14).
     let (id6, _) = t.reviewed("Proof six", &[("nine.txt", "n\n")], &["test:Never.Ran"]);
-    let errored =
-        |o: &common::Out| {
-            o.json["workers"].as_array().into_iter().flatten().any(|r| {
-                r["issue"] == id6.as_str() && r["kind"] == "evidence" && r["state"] == "error"
-            })
-        };
-    let o = t.tick_until(&[], |o| errored(o));
+    let (id7, _) = t.reviewed("Proof seven", &[("seven.txt", "s\n")], &["test:Never.Ran"]);
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!(
+            "for {id6} evidence repoint 9 test:Works\nfor {id7} evidence repoint 1 test:Works\n"
+        ),
+    )
+    .unwrap();
+    let row_of = |o: &common::Out, id: &str| {
+        o.json["workers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["issue"] == id && r["kind"] == "evidence")
+            .map(|r| r["state"].as_str().unwrap_or("").to_string())
+    };
+    // The other job is read in the same ticks: by the one that parks.
+    let seven = std::cell::RefCell::new(None);
+    let o = t.tick_until(&[], |o| {
+        if seven.borrow().as_deref() != Some("re-pointed") {
+            let now = row_of(o, &id7);
+            if now.is_some() {
+                *seven.borrow_mut() = now;
+            }
+        }
+        row_of(o, &id6).as_deref() == Some("parked")
+    });
     assert_eq!(o.code, 0, "{}", o.stdout);
-    t.tick_until(&[], |_| t.issue(&id6)["issue"]["state"] == "blocked");
+    let seven = seven.into_inner();
+    assert_eq!(seven.as_deref(), Some("re-pointed"), "{}", o.stdout);
+    t.tick_until(&[], |_| t.issue(&id7)["issue"]["state"] == "done");
     let reason = t.issue(&id6)["issue"]["reason"].clone();
     let reason = reason.as_str().unwrap();
     assert!(
@@ -1081,8 +1132,9 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
         "{reason}"
     );
     let o = t.aiq_cfg(&["tick"]);
-    assert!(
-        !errored(&o),
+    assert_eq!(
+        row_of(&o, &id6),
+        None,
         "an ended job is not collected again: {}",
         o.stdout
     );

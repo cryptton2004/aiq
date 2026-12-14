@@ -90,7 +90,20 @@ fn git_env(c: &mut Command, home: &Path) {
 pub struct T {
     pub dir: PathBuf,
     pub repo: PathBuf,
+    /// Set on the first `T` of a test: when the scenario started and the
+    /// seconds it may take (see `Drop for T`).
+    clock: Option<(Instant, std::cell::Cell<u64>)>,
 }
+
+thread_local! {
+    /// Whether this test thread already has its timed `T`.
+    static TIMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The seconds a scenario may take by default. Each scenario covers one
+/// outcome and stays short, so that the suite, run in parallel, takes
+/// about as long as its slowest scenario (AGENTS.md section 5).
+pub const BUDGET_SECS: u64 = 45;
 
 impl T {
     pub fn new(name: &str) -> T {
@@ -105,7 +118,9 @@ impl T {
         std::fs::write(dir.join("gitconfig"), "").unwrap();
         let repo = dir.join("demo");
         std::fs::create_dir_all(&repo).unwrap();
-        let t = T { dir, repo };
+        let clock = (!TIMED.with(|c| c.replace(true)))
+            .then(|| (Instant::now(), std::cell::Cell::new(BUDGET_SECS)));
+        let t = T { dir, repo, clock };
         t.git(&["init", "-q", "-b", "main"]);
         t.git(&["config", "core.autocrlf", "false"]);
         t.write("a.txt", "a\n");
@@ -223,10 +238,54 @@ impl T {
     }
 }
 
+impl T {
+    /// Gives this scenario `secs` seconds instead of `BUDGET_SECS`. Only
+    /// for a wait aiq cannot shorten (say why at the call).
+    pub fn budget(&self, secs: u64) {
+        if let Some((_, b)) = &self.clock {
+            b.set(secs);
+        }
+    }
+}
+
 impl Drop for T {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            let _ = std::fs::remove_dir_all(&self.dir);
+        if std::thread::panicking() {
+            return;
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+        let Some((start, budget)) = &self.clock else {
+            return;
+        };
+        TIMED.with(|c| c.set(false));
+        let secs = start.elapsed().as_secs_f64();
+        let name = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        // Every scenario's time, for CI's "slowest scenarios" list.
+        let times = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("scenario-times.txt");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(times)
+        {
+            use std::io::Write;
+            let _ = f.write_all(format!("{secs:.1} {name}\n").as_bytes());
+        }
+        // Enforced where AIQ_SCENARIO_BUDGET is set (CI): a busy machine
+        // must not turn a slow but correct run red. Its value scales the
+        // budget for slower runners (Windows spawns processes slower).
+        let scale = std::env::var("AIQ_SCENARIO_BUDGET")
+            .ok()
+            .and_then(|v| v.trim().parse::<f64>().ok());
+        if let Some(scale) = scale {
+            let allowed = budget.get() as f64 * scale;
+            assert!(
+                secs <= allowed,
+                "scenario {name} took {secs:.0} s, over its budget of {allowed:.0} s: \
+                 split it into one scenario per outcome (AGENTS.md section 5)"
+            );
         }
     }
 }
