@@ -264,42 +264,69 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
     )))
 }
 
-/// Reverts on main (first parent) committed in `from..=until`. A dashboard
-/// read asks git once, for the last 62 days (twice the widest window), and
-/// counts each window from that; outside a read, git is asked per window.
+/// Reverts on main counted as `git log <main> --first-parent --since=<from>
+/// --until=<until>` would count them: the walk stops at the first commit
+/// dated before `from` (dates out of order included), and commits after
+/// `until` are skipped. A dashboard read asks git once, for 62 days (twice
+/// the widest window), and counts each window from that one walk.
 pub fn reverts(repo: &Repo, cfg: &Config, from: i64, until: i64) -> i64 {
     let now = crate::events::now_i64();
-    let lookback = from.min(now - 62 * 86_400_000);
     let main = cfg.main_branch.clone();
-    let key = format!(
-        "reverts|{}|{main}|{}",
-        repo.root.display(),
-        lookback / 60_000
-    );
-    let fetch = || -> crate::error::Result<(i64, Vec<i64>)> {
-        let since = format!("--since=@{}", lookback / 1000);
+    let walk = |since: i64| -> Result<(i64, Vec<(i64, bool)>)> {
+        let arg = format!("--since=@{}", since / 1000);
         let r = crate::git::run(
             &repo.root,
-            &["log", &main, "--first-parent", &since, "--format=%ct %s"],
+            &["log", &main, "--first-parent", &arg, "--format=%ct %s"],
         )?;
-        let at = String::from_utf8_lossy(&r.stdout)
+        let commits = String::from_utf8_lossy(&r.stdout)
             .lines()
             .filter_map(|l| l.split_once(' '))
-            .filter(|(_, s)| s.starts_with("Revert "))
-            .filter_map(|(t, _)| t.parse::<i64>().ok())
+            .filter_map(|(t, s)| Some((t.parse::<i64>().ok()?, s.starts_with("Revert "))))
             .collect();
-        Ok((lookback, at))
+        Ok((since, commits))
     };
-    let Ok((since, at)) = crate::db::remember(&key, fetch) else {
-        return 0;
+    let key = format!("reverts|{}|{main}", repo.root.display());
+    let kept = crate::db::remember(&key, || walk(from.min(now - 62 * 86_400_000)));
+    let commits = match kept {
+        Ok((since, c)) if since <= from => c,
+        // Wider than the walk this read kept: its own walk.
+        _ => walk(from).map(|w| w.1).unwrap_or_default(),
     };
-    let (lo, hi) = (from.max(since) / 1000, until.min(now + 86_400_000) / 1000);
-    at.iter().filter(|t| **t >= lo && **t <= hi).count() as i64
+    count_reverts(&commits, from / 1000, until.min(now + 86_400_000) / 1000)
+}
+
+/// `commits`: (commit time, is a revert) in first-parent order, newest
+/// first. Times in seconds, as git compares them.
+fn count_reverts(commits: &[(i64, bool)], since: i64, until: i64) -> i64 {
+    commits
+        .iter()
+        .take_while(|(t, _)| *t >= since)
+        .filter(|(t, r)| *r && *t <= until)
+        .count() as i64
 }
 
 #[cfg(test)]
 mod tests {
-    use super::touches;
+    use super::{count_reverts, touches};
+
+    #[test]
+    fn reverts_count_as_git_log_since_until_would() {
+        // Newest first; a commit dated out of order (40) stops the walk the
+        // way git's --since does, so the revert behind it (95) never counts.
+        let c = [
+            (200, false),
+            (150, true),
+            (100, true),
+            (40, false),
+            (95, true),
+        ];
+        assert_eq!(count_reverts(&c, 100, 300), 2, "both ends included");
+        assert_eq!(count_reverts(&c, 101, 300), 1);
+        assert_eq!(count_reverts(&c, 0, 149), 2, "150 is after until: skipped");
+        assert_eq!(count_reverts(&c, 90, 300), 2, "the walk stops at 40");
+        assert_eq!(count_reverts(&c, 30, 300), 3);
+        assert_eq!(count_reverts(&[], 0, 300), 0);
+    }
 
     #[test]
     fn a_test_touches_the_file_it_names() {

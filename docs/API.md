@@ -66,6 +66,8 @@ listed:
 | `first-build-ceiling` | the token ceiling on every build job, local or on an agent (`ceiling`, `ceiling_why` in job data), the `first_build_ceiling` key, tokens recorded for a job the watchdog stopped |
 | `leftover-sweep` | each tick removes leftover worktrees that hold no work and gives up stale claims of aiq's worker sessions; `status` `cleanup`; `aiq release --as` on a stale claim |
 | `flake-pairs` | the `flake` `confirmed` event and the Gate page's `Confirmed flaky tests` table; no `flaky` item under `needs_you` |
+| `tooling-approval` | `tooling_label`; tooling work is skipped (`tooling work waits for the owner's go ...`) until `aiq approve <ID>`, the `approve` action or a delegation (`owner` `approved` event; a `tooling` `waiting` event when first passed by); the Waits on me kind `Tooling to approve`; planning and retro jobs' `aiq:` lines as points with `kind: "aiq"`, the `point_noted` action and `points.noted` |
+| `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -204,7 +206,8 @@ The body is `{"do": <action>, ...}`. A POST is accepted only from the
 dashboard page itself: the `X-Aiq: 1` header, and an `Origin` that is
 absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`.
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
-`refuse`, `drop`, `allow`, `promote` (`id`, `text`), `regate` (`id`; answers
+`refuse`, `drop`, `allow`, `promote` (`id`, `text`), `approve` (`id`; answers
+like `aiq approve`), `point_noted` (`id`: a point's number), `regate` (`id`; answers
 like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
 (`key`, `value`: text, a number or true/false, `""` going back to the file;
 optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
@@ -256,7 +259,45 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-14, api 1 (latest)**: one job's error is that job's: the
+- **2026-12-14, api 1 (latest)**: every Over time series (Bridge
+  `charts`, `page/gate`, `page/machines`, `page/cost`) gains `unit`
+  (`builders`, `issues`, `share`, `min`, `%`, `processes`, `ms`,
+  `tokens`), and the Gate, Machines and Cost series objects gain
+  `from_ms`/`to_ms` so the page can draw a time axis. Machines series
+  are renamed `memory`, `commit` and `tick` (were `memory %`, `commit %`,
+  `tick ms`; the unit carries the sign). `page/gate` buckets its chart by
+  hour when the window is two days or less (`chart`, `chart_bucket_ms`
+  and the series' `step_ms`); its per-day table is unchanged. A project
+  added again under a new name shows under that name at once (the
+  dashboard re-reads the registry on every request).
+- **2026-12-14, api 1**: tooling work waits for the owner's go.
+  New config key `tooling_label` (default `tooling`; empty or `off`: off).
+  An issue with that label, or whose title, body or criteria name a path a
+  protected glob matches (or a root file a glob names exactly), is not
+  built, planned or started with `aiq start` until the owner's go: `aiq
+  approve <ID>` (new command; answer `{"issue", "approved": true,
+  "already", "matched"}`; refused inside a worker; dashboard action
+  `approve`), a delegation of it, or its parent's go. The go also counts
+  as the owner's promotion of agent work. Work aiq built before, and aiq's
+  own filings, never wait. The tick row is `skipped` with `tooling work
+  waits for the owner's go (<why>). NEXT: aiq approve <ID>`; `aiq start`
+  answers `REFUSED`. `ait next` is read 100 deep (was 20). Events:
+  `tooling` `waiting` (`why`, once per issue) and `owner` `approved` (once);
+  touches count `approve tooling`. Waits on me gains the kind `Tooling to
+  approve` (`approve`, `drop`; `waiting_since_ms`); the idle alarm does
+  not count these issues as ready work. Children and ideas aiq files that
+  name a protected path get the label. Planning and retro jobs may write
+  `aiq: <title> | <why>`: `points` items with `kind: "aiq"` and options
+  `point_noted`, `point_later`, `point_drop` (`point_file` refuses them);
+  `points.noted` lists the last 10 noted. A planning job that writes only
+  `aiq:` lines notes its parent `framed into no issue ...` (row and event
+  `frame` `proposed`) instead of blocking it; a retro with only `aiq:`
+  lines ends `ok`, and a retro files at most five proposals of both kinds
+  (`retro` `filed` gains `aiq`). A gate may write `flaky-tests.txt` (tests
+  its own retry passed): the `gate` event's `gate_flaky` and the Gate
+  page's table "Passed on the gate's own retry", reporting only. Features
+  `tooling-approval`, `gate-flaky-file`.
+- **2026-12-14, api 1 (earlier)**: one job's error is that job's: the
   other jobs of its kind are read in the same tick, and a job ends only
   once its outcome is written. Parking only blocks the job's own work: an
   issue that is done, dropped or held by another session gets row and

@@ -77,17 +77,26 @@ impl Repo {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "repo".to_string());
-        let registered = crate::home::find(&root)?;
-        let project = registered
-            .as_ref()
-            .map_or_else(|| name.clone(), |p| p.name.clone());
-        Ok(Repo {
+        let mut repo = Repo {
             common_dir,
+            project: name.clone(),
             root,
             name,
-            project,
-            ait: registered.and_then(|p| p.ait),
-        })
+            ait: None,
+        };
+        repo.register()?;
+        Ok(repo)
+    }
+
+    /// Takes the project's name and ait from the registry as it is now
+    /// (the folder's own name when it is not registered).
+    pub fn register(&mut self) -> Result<()> {
+        let registered = crate::home::find(&self.root)?;
+        self.project = registered
+            .as_ref()
+            .map_or_else(|| self.name.clone(), |p| p.name.clone());
+        self.ait = registered.and_then(|p| p.ait);
+        Ok(())
     }
 
     /// `<git-common-dir>/aiq`, created on first use.

@@ -20,6 +20,29 @@ use serde_json::{Value, json};
 /// are not read.
 const PAIRS: &str = "flake_pairs";
 
+/// Tests a gate's own retry passed (its optional `flaky-tests.txt`), per
+/// test over real runs since `from`, most first: reporting only, they
+/// change no charging.
+pub fn gate_retried(project: &str, from: i64) -> Result<Vec<Value>> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT j.value, COUNT(*), MAX(e.at_ms) FROM events e, json_each(e.data, '$.gate_flaky') j
+             WHERE e.project = ?1 AND e.kind = 'gate' AND e.to_state IN ('green', 'red')
+             AND e.at_ms >= ?2 GROUP BY j.value ORDER BY COUNT(*) DESC, j.value LIMIT 30",
+        )
+        .db()?;
+    st.query_map(params![project, from], |r| {
+        Ok(
+            json!({"test": r.get::<_, String>(0)?, "runs": r.get::<_, i64>(1)?,
+            "last_ms": r.get::<_, i64>(2)?}),
+        )
+    })
+    .db()?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .db()
+}
+
 /// The newest gate job of `project` (the run that just ended).
 pub fn last_gate_job(c: &Connection, project: &str) -> Result<Option<i64>> {
     c.query_row(

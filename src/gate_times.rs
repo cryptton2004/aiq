@@ -18,7 +18,7 @@
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::now_i64;
-use crate::measures::{DAY, median};
+use crate::measures::{DAY, HOUR, median};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -243,11 +243,23 @@ pub fn ships(gates: &[Gev], pubs: &[Pub], starts: &HashMap<i64, i64>, from: i64)
 }
 
 /// One row per UTC day from `from` to `now`, quiet days included.
+/// The Over time chart's bucket: an hour for a window of two days or
+/// less, else a day.
+pub fn chart_bucket(from: i64, now: i64) -> i64 {
+    if now - from <= 2 * DAY { HOUR } else { DAY }
+}
+
 pub fn days(gates: &[Gev], pubs: &[Pub], from: i64, now: i64) -> Vec<Value> {
+    buckets(gates, pubs, from, now, DAY)
+}
+
+/// Gate time in buckets of `size` ms (UTC-aligned: whole days, or hours
+/// for a chart of the last day, which would be one bar in days).
+pub fn buckets(gates: &[Gev], pubs: &[Pub], from: i64, now: i64, size: i64) -> Vec<Value> {
     let mut out = Vec::new();
-    let mut d = from / DAY * DAY;
+    let mut d = from / size * size;
     while d <= now {
-        let (a, b) = (d.max(from), (d + DAY).min(now + 1));
+        let (a, b) = (d.max(from), (d + size).min(now + 1));
         let mine: Vec<&Gev> = gates.iter().filter(|g| g.at >= a && g.at < b).collect();
         let real: Vec<&&Gev> = mine.iter().filter(|g| g.real()).collect();
         let secs: f64 = real.iter().map(|g| g.seconds()).sum();
@@ -259,13 +271,13 @@ pub fn days(gates: &[Gev], pubs: &[Pub], from: i64, now: i64) -> Vec<Value> {
         let landed = pubs.iter().filter(|p| p.at >= a && p.at < b).count();
         let med = median(real.iter().map(|g| g.seconds() as i64).collect());
         out.push(json!({
-            "day_ms": d, "partial": a > d || b < d + DAY,
+            "day_ms": d, "partial": a > d || b < d + size,
             "runs": real.len(), "cached": mine.len() - real.len(),
             "minutes": secs / 60.0, "red_minutes": red / 60.0, "landed": landed,
             "per_landed": (landed > 0).then(|| secs / 60.0 / landed as f64),
             "median_minutes": med.map(|s| s as f64 / 60.0),
         }));
-        d += DAY;
+        d += size;
     }
     out
 }
@@ -398,6 +410,8 @@ pub fn report(project: &str, from: i64) -> Result<Value> {
         "red_causes": red_causes(&win).into_iter()
             .map(|(c, n, s)| json!({"cause": c, "runs": n, "minutes": s / 60.0})).collect::<Vec<_>>(),
         "days": days(&win, &landed, from, now),
+        "chart_bucket_ms": chart_bucket(from, now),
+        "chart": buckets(&win, &landed, from, now, chart_bucket(from, now)),
         "ships": ships.iter().map(|s| json!({"landed_ms": s.landed, "issues": s.issues,
             "runs": s.runs, "minutes": s.seconds / 60.0, "red_minutes": s.red_seconds / 60.0,
             "lead_ms": s.lead_ms, "before_window": s.before_window})).collect::<Vec<_>>(),

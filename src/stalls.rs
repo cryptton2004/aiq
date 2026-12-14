@@ -200,10 +200,16 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
         return Ok(None);
     }
     let ait = Ait::new(repo, cfg)?;
+    // Tooling work waiting for the owner's go is not work that should start.
+    let held: Vec<String> = crate::tooling::waiting(repo)?
+        .into_iter()
+        .map(|w| w.0)
+        .collect();
     let ready = ait
         .next(None)?
         .into_iter()
         .filter(|i| !matches!(i["type"].as_str(), Some("review" | "milestone" | "release")))
+        .filter(|i| !held.iter().any(|h| i["id"] == h.as_str()))
         .count();
     let why = match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)? {
         Some(h) => h,

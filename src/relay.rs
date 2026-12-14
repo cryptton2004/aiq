@@ -195,6 +195,7 @@ pub fn check(
         "timeout_min": minutes, "out_dir": dir,
     });
     let _ = std::fs::remove_file(dir.join("results").join(crate::gate::TIMES));
+    let _ = std::fs::remove_file(dir.join("results").join(crate::gate::RETRIED));
     let id = machines::task_new(machine, &repo.project, "check", spec)?;
     let limit = i64::try_from((minutes + 10) * 60_000).unwrap_or(i64::MAX / 2);
     let r = match wait(&id, machine, limit, &|| false)? {
@@ -214,7 +215,7 @@ pub fn check(
         )
         .retryable());
     }
-    let (passed, failed, times) = crate::gate::results(&dir.join("results"));
+    let (passed, failed, times, retried) = crate::gate::results(&dir.join("results"));
     let code = r["code"].as_i64().and_then(|c| i32::try_from(c).ok());
     let log = dir.join(format!("{key}.log"));
     // An agent older than `hung` in its answer: the line aiq writes at the
@@ -230,6 +231,7 @@ pub fn check(
         passed,
         failed,
         times,
+        retried,
         log,
     }))
 }

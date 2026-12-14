@@ -476,6 +476,7 @@ pub fn frame(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) ->
             out.display()
         ));
     }
+    t.push_str(&crate::tooling::brief(cfg, &repo.root));
     if let Some(file) = cfg.values.get("prompt.frame") {
         let text = std::fs::read_to_string(repo.root.join(file))
             .map_err(|e| AiqError::config(format!("prompt.frame {file}: {e}")))?;

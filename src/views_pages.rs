@@ -291,12 +291,12 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         format!("ait {}", last["ait"].as_str().unwrap_or("?")),
                     ),
                 ],
-                json!({"series": [
-                    {"name": "CPU", "values": pick("cpu")},
-                    {"name": "memory %", "values": pick("mem")},
-                    {"name": "commit %", "values": pick("commit")},
-                    {"name": "worker processes", "values": pick("children")},
-                    {"name": "tick ms", "values": pick("tick_ms")},
+                json!({"from_ms": s.first().map(|x| x.0), "to_ms": s.last().map(|x| x.0), "series": [
+                    {"name": "CPU", "unit": "%", "values": pick("cpu")},
+                    {"name": "memory", "unit": "%", "values": pick("mem")},
+                    {"name": "commit", "unit": "%", "values": pick("commit")},
+                    {"name": "worker processes", "unit": "processes", "values": pick("children")},
+                    {"name": "tick", "unit": "ms", "values": pick("tick_ms")},
                 ]}),
                 peak_users(&s),
             )
@@ -393,8 +393,10 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         ),
                     ),
                 ],
-                json!({"series": [
-                    {"name": "tokens per day (UTC days)", "values": days.iter().map(|d| d["tokens"].clone()).collect::<Vec<_>>()},
+                json!({"from_ms": days.first().map(|d| d["day_ms"].clone()),
+                    "to_ms": days.last().and_then(|d| d["day_ms"].as_i64()).map(|d| d + measures::DAY),
+                    "series": [
+                    {"name": "tokens per day (UTC days)", "unit": "tokens", "values": days.iter().map(|d| d["tokens"].clone()).collect::<Vec<_>>()},
                 ]}),
                 vec![
                     table(

@@ -133,6 +133,7 @@ own config.
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
 | `ideas_per_day` | `10` (ideas agent sessions may file per project in 24 h; extra ones are dropped) |
+| `tooling_label` | `tooling`; an issue with this label, or naming a protected path, is not planned or built until `aiq approve` (see "Tooling work waits for the owner"); `off` (or empty) turns this off |
 | `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions |
 | `triage_jobs` | `off`; `on` sends the stops listed under "Triage jobs" to a triage worker before they wait on the owner |
 | `triage_max` | `2`; triage jobs per issue in all, whatever their causes |
@@ -393,6 +394,16 @@ protected change needs no new allow, and a different protected change is
 held again with `it changed since you allowed it`. JSON: `{"issue", "tip",
 "paths", "print"}`.
 
+### `aiq approve <ID>`
+
+The owner's go for tooling work (see "Tooling work waits for the owner"):
+the next tick may plan or build the issue, and its children. It is one
+`owner` `approved` event (a second approve records nothing) and counts as
+the owner's promotion of agent work. It never stands for `aiq allow`: the
+build's change to protected paths still waits for that before its gate.
+Refused inside a worker. JSON: `{"issue", "approved": true, "already",
+"matched"}` (`matched`: why aiq counts it as tooling, or null).
+
 ### `aiq unpark <ID>`
 
 The owner lets aiq integrate again an issue it parked: its gate went green
@@ -564,8 +575,10 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
 3. The gate worktree is put on that commit (`checkout --detach --force`,
    `clean -ffd`; ignored build output is kept). `evidence_check`, if set,
    then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
-   writes `passed-tests.txt`, optionally `failed-tests.txt` and
-   `test-times.txt`),
+   writes `passed-tests.txt`, optionally `failed-tests.txt`,
+   `test-times.txt` and `flaky-tests.txt`: one test key per line, tests
+   that failed and passed on the gate's own retry, kept on the `gate`
+   event as `gate_flaky` and listed on the Gate page, reporting only),
    `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
    `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the project's ait, from
    `--ait` or the config's `ait`, when it names one program file, so a gate
@@ -1308,6 +1321,45 @@ is built or framed until you promote it. The job changes nothing itself.
 - Ideas agent sessions file beyond `ideas_per_day` in 24 hours are dropped,
   with the reason (row `dropped`).
 
+### Tooling work waits for the owner
+
+Work on the gate, its checks or aiq's config is built only on the owner's
+go, before a worker is spent on it (in two weeks, 28 of 268 built issues
+changed protected paths and waited 238 hours for an allow, 2026-12-01..14).
+
+- **Which issues.** One labelled `tooling_label` (default `tooling`), or
+  whose title, body or criteria name a path (a word with `/` or `\`) that
+  a protected glob matches (`protected_paths` and the paths aiq always
+  protects), a folder such a glob lies under, or a root file a glob names
+  exactly (`AGENTS.md`). The text match is a prediction: the item names
+  the path it found. `tooling_label = off` (or empty in the file) turns
+  this off.
+- **Not built, planned or started without the go.** Dispatch skips it
+  (row `skipped`, `tooling work waits for the owner's go (<why>). NEXT: aiq
+  approve <ID>`) and looks past it (ait is read 100 issues deep), an idle
+  worker does not plan it, and `aiq start` refuses it. The go is `aiq
+  approve <ID>` or **Build it** on Waits on me (recorded once; refused
+  inside a worker), a delegation (`aiq delegate`), or the go of its
+  parent; it also counts as the owner's promotion of agent work. Work aiq
+  built before (a rework, a resume) and aiq's own filings never wait.
+  **Drop it** drops the issue. The built change still waits for `aiq
+  allow` before its gate, as any protected change does.
+- **Filed work is labelled.** Children a planning job proposes and ideas a
+  retrospective proposes that name a protected path are filed with the
+  label.
+- **Needs that belong in aiq.** The planning and retro briefs list the
+  protected paths and ask for a need that is not specific to the project
+  (rechecks, flaky tests, review inputs, gate time, CI results) as an
+  `aiq: <title> | <why>` line instead of a child or idea. aiq files nothing
+  for it: up to five per job show on Waits on me with the review points,
+  as "For aiq", one at a time, with **Noted** (listed under "Noted for
+  aiq", the last ten), **Later** and **Drop it**. A planning job that
+  proposes only such lines leaves its parent noted `framed into no issue`
+  (not planned again, not blocked); a retrospective that does ends `ok`,
+  and files at most five proposals of both kinds.
+- The idle alarm does not count tooling work waiting for the go as ready
+  work.
+
 ### Verified-repair memory
 
 When an issue that was refused lands, aiq records each refusal cause it
@@ -1665,10 +1717,16 @@ them. A page you open again shows its last answer at once, with a
   changes yellow, delegations teal, breaker red) with a legend, numbers
   each one on a tag above the charts, lights it up on hover and lists the
   window's markers under the chart (number, time, kind, name).
+  Every Over time chart shows its scale (the top and zero values, with
+  the unit: builders, issues, minutes, %, tokens) and the latest value;
+  hovering a bar or bucket shows its time span and value. A window of
+  two days or less is drawn per hour; a chart with only one or two
+  buckets lists the values instead of drawing a single step.
 - **Waits on me**: blocked issues that wake the owner (one blocked by red
   gates also offers **Gate it again**, `aiq regate`), holds on a protected
   path, held publishes, open questions on ready issues, agent ideas not yet
-  promoted (unless `auto_promote = on`), missed scheduled jobs (a
+  promoted (unless `auto_promote = on`), tooling work waiting for the
+  owner's go (**Tooling to approve**: **Build it** or **Drop it**), missed scheduled jobs (a
   retrospective more than 8 days overdue, a job paused at its budget whose
   resume time passed 2 h ago), the canary and start-up alarms, and three
   job transcripts a week to read (marked read from the page; the three are
@@ -2115,6 +2173,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/flaky.rs` | confirmed flakes (a red that passed its retry on the same commit) and the possibly-flaky notice |
 | `src/redwords.rs` | the words in a red gate's output that mean the machine failed |
 | `src/timeout.rs` | a gate stopped at its time limit: one retry, then charged |
+| `src/tooling.rs` | tooling work waits for the owner's go: the match, `aiq approve`, the brief paragraph, `aiq:` lines |
 | `src/stalls.rs` | the stall checks and why slots are idle |
 | `src/digest.rs` | `aiq log`: a job's digest, and the subagents an engine's exit cut off |
 | `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents, the role's skills |

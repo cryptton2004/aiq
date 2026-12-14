@@ -167,6 +167,7 @@ pub const ALL: &[Setting] = &[
     s("goal", PLAN, Text, "", Live, "One line: what this project is for. Planners see it."),
     s("auto_promote", PLAN, Switch, "off", Live, "On: ideas agents file are built without your promotion."),
     s("ideas_per_day", PLAN, Num(0, 1_000), "10", Live, "Ideas agent sessions may file per 24 h."),
+    s("tooling_label", PLAN, Text, "tooling", Live, "Issues with this label, or naming a protected path, wait for your go (aiq approve) before they are planned or built. Empty or off: off."),
     s("frame_jobs", PLAN, Switch, "off", Live, "On: planning jobs answer workers' questions."),
     s("frame_when_idle", PLAN, Switch, "on", Live, "A worker with nothing to build frames the next issue."),
     s("tier.frame", PLAN, Tier, "claude:sonnet", Local, "Engine and model of planning jobs."),

@@ -115,6 +115,7 @@ mod tick;
 mod tiers;
 mod timeout;
 mod tls;
+mod tooling;
 mod topmem;
 mod touches;
 mod triage;
@@ -162,10 +163,12 @@ Commands:
                  the projects aiq serves (AIQ_HOME/projects.cfg), and the
                  ait each uses; add again to change one
   workers [<n>|off]  the machine-wide cap on workers, over every project
+  approve <ID>   let tooling work (labelled tooling_label, or naming a protected
+                 path) be planned and built; its protected change still needs allow
   allow <ID>     let task/<ID>'s protected-path changes land (until they change)
   regate <ID>    gate an issue a red gate sent back again, on the branch
-  unpark <ID>    integrate again an issue parked after its green gate did not publish
                  it has (no rebuild): for a red that was not its fault
+  unpark <ID>    integrate again an issue parked after its green gate did not publish
   start|submit|release <ID> --as <session> [--note t]
                  work an issue by hand through aiq's own paths: claim it and
                  get its worktree and brief; submit it for review; give it back
@@ -500,6 +503,11 @@ fn run(raw: &[String]) -> Result<Output> {
                 .exactly_at_least(1, "aiq marker add <name> [--minutes n] | list")?
                 .to_vec();
             telemetry::cmd_marker(&repo, &args, a.opt("minutes"))
+        }
+        "approve" => {
+            a.allow(&[])?;
+            let id = a.exactly(1, "one issue id: aiq approve <ID>")?[0].clone();
+            tooling::cmd_approve(&repo, &cfg, &id)
         }
         "allow" => {
             a.allow(&[])?;

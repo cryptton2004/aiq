@@ -60,6 +60,16 @@ fn covered(spans: &[(i64, i64)], a: i64, b: i64) -> f64 {
 
 /// The charts over `window` in `n` buckets: builders running against the
 /// cap, waiting for the owner, shipped (rolling 24 h), breaker open,
+/// What a Bridge chart counts, for its scale and its tooltips: `share`
+/// is the part of each bucket (0 to 1) the state held.
+fn unit(series: &str) -> &'static str {
+    match series {
+        "builders" => "builders",
+        "waiting" | "shipped" => "issues",
+        _ => "share",
+    }
+}
+
 /// paused; and the markers (owner markers, setting changes, delegations).
 pub fn charts(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let p = repo.project.as_str();
@@ -137,7 +147,7 @@ pub fn charts(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     Ok(
         json!({"range": r, "from_ms": from, "to_ms": now, "step_ms": step,
         "cap": cfg.num("workers")?,
-        "series": series.into_iter().map(|(k, v)| json!({"name": k, "values": v})).collect::<Vec<_>>(),
+        "series": series.into_iter().map(|(k, v)| json!({"name": k, "values": v, "unit": unit(k)})).collect::<Vec<_>>(),
         "markers": markers}),
     )
 }

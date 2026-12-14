@@ -311,6 +311,9 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     if let Some(h) = holdout_seconds {
         ev["holdout_seconds"] = json!(h);
     }
+    if !ran.retried.is_empty() {
+        ev["gate_flaky"] = json!(ran.retried.iter().take(50).collect::<Vec<_>>());
+    }
     if !ran.times.is_empty() {
         let (total, slowest) = crate::gate_times::summary(&ran.times);
         ev["tests_timed"] = json!(ran.times.len());

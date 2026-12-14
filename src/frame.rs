@@ -109,7 +109,7 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
     if !idle_enabled(cfg) || slots == 0 {
         return Ok(rows);
     }
-    let v = ait.call(&["next", "--frame", "--limit", "20"])?;
+    let v = ait.call(&["next", "--frame", "--limit", "100"])?;
     for issue in v["issues"].as_array().into_iter().flatten() {
         if started(&rows) >= slots {
             break;
@@ -117,12 +117,14 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
         let Some(id) = issue["id"].as_str() else {
             continue;
         };
-        if !issue["claim"].is_null() || crate::guard::unpromoted_idea(ait, cfg, id)?.is_some() {
+        if !issue["claim"].is_null() || crate::tooling::held_idea(ait, repo, cfg, id)? {
             continue;
         }
         let show = ait.show(id)?;
-        // Its last plan could not be filed: the owner looks first.
-        if not_filed_since(repo, id, &show)? {
+        // Its last plan could not be filed, or tooling lacks the go: the owner looks first.
+        if not_filed_since(repo, id, &show)?
+            || crate::tooling::waits(repo, cfg, id, &show)?.is_some()
+        {
             continue;
         }
         // Framed once (by aiq or by hand): its children carry the work.
@@ -358,9 +360,8 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 return Ok(());
             }
             review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
-            let plan = parse(
-                &std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default(),
-            );
+            let text = std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default();
+            let plan = parse(&text);
             let me = ait.as_session(&session);
             let g = d["generation"].as_str().unwrap_or("0").to_string();
             let _ = me.call(&["release", &id, "--gen", &g]);
@@ -393,9 +394,15 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             // A plan aiq could not file must not send the issue back to be
             // planned again and again (2026-12-08: one issue was planned for
             // 14 hours while ait refused each filing), nor stop the tick.
+            if let Some(r) =
+                crate::tooling::proposed(ait, repo, &id, job, &text, plan.children.is_empty())?
+            {
+                rows.push(r);
+                return Ok(());
+            }
             let mut filed = Vec::new();
             let mode = d["mode"].as_str().unwrap_or("");
-            match apply(ait, repo, &id, job, mode, &plan, &mut filed) {
+            match apply(ait, repo, cfg, &id, job, mode, &plan, &mut filed) {
                 Ok(r) => rows.push(r),
                 Err(e) => rows.push(not_filed(ait, repo, &id, job, &e, &filed)?),
             }
@@ -409,9 +416,11 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
 }
 
 /// Files `plan`; each child id goes into `ids` as soon as ait gave it.
+#[allow(clippy::too_many_arguments)]
 fn apply(
     ait: &Ait,
     repo: &Repo,
+    cfg: &Config,
     id: &str,
     job: i64,
     mode: &str,
@@ -448,7 +457,9 @@ fn apply(
     // their links are in: a half-filed plan never starts a build.
     for (title, outcome, crit) in &plan.children {
         let crit = crit.join("\n");
-        let more = ["--body", outcome, "--criteria", &crit, "--state", "planned"];
+        let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, outcome, &crit]);
+        let mut more = vec!["--body", outcome, "--criteria", &crit, "--state", "planned"];
+        more.extend(tag.iter().map(String::as_str));
         let v = crate::ait::add_child(ait, id, title, &more)?;
         ids.push(v["issue"]["id"].as_str().unwrap_or("").to_string());
     }
