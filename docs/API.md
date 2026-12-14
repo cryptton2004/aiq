@@ -256,7 +256,18 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-14, api 1 (latest)**: exact test names with `test_keys`. When
+- **2026-12-14, api 1 (latest)**: an error while one finished job is read
+  no longer ends `aiq tick`: its `workers` row is `error` (`issue`, `kind`,
+  `job`, `reason`), an `error`/`error` event gains `step` and `retryable`,
+  and the second error that is not retryable on the same job ends it
+  (`data.collect_errors`, `data.aiq_error`) with row `parked` and event
+  `<kind>`/`parked` (`job`, `reason`, `blocked`); its issue is `blocked`
+  with an `aiq fault: aiq could not finish its <kind> job ...` reason.
+  Texts aiq writes to ait are fitted to ait's limits (title 300; evidence,
+  criterion and `--ran` 500 characters). Features `isolated-collect` and
+  `ait-limits`.
+
+- **2026-12-14, api 1**: exact test names with `test_keys`. When
   a project sets `test_keys`, aiq runs it at submit in the build's folder;
   a cited `test:` key that is not a printed name, a printed name without a
   row's arguments, or the whole class of one is refused before review

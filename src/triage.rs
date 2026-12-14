@@ -330,6 +330,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut rows = Vec::new();
     let mut running = 0;
     for (job, id, state, pid, token, program, started, data) in open {
+        crate::isolate::at(job, &id);
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
         let seen = if state == "exited" {
             crate::faults::Seen::Gone

@@ -877,6 +877,24 @@ workers; nobody needs to be at the PC.
   the work`, row `parked`. It is not a question about the work: Waits on
   me lists it as an "aiq fault" with one button, Try again (action
   `retry`), which makes it ready again and restarts the count.
+- **One job's error stays that job's.** An error while aiq reads one
+  finished job (a build, review, evidence, planning, refine, retro or
+  triage job) no longer ends the tick: it is logged as an `error` event on
+  that issue (`step`, `job`, `reason`, `code`, `retryable`), the row is
+  `error`, and the tick goes on collecting the other jobs and starting new
+  ones. The second error that is not retryable on the same job ends the
+  job (an aiq fault, never charged to the work) and blocks its issue with
+  `aiq fault: aiq could not finish its <kind> job <job> (<why>); not
+  charged to the work`, row `parked`, event `<kind>`/`parked`: Waits on me
+  lists it with Try again. Retryable errors (an ait that timed out) are
+  only logged.
+- **Texts fitted to ait's limits.** ait refuses a title over 300
+  characters and evidence, a criterion or a `--ran` text over 500. aiq
+  fits every such text before it calls ait: evidence keeps its keys
+  (`test:...`, `commit:...`) whole and drops the prose around them first
+  (marked `(aiq cut the rest: over ait's 500 characters)`); anything else
+  is cut at a word, ending in `…`. An evidence job's note still lists what
+  the job wrote in full.
 - **No progress after a refusal.** A rework whose changes (since the commit
   that was refused) touch none of the files the refusal named (or, after a
   red gate, none of the tests it named) is not submitted: it counts as a

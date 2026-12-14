@@ -36,7 +36,7 @@ pub fn submitted(show: &Value) -> Option<Submitted> {
         .next_back()
 }
 
-fn tokens(evidence: &str) -> impl Iterator<Item = &str> {
+pub fn tokens(evidence: &str) -> impl Iterator<Item = &str> {
     evidence
         .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
         .filter(|t| !t.is_empty())

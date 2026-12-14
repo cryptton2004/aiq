@@ -61,4 +61,6 @@ pub const FEATURES: &[&str] = &[
     "gate-memory-hold",
     "timeout-peak",
     "exact-test-keys",
+    "isolated-collect",
+    "ait-limits",
 ];

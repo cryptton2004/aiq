@@ -327,6 +327,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut rows = Vec::new();
     let mut running = 0;
     for (job, id, state, pid, token, program, started, session, data) in open {
+        crate::isolate::at(job, &id);
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
         // A process not found is looked at again before it counts as gone.
         let seen = if state == "exited" {

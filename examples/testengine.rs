@@ -213,7 +213,8 @@ fn main() {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
                 let _ = std::fs::write(to, format!("upheld: {n}\n"));
             }
-            ["repoint", n, ev] => {
+            ["repoint", n, ev @ ..] => {
+                let ev = ev.join(" ");
                 let to = std::env::var("AIQ_EVIDENCE").unwrap_or_default();
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)

@@ -99,7 +99,10 @@ gate, workers, and a smoke test.
    later, or drop it. Points never count as open items or pause builds.
    A worker lost to a crash, a reboot or an aiq update is restarted
    without charging the work, and parked as an aiq fault after
-   `fault_retries`. With `triage_jobs = on` (off by default), a stop
+   `fault_retries`. An error on one finished job never stops the tick:
+   it is logged, the rest of the work goes on, and a second one parks
+   that issue as an aiq fault. Titles, evidence and criteria are fitted
+   to ait's length limits before aiq writes them. With `triage_jobs = on` (off by default), a stop
    that would wait on you (a build or review stopped twice, a finish
    refused twice for a cause other than review, an aiq fault, a question while planning jobs are off)
    first goes to a triage worker on another model. It may only propose
