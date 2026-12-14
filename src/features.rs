@@ -63,4 +63,6 @@ pub const FEATURES: &[&str] = &[
     "exact-test-keys",
     "isolated-collect",
     "ait-limits",
+    "tooling-approval",
+    "gate-flaky-file",
 ];

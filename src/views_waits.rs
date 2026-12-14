@@ -104,7 +104,9 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             crate::overview::issues(&ov, "idea").chain(crate::overview::issues(&ov, "planned"));
         for i in ideas.take(30) {
             let id = i["id"].as_str().unwrap_or("");
-            if let Some(why) = crate::overview::unpromoted(cfg, i) {
+            if let Some(why) = crate::overview::unpromoted(cfg, i)
+                && !crate::tooling::approved(repo, id)?
+            {
                 items.push(json!({"kind": "Idea to promote", "tone": "idea", "id": id,
                     "title": i["title"], "since": age(&i["created_at"]),
                     "ask": format!("Promote \"{}\"?", i["title"].as_str().unwrap_or(id)),
@@ -116,6 +118,35 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
                     "cmd": format!("ait state {id} planned")}));
             }
         }
+    }
+    // Tooling work waits for the owner's go before it is built.
+    let open: Vec<&Value> = ["ready", "planned", "idea"]
+        .iter()
+        .flat_map(|st| crate::overview::issues(&ov, st))
+        .collect();
+    for (id, _, at) in crate::tooling::waiting(repo)? {
+        let Some(i) = open.iter().find(|i| i["id"] == id.as_str()) else {
+            continue;
+        };
+        // Read again: a label or text changed since, or its parent got the go.
+        let Some(why) = crate::tooling::waits(repo, cfg, &id, &ait.show(&id)?)? else {
+            continue;
+        };
+        let why = why
+            .trim_start_matches("tooling work waits for the owner's go (")
+            .split("). NEXT:")
+            .next()
+            .unwrap_or("")
+            .to_string();
+        items.push(json!({"kind": "Tooling to approve", "tone": "idea", "id": id,
+            "title": i["title"], "since": age(&i["created_at"]), "waiting_since_ms": at,
+            "ask": format!("Build {id}, tooling work ({why})?"),
+            "headline": format!("Build {id}? It is tooling work"),
+            "facts": [fact("Why it waits", &why), fact("Issue", i["title"].as_str().unwrap_or(&id))],
+            "change": "Build it: aiq plans and builds it like any issue; its change to protected paths still waits for your allow after its gate.",
+            "why": "Work on the gate, its checks or aiq's config is built only on your go. If it is not specific to this project, ask for it as an aiq feature instead.",
+            "options": [opt("Build it", "approve", false), opt("Drop it", "drop", false)],
+            "cmd": format!("aiq approve {id}")}));
     }
     // Held publishes: the owner's checkout has the paths in the way.
     for q in &crate::status::queue_rows(repo, cfg)? {

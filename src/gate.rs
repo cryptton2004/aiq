@@ -144,14 +144,24 @@ pub struct Ran {
     pub failed: Vec<String>,
     /// `test-times.txt`: each test's seconds, as the gate reported them.
     pub times: Vec<(String, f64)>,
+    /// `flaky-tests.txt`: tests that failed and then passed on the gate's
+    /// own retry, as the gate reported them.
+    pub retried: Vec<String>,
 }
 
 /// The optional per-test times file a gate may write in `GATE_RESULTS_DIR`.
 pub const TIMES: &str = "test-times.txt";
 
+/// Passed, failed, timed and retried tests (see [`results`]).
+pub type Results = (Vec<String>, Vec<String>, Vec<(String, f64)>, Vec<String>);
+
+/// The optional file of tests the gate retried itself and that passed.
+pub const RETRIED: &str = "flaky-tests.txt";
+
 /// The results a finished gate step left in `results`: passed, failed and
-/// timed tests. Read the same way for a gate run here and on an agent.
-pub fn results(results: &Path) -> (Vec<String>, Vec<String>, Vec<(String, f64)>) {
+/// timed tests, and those the gate's own retry passed. Read the same way
+/// for a gate run here and on an agent.
+pub fn results(results: &Path) -> Results {
     let text = |f: &str| std::fs::read_to_string(results.join(f)).unwrap_or_default();
     let read = |f: &str| -> Vec<String> {
         text(f)
@@ -165,6 +175,13 @@ pub fn results(results: &Path) -> (Vec<String>, Vec<String>, Vec<(String, f64)>)
         read("passed-tests.txt"),
         read("failed-tests.txt"),
         parse_times(&text(TIMES)),
+        {
+            // Each test once per run.
+            let mut r = read(RETRIED);
+            let mut seen = std::collections::HashSet::new();
+            r.retain(|t| seen.insert(t.clone()));
+            r
+        },
     )
 }
 
@@ -217,6 +234,7 @@ pub fn run(
     let results = dir.join("results");
     // The evidence check shares this folder: only this step's times count.
     let _ = std::fs::remove_file(results.join(TIMES));
+    let _ = std::fs::remove_file(results.join(RETRIED));
     let mut c = proc::command(&words, gate)?;
     c.env("GATE_RESULTS_DIR", &results);
     if let Some(ait) = crate::ait::program(repo, cfg) {
@@ -245,7 +263,7 @@ pub fn run(
             "\n{HUNG}: no CPU use for {hang} minutes, so aiq stopped it"
         )?;
     }
-    let (passed, failed, times) = self::results(&results);
+    let (passed, failed, times, retried) = self::results(&results);
     Ok(Some(Ran {
         code: ended.code,
         hung: ended.hung,
@@ -253,6 +271,7 @@ pub fn run(
         passed,
         failed,
         times,
+        retried,
         log,
     }))
 }
@@ -276,4 +295,22 @@ pub fn red_text_of(code: Option<i32>, failed: &[String], minutes: u64) -> String
         names.push_str(&format!(" and {} more", failed.len() - 5));
     }
     format!("gate red: {} failed: {names} ({how})", failed.len())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_gates_own_retried_tests_are_read() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-retried-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("passed-tests.txt"), "A.One\nB.Two\n").unwrap();
+        std::fs::write(dir.join(super::RETRIED), "B.Two\r\n\n").unwrap();
+        let (passed, failed, times, retried) = super::results(&dir);
+        assert_eq!(passed, vec!["A.One", "B.Two"]);
+        assert!(failed.is_empty() && times.is_empty());
+        assert_eq!(retried, vec!["B.Two"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

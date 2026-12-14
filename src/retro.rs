@@ -250,6 +250,7 @@ fn brief(repo: &Repo, cfg: &Config, digest: &str, out: &Path) -> String {
          They become ideas the owner decides on. Change nothing yourself. Then stop.\n",
         out.display()
     );
+    t.push_str(&crate::tooling::brief(cfg, &repo.root));
     if let Some(file) = cfg.values.get("prompt.retro")
         && let Ok(text) = std::fs::read_to_string(repo.root.join(file))
     {
@@ -342,17 +343,22 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 return Ok(());
             }
             review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
-            let ideas = parse(
-                &std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default(),
-            );
+            let text = std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default();
+            let ideas = parse(&text);
             let me = ait.as_session(&session.unwrap_or_default());
             let prefix = prefix(repo, cfg)?;
             let mut filed = Vec::new();
             // An error once ideas are filed parks it: a second read would
             // file them twice.
             crate::isolate::writing(job)?;
-            for (title, body) in &ideas {
-                let v = me.call(&["add", &prefix, title, "--state", "idea", "--body", body])?;
+            // At most five proposals in all, `aiq:` lines first.
+            let aiq = crate::tooling::aiq_lines(&text);
+            crate::points::record_aiq(repo, "", job, &aiq)?;
+            for (title, body) in ideas.iter().take(5usize.saturating_sub(aiq.len())) {
+                let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, body]);
+                let mut a = vec!["add", &prefix, title, "--state", "idea", "--body", body];
+                a.extend(tag.iter().map(String::as_str));
+                let v = me.call(&a)?;
                 if let Some(id) = v["issue"]["id"].as_str() {
                     me.note(id, &format!("origin: agent retro job {job}"))?;
                     filed.push(id.to_string());
@@ -361,7 +367,11 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             c.execute(
                 "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
                 params![
-                    if filed.is_empty() { "failed" } else { "ok" },
+                    if filed.is_empty() && aiq.is_empty() {
+                        "failed"
+                    } else {
+                        "ok"
+                    },
                     now_i64(),
                     job
                 ],
@@ -372,9 +382,12 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 None,
                 "retro",
                 "filed",
-                json!({"job": job, "ideas": filed}),
+                json!({"job": job, "ideas": filed, "aiq": aiq.len()}),
             )?;
-            rows.push(json!({"kind": "retro", "job": job, "state": "filed", "ideas": filed}));
+            rows.push(
+                json!({"kind": "retro", "job": job, "state": "filed", "ideas": filed,
+                "aiq": aiq.len()}),
+            );
             Ok(())
         })();
         if let Err(e) = r {

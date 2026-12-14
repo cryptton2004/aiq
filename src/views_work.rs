@@ -214,9 +214,10 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
                 .map_err(|_| AiqError::usage("\"id\" must be the triage job's number"))?;
             crate::triage_apply::overrule(repo, cfg, job)
         }
-        k @ ("point_file" | "point_later" | "point_drop") => {
+        k @ ("point_file" | "point_later" | "point_drop" | "point_noted") => {
             crate::points::answer(&ait, repo, s(body, "id")?, &k["point_".len()..])
         }
+        "approve" => crate::tooling::approve(&ait, repo, cfg, s(body, "id")?),
         "allow" => {
             let id = s(body, "id")?;
             let r = crate::project::cmd_allow(repo, cfg, id)?.json;
@@ -269,6 +270,10 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
             };
             me.call(&["state", id, to, "--reason", "promoted by the owner"])?;
             owner(repo, id, "promoted", &format!("promoted to {to}"))?;
+            // Promoting tooling work is the go for it too: one touch.
+            if crate::tooling::matched(cfg, &repo.root, &show).is_some() {
+                crate::tooling::approve(&ait, repo, cfg, id)?;
+            }
             Ok(json!({"issue": id, "state": to}))
         }
         "drop" => {

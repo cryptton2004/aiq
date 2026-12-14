@@ -241,7 +241,13 @@ pub fn start(
                         return Ok(Err(json!({"issue": id, "state": "skipped",
                             "reason": format!("an open question waits for its answer: {}", crate::output::line(&q, 200))})));
                     }
-                    if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {
+                    // The owner's go for tooling work counts as their promotion.
+                    let why = match crate::guard::unpromoted(ait, cfg, id)? {
+                        Some(_) if crate::tooling::approved(repo, id)? => None,
+                        Some(w) => Some(w),
+                        None => crate::tooling::waits(repo, cfg, id, &ait.show(id)?)?,
+                    };
+                    if let Some(why) = why {
                         return Ok(Err(json!({"issue": id, "state": "skipped", "reason": why})));
                     }
                     if let Some(why) = crate::waits::waiting(ait, repo, id)? {

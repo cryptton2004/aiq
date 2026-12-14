@@ -364,11 +364,12 @@ ${d.answered.map(e => `<div class="line" style="grid-template-columns:110px minm
 // Review points left for later, one at a time (not counted as open).
 function points(d) {
   const p = d.points || {};
-  if (!p.waiting) return "";
+  const noted = (p.noted || []).length ? `<div class="sub">Noted for aiq (yours to take to aiq):</div>${p.noted.map(x => `<div class="sub mono">${esc(x.point)}</div>`).join("")}` : "";
+  if (!p.waiting) return noted ? `<section class="panel" aria-label="Noted for aiq" style="display:grid;gap:8px"><div class="ph"><h2>Noted for aiq</h2></div>${noted}</section>` : "";
   return `<section class="panel" aria-label="Review points" style="display:grid;gap:12px"><div class="ph"><h2>Review points</h2><span class="sub">one at a time; not counted as open, never pause builds</span></div>
 <article class="card" style="display:grid;gap:8px"><div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span class="tag">Point 1 of ${+p.waiting}</span><span class="mono" style="color:${C.blue}">${esc(p.id)}</span><span class="sub" style="margin-left:auto">${esc(when(p.at_ms))}</span></div>
 <div style="font-weight:600">${esc(p.headline)}</div><div class="sub mono">${esc(p.point)}</div>
-<div class="sub">The review did not block ${esc(p.id)} for it. File it and it becomes an idea discovered from ${esc(p.id)}; Later asks again after the others; Drop forgets it.</div>
+<div class="sub">${p.kind === "aiq" ? `A planning or retro job says aiq itself should do this${p.id ? " (while planning " + esc(p.id) + ")" : ""}; nothing was filed in the project. Noted: you take it to aiq; Later asks again after the others; Drop forgets it.` : `The review did not block ${esc(p.id)} for it. File it and it becomes an idea discovered from ${esc(p.id)}; Later asks again after the others; Drop forgets it.`}</div>${noted}
 <div style="display:flex;flex-wrap:wrap;gap:8px">${p.options.map(o => `<button class="opt" data-do="${esc(o.do)}" data-id="${esc(o.id)}" data-label="${esc(o.label)}">${esc(o.label)}</button>`).join("")}</div></article></section>`;
 }
 

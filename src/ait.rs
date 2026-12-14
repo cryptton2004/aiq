@@ -196,7 +196,9 @@ impl Ait {
 
     /// What `ait next` would offer for `prefix` (or any prefix), in order.
     pub fn next(&self, prefix: Option<&str>) -> Result<Vec<Value>> {
-        let mut args = vec!["next", "--limit", "20"];
+        // Past the first 20: issues that wait (tooling work, say) must not
+        // hide the ready work behind them.
+        let mut args = vec!["next", "--limit", "100"];
         if let Some(p) = prefix {
             args.extend(["--prefix", p]);
         }

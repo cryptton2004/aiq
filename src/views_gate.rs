@@ -241,6 +241,22 @@ pub fn page(p: &str, cfg: &Config, from: i64) -> Result<Page> {
             .map(|f| vec![f["test"].clone(), f["times"].clone()])
             .collect(),
     ));
+    let retried = crate::flaky::gate_retried(p, from)?;
+    if !retried.is_empty() {
+        let mut t = table(
+            "Passed on the gate's own retry",
+            &["Test", "Runs", "Last"],
+            retried
+                .iter()
+                .map(|r| vec![r["test"].clone(), r["runs"].clone(), r["last_ms"].clone()])
+                .collect(),
+        );
+        t["note"] = json!(
+            "from the gate's flaky-tests.txt: tests that failed and passed when the gate retried \
+             them itself; reported only, aiq charges nothing differently"
+        );
+        tables.push(t);
+    }
     let mut confirmed = table(
         "Confirmed flaky tests",
         &[

@@ -14,6 +14,11 @@
 //! A point is a `review` `point` event (`point`, `parent`, `review`); its
 //! number is the event's. The owner's answer is kv `point:<n>`; "later"
 //! sets kv `point_later:<n>` to the time, which sends it to the back.
+//!
+//! Planning and retro jobs' `aiq: <title> | <why>` lines (needs that belong
+//! in aiq, not in the project) are points of their own (`aiq` `point`
+//! events): aiq files nothing for them; the owner marks each noted, puts it
+//! off, or drops it.
 
 use crate::ait::Ait;
 use crate::config::Repo;
@@ -33,6 +38,23 @@ pub fn record(
     job: i64,
     points: &[String],
 ) -> Result<usize> {
+    record_as(repo, "review", parent, review, job, points)
+}
+
+/// Records the `aiq:` lines of planning or retro job `job` (about `issue`,
+/// empty for a retro) for the owner, once per job.
+pub fn record_aiq(repo: &Repo, issue: &str, job: i64, lines: &[String]) -> Result<usize> {
+    record_as(repo, "aiq", issue, "", job, lines)
+}
+
+fn record_as(
+    repo: &Repo,
+    kind: &str,
+    parent: &str,
+    review: &str,
+    job: i64,
+    points: &[String],
+) -> Result<usize> {
     if points.is_empty() {
         return Ok(0);
     }
@@ -40,9 +62,9 @@ pub fn record(
     db::write(&c, |c| {
         let seen: i64 = c
             .query_row(
-                "SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = 'review'
+                "SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = ?3
                  AND to_state = 'point' AND json_extract(data, '$.job') = ?2",
-                params![repo.project, job],
+                params![repo.project, job, kind],
                 |r| r.get(0),
             )
             .db()?;
@@ -54,8 +76,8 @@ pub fn record(
                 json!({"point": p, "parent": parent, "review": review, "job": job, "line": i + 1});
             c.execute(
                 "INSERT INTO events(at_ms, project, issue, kind, to_state, data)
-                 VALUES (?1, ?2, ?3, 'review', 'point', ?4)",
-                params![now_i64(), repo.project, parent, d.to_string()],
+                 VALUES (?1, ?2, NULLIF(?3, ''), ?5, 'point', ?4)",
+                params![now_i64(), repo.project, parent, d.to_string(), kind],
             )
             .db()?;
         }
@@ -71,6 +93,8 @@ struct Point {
     text: String,
     at: i64,
     later: i64,
+    /// A need for aiq (`aiq:` line), not a review point.
+    aiq: bool,
 }
 
 fn open(repo: &Repo) -> Result<Vec<Point>> {
@@ -78,11 +102,11 @@ fn open(repo: &Repo) -> Result<Vec<Point>> {
     let mut st = c
         .prepare(
             "SELECT e.seq, COALESCE(e.issue, ''), COALESCE(json_extract(e.data, '$.point'), ''),
-                    e.at_ms, CAST(COALESCE(l.value, '0') AS INTEGER)
+                    e.at_ms, CAST(COALESCE(l.value, '0') AS INTEGER), e.kind = 'aiq'
              FROM events e
              LEFT JOIN kv d ON d.project = e.project AND d.key = 'point:' || e.seq
              LEFT JOIN kv l ON l.project = e.project AND l.key = 'point_later:' || e.seq
-             WHERE e.project = ?1 AND e.kind = 'review' AND e.to_state = 'point'
+             WHERE e.project = ?1 AND e.kind IN ('review', 'aiq') AND e.to_state = 'point'
              AND d.key IS NULL",
         )
         .db()?;
@@ -94,6 +118,7 @@ fn open(repo: &Repo) -> Result<Vec<Point>> {
                 text: r.get(2)?,
                 at: r.get(3)?,
                 later: r.get(4)?,
+                aiq: r.get(5)?,
             })
         })
         .db()?
@@ -121,10 +146,28 @@ fn title(parent: &str, point: &str) -> String {
 /// all, for Waits on me. Only `{"waiting": 0}` when none waits.
 pub fn view(repo: &Repo) -> Result<Value> {
     let v = open(repo)?;
+    let noted = noted(repo)?;
     let Some(p) = v.first() else {
-        return Ok(json!({"waiting": 0}));
+        return Ok(json!({"waiting": 0, "noted": noted}));
     };
     let n = p.n.to_string();
+    if p.aiq {
+        return Ok(json!({
+            "waiting": v.len(),
+            "n": p.n,
+            "id": p.parent,
+            "point": p.text,
+            "at_ms": p.at,
+            "kind": "aiq",
+            "noted": noted,
+            "headline": format!("For aiq: {}", p.text.split('|').next().unwrap_or("").trim()),
+            "options": [
+                {"label": "Noted", "do": "point_noted", "id": n},
+                {"label": "Later", "do": "point_later", "id": n},
+                {"label": "Drop it", "do": "point_drop", "id": n},
+            ],
+        }));
+    }
     Ok(json!({
         "waiting": v.len(),
         "n": p.n,
@@ -138,6 +181,29 @@ pub fn view(repo: &Repo) -> Result<Value> {
             {"label": "Drop it", "do": "point_drop", "id": n},
         ],
     }))
+}
+
+/// The needs for aiq the owner marked noted, newest first (at most 10):
+/// kept in aiq.db, so they stay listed after a restart.
+fn noted(repo: &Repo) -> Result<Vec<Value>> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT e.seq, COALESCE(e.issue, ''), COALESCE(json_extract(e.data, '$.point'), ''), e.at_ms
+             FROM events e JOIN kv d ON d.project = e.project AND d.key = 'point:' || e.seq
+             WHERE e.project = ?1 AND e.kind = 'aiq' AND e.to_state = 'point' AND d.value = 'noted'
+             ORDER BY e.seq DESC LIMIT 10",
+        )
+        .db()?;
+    st.query_map(params![repo.project], |r| {
+        Ok(
+            json!({"n": r.get::<_, i64>(0)?, "id": r.get::<_, String>(1)?,
+            "point": r.get::<_, String>(2)?, "at_ms": r.get::<_, i64>(3)?}),
+        )
+    })
+    .db()?
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .db()
 }
 
 /// The owner's answer to point `n`: `file`, `later` or `drop`.
@@ -159,9 +225,15 @@ pub fn answer(ait: &Ait, repo: &Repo, n: &str, how: &str) -> Result<Value> {
             db::kv_set(&c, &repo.project, &key, &now_i64().to_string())?;
             json!({"point": seq, "state": "later"})
         }
-        "drop" => {
-            db::kv_set(&c, &repo.project, &format!("point:{seq}"), "dropped")?;
-            json!({"point": seq, "state": "dropped"})
+        "drop" | "noted" => {
+            let state = if how == "drop" { "dropped" } else { "noted" };
+            db::kv_set(&c, &repo.project, &format!("point:{seq}"), state)?;
+            json!({"point": seq, "state": state})
+        }
+        "file" if p.aiq => {
+            return Err(AiqError::usage(
+                "a need for aiq is not filed in the project: mark it noted, later or dropped",
+            ));
         }
         "file" => {
             // Claimed first: a second answer finds it taken. A filing that
@@ -209,7 +281,7 @@ pub fn answer(ait: &Ait, repo: &Repo, n: &str, how: &str) -> Result<Value> {
     };
     events::append(
         repo,
-        Some(&p.parent),
+        Some(p.parent.as_str()).filter(|s| !s.is_empty()),
         "owner",
         &format!("point-{}", out["state"].as_str().unwrap_or(how)),
         json!({"reason": format!("review point {seq}: {}", what(&p.text)), "point": seq,

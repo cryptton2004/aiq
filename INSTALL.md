@@ -81,6 +81,11 @@ and the slowest tests with their trend. Lines without a tab, an empty key,
 or a time that is not a number of zero or more are skipped. A holdout
 command may write one too; its tests show as `holdout:<key>`.
 
+If your gate retries failed tests itself, let it write `flaky-tests.txt` to
+`GATE_RESULTS_DIR` too: one test key per line, each a test that failed and
+then passed on that retry. It is optional. The Gate page lists them
+("Passed on the gate's own retry"); they change nothing aiq charges.
+
 Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.
@@ -91,6 +96,15 @@ them waits for the owner's `aiq allow`, which approves that change as it is
 the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
 protect.
+
+Work on those paths, the gate and its checks, is tooling work: an issue
+labelled `tooling` (the `tooling_label` key; `off` turns this off), or whose
+title, body or criteria name a protected path, is not planned or built until
+the owner runs `aiq approve <ID>` (or presses **Build it** on Waits on me, or
+delegates it).
+Its change still waits for `aiq allow` after its gate. A need that is not
+specific to your project (rechecks, flaky tests, review inputs, gate time)
+is better asked for as an aiq feature than built in the project.
 
 Optionally, set `recheck` to a command that runs only the tests named in
 `GATE_CITED_TESTS` and writes `passed-tests.txt` / `failed-tests.txt` to
@@ -490,6 +504,7 @@ not the one `build.ps1` leaves in this repository.
 | `aiq land <rev>` | queues a commit and publishes it to main if it can go now |
 | `aiq status [--line]` | what is held and why, stalls, why slots are idle (the same reason dispatch has) |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |
+| `aiq approve <ID>` | lets tooling work (labelled `tooling`, or naming a protected path) be planned and built |
 | `aiq allow <ID>` | lets an issue's change to protected paths land, as that change is now |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
 | `aiq unpark <ID>` | integrates again an issue parked because its green gate did not publish (see `AIQ_HOME/logs/run.log` for what `aiq run` saw) |

@@ -47,7 +47,16 @@ pub fn cmd_start(repo: &Repo, cfg: &Config, id: &str, as_: Option<&str>) -> Resu
     let show = ait.show(id)?;
     let g = match holds(&show, &s) {
         Ok(g) => g,
-        Err(_) => me.claim(id, 8)?["claim"]["generation"].to_string(),
+        Err(_) => {
+            // Tooling work waits for the owner's go here too.
+            if let Some(why) = crate::tooling::waits(repo, cfg, id, &show)? {
+                return Err(
+                    AiqError::new("REFUSED", format!("cannot start {id}: {why}"))
+                        .next(format!("aiq approve {id}")),
+                );
+            }
+            me.claim(id, 8)?["claim"]["generation"].to_string()
+        }
     };
     let branch = reconcile::task_branch(cfg, id);
     let dir = launch::task_worktree(repo, cfg, id, &branch)?;
