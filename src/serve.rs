@@ -317,7 +317,12 @@ pub fn respond<S: Write>(h: &Here, s: &mut S, req: &Req, origin_ok: bool) -> boo
         .filter(|r| matches!(*r, "24h" | "7d" | "30d"))
         .unwrap_or("24h")
         .to_string();
-    let r = route(h, req, &parts, &range);
+    // A read uses one aiq.db connection and asks git each thing once.
+    let r = if req.method == "GET" {
+        crate::db::shared(|| crate::git::remembered(|| route(h, req, &parts, &range)))
+    } else {
+        route(h, req, &parts, &range)
+    };
     let restart = r.as_ref().is_ok_and(|v| v["restart"] == true);
     let (code, body) = match r {
         Ok(v) => (200, v),

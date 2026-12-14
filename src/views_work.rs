@@ -7,6 +7,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
+use crate::git;
 use crate::views::log;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -326,7 +327,14 @@ fn fix_link(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Value> {
                 fixed.push(json!({"id": id, "text": "released the claim its gone worker left"}));
             }
             // In review with its branch gone: there is nothing to review.
-            "branch" => {
+            // Asked again first: the listing may be older than the branch.
+            "branch"
+                if git::commit(
+                    &repo.root,
+                    &format!("refs/heads/{}", crate::reconcile::task_branch(cfg, id)),
+                )?
+                .is_none() =>
+            {
                 ait.call(&[
                     "state",
                     id,
@@ -337,6 +345,8 @@ fn fix_link(repo: &Repo, cfg: &Config, ait: &Ait) -> Result<Value> {
                 ])?;
                 fixed.push(json!({"id": id, "text": "sent back to ready: its branch is gone"}));
             }
+            // Its branch is back: nothing to repair.
+            "branch" => {}
             _ => left.push(m.clone()),
         }
     }

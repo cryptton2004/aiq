@@ -6,7 +6,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::now_i64;
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -63,13 +63,20 @@ pub fn events_between(
 }
 
 /// First build to publish (ms) for each issue published in `from..until`.
+/// Each issue's first build is found once, in one pass over the jobs: a
+/// lookup per publish rescanned every job and made the Bridge take seconds.
 pub fn lead_times_between(project: &str, from: i64, until: i64) -> Result<Vec<i64>> {
     let c = db::open()?;
+    lead_times_in(&c, project, from, until)
+}
+
+fn lead_times_in(c: &Connection, project: &str, from: i64, until: i64) -> Result<Vec<i64>> {
     let mut st = c
         .prepare(
-            "SELECT p.at_ms - (SELECT MIN(started) FROM jobs j WHERE j.project = p.project
-                 AND j.kind = 'build' AND j.issue = p.issue)
-             FROM events p WHERE p.project = ?1 AND p.kind = 'publish' AND p.to_state = 'published'
+            "WITH first AS (SELECT issue, MIN(started) AS at FROM jobs
+                 WHERE project = ?1 AND kind = 'build' GROUP BY issue)
+             SELECT p.at_ms - first.at FROM events p LEFT JOIN first ON first.issue = p.issue
+             WHERE p.project = ?1 AND p.kind = 'publish' AND p.to_state = 'published'
                AND p.at_ms >= ?2 AND p.at_ms < ?3",
         )
         .db()?;
@@ -546,4 +553,41 @@ pub fn idle_hours_between(project: &str, from: i64, until: i64) -> Result<Slots>
         idle_none: h(without),
         scheduled: h(all),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lead_time_runs_from_each_issues_first_build() {
+        let c = db::memory().unwrap();
+        let job = |p: &str, kind: &str, issue: &str, started: i64| {
+            c.execute(
+                "INSERT INTO jobs(project, kind, issue, state, token, started) VALUES (?1, ?2, ?3, 'ok', 't', ?4)",
+                params![p, kind, issue, started],
+            )
+            .unwrap();
+        };
+        let publish = |p: &str, issue: &str, at: i64| {
+            c.execute(
+                "INSERT INTO events(at_ms, project, issue, kind, to_state) VALUES (?1, ?2, ?3, 'publish', 'published')",
+                params![at, p, issue],
+            )
+            .unwrap();
+        };
+        job("demo", "build", "APP-1", 100);
+        job("demo", "build", "APP-1", 50); // built twice: the first counts
+        job("demo", "review", "APP-1", 10); // not a build
+        job("shop", "build", "APP-1", 5); // another project
+        job("demo", "build", "APP-2", 300);
+        publish("demo", "APP-1", 1_000);
+        publish("demo", "APP-2", 1_300);
+        publish("demo", "APP-3", 1_400); // never built here: no lead time
+        publish("demo", "APP-2", 5_000); // outside the window
+        publish("shop", "APP-1", 1_000); // another project
+        let mut v = lead_times_in(&c, "demo", 0, 2_000).unwrap();
+        v.sort_unstable();
+        assert_eq!(v, vec![950, 1_000]);
+    }
 }
