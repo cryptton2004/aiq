@@ -111,6 +111,7 @@ mod tick;
 mod tiers;
 mod timeout;
 mod tls;
+mod topmem;
 mod touches;
 mod triage;
 mod triage_apply;

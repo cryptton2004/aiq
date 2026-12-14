@@ -173,6 +173,20 @@ pub fn sample(
         m[k] = mm[k].clone();
     }
     took.insert("machine".into(), json!(ms(t)));
+    // At a peak, who uses the memory: once per 10 minutes, in the budget.
+    let peak = m["mem"].as_f64().is_some_and(|v| v >= crate::topmem::PEAK);
+    let top_last = db::kv_get(&c, "*", "top_last")?
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    if peak && now - top_last >= crate::topmem::EVERY_MS && left() {
+        let t = std::time::Instant::now();
+        let top = crate::topmem::snapshot(&home, BUDGET.saturating_sub(start.elapsed()));
+        if !top.is_empty() {
+            m["top"] = json!(top);
+            db::kv_set(&c, "*", "top_last", &now.to_string())?;
+        }
+        took.insert("top".into(), json!(ms(t)));
+    }
     // No ait call outlives the sample's budget.
     let limit = || AIT_LIMIT.min(BUDGET.saturating_sub(start.elapsed()));
     // Each project: its numbers from aiq.db.

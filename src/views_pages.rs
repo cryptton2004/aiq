@@ -13,6 +13,28 @@ fn card(label: &str, value: impl ToString, note: impl ToString) -> Value {
     json!({"label": label, "value": value.to_string(), "note": note.to_string()})
 }
 
+/// The biggest memory users at the window's last peak (crate::topmem).
+fn peak_users(samples: &[(i64, Value)]) -> Vec<Value> {
+    let Some((at, d)) = samples.iter().rev().find(|(_, d)| d["top"].is_array()) else {
+        return Vec::new();
+    };
+    let rows = d["top"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|t| vec![t["name"].clone(), t["count"].clone(), t["mb"].clone()])
+        .collect();
+    vec![table(
+        &format!(
+            "Biggest memory users at the last peak ({}, memory {}%)",
+            crate::holds::clock(*at),
+            d["mem"]
+        ),
+        &["Name", "Processes", "MB"],
+        rows,
+    )]
+}
+
 fn table(title: &str, columns: &[&str], rows: Vec<Vec<Value>>) -> Value {
     json!({"title": title, "columns": columns, "rows": rows})
 }
@@ -276,7 +298,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                     {"name": "worker processes", "values": pick("children")},
                     {"name": "tick ms", "values": pick("tick_ms")},
                 ]}),
-                vec![],
+                peak_users(&s),
             )
         }
         "agents" => {

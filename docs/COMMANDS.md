@@ -1675,9 +1675,9 @@ them. A page you open again shows its last answer at once, with a
   `cached`. A batch run's time is shared evenly between its issues, here
   and on Cost; a gate of main alone counts in the totals and is no
   issue's. A ship's runs are each of its issues' runs since that issue
-  last landed, looked up to 7 days before the window), Machines (CPU, memory, free disk, worktree size,
+  last landed, looked up to 7 days before the window), Machines (CPU, memory, commit, free disk, worktree size,
   worker processes and tick time from the samples `aiq run` takes each
-  minute), Agents (per engine, model and job kind: runs, exit 0, tokens,
+  minute, and the biggest memory users at the last peak), Agents (per engine, model and job kind: runs, exit 0, tokens,
   money; review reject rate and findings per lens; shown only, aiq does not
   re-route by it), Cost (tokens, new tokens and cache reads, money and money per publish,
   tokens per day in UTC days, costliest jobs, costliest issues
@@ -1829,8 +1829,10 @@ optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
 paused, breaker) once a minute for the charts and the Machines page, on a
 thread of its own. A sample takes at most about 30 seconds: the machine
-first (CPU, memory and free disk, from one OS call of at most 20 s), then
-aiq.db, then ait (each call at most 20 s and never past the 30 seconds).
+first (CPU, memory, commit and free disk, from one OS call of at most
+20 s; when memory in use is 90% or more, at most once per 10 minutes, also
+the 15 process names using the most memory, grouped by name, with no
+command lines), then aiq.db, then ait (each call at most 20 s and never past the 30 seconds).
 A stage that would start later is skipped and listed in the sample's
 `skipped`; each sample records how long its stages took (`took_ms`) and a
 stage's error (`error`). A sample's rows are written together. A sample
@@ -2006,6 +2008,8 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/overtime.rs` | a build stopped at its time limit: one short continuation if it committed |
 | `src/stops.rs` | how many times an issue's builds were stopped since it last moved on |
 | `src/recount.rs` | older jobs' tokens counted again from their logs |
+| `src/gatemem.rs` | memory headroom for gates, and the build limit while one runs |
+| `src/topmem.rs` | the biggest memory users at a peak |
 | `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
 | `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
 | `src/review/verdict.rs` | reading a reviewer's verdict file and a refutation, and whether a fail is concrete |
