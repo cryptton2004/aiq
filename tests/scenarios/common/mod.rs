@@ -82,7 +82,10 @@ fn git_env(c: &mut Command, home: &Path) {
         .env("CLAUDE_CONFIG_DIR", home.join("claude"))
         .env_remove("AIQ_FAULT")
         .env_remove("AIQ_FAULT_ERR")
-        .env_remove("AIQ_CONFIG");
+        .env_remove("AIQ_CONFIG")
+        // A developer's shell must not point a scenario at a real tracker.
+        .env_remove("AIT_DB")
+        .env_remove("AIT_CONFIG");
 }
 
 /// A temporary repository: `<dir>/demo` is the main worktree (the owner's
@@ -90,14 +93,16 @@ fn git_env(c: &mut Command, home: &Path) {
 pub struct T {
     pub dir: PathBuf,
     pub repo: PathBuf,
-    /// Set on the first `T` of a test: when the scenario started and the
-    /// seconds it may take (see `Drop for T`).
-    clock: Option<(Instant, std::cell::Cell<u64>)>,
+    /// Set on the first `T` of a test: when the scenario started (see
+    /// `Drop for T`). Keep that first `T` alive to the end of the test.
+    clock: Option<Instant>,
 }
 
 thread_local! {
     /// Whether this test thread already has its timed `T`.
     static TIMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The seconds this test thread's scenario may take.
+    static BUDGET: std::cell::Cell<u64> = const { std::cell::Cell::new(BUDGET_SECS) };
 }
 
 /// The seconds a scenario may take by default. Each scenario covers one
@@ -118,8 +123,11 @@ impl T {
         std::fs::write(dir.join("gitconfig"), "").unwrap();
         let repo = dir.join("demo");
         std::fs::create_dir_all(&repo).unwrap();
-        let clock = (!TIMED.with(|c| c.replace(true)))
-            .then(|| (Instant::now(), std::cell::Cell::new(BUDGET_SECS)));
+        let first = !TIMED.with(|c| c.replace(true));
+        if first {
+            BUDGET.with(|b| b.set(BUDGET_SECS));
+        }
+        let clock = first.then(Instant::now);
         let t = T { dir, repo, clock };
         t.git(&["init", "-q", "-b", "main"]);
         t.git(&["config", "core.autocrlf", "false"]);
@@ -239,12 +247,11 @@ impl T {
 }
 
 impl T {
-    /// Gives this scenario `secs` seconds instead of `BUDGET_SECS`. Only
-    /// for a wait aiq cannot shorten (say why at the call).
+    /// Gives this scenario (whichever of its `T`s is called) `secs`
+    /// seconds instead of `BUDGET_SECS`. Only for a wait aiq cannot
+    /// shorten (say why at the call).
     pub fn budget(&self, secs: u64) {
-        if let Some((_, b)) = &self.clock {
-            b.set(secs);
-        }
+        BUDGET.with(|b| b.set(secs));
     }
 }
 
@@ -254,7 +261,7 @@ impl Drop for T {
             return;
         }
         let _ = std::fs::remove_dir_all(&self.dir);
-        let Some((start, budget)) = &self.clock else {
+        let Some(start) = &self.clock else {
             return;
         };
         TIMED.with(|c| c.set(false));
@@ -280,7 +287,7 @@ impl Drop for T {
             .ok()
             .and_then(|v| v.trim().parse::<f64>().ok());
         if let Some(scale) = scale {
-            let allowed = budget.get() as f64 * scale;
+            let allowed = BUDGET.with(|b| b.get()) as f64 * scale;
             assert!(
                 secs <= allowed,
                 "scenario {name} took {secs:.0} s, over its budget of {allowed:.0} s: \

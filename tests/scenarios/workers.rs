@@ -1456,18 +1456,16 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
 
 #[test]
 fn the_run_gates_beside_scheduling_and_a_full_review_lane_holds_builds() {
-    let t = T::tenant("resume");
-    // boot_budget is above the fresh session's start-up (175) and below
-    // the resume's first request, which replays the history (90,175).
-    // Items this scene leaves waiting on the owner must not hold its later
-    // builds: the needs-you hold has its own scenario.
-    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
-    planning_on(&t, true);
+    // One worker, so a gate that held a worker slot would hold the build.
+    let t = T::tenant("spaced");
+    t.with_engine("workers = 1\n");
 
     // The gate runs beside scheduling in `aiq run`: a ready issue starts
     // building while a slow gate is still running (seen
     // 2026-12-03: builders waited out every 45-minute gate).
-    std::fs::write(t.ctl(), "sleep 12\n").unwrap();
+    // The gate holds until the test lets it go, after it saw the build.
+    let release = t.dir.join("gate.release");
+    std::fs::write(t.ctl(), format!("waitfile {}\n", release.display())).unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
         "build write b.txt b\nbuild commit\nbuild check test:B.Works\nverify verdict pass\n",
@@ -1482,8 +1480,8 @@ fn the_run_gates_beside_scheduling_and_a_full_review_lane_holds_builds() {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null()),
     );
-    let began = std::time::Instant::now();
-    // Either may start first; both are under way before the gate ends.
+    // Either may start first; the build starts while the gate still runs
+    // (it cannot end before the test releases it).
     common::agent::wait_for(|| {
         t.gate_calls().len() > gates
             && t.engine_calls()
@@ -1491,10 +1489,7 @@ fn the_run_gates_beside_scheduling_and_a_full_review_lane_holds_builds() {
                 .any(|l| l.starts_with(&format!("issue={b} ")))
     });
     assert_eq!(t.issue(&g)["issue"]["state"], "in_review");
-    assert!(
-        began.elapsed().as_secs() < 12,
-        "the build waited for the gate"
-    );
+    std::fs::write(&release, "go").unwrap();
     common::agent::wait_for(|| t.issue(&g)["issue"]["state"] == "done");
     drop(run);
 
@@ -1661,13 +1656,10 @@ fn the_run_gates_beside_scheduling_and_a_full_review_lane_holds_builds() {
 
 #[test]
 fn a_review_that_sends_work_back_reaches_the_builder() {
-    let t = T::tenant("resume");
-    // boot_budget is above the fresh session's start-up (175) and below
-    // the resume's first request, which replays the history (90,175).
-    // Items this scene leaves waiting on the owner must not hold its later
-    // builds: the needs-you hold has its own scenario.
-    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
-    planning_on(&t, true);
+    // As the story this scene came from left it: one worker, and one failed
+    // job opens the breaker, so any failure that counts would show.
+    let t = T::tenant("lost");
+    t.with_engine("workers = 1\nneeds_you_max = 100\nbreaker_failures = 1\n");
 
     // The builder's session is gone when the review sends the work back:
     // the resume dies in 0 ms. aiq goes on at once in a fresh session on

@@ -10,7 +10,8 @@
 //! `nocite <key>` (exit 1 as a gate that finds no such test, when the
 //! criteria cite that key), `times N` (test-times.txt with `Times.T1`..`Times.TN`
 //! at `i.5` seconds each, plus lines a reader must skip), `sleep N`
-//! (seconds, at most 30, before it ends), `say <text>` (a line of the
+//! (seconds, at most 30, before it ends), `waitfile <path>` (wait, at most
+//! 30 s, until that file exists), `say <text>` (a line of the
 //! gate's output, as a real gate names its failing step). By default every cited test is
 //! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
 //! was given.
@@ -94,6 +95,14 @@ fn main() {
             (Some("sleep"), Some(n)) => std::thread::sleep(std::time::Duration::from_secs(
                 n.parse::<u64>().unwrap_or(1).min(30),
             )),
+            (Some("waitfile"), Some(p)) => {
+                let start = std::time::Instant::now();
+                while !std::path::Path::new(p).exists()
+                    && start.elapsed() < std::time::Duration::from_secs(30)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
             (Some("redif"), Some(p)) if std::path::Path::new(p).exists() => {
                 code = 1;
                 failed.push(p.to_string());

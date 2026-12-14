@@ -64,10 +64,10 @@ jobs:
             sha="$(git rev-parse "$sha^")"
           fi
           for i in $(seq 1 50); do
-            # Only push and manual runs: they test the commit itself (a pull
+            # Only push and manual runs on main: they test the commit itself (a pull
             # request run tests it merged into its base branch).
             runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=100" \
-              --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")]
+              --jq '[.workflow_runs[] | select(.head_branch == "main" and (.event == "push" or .event == "workflow_dispatch"))]
                     | if any(.conclusion == "success") then "success"
                       elif any(.status != "completed") then "running"
                       else "none" end')"
