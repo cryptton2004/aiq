@@ -910,9 +910,15 @@ workers; nobody needs to be at the PC.
   line). The job's data says which was chosen and why (`session_choice`).
 - **Token ceiling.** Every build job, the first build as well as rework
   and any resume, on this PC or on an agent, may read at most three times
-  the project's median first build (its last 20 that finished; at least
-  1,000,000 tokens; 5,000,000 until three first builds finished), counting
-  cache reads and subagents. `first_build_ceiling = off` lifts it for first
+  the project's median first build (at least 1,000,000 tokens; 5,000,000
+  until three first builds are measured), counting cache reads and
+  subagents. The median is taken over the last 20 first builds that either
+  finished or were stopped at the ceiling; one stopped there needed at
+  least what it read, so it never pulls the ceiling down. When stopped
+  builds leave the median unknown, the last known ceiling holds. Builds
+  stopped for other reasons, and older builds whose logs are gone, are
+  left out. Older jobs are counted again from their logs, a few each tick,
+  newest first. `first_build_ceiling = off` lifts it for first
   builds only. It is a limit per job: past it the job is stopped
   (`stopped at the token ceiling: N tokens read, over its ceiling of C
   (<where C comes from>)`; older aiq wrote `stopped at the rework ceiling:

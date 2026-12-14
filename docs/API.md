@@ -264,7 +264,13 @@ part of the contract yet.
   `stretches` (results in the log), `complete` (false when requests
   followed the last result) and `last_result_usage` (the engine's last
   figure as written). A job stopped after its last result is priced from
-  its whole usage, or its money is unknown when no price matches. Feature
+  its whole usage, or its money is unknown when no price matches. Older
+  jobs are counted again from their logs (`engine_result.recounted`); one
+  whose log is gone keeps its figure and gains `tokens_partial: true`. The
+  token ceiling's median now counts first builds stopped at the ceiling as
+  needing at least what they read; when they leave it unknown, the stop
+  reason names `the last known ceiling (<n> of the last first builds were
+  stopped at the ceiling, so the median is not known)`. Feature
   `whole-job-tokens`.
 
 - **2026-12-13, api 1**: `review_rounds` defaults to 2: the

@@ -76,6 +76,7 @@ mod publish;
 mod queue;
 mod recheck;
 mod reconcile;
+mod recount;
 mod redgate;
 mod redwords;
 mod refine;

@@ -608,7 +608,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build usage 6000000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
+        "on 1 build stretch 2500000\non 1 build usage 3500000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
     )
     .unwrap();
     let v = t.ready("Advised", "it is done");
@@ -619,7 +619,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             && why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
         "{why}"
     );
-    // Killed before its final result, the job still records what it read.
+    // Killed after one stretch's result and another request, the job
+    // records every stretch and what followed (until 2026-12-14 only the
+    // last result counted: 2,500,000).
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
     let read: i64 = db
         .query_row(
@@ -628,7 +630,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(read >= 6_000_000, "{read}");
+    assert_eq!(read, 6_000_000);
     let o = t.tick_until(&fast, |o| {
         state(o, &v) == "resumed"
             && worker(o, &v).unwrap()["reason"]

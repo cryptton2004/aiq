@@ -182,7 +182,17 @@ pub fn launch(
     let (ceiling, ceiling_why) = if first && !cfg.on("first_build_ceiling") {
         (0, String::new())
     } else {
-        crate::rework::ceiling(first_builds(&repo.project)?)
+        let (c, why, known) = crate::rework::ceiling(&first_builds(&repo.project)?);
+        if known {
+            let k = db::open()?;
+            db::kv_set(
+                &k,
+                &repo.project,
+                crate::rework::LAST_CEILING,
+                &c.to_string(),
+            )?;
+        }
+        (c, why)
     };
     let data = json!({
         "words": words,

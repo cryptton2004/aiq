@@ -226,8 +226,9 @@ held for you does not stop new builds. Set `stop_advice` to the words you
 would give a builder that aiq stopped twice (no output, a repeated call,
 its ceiling): aiq then tries once more in a fresh session with them before
 asking you. Every build stops once it has read three times the project's
-median first build (5,000,000 tokens until three first builds finished) and
-carries on in a fresh session; `first_build_ceiling = off` lifts that for
+median first build, counting every token the whole job read (5,000,000
+tokens until three first builds are measured; a first build stopped at the
+ceiling never lowers it), and carries on in a fresh session; `first_build_ceiling = off` lifts that for
 first builds. Ready work that has not started for `idle_alarm_minutes` (30)
 shows on Waits on me with the reason. A worker waiting on a long tool call (a pre-gate check) gets
 `stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).
