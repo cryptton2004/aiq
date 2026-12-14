@@ -100,17 +100,21 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
         let Some(id) = issue["id"].as_str() else {
             continue;
         };
-        let show = ait.show(id)?;
-        let Some(hold) = evidence_hold(&show) else {
-            continue;
-        };
-        let Some(sub) = integrate::submitted(repo, &show)? else {
-            continue;
-        };
-        if tried(repo, id, &hold)? {
-            continue;
-        }
-        rows.push(launch_one(repo, cfg, &show, &hold, &sub.sha)?);
+        // One issue's error is that issue's: the next one still starts.
+        let row = crate::isolate::one(repo, "evidence-start", id, || {
+            let show = ait.show(id)?;
+            let Some(hold) = evidence_hold(&show) else {
+                return Ok(None);
+            };
+            let Some(sub) = integrate::submitted(repo, &show)? else {
+                return Ok(None);
+            };
+            if tried(repo, id, &hold)? {
+                return Ok(None);
+            }
+            launch_one(repo, cfg, &show, &hold, &sub.sha).map(Some)
+        })?;
+        rows.extend(row);
     }
     Ok(rows)
 }

@@ -101,6 +101,51 @@ pub fn step(
     }
 }
 
+/// Runs one candidate of a multi-item step (one issue's start, one claim):
+/// its row, or on an error that error's row on `issue`, logged, so the
+/// step goes on with the next candidate.
+pub fn one(
+    repo: &Repo,
+    name: &str,
+    issue: &str,
+    run: impl FnOnce() -> Result<Option<Value>>,
+) -> Result<Option<Value>> {
+    match run() {
+        Ok(row) => Ok(row),
+        Err(e) => on_issue(repo, name, issue, &e).map(Some),
+    }
+}
+
+/// `e`, met in step `name` on `issue`, as an event and a row.
+pub fn on_issue(repo: &Repo, name: &str, issue: &str, e: &AiqError) -> Result<Value> {
+    events::append(repo, Some(issue), "error", "error", detail(name, None, e))?;
+    Ok(json!({"issue": issue, "kind": name, "state": "error", "reason": e.message}))
+}
+
+/// Jobs of `kind` started at or after `since` (ms): what a step that
+/// failed part-way had started.
+pub fn started_since(repo: &Repo, kind: &str, since: i64) -> Result<usize> {
+    let c = db::open()?;
+    let n: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = ?2 AND started >= ?3",
+            params![repo.project, kind, since],
+            |r| r.get(0),
+        )
+        .db()?;
+    Ok(usize::try_from(n).unwrap_or(0))
+}
+
+/// A tick's integration half that failed, as its output with one error
+/// row, so scheduling still runs. A handed-over host stops the tick.
+pub fn integration_error(repo: &Repo, e: &AiqError) -> Result<Value> {
+    if e.code == "NOTHING_TO_DO" {
+        return Err(AiqError::new(e.code, e.message.clone()));
+    }
+    let row = logged(repo, "integration", e)?;
+    Ok(json!({"main": Value::Null, "results": [], "issues": [row]}))
+}
+
 /// An error outside any one job, as an event and a row.
 fn logged(repo: &Repo, name: &str, e: &AiqError) -> Result<Value> {
     events::append(repo, None, "error", "error", detail(name, None, e))?;
@@ -141,10 +186,17 @@ pub fn failed(
     events::append(repo, on, "error", "error", detail(kind, Some(job), e))?;
     let row = json!({"issue": issue, "kind": kind, "job": job, "state": "error",
         "reason": e.message});
-    if e.retryable || bump(job)? < REPEATS {
+    // Once part of a job's outcome is written, reading it again would
+    // replay that part against a changed issue: it is parked at once.
+    let partial = wrote_part(job);
+    if !partial && (e.retryable || bump(job)? < REPEATS) {
         return Ok(row);
     }
-    let why = format!("collecting it failed {REPEATS} times: {}", e.message);
+    let why = if partial {
+        format!("it failed after writing part of its outcome: {}", e.message)
+    } else {
+        format!("collecting it failed {REPEATS} times: {}", e.message)
+    };
     let reason = format!(
         "{}aiq could not finish its {kind} job {job} ({}); not charged to the work. \
          NEXT: fix what aiq reports, then Try again on Waits on me",
@@ -210,7 +262,17 @@ fn park(ait: &Ait, job: i64, issue: Option<&str>, reason: &str) -> Park {
     if claim["status"] == "live" && !holder.is_empty() && Some(holder) != session(job).as_deref() {
         return Park::Left(format!("{holder} holds it"));
     }
-    if let Err(e) = ait.call(&["state", id, "blocked", "--reason", reason, "--force"]) {
+    // A live claim (the job's own) guards the write by its generation: a
+    // claim taken over between the read and the write refuses it. ait
+    // takes a generation only while a claim is live.
+    let generation = (claim["status"] == "live")
+        .then(|| claim["generation"].as_i64().map(|g| g.to_string()))
+        .flatten();
+    let mut args = vec!["state", id, "blocked", "--reason", reason, "--force"];
+    if let Some(g) = generation.as_deref() {
+        args.extend(["--gen", g]);
+    }
+    if let Err(e) = ait.call(&args) {
         return Park::Refused(e.message);
     }
     match ait.fresh(&["show", id]) {
@@ -233,6 +295,31 @@ fn session(job: i64) -> Option<String> {
     )
     .ok()
     .flatten()
+}
+
+/// Marks `job` as about to write its outcome: from here an error parks
+/// its issue at once instead of reading the job again.
+pub fn writing(job: i64) -> Result<()> {
+    let c = db::open()?;
+    c.execute(
+        "UPDATE jobs SET data = json_set(data, '$.writing', 1) WHERE id = ?1",
+        params![job],
+    )
+    .db()?;
+    Ok(())
+}
+
+fn wrote_part(job: i64) -> bool {
+    db::open()
+        .and_then(|c| {
+            c.query_row(
+                "SELECT COALESCE(json_extract(data, '$.writing'), 0) FROM jobs WHERE id = ?1",
+                params![job],
+                |r| r.get::<_, i64>(0),
+            )
+            .db()
+        })
+        .is_ok_and(|w| w == 1)
 }
 
 /// Counts one more error on `job`; returns the count.

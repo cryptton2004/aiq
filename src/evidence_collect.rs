@@ -212,6 +212,7 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, c: &Connection, r: Row) -> Result<(
         );
         // The note keeps it on the issue's record after the state moves on.
         let what = if same { "unchanged" } else { "not re-pointed" };
+        crate::isolate::writing(job)?;
         ait.note(&id, &format!("evidence {what} (job {job}): {why}"))?;
         let row = integrate::rework(ait, repo, cfg, &id, "evidence-keys", &msg, true)?;
         events::append(
@@ -231,6 +232,9 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, c: &Connection, r: Row) -> Result<(
         ));
     }
     let before = integrate::criteria(&before);
+    // From here its outcome is written: an error parks the issue at once
+    // (a second read would take its own keys for "unchanged").
+    crate::isolate::writing(job)?;
     for (n, ev) in &lines {
         ait.call(&[
             "criteria",

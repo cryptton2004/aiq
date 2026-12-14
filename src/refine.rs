@@ -356,6 +356,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             let (to, row) = match finish(ait, repo, cfg, &id, job, &d)? {
                 Ok(v) => ("ok", v),
                 Err(why) => {
+                    crate::isolate::writing(job)?;
                     let dir = PathBuf::from(d["dir"].as_str().unwrap_or(""));
                     let _ = git::run(&dir, &["merge", "--abort"]);
                     let branch = reconcile::task_branch(cfg, &id);
@@ -423,6 +424,9 @@ fn finish(
             return Ok(Err(format!("conflict markers remain in {p}")));
         }
     }
+    // From here the merge is committed: an error parks the issue at once
+    // (a second read would find no merge in progress).
+    crate::isolate::writing(job)?;
     git::ok(&dir, &["add", "-A"])?;
     let branch = reconcile::task_branch(cfg, id);
     let msg = format!(

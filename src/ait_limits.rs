@@ -71,18 +71,23 @@ fn cut_by(s: &str, max: usize, size: fn(&str) -> usize) -> String {
         return s.to_string();
     }
     let room = max.saturating_sub(size("…"));
-    let mut head = String::new();
-    for c in s.chars() {
-        let mut next = head.clone();
-        next.push(c);
-        if size(&next) > room {
+    // One pass over the characters, each measured on its own: the longest
+    // prefix within `room`, ending on a character boundary.
+    let mut used = 0;
+    let mut end = 0;
+    for (at, c) in s.char_indices() {
+        let mut buf = [0u8; 4];
+        let w = size(c.encode_utf8(&mut buf));
+        if used + w > room {
             break;
         }
-        head = next;
+        used += w;
+        end = at + c.len_utf8();
     }
+    let head = &s[..end];
     // Back to the last space when that keeps at least half the room.
     let head = match head.rfind(char::is_whitespace) {
-        Some(at) if size(&head[..at]) >= room / 2 => head[..at].trim_end().to_string(),
+        Some(at) if size(&head[..at]) >= room / 2 => head[..at].trim_end(),
         _ => head,
     };
     format!("{head}…")
@@ -180,6 +185,15 @@ mod tests {
         let two = format!("ok\n{}", "z".repeat(600));
         let add = fit_args(&["criteria", "APP-1-01", "--add", &two]);
         assert_eq!(add[3].lines().next(), Some("ok"));
+    }
+
+    #[test]
+    fn a_huge_body_is_cut_in_one_pass() {
+        let body = "a".repeat(BODY_BYTES + 10);
+        let t = std::time::Instant::now();
+        let cut = fit_args(&["add", "APP", "t", "--body", &body]);
+        assert!(cut[4].len() <= BODY_BYTES && cut[4].ends_with('…'));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

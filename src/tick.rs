@@ -36,7 +36,9 @@ fn not_handed_over() -> Result<()> {
 }
 
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
-    let mut out = integration(repo, cfg)?;
+    // Integration failing never skips scheduling: its error is a row.
+    let mut out =
+        integration(repo, cfg).or_else(|e| crate::isolate::integration_error(repo, &e))?;
     let s = scheduling(repo, cfg)?;
     if let (Some(a), Some(b)) = (out["issues"].as_array_mut(), s["issues"].as_array()) {
         a.extend(b.iter().cloned());

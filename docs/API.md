@@ -269,8 +269,13 @@ part of the contract yet.
   counted as characters / not fitted); `criteria --add` fitted per line;
   evidence keys are never cut (a bare `review:` is kept, the mark is `;
   aiq cut the rest (over ait's 500 characters)`); evidence whose keys do
-  not fit fails the evidence job, and a re-point that would not fit holds
-  the issue.
+  not fit fails the evidence job, and a re-point that would not fit or not
+  read back as the passed tests holds the issue. An error once a job began
+  writing its outcome (`data.writing`) parks at once. Per-issue `error`
+  rows from starts and sweeps carry `issue` and `kind` (`review-start`,
+  `evidence-start`, `build-start`, `claims`, `orphan-claims`,
+  `stale-claims`); a failed integration is an `integration` error row in
+  `issues` (with `main` null) and scheduling still runs.
 - **2026-12-14, api 1**: an error while one finished job is read
   no longer ends `aiq tick`: its `workers` row is `error` (`issue`, `kind`,
   `job`, `reason`), an `error`/`error` event gains `step` and `retryable`,

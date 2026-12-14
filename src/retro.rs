@@ -348,6 +348,9 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             let me = ait.as_session(&session.unwrap_or_default());
             let prefix = prefix(repo, cfg)?;
             let mut filed = Vec::new();
+            // An error once ideas are filed parks it: a second read would
+            // file them twice.
+            crate::isolate::writing(job)?;
             for (title, body) in &ideas {
                 let v = me.call(&["add", &prefix, title, "--state", "idea", "--body", body])?;
                 if let Some(id) = v["issue"]["id"].as_str() {

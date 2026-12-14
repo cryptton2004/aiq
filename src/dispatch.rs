@@ -88,9 +88,11 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     // error never stops the tick (crate::isolate).
     let (collected, verifying) = crate::isolate::collect_all(&ait, repo, cfg)?;
     rows.extend(collected);
-    rows.extend(crate::slots::start(
-        &ait, repo, cfg, &running, &paused, verifying,
-    )?);
+    // Starting new work is a step of its own: an error it does not catch
+    // per issue is logged and the tick still ends well (crate::isolate).
+    rows.extend(crate::isolate::step(repo, "start", || {
+        crate::slots::start(&ait, repo, cfg, &running, &paused, verifying)
+    })?);
     Ok(rows)
 }
 

@@ -211,18 +211,18 @@ pub fn start(
         }
         let ready = show["issue"]["state"] == "ready";
         let r = if ready {
-            match crate::waits::waiting(ait, repo, &id)? {
-                Some(why) => {
+            match crate::waits::waiting(ait, repo, &id) {
+                Ok(Some(why)) => {
                     rows.push(queued(why));
                     continue;
                 }
-                None => {
-                    let back = launch::rework(ait, repo, cfg, &id)?;
+                Ok(None) => launch::rework(ait, repo, cfg, &id).and_then(|back| {
                     launch::launch(ait, repo, cfg, &id, -1, back.as_ref()).map(|mut r| {
                         r["state"] = json!(if back.is_some() { "rework" } else { "building" });
                         r
                     })
-                }
+                }),
+                Err(e) => Err(e),
             }
         } else {
             frame::launch_one(ait, repo, cfg, &show, "plan").map(|mut r| {
