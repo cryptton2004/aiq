@@ -92,6 +92,12 @@ pub fn finish(
             let r = crate::testkeys::resolve(&n, c["evidence"].as_str().unwrap_or(""), passed);
             bad.extend(r.unheld.iter().map(crate::testkeys::Unheld::text));
             if !r.repointed.is_empty() {
+                // A re-point is written only when what ait will store reads
+                // back as the proof checked here: it fits whole, and each
+                // of its test keys is one test the gate passed.
+                if let Some(why) = stored_differs(&r.evidence, passed) {
+                    bad.push(format!("criterion {n}: {why}"));
+                }
                 fixes.push((n, r));
             }
         }
@@ -125,6 +131,33 @@ pub fn finish(
         return Ok(None);
     }
     publish(ait, repo, cfg, links)
+}
+
+/// Why `evidence`, as ait would store it, is not the proof checked against
+/// `passed`, or `None`.
+fn stored_differs(evidence: &str, passed: &[String]) -> Option<String> {
+    use crate::ait_limits::{TEXT_MAX, fit_evidence, fits};
+    if !fits(evidence) {
+        return Some(format!(
+            "its re-pointed keys do not fit ait's {TEXT_MAX} characters"
+        ));
+    }
+    let stored = fit_evidence(evidence, TEXT_MAX);
+    let off: Vec<&str> = proof::keys(&stored, "test")
+        .into_iter()
+        .filter(|k| !matches!(proof::test_match(k, passed), proof::TestMatch::Passed(_)))
+        .collect();
+    let spaced = !crate::testkeys::spaced(&stored).is_empty();
+    (spaced || !off.is_empty()).then(|| {
+        format!(
+            "its re-pointed text would not read back as the passed tests ({})",
+            if spaced {
+                stored.clone()
+            } else {
+                off.join(", ")
+            }
+        )
+    })
 }
 
 /// Writes the re-pointed evidence (`ait criteria --check --force`) and

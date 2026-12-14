@@ -1055,24 +1055,47 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     let crit = t.issue(&id5)["criteria"][0]["evidence"].clone();
     let ev = crit.as_str().unwrap();
     assert!(
-        ev.starts_with("test:CartTotalsTests.Works") && ev.chars().count() <= 500,
+        ev.starts_with("test:Works; aiq cut the rest") && ev.chars().count() <= 500,
         "{ev}"
     );
 
-    // An error while one job is collected stays that job's: the tick still
-    // ends well (new work starts), and a second such error ends the job and
-    // parks its issue as aiq's fault, with Try again on Waits on me.
-    std::fs::write(t.dir.join("engine.ctl"), "evidence repoint 9 test:Works\n").unwrap();
+    // An error while one job is collected stays that job's: the job read
+    // after it in the same tick lands and the tick ends well. An error once
+    // the job began writing its outcome ends the job and parks its issue
+    // at once as aiq's fault, with Try again on Waits on me (reading it
+    // again would replay the part written; 2026-12-14).
     let (id6, _) = t.reviewed("Proof six", &[("nine.txt", "n\n")], &["test:Never.Ran"]);
-    let errored =
-        |o: &common::Out| {
-            o.json["workers"].as_array().into_iter().flatten().any(|r| {
-                r["issue"] == id6.as_str() && r["kind"] == "evidence" && r["state"] == "error"
-            })
-        };
-    let o = t.tick_until(&[], |o| errored(o));
+    let (id7, _) = t.reviewed("Proof seven", &[("seven.txt", "s\n")], &["test:Never.Ran"]);
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!(
+            "for {id6} evidence repoint 9 test:Works\nfor {id7} evidence repoint 1 test:Works\n"
+        ),
+    )
+    .unwrap();
+    let row_of = |o: &common::Out, id: &str| {
+        o.json["workers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|r| r["issue"] == id && r["kind"] == "evidence")
+            .map(|r| r["state"].as_str().unwrap_or("").to_string())
+    };
+    // The other job is read in the same ticks: by the one that parks.
+    let seven = std::cell::RefCell::new(None);
+    let o = t.tick_until(&[], |o| {
+        if seven.borrow().as_deref() != Some("re-pointed") {
+            let now = row_of(o, &id7);
+            if now.is_some() {
+                *seven.borrow_mut() = now;
+            }
+        }
+        row_of(o, &id6).as_deref() == Some("parked")
+    });
     assert_eq!(o.code, 0, "{}", o.stdout);
-    t.tick_until(&[], |_| t.issue(&id6)["issue"]["state"] == "blocked");
+    let seven = seven.into_inner();
+    assert_eq!(seven.as_deref(), Some("re-pointed"), "{}", o.stdout);
+    t.tick_until(&[], |_| t.issue(&id7)["issue"]["state"] == "done");
     let reason = t.issue(&id6)["issue"]["reason"].clone();
     let reason = reason.as_str().unwrap();
     assert!(
@@ -1081,8 +1104,9 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
         "{reason}"
     );
     let o = t.aiq_cfg(&["tick"]);
-    assert!(
-        !errored(&o),
+    assert_eq!(
+        row_of(&o, &id6),
+        None,
         "an ended job is not collected again: {}",
         o.stdout
     );

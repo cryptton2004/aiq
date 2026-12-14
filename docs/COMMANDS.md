@@ -879,22 +879,48 @@ workers; nobody needs to be at the PC.
   `retry`), which makes it ready again and restarts the count.
 - **One job's error stays that job's.** An error while aiq reads one
   finished job (a build, review, evidence, planning, refine, retro or
-  triage job) no longer ends the tick: it is logged as an `error` event on
-  that issue (`step`, `job`, `reason`, `code`, `retryable`), the row is
-  `error`, and the tick goes on collecting the other jobs and starting new
-  ones. The second error that is not retryable on the same job ends the
-  job (an aiq fault, never charged to the work) and blocks its issue with
-  `aiq fault: aiq could not finish its <kind> job <job> (<why>); not
-  charged to the work`, row `parked`, event `<kind>`/`parked`: Waits on me
-  lists it with Try again. Retryable errors (an ait that timed out) are
-  only logged.
+  triage job) never ends the tick or holds up the other jobs: it is
+  logged as an `error` event on that issue (`step`, `job`, `reason`,
+  `code`, `retryable`), the row is `error`, and the other jobs are read
+  and new ones start. A job is ended only once its outcome is written, so
+  an error before that leaves it to be read again on the next tick. The
+  second error that is not retryable on the same job, or any error once
+  the job began writing its outcome (a second read would replay the part
+  written), ends the job (an aiq fault, never charged to the work) and
+  blocks its issue with `aiq fault:
+  aiq could not finish its <kind> job <job> (<why>); not charged to the
+  work`, row `parked`, event `<kind>`/`parked`: Waits on me lists it with
+  Try again. Only the job's own work is parked: an issue that is done or
+  dropped, or that another session holds, is left as it is and only the
+  job ends (row and event `ended`); a live claim of the job's own guards
+  the block by its generation. A park counts once ait shows the issue
+  blocked; if ait refuses, the job stays open (event
+  `<kind>`/`park-failed`) and the park is tried again next tick.
+  Retryable errors (an ait that timed out) before any write are only
+  logged. The tick's other steps run the same way: the claim and worktree
+  sweeps and the token recount, each kind of job start and each issue it
+  would start, every ready issue a build would start on, and the owner's
+  delegations. One that fails is an `error` event and row (`kind` names
+  the step, e.g. `stale-claims`, `review-start`, `build-start`), and the
+  rest go on. An integration that fails is an `integration` error row and
+  scheduling still runs. A delegated issue ait no longer has leaves the
+  queue (row `gone`). Only aiq's own database, the dispatch lock or a
+  handed-over host still end a tick.
 - **Texts fitted to ait's limits.** ait refuses a title over 300
-  characters and evidence, a criterion or a `--ran` text over 500. aiq
-  fits every such text before it calls ait: evidence keeps its keys
-  (`test:...`, `commit:...`) whole and drops the prose around them first
-  (marked `(aiq cut the rest: over ait's 500 characters)`); anything else
-  is cut at a word, ending in `…`. An evidence job's note still lists what
-  the job wrote in full.
+  characters, evidence or a criterion over 500 characters, a `--ran` text
+  over 500 bytes and a body over 1,000,000 bytes. aiq fits every such text
+  before it calls ait (each line of several criteria on its own).
+  Evidence keeps every proof key (`test:...`, `commit:...`, a bare
+  `review:`) whole and drops the prose around them first, marked `; aiq
+  cut the rest (over ait's 500 characters)`. Keys are never cut: an
+  evidence job whose keys alone are too long goes back to its builder
+  (`an evidence job wrote more proof keys for criteria <n> than fit ait's
+  500 characters`), and an integration re-point that would not fit is not
+  written, nor one whose text would not read back as the passed tests; the
+  issue is held instead (`criterion <n>: its re-pointed keys do not fit
+  ait's 500 characters`, `... would not read back as the passed tests`). Anything else is cut at a word,
+  ending in `…`. An evidence job's note still lists what the job wrote in
+  full.
 - **No progress after a refusal.** A rework whose changes (since the commit
   that was refused) touch none of the files the refusal named (or, after a
   red gate, none of the tests it named) is not submitted: it counts as a

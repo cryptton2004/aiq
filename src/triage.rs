@@ -330,61 +330,72 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut rows = Vec::new();
     let mut running = 0;
     for (job, id, state, pid, token, program, started, data) in open {
-        crate::isolate::at(job, &id);
-        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        let seen = if state == "exited" {
-            crate::faults::Seen::Gone
-        } else {
-            crate::faults::look(
-                job,
-                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                    || (pid.is_none() && now_i64() - started < 60_000),
-                &d,
-            )?
-        };
-        if seen != crate::faults::Seen::Gone {
-            running += 1;
-            rows.push(json!({"issue": id, "kind": "triage", "job": job, "state": "triaging"}));
-            continue;
-        }
-        review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
-        if state != "exited" {
-            // aiq's fault, not the triage's: not counted, tried again on a
-            // later tick until `fault_retries`, then left with the owner.
-            crate::faults::mark(
-                job,
-                "interrupted",
-                "the worker process is gone (a crash, a reboot or an aiq update)",
-            )?;
-            if crate::faults::count(repo, "triage", &id)? > cfg.num("fault_retries")? as i64 {
-                db::kv_set(
-                    &c,
-                    &repo.project,
-                    &key(&id),
-                    d["stop"].as_str().unwrap_or(""),
-                )?;
+        let on = id.clone();
+        // One job's error is that job's (crate::isolate): the others are read.
+        let r = (|| -> Result<()> {
+            let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            let seen = if state == "exited" {
+                crate::faults::Seen::Gone
+            } else {
+                crate::faults::look(
+                    job,
+                    pid.is_some_and(|p| {
+                        jobs::is_ours(p, &token, &program.clone().unwrap_or_default())
+                    }) || (pid.is_none() && now_i64() - started < 60_000),
+                    &d,
+                )?
+            };
+            if seen != crate::faults::Seen::Gone {
+                running += 1;
+                rows.push(json!({"issue": id, "kind": "triage", "job": job, "state": "triaging"}));
+                return Ok(());
             }
-            rows.push(
-                json!({"issue": id, "kind": "triage", "job": job, "state": "lost",
+            review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
+            if state != "exited" {
+                // aiq's fault, not the triage's: not counted, tried again on a
+                // later tick until `fault_retries`, then left with the owner.
+                crate::faults::mark(
+                    job,
+                    "interrupted",
+                    "the worker process is gone (a crash, a reboot or an aiq update)",
+                )?;
+                if crate::faults::count(repo, "triage", &id)? > cfg.num("fault_retries")? as i64 {
+                    db::kv_set(
+                        &c,
+                        &repo.project,
+                        &key(&id),
+                        d["stop"].as_str().unwrap_or(""),
+                    )?;
+                }
+                rows.push(
+                    json!({"issue": id, "kind": "triage", "job": job, "state": "lost",
                 "reason": "the worker process is gone; not charged"}),
-            );
-            continue;
+                );
+                return Ok(());
+            }
+            let text = std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default();
+            let row = crate::triage_apply::apply(
+                ait,
+                repo,
+                cfg,
+                &id,
+                job,
+                &d,
+                &crate::triage_apply::parse(&text),
+            )?;
+            // Ended only once its ruling is applied: an error before this
+            // leaves the job to be read again next tick.
+            c.execute(
+                "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
+                params![now_i64(), job],
+            )
+            .db()?;
+            rows.push(row);
+            Ok(())
+        })();
+        if let Err(e) = r {
+            rows.push(crate::isolate::failed(ait, repo, "triage", job, &on, &e)?);
         }
-        c.execute(
-            "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
-            params![now_i64(), job],
-        )
-        .db()?;
-        let text = std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default();
-        rows.push(crate::triage_apply::apply(
-            ait,
-            repo,
-            cfg,
-            &id,
-            job,
-            &d,
-            &crate::triage_apply::parse(&text),
-        )?);
     }
     Ok((rows, running))
 }

@@ -58,31 +58,29 @@ pub fn start(
     match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.verify")?)? {
         Some(why) => rows.push(idle(&why)),
         None => {
-            let v = crate::review::start(ait, repo, cfg, workers - running.len() - others)?;
-            others += v.len();
-            rows.extend(v);
-            let e = crate::evidence::start(ait, repo, cfg, workers - running.len() - others)?;
-            others += e.len();
-            rows.extend(e);
-            let f = crate::frame::questions(ait, repo, cfg, workers - running.len() - others)?;
-            others += f.iter().filter(|r| r["state"] == "started").count();
-            rows.extend(f);
-            let t = crate::triage::start(
-                ait,
-                repo,
-                cfg,
-                workers.saturating_sub(running.len() + others),
-            )?;
-            others += t.iter().filter(|r| r["state"] == "started").count();
-            rows.extend(t);
-            let r = crate::retro::start(
-                ait,
-                repo,
-                cfg,
-                workers.saturating_sub(running.len() + others),
-            )?;
-            others += r.len();
-            rows.extend(r);
+            // Each start is its own step (crate::isolate): one that fails
+            // is logged, and the others and the builds still start.
+            type Start = fn(&Ait, &Repo, &Config, usize) -> Result<Vec<Value>>;
+            let starts: [(&str, Start); 5] = [
+                ("review-start", crate::review::start),
+                ("evidence-start", crate::evidence::start),
+                ("frame-start", crate::frame::questions),
+                ("triage-start", crate::triage::start),
+                ("retro-start", crate::retro::start),
+            ];
+            for (name, start) in starts {
+                let free = workers.saturating_sub(running.len() + others);
+                let at = crate::events::now_i64();
+                let v = crate::isolate::step(repo, name, || start(ait, repo, cfg, free))?;
+                others += if v.iter().any(|r| r["kind"] == name && r["state"] == "error") {
+                    // A step that failed part-way: count what it started.
+                    let kind = name.trim_end_matches("-start").replace("review", "verify");
+                    crate::isolate::started_since(repo, &kind, at)?
+                } else {
+                    v.iter().filter(|r| started(r)).count()
+                };
+                rows.extend(v);
+            }
         }
     }
     // The owner's delegations next, in the order given; `--now` ones even
@@ -93,7 +91,11 @@ pub fn start(
     let memory = crate::holds::memory(cfg)?;
     let free = workers.saturating_sub(running.len() + others);
     let mut wip_full = false;
-    for r in crate::delegate::start(ait, repo, cfg, free, hold.as_deref().or(memory.as_deref()))? {
+    let held = hold.as_deref().or(memory.as_deref());
+    let delegated = crate::isolate::step(repo, "delegate-start", || {
+        crate::delegate::start(ait, repo, cfg, free, held)
+    })?;
+    for r in delegated {
         if r["state"] == "building" || r["state"] == "rework" {
             running.push((r["issue"].as_str().unwrap_or("").to_string(), -1));
         } else if r["state"] == "framing" {
@@ -230,27 +232,44 @@ pub fn start(
                 if taken.iter().any(|t| t == id) {
                     continue;
                 }
-                if let Some(q) = crate::frame::open_question(&ait.show(id)?) {
-                    // Said on the tick, so a ready issue that does not start
-                    // is never silent (2026-12-05).
-                    rows.push(json!({"issue": id, "state": "skipped",
-                        "reason": format!("an open question waits for its answer: {}", crate::output::line(&q, 200))}));
-                    taken.push(id.to_string());
-                    continue;
-                }
-                if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {
-                    rows.push(json!({"issue": id, "state": "skipped", "reason": why}));
-                    taken.push(id.to_string());
-                    continue;
-                }
-                if let Some(why) = crate::waits::waiting(ait, repo, id)? {
-                    rows.push(json!({"issue": id, "state": "waiting", "reason": why}));
-                    taken.push(id.to_string());
-                    continue;
-                }
-                let back = rework(ait, repo, cfg, id)?;
-                let Some(mut r) = try_launch(id, li, back.as_ref(), &mut rows)? else {
-                    break 'lanes;
+                // Why it does not start, or how it starts. One issue's error
+                // is that issue's: the next ready one is tried (crate::isolate).
+                let pre = (|| -> Result<std::result::Result<Option<Resume>, Value>> {
+                    if let Some(q) = crate::frame::open_question(&ait.show(id)?) {
+                        // Said on the tick, so a ready issue that does not
+                        // start is never silent (2026-12-05).
+                        return Ok(Err(json!({"issue": id, "state": "skipped",
+                            "reason": format!("an open question waits for its answer: {}", crate::output::line(&q, 200))})));
+                    }
+                    if let Some(why) = crate::guard::unpromoted(ait, cfg, id)? {
+                        return Ok(Err(json!({"issue": id, "state": "skipped", "reason": why})));
+                    }
+                    if let Some(why) = crate::waits::waiting(ait, repo, id)? {
+                        return Ok(Err(json!({"issue": id, "state": "waiting", "reason": why})));
+                    }
+                    Ok(Ok(rework(ait, repo, cfg, id)?))
+                })();
+                let back = match pre {
+                    Ok(Ok(back)) => back,
+                    Ok(Err(row)) => {
+                        rows.push(row);
+                        taken.push(id.to_string());
+                        continue;
+                    }
+                    Err(e) => {
+                        rows.push(crate::isolate::on_issue(repo, "build-start", id, &e)?);
+                        taken.push(id.to_string());
+                        continue;
+                    }
+                };
+                let mut r = match try_launch(id, li, back.as_ref(), &mut rows) {
+                    Ok(Some(r)) => r,
+                    Ok(None) => break 'lanes,
+                    Err(e) => {
+                        rows.push(crate::isolate::on_issue(repo, "build-start", id, &e)?);
+                        taken.push(id.to_string());
+                        continue;
+                    }
                 };
                 crate::policy::record(repo, id, &ready, policy)?;
                 if let Some(b) = &back {
@@ -287,4 +306,9 @@ fn buildable(issue: &Value) -> bool {
 
 fn idle(why: &str) -> Value {
     json!({"state": "idle", "reason": why})
+}
+
+/// A row of a job that started (it takes a worker slot).
+fn started(r: &Value) -> bool {
+    r["state"] == "started"
 }

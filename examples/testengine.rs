@@ -7,7 +7,7 @@
 //! engine does (a `--resume` run's first request replays 90,000 tokens of
 //! history; resuming a session no `--session-id` run started fails at once
 //! with "No conversation found", 0 turns, exit 1). Then it follows the control file, line by line; a line
-//! `on <n> <step>` runs only on attempt n, and a step after `build` or
+//! `on <n> <step>` runs only on attempt n, `for <ISSUE> <step>` only for that issue, and a step after `build` or
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait), `checkone <n> <evidence>` (checks criterion n),
 //! `question` (a question note and a release), `sleep <seconds>`,
@@ -112,6 +112,12 @@ fn main() {
         let mut w: Vec<&str> = l.split_whitespace().collect();
         if w.first() == Some(&"on") {
             if w.get(1) != Some(&attempt.as_str()) {
+                continue;
+            }
+            w.drain(..2);
+        }
+        if w.first() == Some(&"for") {
+            if w.get(1) != Some(&issue.as_str()) {
                 continue;
             }
             w.drain(..2);
