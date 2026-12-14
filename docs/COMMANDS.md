@@ -1718,10 +1718,14 @@ them. A page you open again shows its last answer at once, with a
   each one on a tag above the charts, lights it up on hover and lists the
   window's markers under the chart (number, time, kind, name).
   Every Over time chart shows its scale (the top and zero values, with
-  the unit: builders, issues, minutes, %, tokens) and the latest value;
-  hovering a bar or bucket shows its time span and value. A window of
-  two days or less is drawn per hour; a chart with only one or two
-  buckets lists the values instead of drawing a single step.
+  the unit: builders, items, issues, minutes, %, tokens) and the latest
+  value. Hovering a bucket shows the time it covers and its value; a tap
+  or click writes the same under the chart's name, and "values" lists
+  them all. A bucket with no reading is a gap, not zero. The Gate and Cost
+  charts are per hour for windows of two days or less, else per UTC day;
+  Machines shows the highest reading per 15 minutes (24 h), hour (7 days)
+  or six hours (30 days); the Bridge keeps its own buckets. A chart with
+  only one or two buckets lists the values instead of drawing a step.
 - **Waits on me**: blocked issues that wake the owner (one blocked by red
   gates also offers **Gate it again**, `aiq regate`), holds on a protected
   path, held publishes, open questions on ready issues, agent ideas not yet

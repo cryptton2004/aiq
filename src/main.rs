@@ -21,6 +21,7 @@ mod batch_finish;
 mod breaker;
 mod brief;
 mod canary;
+mod chart;
 mod claims;
 mod client;
 mod config;

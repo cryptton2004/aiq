@@ -439,30 +439,6 @@ ${j.log ? `<div class="sub mono" style="margin-top:6px;word-break:break-all">log
 <button class="pill" style="margin-top:10px" data-job="0">Back to jobs</button>`;
 }
 
-// ---- Measures, week by week ----
-const day = ms => new Date(ms).toLocaleDateString(undefined, {day: "numeric", month: "short", timeZone: "UTC"});
-function weekChart(s, d) {
-  const W = 600, H = 150, L = 40, Rr = 12, T = 12, B = 26, n = d.weeks.length;
-  // Each week is a slot; its point sits mid-week, a marker where it fell.
-  const x = i => L + (i + 0.5) * (W - L - Rr) / n;
-  const xt = ms => L + (ms - d.weeks[0]) / (n * 6048e5) * (W - L - Rr);
-  const base = s.baseline.map(b => ({i: d.weeks.indexOf(b.week_ms), v: b.value})).filter(b => b.i >= 0);
-  const vals = s.points.filter(v => v != null).concat(base.map(b => b.v)), max = Math.max(1, ...vals) * 1.15;
-  const y = v => T + (H - T - B) * (1 - v / max);
-  let path = "", pen = false;
-  s.points.forEach((v, i) => { if (v == null) { pen = false; return; } path += (pen ? " L" : " M") + x(i).toFixed(1) + " " + y(v).toFixed(1); pen = true; });
-  const marks = d.markers.map(m => { const mx = xt(m.at_ms); return mx >= L && mx <= W - Rr ? `<line x1="${mx}" x2="${mx}" y1="${T}" y2="${H - B}" stroke="#BC8CFF" stroke-width="1.5" stroke-dasharray="3 3"><title>${esc(day(m.at_ms) + " " + m.name)}</title></line><text x="${mx + 3}" y="${T + 9}" font-size="10" fill="#BC8CFF">${esc(m.name)}</text>` : ""; }).join("");
-  const unit = v => (s.unit === "$" ? "$" : "") + v + (s.unit && s.unit !== "$" ? (s.unit === "%" ? "%" : " " + s.unit) : "");
-  const nm = s.points.map((v, i) => v == null && !base.some(b => b.i === i) ? `<text x="${x(i)}" y="${H - B - 4}" font-size="9" fill="#6E7681" text-anchor="middle">n/m</text>` : "").join("");
-  const last = [...s.points].reverse().find(v => v != null), before = base.length ? base[base.length - 1].v : null;
-  return `<div class="card"><div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><span style="font-weight:600;font-size:13px">${esc(s.label)}</span>
-<span class="sub">${last != null ? "latest <strong style=\"color:#E6EDF3\">" + esc(unit(last)) + "</strong>" : ""}${before != null ? " · before aiq " + esc(unit(before)) : ""} · ${esc(s.better)} is better</span></div>
-${s.note && !base.length ? `<div class="sub" style="padding:22px 0;text-align:center">${esc(s.note)}</div>` : `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;margin-top:6px" role="img" aria-label="${esc(s.label + ", weekly")}">
-<line x1="${L}" x2="${W - Rr}" y1="${H - B}" y2="${H - B}" stroke="#2A313C"/><text x="${L - 6}" y="${T + 8}" font-size="10" fill="#9AA6B2" text-anchor="end">${esc(+(max / 1.15).toFixed(1))}</text><text x="${L - 6}" y="${H - B}" font-size="10" fill="#9AA6B2" text-anchor="end">0</text>
-${d.weeks.map((w, i) => i % Math.ceil(n / 8) ? "" : `<text x="${x(i)}" y="${H - 8}" font-size="10" fill="#9AA6B2" text-anchor="middle">${esc(day(w))}</text>`).join("")}${marks}${nm}
-${base.map(b => `<rect x="${x(b.i) - 5}" y="${y(b.v) - 5}" width="10" height="10" fill="none" stroke="#9AA6B2" stroke-width="2"><title>before aiq, week of ${esc(day(d.weeks[b.i]))}: ${esc(unit(b.v))}</title></rect>`).join("")}
-<path d="${path}" fill="none" stroke="#58A6FF" stroke-width="2"/>${s.points.map((v, i) => v == null ? "" : `<circle cx="${x(i)}" cy="${y(v)}" r="3.5" fill="#58A6FF"><title>week of ${esc(day(d.weeks[i]))}: ${esc(unit(v))}</title></circle>`).join("")}</svg>`}</div>`;
-}
 function measures(d) {
   return `<header><h1>Measures, week by week</h1>${pills()}<span class="sub" style="margin-left:auto">weeks start Monday (UTC); n/m = not measured</span></header>
 <div class="sub" style="display:flex;gap:18px;flex-wrap:wrap"><span><span style="color:#58A6FF">●</span> aiq</span><span><span style="color:#9AA6B2">□</span> before aiq (your baseline)</span><span><span style="color:#BC8CFF">┆</span> markers</span></div>

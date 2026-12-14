@@ -18,7 +18,7 @@
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::now_i64;
-use crate::measures::{DAY, HOUR, median};
+use crate::measures::{DAY, median};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -243,12 +243,6 @@ pub fn ships(gates: &[Gev], pubs: &[Pub], starts: &HashMap<i64, i64>, from: i64)
 }
 
 /// One row per UTC day from `from` to `now`, quiet days included.
-/// The Over time chart's bucket: an hour for a window of two days or
-/// less, else a day.
-pub fn chart_bucket(from: i64, now: i64) -> i64 {
-    if now - from <= 2 * DAY { HOUR } else { DAY }
-}
-
 pub fn days(gates: &[Gev], pubs: &[Pub], from: i64, now: i64) -> Vec<Value> {
     buckets(gates, pubs, from, now, DAY)
 }
@@ -260,26 +254,45 @@ pub fn buckets(gates: &[Gev], pubs: &[Pub], from: i64, now: i64, size: i64) -> V
     let mut d = from / size * size;
     while d <= now {
         let (a, b) = (d.max(from), (d + size).min(now + 1));
-        let mine: Vec<&Gev> = gates.iter().filter(|g| g.at >= a && g.at < b).collect();
-        let real: Vec<&&Gev> = mine.iter().filter(|g| g.real()).collect();
-        let secs: f64 = real.iter().map(|g| g.seconds()).sum();
-        let red: f64 = real
-            .iter()
-            .filter(|g| g.state == "red")
-            .map(|g| g.seconds())
-            .sum();
-        let landed = pubs.iter().filter(|p| p.at >= a && p.at < b).count();
-        let med = median(real.iter().map(|g| g.seconds() as i64).collect());
-        out.push(json!({
-            "day_ms": d, "partial": a > d || b < d + size,
-            "runs": real.len(), "cached": mine.len() - real.len(),
-            "minutes": secs / 60.0, "red_minutes": red / 60.0, "landed": landed,
-            "per_landed": (landed > 0).then(|| secs / 60.0 / landed as f64),
-            "median_minutes": med.map(|s| s as f64 / 60.0),
-        }));
+        let mut v = span_stats(gates, pubs, a, b);
+        v["day_ms"] = json!(d);
+        v["partial"] = json!(a > d || b < d + size);
+        out.push(v);
         d += size;
     }
     out
+}
+
+/// Gate time over each bucket of `edges` (the Over time chart).
+pub fn over(gates: &[Gev], pubs: &[Pub], edges: &[i64]) -> Vec<Value> {
+    let last = edges.len().saturating_sub(2);
+    edges
+        .windows(2)
+        .enumerate()
+        .map(|(i, w)| span_stats(gates, pubs, w[0], w[1] + i64::from(i == last)))
+        .collect()
+}
+
+/// Runs, gate and red minutes, landings and medians in `a..b`.
+fn span_stats(gates: &[Gev], pubs: &[Pub], a: i64, b: i64) -> Value {
+    let mine: Vec<&Gev> = gates.iter().filter(|g| g.at >= a && g.at < b).collect();
+    let real: Vec<&&Gev> = mine.iter().filter(|g| g.real()).collect();
+    // An empty f64 sum is -0.0, which the page would print as "-0.0".
+    let secs: f64 = real.iter().map(|g| g.seconds()).sum::<f64>() + 0.0;
+    let red: f64 = real
+        .iter()
+        .filter(|g| g.state == "red")
+        .map(|g| g.seconds())
+        .sum::<f64>()
+        + 0.0;
+    let landed = pubs.iter().filter(|p| p.at >= a && p.at < b).count();
+    let med = median(real.iter().map(|g| g.seconds() as i64).collect());
+    json!({
+        "runs": real.len(), "cached": mine.len() - real.len(),
+        "minutes": secs / 60.0, "red_minutes": red / 60.0, "landed": landed,
+        "per_landed": (landed > 0).then(|| secs / 60.0 / landed as f64),
+        "median_minutes": med.map(|s| s as f64 / 60.0),
+    })
 }
 
 /// Red gate time by the cause recorded on the event (`unknown` when an
@@ -378,8 +391,9 @@ pub fn flaky_tests(project: &str) -> Result<Vec<String>> {
 }
 
 /// Everything the Gate page shows about gate time over `from..now`.
-pub fn report(project: &str, from: i64) -> Result<Value> {
-    let now = now_i64();
+/// The Gate page's numbers over `from..now`; `now` is the page's own, so
+/// its chart and cards end at the same moment.
+pub fn report(project: &str, from: i64, now: i64) -> Result<Value> {
     let all = gate_events(project, from - LOOKBACK)?;
     let pubs = publishes(project, from - LOOKBACK)?;
     let starts = job_starts(project, from - LOOKBACK - DAY)?;
@@ -396,6 +410,8 @@ pub fn report(project: &str, from: i64) -> Result<Value> {
         .iter()
         .filter(|g| g.data["tests_timed"].as_i64().unwrap_or(0) > 0)
         .collect();
+    let step = crate::chart::step_for(now - from);
+    let edges = crate::chart::edges(from, now, step);
     let mut ships = ships(&all, &pubs, &starts, from);
     ships.reverse();
     ships.truncate(50);
@@ -410,8 +426,9 @@ pub fn report(project: &str, from: i64) -> Result<Value> {
         "red_causes": red_causes(&win).into_iter()
             .map(|(c, n, s)| json!({"cause": c, "runs": n, "minutes": s / 60.0})).collect::<Vec<_>>(),
         "days": days(&win, &landed, from, now),
-        "chart_bucket_ms": chart_bucket(from, now),
-        "chart": buckets(&win, &landed, from, now, chart_bucket(from, now)),
+        "chart_step_ms": step,
+        "chart_edges": edges,
+        "chart": over(&win, &landed, &edges),
         "ships": ships.iter().map(|s| json!({"landed_ms": s.landed, "issues": s.issues,
             "runs": s.runs, "minutes": s.seconds / 60.0, "red_minutes": s.red_seconds / 60.0,
             "lead_ms": s.lead_ms, "before_window": s.before_window})).collect::<Vec<_>>(),
@@ -516,6 +533,8 @@ mod tests {
         assert_eq!(d[1]["partial"], false);
         assert_eq!(d[1]["runs"], 0);
         assert!(d[1]["per_landed"].is_null() && d[1]["median_minutes"].is_null());
+        // A quiet day reads 0, not "-0.0".
+        assert!(d[1]["minutes"].as_f64().is_some_and(f64::is_sign_positive));
         assert_eq!(d[2]["partial"], true);
         let d = days(&gates, &[p(2, "A", "m")], 0, DAY - 1);
         assert_eq!(d[0]["red_minutes"], 1.0);

@@ -29,7 +29,7 @@ fn m1(v: &Value) -> Value {
 
 type Page = (&'static str, Vec<Value>, Value, Vec<Value>);
 
-pub fn page(p: &str, cfg: &Config, from: i64) -> Result<Page> {
+pub fn page(p: &str, cfg: &Config, from: i64, now: i64) -> Result<Page> {
     let card = |label: &str, value: String, note: String| -> Value {
         json!({"label": label, "value": value, "note": note})
     };
@@ -37,7 +37,7 @@ pub fn page(p: &str, cfg: &Config, from: i64) -> Result<Page> {
         json!({"title": title, "columns": columns, "rows": rows})
     };
     let g = crate::gate_times::gates(p, from)?;
-    let r = crate::gate_times::report(p, from)?;
+    let r = crate::gate_times::report(p, from, now)?;
     let list = |k: &str| r[k].as_array().cloned().unwrap_or_default();
     let days = list("days");
     let secs = r["seconds"].as_f64().unwrap_or(0.0);
@@ -94,12 +94,11 @@ pub fn page(p: &str, cfg: &Config, from: i64) -> Result<Page> {
             ),
         ));
     }
-    // The chart in hours for the last day, else in UTC days, with its
-    // window so the page can draw a time axis and a value per bar.
+    // The chart in hours for the last two days, else in UTC days, over
+    // the page's own window; an hour with nothing landed has no minutes
+    // per landed issue (a gap, not zero).
     let chart = list("chart");
-    let step = r["chart_bucket_ms"]
-        .as_i64()
-        .unwrap_or(crate::measures::DAY);
+    let step = r["chart_step_ms"].as_i64().unwrap_or(crate::measures::DAY);
     let per = if step < crate::measures::DAY {
         "hour"
     } else {
@@ -108,19 +107,22 @@ pub fn page(p: &str, cfg: &Config, from: i64) -> Result<Page> {
     let bars = |k: &str| -> Vec<Value> {
         chart
             .iter()
-            .map(|d| json!(((d[k].as_f64().unwrap_or(0.0)) * 10.0).round() / 10.0))
+            .map(|d| {
+                d[k].as_f64()
+                    .map_or(Value::Null, |v| json!((v * 10.0).round() / 10.0))
+            })
             .collect()
     };
-    let start = chart
-        .first()
-        .and_then(|d| d["day_ms"].as_i64())
-        .unwrap_or(from);
-    let series = json!({"from_ms": start, "to_ms": start + step * chart.len() as i64,
-        "step_ms": step, "series": [
-        {"name": format!("gate minutes per {per}"), "unit": "min", "values": bars("minutes")},
-        {"name": format!("red gate minutes per {per}"), "unit": "min", "values": bars("red_minutes")},
-        {"name": format!("gate minutes per landed issue, per {per}"), "unit": "min", "values": bars("per_landed")},
-    ]});
+    let edges: Vec<i64> = serde_json::from_value(r["chart_edges"].clone()).unwrap_or_default();
+    let series = crate::chart::frame(
+        &edges,
+        step,
+        vec![
+            json!({"name": format!("gate minutes per {per}"), "unit": "min", "values": bars("minutes")}),
+            json!({"name": format!("red gate minutes per {per}"), "unit": "min", "values": bars("red_minutes")}),
+            json!({"name": format!("gate minutes per landed issue, per {per}"), "unit": "min/issue", "values": bars("per_landed")}),
+        ],
+    );
     let mut tables = vec![table(
         "Gate time per day (UTC)",
         &[
