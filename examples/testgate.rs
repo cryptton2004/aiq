@@ -14,6 +14,9 @@
 //! gate's output, as a real gate names its failing step). By default every cited test is
 //! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
 //! was given.
+//!
+//! `testgate --list <file>` stands in for a project's `test_keys`: it
+//! prints the file and exits 0, or exits 1 when there is no such file.
 
 #![forbid(unsafe_code)]
 
@@ -22,6 +25,15 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--list") {
+        match std::fs::read_to_string(std::env::args().nth(2).unwrap_or_default()) {
+            Ok(text) => {
+                print!("{text}");
+                return;
+            }
+            Err(_) => std::process::exit(1),
+        }
+    }
     let ctl = PathBuf::from(std::env::args().nth(1).unwrap_or_default());
     let results = PathBuf::from(std::env::var("GATE_RESULTS_DIR").unwrap_or_default());
     let cited = std::env::var("GATE_CITED_TESTS").unwrap_or_default();
