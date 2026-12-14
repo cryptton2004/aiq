@@ -4,8 +4,7 @@
 //! without finishing is resumed once in the same session, then the issue is
 //! blocked for the owner; rework goes back to the builder's session.
 
-mod common;
-use common::T;
+use crate::common::{self, T};
 
 fn worker<'a>(o: &'a common::Out, id: &str) -> Option<&'a serde_json::Value> {
     o.json["workers"]

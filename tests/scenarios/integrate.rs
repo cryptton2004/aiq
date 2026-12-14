@@ -2,8 +2,7 @@
 //! aiq binary and the real ait (AIT_EXE) against a temporary repository,
 //! with a scripted gate (examples/testgate.rs).
 
-mod common;
-use common::T;
+use crate::common::{self, T};
 
 fn ctl(t: &T, script: &str) {
     std::fs::write(t.ctl(), script).unwrap();

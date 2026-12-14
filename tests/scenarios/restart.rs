@@ -3,8 +3,7 @@
 //! the next tick must finish the work by itself, and only one `aiq run` may
 //! serve the machine.
 
-mod common;
-use common::T;
+use crate::common::{self, T};
 use std::time::{Duration, Instant};
 
 fn row<'a>(o: &'a common::Out, id: &str) -> &'a serde_json::Value {
