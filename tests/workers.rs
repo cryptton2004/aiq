@@ -655,6 +655,28 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.3"))).unwrap();
     assert!(brief.contains("This is a new session"), "{brief}");
     assert!(brief.contains("Run the tests in the foreground"), "{brief}");
+    // Triage gives it one more run (seeded as triage's applied retry). Its
+    // next stop goes to the owner: the count is kept by aiq, not by the
+    // run, so it does not start again (2026-12-14: 0, 1, 0, 1 stops).
+    let project: String = db
+        .query_row("SELECT project FROM jobs WHERE issue = ?1", [&v], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    db.execute(
+        "INSERT INTO events(at_ms, project, issue, kind, to_state, data)
+         VALUES (0, ?1, ?2, 'triage', 'applied', '{\"action\":\"retry\"}')",
+        [&project, &v],
+    )
+    .unwrap();
+    std::fs::write(t.dir.join("engine.ctl"), "build exit 3\n").unwrap();
+    t.ait_ok(&["state", &v, "ready", "--reason", "triage: retry", "--force"]);
+    t.tick_until(&fast, |_| t.issue(&v)["issue"]["state"] == "blocked");
+    let reason = t.issue(&v)["issue"]["reason"].as_str().unwrap().to_string();
+    assert!(
+        reason.starts_with("build stopped again after triage's retry: "),
+        "{reason}"
+    );
     t.ait_ok(&["state", &v, "dropped", "--reason", "test", "--force"]);
     std::fs::write(t.cfg(), plain).unwrap();
     // Its three stopped runs would open the breaker for what follows.

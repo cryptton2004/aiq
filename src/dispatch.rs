@@ -324,7 +324,24 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         r["reason"] = json!(said);
         return Ok(r);
     }
-    if stops >= 1
+    // Counted, not carried: a rework or triage's retry does not start it
+    // again (see crate::stops).
+    let (charged, triaged) = crate::stops::before(repo, id)?;
+    let prior = stops.max(charged);
+    if triaged {
+        set_state(j.id, "failed")?;
+        let reason = crate::stops::after_triage(&why);
+        me.state(id, "blocked", &reason)?;
+        events::append(
+            repo,
+            Some(id),
+            "build",
+            "blocked",
+            json!({"job": j.id, "reason": why, "charged": true}),
+        )?;
+        return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": why}));
+    }
+    if prior >= 1
         && let Some(said) = crate::advice::retry(repo, cfg, id, &why)?
     {
         set_state(j.id, "failed")?;
@@ -333,7 +350,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Some(id),
             "build",
             "advised",
-            json!({"job": j.id, "reason": why}),
+            json!({"job": j.id, "reason": why, "charged": true}),
         )?;
         let fresh = Resume {
             engine_session: String::new(),
@@ -344,7 +361,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         r["reason"] = json!(said);
         return Ok(r);
     }
-    if stops >= 1 {
+    if prior >= 1 {
         set_state(j.id, "failed")?;
         let reason = format!("build stopped twice: {why} wake: owner");
         me.state(id, "blocked", &reason)?;
@@ -353,7 +370,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Some(id),
             "build",
             "blocked",
-            json!({"job": j.id, "reason": why}),
+            json!({"job": j.id, "reason": why, "charged": true}),
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": why}));
     }
@@ -370,9 +387,9 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         Some(id),
         "build",
         "resumed",
-        json!({"job": j.id, "reason": why}),
+        json!({"job": j.id, "reason": why, "charged": true}),
     )?;
-    let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(&why, stops + 1)))?;
+    let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(&why, prior + 1)))?;
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)

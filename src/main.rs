@@ -101,6 +101,7 @@ mod skills;
 mod slots;
 mod stalls;
 mod status;
+mod stops;
 mod sync;
 mod telemetry;
 mod testkeys;

@@ -927,7 +927,10 @@ workers; nobody needs to be at the PC.
   (<where C comes from>)`; older aiq wrote `stopped at the rework ceiling:
   ...`) and carried on in a new session on the same branch, as after any
   stop (a second stop goes to `stop_advice` or blocks the issue for the
-  owner). A job's tokens are the whole job: a session that pauses and
+  owner). Stops are counted per issue since its last submit, its last
+  block or your last action on it, so a rework or a retry does not start
+  the count again; after triage's retry the next stop blocks it for you
+  (`build stopped again after triage's retry: ...`), never for triage. A job's tokens are the whole job: a session that pauses and
   wakes (a background task ending) writes its usage once per stretch, and
   aiq adds every stretch and any requests after the last one, so the
   ceiling is set and enforced on the same count. Issues still claimed by their

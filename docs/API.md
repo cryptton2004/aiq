@@ -272,7 +272,11 @@ part of the contract yet.
   reason names `the last known ceiling (<n> of the last first builds were
   stopped at the ceiling, so the median is not known)`. A build job's data
   gains `work_why`: the refusal or hold its work came back for, kept
-  through later stops until a newer one. Feature `whole-job-tokens`.
+  through later stops until a newer one. `build` events `resumed`,
+  `advised` and `blocked` for a stop charged to the work gain `charged:
+  true`; the count of them since the issue's last submit, block or owner
+  action decides "stopped twice". New block reason `build stopped again
+  after triage's retry: <why> wake: owner`. Feature `whole-job-tokens`.
 
 - **2026-12-13, api 1**: `review_rounds` defaults to 2: the
   second failed review of an issue (since the owner last answered) blocks
