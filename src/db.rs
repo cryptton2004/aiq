@@ -6,7 +6,9 @@ use crate::error::{AiqError, Result};
 use crate::home;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
+use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -121,9 +123,13 @@ impl<T> Db<T> for rusqlite::Result<T> {
     }
 }
 
+type Kept = HashMap<String, Rc<dyn Any>>;
+
 thread_local! {
     /// Inside [`shared`]: `None` until the first open, then the connection.
     static SHARED: RefCell<Option<Option<Rc<Connection>>>> = const { RefCell::new(None) };
+    /// Inside [`shared`]: what [`remember`] has worked out so far.
+    static KEPT: RefCell<Option<Kept>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` with one aiq.db connection for every [`open`] on this thread:
@@ -138,11 +144,37 @@ pub fn shared<T>(f: impl FnOnce() -> T) -> T {
     impl Drop for Close {
         fn drop(&mut self) {
             SHARED.with(|s| *s.borrow_mut() = None);
+            KEPT.with(|k| *k.borrow_mut() = None);
         }
     }
     SHARED.with(|s| *s.borrow_mut() = Some(None));
+    KEPT.with(|k| *k.borrow_mut() = Some(HashMap::new()));
     let _close = Close;
     f()
+}
+
+/// Inside [`shared`], `f`'s answer for `key` is worked out once and kept
+/// until the scope ends (one dashboard read asks for some of the same
+/// things for every window it shows). Outside it, `f` runs every time.
+pub fn remember<T: Clone + 'static>(key: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+    let kept = KEPT.with(|k| {
+        k.borrow()
+            .as_ref()
+            .map(|m| m.get(key).and_then(|v| v.downcast_ref::<T>().cloned()))
+    });
+    match kept {
+        None => f(),
+        Some(Some(v)) => Ok(v),
+        Some(None) => {
+            let v = f()?;
+            KEPT.with(|k| {
+                if let Some(m) = k.borrow_mut().as_mut() {
+                    m.insert(key.to_string(), Rc::new(v.clone()));
+                }
+            });
+            Ok(v)
+        }
+    }
 }
 
 /// Opens (creating if needed) and migrates `<AIQ_HOME>/aiq.db`; inside
@@ -295,4 +327,28 @@ pub fn gate_get(c: &Connection, project: &str, tree: &str) -> Result<Option<Gate
 
 pub fn json_list(v: &[String]) -> String {
     Value::from(v.to_vec()).to_string()
+}
+
+#[cfg(test)]
+mod remember_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn remembers_within_a_read_only() {
+        let runs = Cell::new(0);
+        let f = || {
+            runs.set(runs.get() + 1);
+            Ok(runs.get())
+        };
+        assert_eq!(remember("k", f).unwrap(), 1);
+        assert_eq!(remember("k", f).unwrap(), 2, "outside a read: every time");
+        shared(|| {
+            assert_eq!(remember("k", f).unwrap(), 3);
+            assert_eq!(remember("k", f).unwrap(), 3, "kept for the read");
+            assert_eq!(remember("other", f).unwrap(), 4);
+            shared(|| assert_eq!(remember("k", f).unwrap(), 3, "a nested read shares it"));
+        });
+        assert_eq!(remember("k", f).unwrap(), 5, "forgotten when the read ends");
+    }
 }

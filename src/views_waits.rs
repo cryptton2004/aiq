@@ -118,8 +118,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
         }
     }
     // Held publishes: the owner's checkout has the paths in the way.
-    let status = crate::status::status(repo, cfg, false)?.json;
-    for q in status["queue"].as_array().into_iter().flatten() {
+    for q in &crate::status::queue_rows(repo, cfg)? {
         if q["state"] != "held" {
             continue;
         }
