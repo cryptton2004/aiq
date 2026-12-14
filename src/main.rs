@@ -66,6 +66,7 @@ mod mainred;
 mod measures;
 mod meter;
 mod migrate;
+mod offer;
 mod outcome;
 mod output;
 mod overtime;
@@ -164,8 +165,9 @@ Commands:
                  the projects aiq serves (AIQ_HOME/projects.cfg), and the
                  ait each uses; add again to change one
   workers [<n>|off]  the machine-wide cap on workers, over every project
-  approve <ID>   let tooling work (labelled tooling_label, or naming a protected
-                 path) be planned and built; its protected change still needs allow
+  approve <ID>   let an issue be planned and built, even one ait's approvals do
+                 not cover (tooling work waits for it); says what happens next;
+                 its protected change still needs allow
   allow <ID>     let task/<ID>'s protected-path changes land (until they change)
   regate <ID>    gate an issue a red gate sent back again, on the branch
                  it has (no rebuild): for a red that was not its fault

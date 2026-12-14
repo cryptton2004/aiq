@@ -25,7 +25,7 @@ fn cause(to: &str) -> Option<&'static str> {
         "promoted" => "promote",
         "retried" => "try again",
         "point-filed" | "point-later" | "point-dropped" | "point-noted" => "review point",
-        "approved" => "approve tooling",
+        "approved" => "approve",
         _ => return None,
     })
 }

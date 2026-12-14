@@ -102,15 +102,14 @@ pub fn wip_row(id: &str, e: &crate::error::AiqError) -> Value {
         "reason": format!("waits for a free claim: {} (raise ait's WIP limit to at least `workers`)", e.message)})
 }
 
-/// Planning jobs for the slots building left free: the issues `ait next
-/// --frame` offers, in its order, up to `slots`.
+/// Planning jobs for the slots building left free: the issues
+/// `offer::frame` gives, in its order, up to `slots`.
 pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
     if !idle_enabled(cfg) || slots == 0 {
         return Ok(rows);
     }
-    let v = ait.call(&["next", "--frame", "--limit", "100"])?;
-    for issue in v["issues"].as_array().into_iter().flatten() {
+    for issue in &crate::offer::frame(ait, repo, cfg, true)? {
         if started(&rows) >= slots {
             break;
         }

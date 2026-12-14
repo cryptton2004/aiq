@@ -225,10 +225,16 @@ pub fn approve(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Value> 
             Some(id),
             "owner",
             "approved",
-            json!({"reason": "approved tooling work", "matched": why}),
+            json!({"reason": "the owner's go", "matched": why}),
         )?;
     }
-    Ok(json!({"issue": id, "approved": true, "already": already, "matched": why}))
+    let (then, waits) = crate::offer::prospect(ait, repo, cfg, id)?;
+    let mut v = json!({"issue": id, "approved": true, "already": already, "matched": why,
+        "text": crate::offer::sentence(id, &then, &waits)});
+    if let (Some(o), Value::Object(f)) = (v.as_object_mut(), crate::offer::fields(&then, &waits)) {
+        o.extend(f);
+    }
+    Ok(v)
 }
 
 /// A planning job's output: its `aiq:` lines are recorded for the owner,
@@ -273,17 +279,13 @@ pub fn cmd_approve(repo: &Repo, cfg: &Config, id: &str) -> Result<Output> {
     }
     let ait = Ait::new(repo, cfg)?;
     let v = approve(&ait, repo, cfg, id)?;
-    let text = match v["matched"].as_str() {
-        Some(w) => format!(
-            "{id} may be built ({w}); a change to protected paths still waits for `aiq allow` after its gate"
-        ),
-        None => format!("{id} is approved; it is not tooling work as aiq sees it now"),
-    };
-    let text = if v["already"] == true {
-        format!("{text} (approved before; nothing new recorded)")
-    } else {
-        text
-    };
+    let mut text = v["text"].as_str().unwrap_or("").to_string();
+    if v["matched"].is_string() {
+        text.push_str("; a change to protected paths still waits for `aiq allow` after its gate");
+    }
+    if v["already"] == true {
+        text.push_str(" (approved before; nothing new recorded)");
+    }
     Ok(Output::new(v, text))
 }
 
