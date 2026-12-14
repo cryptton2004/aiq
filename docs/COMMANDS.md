@@ -2001,7 +2001,10 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
-| `src/review.rs` | blind review jobs |
+| `src/review.rs` | blind review jobs, and the refutation brief |
+| `src/overtime.rs` | a build stopped at its time limit: one short continuation if it committed |
+| `src/stops.rs` | how many times an issue's builds were stopped since it last moved on |
+| `src/recount.rs` | older jobs' tokens counted again from their logs |
 | `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
 | `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
 | `src/review/verdict.rs` | reading a reviewer's verdict file and a refutation, and whether a fail is concrete |

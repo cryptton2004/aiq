@@ -183,10 +183,7 @@ fn launch_one(
             let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
             (brief, unshown)
         }
-        Some((f, _)) => (
-            crate::brief::refute(&show, &base, &tip, f, &verdict),
-            Vec::new(),
-        ),
+        Some((f, _)) => (refute_brief(&show, &base, &tip, f, &verdict), Vec::new()),
     };
     let text = text + &crate::skills::section("verify", &pack, &words);
     let brief_path = logs.join("brief.md");
@@ -261,4 +258,31 @@ pub fn remove_worktree(repo: &Repo, dir: &Path) {
     let d = dir.to_string_lossy().to_string();
     let _ = git::run(&repo.root, &["worktree", "remove", "--force", &d]);
     let _ = git::run(&repo.root, &["worktree", "prune"]);
+}
+/// The refutation brief: the change and the findings, one by one.
+pub fn refute_brief(
+    show: &Value,
+    base: &str,
+    tip: &str,
+    findings: &[String],
+    verdict: &Path,
+) -> String {
+    let issue = &show["issue"];
+    let mut t = format!(
+        "# Test the findings on {}: {}\n\nA reviewer asked for changes. Try to disprove each finding \
+         against the change; uphold it only if it holds.\n\n## Outcome\n\n{}\n\n\
+         This folder is a checkout of the change at `{tip}`; `git diff {base} {tip}` shows it.\n\n## Findings\n\n",
+        issue["id"].as_str().unwrap_or(""),
+        issue["title"].as_str().unwrap_or(""),
+        issue["body"].as_str().unwrap_or("").trim()
+    );
+    for (i, f) in findings.iter().enumerate() {
+        t.push_str(&format!("{}. {f}\n", i + 1));
+    }
+    t.push_str(&format!(
+        "\n## How to finish\n\nWrite one line per finding to `{}`: `upheld: <n>` or \
+         `refuted: <n> | <why it does not hold>`. Then stop.\n",
+        verdict.display()
+    ));
+    t
 }
