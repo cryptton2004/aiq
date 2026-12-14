@@ -58,4 +58,5 @@ pub const FEATURES: &[&str] = &[
     "review-followups",
     "whole-job-tokens",
     "timeout-resume",
+    "gate-memory-hold",
 ];

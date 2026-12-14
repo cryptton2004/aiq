@@ -15,7 +15,7 @@
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
-use crate::db::{self, Db};
+use crate::db;
 use crate::error::Result;
 use crate::events::now_i64;
 use serde_json::Value;
@@ -148,9 +148,6 @@ pub fn build_hold(ait: &Ait, repo: &Repo, cfg: &Config, record: bool) -> Result<
     Ok(None)
 }
 
-/// How old a machine sample may be and still hold builds (ms).
-const MEMORY_FRESH: i64 = 3 * 60_000;
-
 /// Memory nearly full: no new build starts while this PC's last two
 /// samples, both under 3 minutes old, say memory in use is at or above
 /// `memory_hold` percent (0 turns it off). Builds that ran out of memory
@@ -158,34 +155,28 @@ const MEMORY_FRESH: i64 = 3 * 60_000;
 /// charged to the work (2026-12-05). Missing, unreadable or old samples
 /// hold nothing, so a sampler that stopped never stops the factory.
 pub fn memory(cfg: &Config) -> Result<Option<String>> {
-    let limit = cfg.num("memory_hold")?;
+    let hold = cfg.num("memory_hold")?;
+    // While a gate runs here, builds leave it the room it needs.
+    let limit = crate::gatemem::build_limit(hold)?;
     if limit == 0 {
         return Ok(None);
     }
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT at_ms, json_extract(data, '$.mem') FROM samples WHERE project = '*'
-             ORDER BY at_ms DESC LIMIT 2",
-        )
-        .db()?;
-    let last: Vec<(i64, Option<f64>)> = st
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .db()?
-        .collect::<rusqlite::Result<_>>()
-        .db()?;
-    Ok(memory_text(&last, limit, now_i64()))
+    let last = crate::gatemem::last_two()?;
+    Ok(memory_text(&last, limit, hold, now_i64()))
 }
 
-/// [`memory`] over the last samples, newest first, as `(at_ms, mem %)`.
-fn memory_text(last: &[(i64, Option<f64>)], limit: u64, now: i64) -> Option<String> {
-    let full = |(at, mem): &(i64, Option<f64>)| {
-        now - at < MEMORY_FRESH && mem.is_some_and(|m| m >= limit as f64)
-    };
-    (last.len() == 2 && last.iter().all(full)).then(|| {
+/// [`memory`] over the last samples, newest first. Less than 2 GB of
+/// commit free is full too.
+fn memory_text(last: &[crate::gatemem::Sample], limit: u64, hold: u64, now: i64) -> Option<String> {
+    crate::gatemem::full(last, limit, now).then(|| {
+        let why = if limit == hold {
+            format!("memory_hold = {limit}")
+        } else {
+            format!("a gate is running: limit {limit}")
+        };
         format!(
-            "memory in use is {:.0}% (memory_hold = {limit}); no new build starts until it drops",
-            last[0].1.unwrap_or(0.0)
+            "{} ({why}); no new build starts until it drops",
+            crate::gatemem::reads(&last[0])
         )
     })
 }
@@ -199,7 +190,11 @@ mod tests {
     fn memory_holds_builds_only_on_two_fresh_full_samples() {
         let now = 10_000_000;
         let held = memory_text(
-            &[(now - 1_000, Some(96.0)), (now - 61_000, Some(91.0))],
+            &[
+                (now - 1_000, Some(96.0), None),
+                (now - 61_000, Some(91.0), None),
+            ],
+            85,
             85,
             now,
         );
@@ -207,7 +202,11 @@ mod tests {
         // One full reading is a spike, not a hold.
         assert_eq!(
             memory_text(
-                &[(now - 1_000, Some(96.0)), (now - 61_000, Some(70.0))],
+                &[
+                    (now - 1_000, Some(96.0), None),
+                    (now - 61_000, Some(70.0), None)
+                ],
+                85,
                 85,
                 now
             ),
@@ -216,17 +215,40 @@ mod tests {
         // A sampler that stopped, or could not read memory, holds nothing.
         assert_eq!(
             memory_text(
-                &[(now - 200_000, Some(96.0)), (now - 260_000, Some(96.0))],
+                &[
+                    (now - 200_000, Some(96.0), None),
+                    (now - 260_000, Some(96.0), None)
+                ],
+                85,
                 85,
                 now
             ),
             None
         );
         assert_eq!(
-            memory_text(&[(now - 1_000, None), (now - 61_000, Some(96.0))], 85, now),
+            memory_text(
+                &[(now - 1_000, None, None), (now - 61_000, Some(96.0), None)],
+                85,
+                85,
+                now
+            ),
             None
         );
-        assert_eq!(memory_text(&[(now - 1_000, Some(96.0))], 85, now), None);
+        assert_eq!(
+            memory_text(&[(now - 1_000, Some(96.0), None)], 85, 85, now),
+            None
+        );
+        // While a gate runs, the tighter limit holds, and says so.
+        let held = memory_text(
+            &[
+                (now - 1_000, Some(80.0), None),
+                (now - 61_000, Some(78.0), None),
+            ],
+            75,
+            85,
+            now,
+        );
+        assert!(held.is_some_and(|t| t.contains("(a gate is running: limit 75)")));
     }
 
     #[test]

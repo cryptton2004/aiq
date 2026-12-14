@@ -246,6 +246,17 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         "in use",
                     ),
                     card(
+                        "Commit",
+                        last["commit"]
+                            .as_f64()
+                            .map_or("-".into(), |v| format!("{v:.0}%")),
+                        last["commit_free_mb"]
+                            .as_f64()
+                            .map_or("promised to programs".into(), |v| {
+                                format!("{:.1} GB free", v / 1024.0)
+                            }),
+                    ),
+                    card(
                         "Free disk",
                         last["disk_free_mb"]
                             .as_f64()
@@ -261,6 +272,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 json!({"series": [
                     {"name": "CPU", "values": pick("cpu")},
                     {"name": "memory %", "values": pick("mem")},
+                    {"name": "commit %", "values": pick("commit")},
                     {"name": "worker processes", "values": pick("children")},
                     {"name": "tick ms", "values": pick("tick_ms")},
                 ]}),

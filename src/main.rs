@@ -39,6 +39,7 @@ mod flaky;
 mod frame;
 mod gate;
 mod gate_times;
+mod gatemem;
 mod git;
 mod glob;
 mod guard;

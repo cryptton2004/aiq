@@ -40,6 +40,9 @@ pub enum Outcome {
     },
     /// The project's evidence check failed before the gate.
     EvidenceFailed(String),
+    /// Not run yet: this PC has no memory headroom for a gate (see
+    /// [`crate::gatemem`]). Nothing is charged; the members wait.
+    Waiting(String),
 }
 
 /// Test-only fault points (`AIQ_FAULT`): the process exits with code 9 at
@@ -129,11 +132,24 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             return red(repo, cfg, t, g.code, hung, &g.failed, log);
         }
     }
+    let place = crate::machines::place_gate(repo, cfg)?;
+    // A gate on this PC waits for memory headroom, before any lock is
+    // taken, so publishing and other projects go on meanwhile. A gate on
+    // an agent PC is not held by this PC's memory.
+    if place.is_none()
+        && let Some(why) = crate::gatemem::hold(repo, cfg)?
+    {
+        return Ok(Outcome::Waiting(why));
+    }
+    if place.is_none() {
+        let c = db::open()?;
+        let limit = cfg.num("gate_memory_start")?.to_string();
+        db::kv_set(&c, "*", crate::gatemem::RUNNING_LIMIT, &limit)?;
+    }
     // Another project's gate may hold a resource this one needs. The locks
     // stay here, on the host, wherever the gate runs.
     let _held = crate::share::gate_resources(cfg)?;
     let dir = gate::run_dir(repo, t.id)?;
-    let place = crate::machines::place_gate(repo, cfg)?;
     let wt = match &place {
         None => {
             let wt = gate::worktree(repo, cfg)?;

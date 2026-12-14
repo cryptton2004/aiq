@@ -283,7 +283,17 @@ part of the contract yet.
   `start_tip`. New block reasons `stopped at the time limit (N min) with no
   commits; it was: <summary> wake: owner` and `build stopped at the time
   limit again after its 30-minute continuation: <why> wake: owner`.
-  Feature `timeout-resume`.
+  Feature `timeout-resume`. New optional config key `gate_memory_start`
+  (75, 0 is off): a gate on this PC waits for memory headroom; its
+  members' rows are `waiting` with the reason `memory in use is N%
+  (gate_memory_start = M); the gate waits for headroom (it starts anyway
+  after 30 minutes)`, and after 30 minutes a `gate` `memory-start` event
+  (`waited_min`, `reason`) says it started anyway. Machine samples gain
+  `commit` (% of commit in use) and `commit_free_mb` (null where commit is
+  no limit); under 2048 MB free counts as full for `memory_hold` too, whose
+  reason may now read `(a gate is running: limit N)`. The Machines page
+  gains a Commit card and a `commit %` series. Feature
+  `gate-memory-hold`.
 
 - **2026-12-13, api 1**: `review_rounds` defaults to 2: the
   second failed review of an issue (since the owner last answered) blocks

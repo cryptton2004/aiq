@@ -787,6 +787,51 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     );
     t.ait_ok(&["state", &m, "dropped", "--reason", "test", "--force"]);
 
+    // No memory headroom on this PC (2026-12-14: a gate took it from 77% to
+    // 98% and its tests timed out): the gate waits, uncharged, and runs
+    // once two fresh samples have room again. The samples are seeded.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let seed = |mem: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        db.execute("DELETE FROM samples WHERE project = '*'", [])
+            .unwrap();
+        for ago in [61_000, 1_000] {
+            db.execute(
+                "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+                rusqlite::params![
+                    now - ago,
+                    format!(r#"{{"mem": {mem}, "commit_free_mb": 9000}}"#)
+                ],
+            )
+            .unwrap();
+        }
+    };
+    seed(90.0);
+    ctl(&t, "");
+    let (h, _) = t.reviewed("Headroom", &[("h.txt", "h\n")], &["test:H.Works"]);
+    let gates = t.gate_calls().len();
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &h);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("memory in use is 90% (gate_memory_start = 75); the gate waits"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(t.gate_calls().len(), gates, "no gate ran");
+    assert_eq!(t.issue(&h)["issue"]["state"], "in_review");
+    seed(50.0);
+    let o = t.aiq_env(&["tick"], &fast);
+    assert_eq!(row(&o, &h)["state"], "published", "{}", o.stdout);
+    db.execute("DELETE FROM samples WHERE project = '*'", [])
+        .unwrap();
+
     // A gate stopped at its time limit with nothing named as failing (a
     // busy PC, 2026-12-05) is gated once more, alone, not charged; the
     // same commit running out of time again is the branch's.
