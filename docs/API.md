@@ -259,15 +259,29 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-14, api 1 (latest)**: every Over time series (Bridge
+- **2026-12-14, api 1 (latest)**: every Over time chart object
+  (`charts` on the Bridge, `series` on `page/gate`, `page/machines` and
+  `page/cost`) gains `edges_ms` (one more than its values: value i covers
+  `edges_ms[i]` to `edges_ms[i+1]`; the first and last may be partial),
+  `step_ms` and `utc_days` (buckets are UTC days). A value is `null` when
+  its bucket was not measured (a machine reading, minutes per landed
+  issue with nothing landed); totals stay `0`. Machines series names are
+  back to `CPU`, `memory %`, `commit %`, `worker processes` and `tick ms`,
+  with a display `label`; each is the highest reading per 15 minutes (24
+  h), hour (7 days) or six hours (30 days), by the samples' own times.
+  CPU's `unit` is `%` on Windows, `load` elsewhere; worker processes are
+  `jobs`. Cost tokens are per hour for 24 h, else per UTC day, quiet ones
+  included, by each job's start. Gate units: `min`, and `min/issue` for
+  minutes per landed issue. Bridge `waiting` is in `items`.
+- **2026-12-14, api 1**: every Over time series (Bridge
   `charts`, `page/gate`, `page/machines`, `page/cost`) gains `unit`
   (`builders`, `issues`, `share`, `min`, `%`, `processes`, `ms`,
   `tokens`), and the Gate, Machines and Cost series objects gain
   `from_ms`/`to_ms` so the page can draw a time axis. Machines series
   are renamed `memory`, `commit` and `tick` (were `memory %`, `commit %`,
-  `tick ms`; the unit carries the sign). `page/gate` buckets its chart by
-  hour when the window is two days or less (`chart`, `chart_bucket_ms`
-  and the series' `step_ms`); its per-day table is unchanged. A project
+  `tick ms`; restored by the entry above). `page/gate` buckets its chart
+  by hour when the window is two days or less (the series' `step_ms`);
+  its per-day table is unchanged. A project
   added again under a new name shows under that name at once (the
   dashboard re-reads the registry on every request).
 - **2026-12-14, api 1**: tooling work waits for the owner's go.

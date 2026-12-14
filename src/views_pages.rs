@@ -231,15 +231,22 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 ],
             )
         }
-        "gate" => crate::views_gate::page(p, cfg, from)?,
+        "gate" => crate::views_gate::page(p, cfg, from, now)?,
         "machines" => {
             let s = measures::samples("*", from)?;
             let last = s.last().map(|(_, d)| d.clone()).unwrap_or(Value::Null);
-            let pick = |k: &str| -> Vec<f64> {
-                s.iter()
-                    .map(|(_, d)| d[k].as_f64().unwrap_or(0.0))
-                    .collect()
+            // The highest reading per bucket over the whole window, by
+            // the samples' own times; a bucket with none is a gap.
+            let step = crate::chart::fine_step_for(window);
+            let edges = crate::chart::edges(from, now, step);
+            let pick = |k: &str| -> Vec<Value> {
+                let pts: Vec<(i64, Option<f64>)> =
+                    s.iter().map(|(t, d)| (*t, d[k].as_f64())).collect();
+                crate::chart::fold(&edges, &pts, crate::chart::Fold::Max)
             };
+            // Windows samples CPU in percent; elsewhere it is the
+            // one-minute load average.
+            let cpu_unit = if cfg!(windows) { "%" } else { "load" };
             let status = crate::status::status(repo, cfg, false)?.json;
             (
                 "Machines",
@@ -291,13 +298,17 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         format!("ait {}", last["ait"].as_str().unwrap_or("?")),
                     ),
                 ],
-                json!({"from_ms": s.first().map(|x| x.0), "to_ms": s.last().map(|x| x.0), "series": [
-                    {"name": "CPU", "unit": "%", "values": pick("cpu")},
-                    {"name": "memory", "unit": "%", "values": pick("mem")},
-                    {"name": "commit", "unit": "%", "values": pick("commit")},
-                    {"name": "worker processes", "unit": "processes", "values": pick("children")},
-                    {"name": "tick", "unit": "ms", "values": pick("tick_ms")},
-                ]}),
+                crate::chart::frame(
+                    &edges,
+                    step,
+                    vec![
+                        json!({"name": "CPU", "label": "CPU (highest)", "unit": cpu_unit, "values": pick("cpu")}),
+                        json!({"name": "memory %", "label": "memory (highest)", "unit": "%", "values": pick("mem")}),
+                        json!({"name": "commit %", "label": "commit (highest)", "unit": "%", "values": pick("commit")}),
+                        json!({"name": "worker processes", "label": "jobs starting or running", "unit": "jobs", "values": pick("children")}),
+                        json!({"name": "tick ms", "label": "tick (longest)", "unit": "ms", "values": pick("tick_ms")}),
+                    ],
+                ),
                 peak_users(&s),
             )
         }
@@ -352,7 +363,6 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
         "cost" => {
             let c = crate::costs::cost(p, from)?;
             let n = measures::numbers(repo, cfg, from)?;
-            let days = c["days"].as_array().cloned().unwrap_or_default();
             let m = |v: &Value| {
                 v.as_i64()
                     .map_or("-".to_string(), |t| format!("{:.2}M", t as f64 / 1e6))
@@ -393,11 +403,26 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         ),
                     ),
                 ],
-                json!({"from_ms": days.first().map(|d| d["day_ms"].clone()),
-                    "to_ms": days.last().and_then(|d| d["day_ms"].as_i64()).map(|d| d + measures::DAY),
-                    "series": [
-                    {"name": "tokens per day (UTC days)", "unit": "tokens", "values": days.iter().map(|d| d["tokens"].clone()).collect::<Vec<_>>()},
-                ]}),
+                {
+                    // Tokens by each job's start, in hours for the last
+                    // two days, else UTC days; quiet buckets are zero.
+                    let step = crate::chart::step_for(window);
+                    let edges = crate::chart::edges(from, now, step);
+                    let pts: Vec<(i64, Option<f64>)> =
+                        serde_json::from_value(c["tokens_at"].clone()).unwrap_or_default();
+                    let per = if step < measures::DAY {
+                        "hour"
+                    } else {
+                        "day (UTC)"
+                    };
+                    crate::chart::frame(
+                        &edges,
+                        step,
+                        vec![json!({
+                        "name": format!("tokens per {per}"), "unit": "tokens",
+                        "values": crate::chart::fold(&edges, &pts, crate::chart::Fold::Sum)})],
+                    )
+                },
                 vec![
                     table(
                         "Costliest jobs",

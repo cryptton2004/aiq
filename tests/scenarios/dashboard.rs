@@ -21,3 +21,64 @@ fn a_re_registered_project_is_shown_under_its_new_name_at_once() {
     let core = s.json("/api/shop/bridge_core");
     assert_eq!(core["project"], "shop", "{core}");
 }
+
+/// 2026-12-14: the owner could not tell what an Over time chart showed
+/// (no scale, no unit, values under the wrong time). Every chart now says
+/// the time each value covers: its bucket edges run from the window's
+/// start to its end, one more than its values, and each series has a unit.
+#[test]
+fn every_over_time_chart_says_when_and_in_what_unit() {
+    let t = T::tenant("charts");
+    let root = t.repo.to_string_lossy().to_string();
+    assert_eq!(t.aiq(&["project", "add", &root, "--name", "demo"]).code, 0);
+    let s = t.serve();
+    for (page, buckets) in [("machines", 96), ("gate", 24), ("cost", 24)] {
+        let p = s.json(&format!("/api/demo/page/{page}?range=24h"));
+        let ch = &p["series"];
+        let edges = ch["edges_ms"].as_array().cloned().unwrap_or_default();
+        // A window that does not start on a bucket boundary has a partial
+        // first and last bucket; one on the boundary has no extra one.
+        let n = edges.len() - 1;
+        assert!(
+            n == buckets || n == buckets + 1,
+            "{page}: {n} buckets: {ch}"
+        );
+        assert_eq!(edges[0], ch["from_ms"], "{page}");
+        assert_eq!(edges[n], ch["to_ms"], "{page}");
+        assert!(
+            edges.windows(2).all(|w| w[1].as_i64() > w[0].as_i64()),
+            "{page}"
+        );
+        for se in ch["series"].as_array().into_iter().flatten() {
+            assert_eq!(
+                se["values"].as_array().map(Vec::len),
+                Some(n),
+                "{page} {se}"
+            );
+            assert!(se["unit"].is_string(), "{page} {se}");
+        }
+    }
+    let m = s.json("/api/demo/page/machines?range=24h");
+    let names: Vec<&str> = m["series"]["series"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x["name"].as_str())
+        .collect();
+    // Names programs may select by stay as they were.
+    for k in ["CPU", "memory %", "commit %", "worker processes", "tick ms"] {
+        assert!(names.contains(&k), "{names:?}");
+    }
+    // An hour with nothing landed has no minutes per landed issue.
+    let g = s.json("/api/demo/page/gate?range=24h");
+    let per = &g["series"]["series"][2];
+    assert_eq!(per["unit"], "min/issue", "{per}");
+    assert!(
+        per["values"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|v| v.is_null()),
+        "{per}"
+    );
+}

@@ -249,6 +249,7 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
     let prices = crate::telemetry::prices()?;
     let mut days: BTreeMap<i64, (i64, f64)> = BTreeMap::new();
     let mut top: Vec<Value> = Vec::new();
+    let mut starts: Vec<(i64, Option<f64>)> = Vec::new();
     // Per issue: a review's jobs and every gate the issue was in are
     // charged to the issue reviewed or gated (owner, 2026-11-30).
     let mut issues: BTreeMap<String, (i64, f64, i64, f64)> = BTreeMap::new();
@@ -265,6 +266,7 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
             e.1 += m.unwrap_or(0.0);
             e.2 += 1;
         }
+        starts.push((j.started, Some(j.tokens as f64)));
         let d = days.entry(j.started / DAY * DAY).or_default();
         d.0 += j.tokens;
         d.1 += m.unwrap_or(0.0);
@@ -293,6 +295,7 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
         "issues": per_issue,
         "days": days.into_iter().map(|(d, (t, m))| json!({"day_ms": d, "tokens": t, "money": m})).collect::<Vec<_>>(),
         "top": top, "prices": prices,
+        "tokens_at": starts,
     }))
 }
 

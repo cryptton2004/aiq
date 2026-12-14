@@ -65,7 +65,8 @@ fn covered(spans: &[(i64, i64)], a: i64, b: i64) -> f64 {
 fn unit(series: &str) -> &'static str {
     match series {
         "builders" => "builders",
-        "waiting" | "shipped" => "issues",
+        "waiting" => "items",
+        "shipped" => "issues",
         _ => "share",
     }
 }
@@ -146,6 +147,7 @@ pub fn charts(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     markers.sort_by_key(|m| m["at_ms"].as_i64().unwrap_or(0));
     Ok(
         json!({"range": r, "from_ms": from, "to_ms": now, "step_ms": step,
+        "edges_ms": (0..=n).map(|i| from + i * step).collect::<Vec<_>>(), "utc_days": false,
         "cap": cfg.num("workers")?,
         "series": series.into_iter().map(|(k, v)| json!({"name": k, "values": v, "unit": unit(k)})).collect::<Vec<_>>(),
         "markers": markers}),
