@@ -92,6 +92,14 @@ pub fn finish(
             let r = crate::testkeys::resolve(&n, c["evidence"].as_str().unwrap_or(""), passed);
             bad.extend(r.unheld.iter().map(crate::testkeys::Unheld::text));
             if !r.repointed.is_empty() {
+                // A re-point ait cannot store whole is not written: the
+                // proof checked here would not be the proof kept.
+                if !crate::ait_limits::fits(&r.evidence) {
+                    bad.push(format!(
+                        "criterion {n}: its re-pointed keys do not fit ait's {} characters",
+                        crate::ait_limits::TEXT_MAX
+                    ));
+                }
                 fixes.push((n, r));
             }
         }

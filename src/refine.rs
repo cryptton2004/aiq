@@ -321,60 +321,70 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut rows = Vec::new();
     let mut running = 0;
     for (job, id, state, pid, token, program, started, data) in open {
-        crate::isolate::at(job, &id);
-        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        // A process not found is looked at again before it counts as gone.
-        let seen = if state == "exited" {
-            crate::faults::Seen::Gone
-        } else {
-            crate::faults::look(
-                job,
-                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                    || (pid.is_none() && now_i64() - started < 60_000),
-                &d,
-            )?
-        };
-        let alive = seen != crate::faults::Seen::Gone;
-        let lost = state != "exited" && !alive;
-        if lost {
-            crate::faults::mark(
-                job,
-                "running",
-                "the worker process is gone (a crash, a reboot or an aiq update)",
-            )?;
-        }
-        if alive {
-            running += 1;
-            rows.push(json!({"issue": id, "kind": "refine", "job": job, "state": "refining"}));
-            continue;
-        }
-        let r = finish(ait, repo, cfg, &id, job, &d);
-        c.execute(
-            "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-            params![
-                if matches!(r, Ok(Ok(_))) {
-                    "ok"
-                } else {
-                    "failed"
-                },
-                now_i64(),
-                job
-            ],
-        )
-        .db()?;
-        rows.push(match r? {
-            Ok(v) => v,
-            Err(why) => {
-                let dir = PathBuf::from(d["dir"].as_str().unwrap_or(""));
-                let _ = git::run(&dir, &["merge", "--abort"]);
-                let branch = reconcile::task_branch(cfg, &id);
-                let msg = format!(
-                    "{branch} conflicts with main and its refine job failed ({why}): resolve on the branch, re-verify, submit again"
-                );
-                events::append(repo, Some(&id), "refine", "failed", json!({"job": job, "reason": why}))?;
-                integrate::rework(ait, repo, cfg, &id, "conflict", &msg, false)?
+        let on = id.clone();
+        // One job's error is that job's (crate::isolate): the others are read.
+        let r = (|| -> Result<()> {
+            let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            // A process not found is looked at again before it counts as gone.
+            let seen = if state == "exited" {
+                crate::faults::Seen::Gone
+            } else {
+                crate::faults::look(
+                    job,
+                    pid.is_some_and(|p| {
+                        jobs::is_ours(p, &token, &program.clone().unwrap_or_default())
+                    }) || (pid.is_none() && now_i64() - started < 60_000),
+                    &d,
+                )?
+            };
+            let alive = seen != crate::faults::Seen::Gone;
+            let lost = state != "exited" && !alive;
+            if lost {
+                crate::faults::mark(
+                    job,
+                    "running",
+                    "the worker process is gone (a crash, a reboot or an aiq update)",
+                )?;
             }
-        });
+            if alive {
+                running += 1;
+                rows.push(json!({"issue": id, "kind": "refine", "job": job, "state": "refining"}));
+                return Ok(());
+            }
+            // Ended only once its outcome is written: an error before this
+            // leaves the job to be read again next tick.
+            let (to, row) = match finish(ait, repo, cfg, &id, job, &d)? {
+                Ok(v) => ("ok", v),
+                Err(why) => {
+                    let dir = PathBuf::from(d["dir"].as_str().unwrap_or(""));
+                    let _ = git::run(&dir, &["merge", "--abort"]);
+                    let branch = reconcile::task_branch(cfg, &id);
+                    let msg = format!(
+                        "{branch} conflicts with main and its refine job failed ({why}): \
+                         resolve on the branch, re-verify, submit again"
+                    );
+                    events::append(
+                        repo,
+                        Some(&id),
+                        "refine",
+                        "failed",
+                        json!({"job": job, "reason": why}),
+                    )?;
+                    let row = integrate::rework(ait, repo, cfg, &id, "conflict", &msg, false)?;
+                    ("failed", row)
+                }
+            };
+            c.execute(
+                "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
+                params![to, now_i64(), job],
+            )
+            .db()?;
+            rows.push(row);
+            Ok(())
+        })();
+        if let Err(e) = r {
+            rows.push(crate::isolate::failed(ait, repo, "refine", job, &on, &e)?);
+        }
     }
     Ok((rows, running))
 }

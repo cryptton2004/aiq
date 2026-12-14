@@ -312,63 +312,71 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut rows = Vec::new();
     let mut running = 0;
     for (job, state, pid, token, program, started, session, data) in open {
-        crate::isolate::at(job, "");
-        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        // A process not found is looked at again before it counts as gone.
-        let seen = if state == "exited" {
-            crate::faults::Seen::Gone
-        } else {
-            crate::faults::look(
-                job,
-                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                    || (pid.is_none() && now_i64() - started < 60_000),
-                &d,
-            )?
-        };
-        let alive = seen != crate::faults::Seen::Gone;
-        let lost = state != "exited" && !alive;
-        if lost {
-            crate::faults::mark(
-                job,
-                "running",
-                "the worker process is gone (a crash, a reboot or an aiq update)",
-            )?;
-        }
-        if alive {
-            running += 1;
-            rows.push(json!({"kind": "retro", "job": job, "state": "reflecting"}));
-            continue;
-        }
-        review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
-        let ideas =
-            parse(&std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default());
-        let me = ait.as_session(&session.unwrap_or_default());
-        let prefix = prefix(repo, cfg)?;
-        let mut filed = Vec::new();
-        for (title, body) in &ideas {
-            let v = me.call(&["add", &prefix, title, "--state", "idea", "--body", body])?;
-            if let Some(id) = v["issue"]["id"].as_str() {
-                me.note(id, &format!("origin: agent retro job {job}"))?;
-                filed.push(id.to_string());
+        // One job's error is that job's (crate::isolate): the others are read.
+        let r = (|| -> Result<()> {
+            let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            // A process not found is looked at again before it counts as gone.
+            let seen = if state == "exited" {
+                crate::faults::Seen::Gone
+            } else {
+                crate::faults::look(
+                    job,
+                    pid.is_some_and(|p| {
+                        jobs::is_ours(p, &token, &program.clone().unwrap_or_default())
+                    }) || (pid.is_none() && now_i64() - started < 60_000),
+                    &d,
+                )?
+            };
+            let alive = seen != crate::faults::Seen::Gone;
+            let lost = state != "exited" && !alive;
+            if lost {
+                crate::faults::mark(
+                    job,
+                    "running",
+                    "the worker process is gone (a crash, a reboot or an aiq update)",
+                )?;
             }
+            if alive {
+                running += 1;
+                rows.push(json!({"kind": "retro", "job": job, "state": "reflecting"}));
+                return Ok(());
+            }
+            review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
+            let ideas = parse(
+                &std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default(),
+            );
+            let me = ait.as_session(&session.unwrap_or_default());
+            let prefix = prefix(repo, cfg)?;
+            let mut filed = Vec::new();
+            for (title, body) in &ideas {
+                let v = me.call(&["add", &prefix, title, "--state", "idea", "--body", body])?;
+                if let Some(id) = v["issue"]["id"].as_str() {
+                    me.note(id, &format!("origin: agent retro job {job}"))?;
+                    filed.push(id.to_string());
+                }
+            }
+            c.execute(
+                "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
+                params![
+                    if filed.is_empty() { "failed" } else { "ok" },
+                    now_i64(),
+                    job
+                ],
+            )
+            .db()?;
+            events::append(
+                repo,
+                None,
+                "retro",
+                "filed",
+                json!({"job": job, "ideas": filed}),
+            )?;
+            rows.push(json!({"kind": "retro", "job": job, "state": "filed", "ideas": filed}));
+            Ok(())
+        })();
+        if let Err(e) = r {
+            rows.push(crate::isolate::failed(ait, repo, "retro", job, "", &e)?);
         }
-        c.execute(
-            "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-            params![
-                if filed.is_empty() { "failed" } else { "ok" },
-                now_i64(),
-                job
-            ],
-        )
-        .db()?;
-        events::append(
-            repo,
-            None,
-            "retro",
-            "filed",
-            json!({"job": job, "ideas": filed}),
-        )?;
-        rows.push(json!({"kind": "retro", "job": job, "state": "filed", "ideas": filed}));
     }
     Ok((rows, running))
 }

@@ -1,7 +1,8 @@
 //! ait's limits on what it is given, applied before every call.
 //!
-//! ait refuses a title over 300 characters and evidence, a criterion or a
-//! `--ran` text over 500 (`INVALID_INPUT`, not retryable). Much of what
+//! ait refuses a title over 300 characters, evidence or a criterion over
+//! 500 characters, a `--ran` text over 500 bytes and a body over 1,000,000
+//! bytes (`INVALID_INPUT`, not retryable). Much of what
 //! aiq writes there comes from workers (an evidence job's lines, a
 //! planner's child titles) or grows with the work (a main-red bug's title
 //! lists its failing tests), so a refusal used to come back on every tick
@@ -9,20 +10,23 @@
 //! stopped the whole factory for hours). Every text is fitted here once,
 //! for every caller:
 //!
-//! - **Evidence** keeps its proof keys (`test:...`, `commit:...`) whole and
-//!   in order and drops the prose around them first; only when the keys
-//!   alone are too long is the text cut (a key lost that way leaves its
-//!   criterion unproven, which the usual proof checks then send back).
+//! - **Evidence** keeps its proof keys (`test:...`, `commit:...`, a bare
+//!   `review:`) whole and in order and drops the prose around them first.
+//!   Keys are never cut: evidence whose keys alone are too long is left
+//!   for its caller to refuse ([`fits`]).
 //! - **Anything else** is cut at a word boundary, ending in `…`.
-//!
-//! Counted in characters, as ait counts them.
 
-/// ait's longest title.
+/// ait's longest title (characters).
 pub const TITLE_MAX: usize = 300;
-/// ait's longest evidence, criterion and `--ran` text.
+/// ait's longest evidence or criterion (characters).
 pub const TEXT_MAX: usize = 500;
+/// ait's longest `--ran` text (bytes).
+pub const RAN_BYTES: usize = 500;
+/// ait's longest issue body (bytes).
+pub const BODY_BYTES: usize = 1_000_000;
 
-/// `args` with every text ait limits fitted to its limit.
+/// `args` with every text ait limits fitted to its limit. Evidence whose
+/// keys alone are too long is passed as it is: see [`fit_evidence`].
 pub fn fit_args(args: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     // `ait add <prefix> <title> ...`: the title is the second word.
@@ -34,8 +38,9 @@ pub fn fit_args(args: &[&str]) -> Vec<String> {
         out[i] = match args[i - 1] {
             "--title" => cut(v, TITLE_MAX),
             "--evidence" => fit_evidence(v, TEXT_MAX),
-            "--ran" | "--add" => cut(v, TEXT_MAX),
-            "--criteria" => v
+            "--ran" => cut_bytes(v, RAN_BYTES),
+            "--body" => cut_bytes(v, BODY_BYTES),
+            "--criteria" | "--add" => v
                 .lines()
                 .map(|l| cut(l, TEXT_MAX))
                 .collect::<Vec<_>>()
@@ -52,45 +57,74 @@ fn len(s: &str) -> usize {
 
 /// `s` cut to at most `max` characters at a word boundary, ending in `…`.
 pub fn cut(s: &str, max: usize) -> String {
-    if len(s) <= max {
+    cut_by(s, max, len)
+}
+
+/// `s` cut to at most `max` bytes at a word boundary, ending in `…` (three
+/// bytes, counted).
+pub fn cut_bytes(s: &str, max: usize) -> String {
+    cut_by(s, max, str::len)
+}
+
+fn cut_by(s: &str, max: usize, size: fn(&str) -> usize) -> String {
+    if size(s) <= max {
         return s.to_string();
     }
-    let room = max.saturating_sub(1);
-    let head: String = s.chars().take(room).collect();
+    let room = max.saturating_sub(size("…"));
+    let mut head = String::new();
+    for c in s.chars() {
+        let mut next = head.clone();
+        next.push(c);
+        if size(&next) > room {
+            break;
+        }
+        head = next;
+    }
     // Back to the last space when that keeps at least half the room.
     let head = match head.rfind(char::is_whitespace) {
-        Some(at) if len(&head[..at]) >= room / 2 => head[..at].trim_end().to_string(),
+        Some(at) if size(&head[..at]) >= room / 2 => head[..at].trim_end().to_string(),
         _ => head,
     };
     format!("{head}…")
 }
 
-/// A proof key: `<kind>:<value>`, the kind a word, the value not empty.
+/// A proof key: `<kind>:<value>`, the kind a word, the value not empty
+/// (a bare `review:` is a key too).
 fn is_key(token: &str) -> bool {
     token.split_once(':').is_some_and(|(k, v)| {
-        !k.is_empty()
-            && !v.is_empty()
+        (!v.is_empty() || k == "review")
             && k.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
             && k.chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     })
 }
 
-/// Evidence fitted to `max` characters with its proof keys kept whole.
+/// Evidence fitted to `max` characters with every proof key kept whole:
+/// the prose goes first. Keys are never cut: when they alone are too long,
+/// the text is returned as it is and [`fits`] says so, for the caller to
+/// refuse it (a key cut off would leave proof aiq checked unwritten).
 pub fn fit_evidence(s: &str, max: usize) -> String {
     if len(s) <= max {
         return s.to_string();
     }
     let keys: Vec<&str> = crate::proof::tokens(s).filter(|t| is_key(t)).collect();
     let keys = keys.join(" ");
-    let marked = format!("{keys} (aiq cut the rest: over ait's {max} characters)");
+    // After `;`, so a last `test:` key never reads as a spaced phrase.
+    let marked = format!("{keys}; aiq cut the rest (over ait's {max} characters)");
     if !keys.is_empty() && len(&marked) <= max {
         marked
     } else if !keys.is_empty() && len(&keys) <= max {
         keys
-    } else {
+    } else if keys.is_empty() {
         cut(s, max)
+    } else {
+        s.to_string()
     }
+}
+
+/// Whether evidence fits ait once fitted.
+pub fn fits(evidence: &str) -> bool {
+    len(&fit_evidence(evidence, TEXT_MAX)) <= TEXT_MAX
 }
 
 #[cfg(test)]
@@ -116,7 +150,7 @@ mod tests {
         let ev = format!("test:CartTotalsTests.AddsTax; {prose} commit:abc1234");
         let fit = fit_evidence(&ev, TEXT_MAX);
         assert!(len(&fit) <= TEXT_MAX);
-        assert!(fit.starts_with("test:CartTotalsTests.AddsTax commit:abc1234"));
+        assert!(fit.starts_with("test:CartTotalsTests.AddsTax commit:abc1234; "));
         assert_eq!(
             crate::proof::keys(&fit, "test"),
             ["CartTotalsTests.AddsTax"]
@@ -139,8 +173,24 @@ mod tests {
         let lines: Vec<&str> = a[4].lines().collect();
         assert_eq!(lines[0], "short");
         assert_eq!(len(lines[1]), TEXT_MAX);
-        assert_eq!(a[6], t);
+        // `--ran` is counted in bytes: 400 `é` are 800.
+        assert!(a[6].len() <= RAN_BYTES && a[6].ends_with('…'));
         let long = "y".repeat(501);
-        assert_eq!(len(&fit_args(&["x", "--ran", &long])[2]), TEXT_MAX);
+        assert!(fit_args(&["x", "--ran", &long])[2].len() <= RAN_BYTES);
+        let two = format!("ok\n{}", "z".repeat(600));
+        let add = fit_args(&["criteria", "APP-1-01", "--add", &two]);
+        assert_eq!(add[3].lines().next(), Some("ok"));
+    }
+
+    #[test]
+    fn keys_are_never_cut_and_a_bare_review_is_kept() {
+        let prose = "x ".repeat(300);
+        let fit = fit_evidence(&format!("review: {prose} test:A.B"), TEXT_MAX);
+        assert!(fit.starts_with("review: test:A.B; "), "{fit}");
+        assert!(crate::testkeys::spaced(&fit).is_empty(), "{fit}");
+        let many: Vec<String> = (0..60).map(|i| format!("test:Suite.Case{i}")).collect();
+        let many = many.join(" ");
+        assert_eq!(fit_evidence(&many, TEXT_MAX), many);
+        assert!(!fits(&many) && fits("test:A.B"));
     }
 }

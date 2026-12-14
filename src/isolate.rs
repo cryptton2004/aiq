@@ -15,10 +15,14 @@
 //! - **Parked after two.** The second error that is not retryable on the
 //!   same job ends it (an aiq fault, never charged to the work) and blocks
 //!   its issue with an `aiq fault:` reason: it shows on Waits on me with
-//!   "Try again".
+//!   "Try again". Only the job's own work is parked: an issue that is done
+//!   or dropped, or claimed by another session, is left as it is and only
+//!   the job ends. The park counts once ait shows it; otherwise the job
+//!   stays open and it is tried again on the next tick.
 //!
-//! A step that collects several jobs says which one it is on with [`at`],
-//! so an error it does not catch itself is still put on that job.
+//! Each collect step catches errors per job and ends a job only once its
+//! outcome is written. [`collect_all`] and [`step`] catch what is left at
+//! the level of a step (its setup), so one step never stops the others.
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -27,23 +31,9 @@ use crate::error::{AiqError, Result};
 use crate::events;
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::cell::RefCell;
 
 /// Errors on one job before it is ended and its issue parked.
 pub const REPEATS: i64 = 2;
-
-thread_local! {
-    static AT: RefCell<Option<(i64, String)>> = const { RefCell::new(None) };
-}
-
-/// The job (and its issue) the current step is collecting.
-pub fn at(job: i64, issue: &str) {
-    AT.with(|a| *a.borrow_mut() = Some((job, issue.to_string())));
-}
-
-fn take() -> Option<(i64, String)> {
-    AT.with(|a| a.borrow_mut().take())
-}
 
 /// Every collect step after the builds', each isolated: rows, and how many
 /// of their jobs still run.
@@ -54,7 +44,7 @@ pub fn collect_all(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, 
         ("ideas", |a, r, c| {
             Ok((crate::guard::cap_ideas(a, r, c)?, 0))
         }),
-        ("evidence", crate::evidence::collect),
+        ("evidence", crate::evidence_collect::collect),
         ("frame", crate::frame::collect),
         ("refine", crate::refine::collect),
         ("retro", crate::retro::collect),
@@ -62,28 +52,59 @@ pub fn collect_all(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, 
     ];
     let mut rows = Vec::new();
     let mut running = 0;
-    for (kind, step) in steps {
-        take();
-        match step(ait, repo, cfg) {
+    for (kind, run) in steps {
+        match run(ait, repo, cfg) {
             Ok((r, n)) => {
                 rows.extend(r);
                 running += n;
             }
             Err(e) => {
-                let row = match take() {
-                    Some((job, issue)) => failed(ait, repo, kind, job, &issue, &e)?,
-                    None => {
-                        events::append(repo, None, "error", "error", detail(kind, None, &e))?;
-                        json!({"kind": kind, "state": "error", "reason": e.message})
-                    }
-                };
-                rows.push(row);
+                rows.push(logged(repo, kind, &e)?);
                 // What the step did not get to count still runs.
                 running += still_running(repo, kind)?;
             }
         }
     }
     Ok((rows, running))
+}
+
+/// The scheduling sweeps (claims given up, worktrees removed) and the
+/// recount of older jobs' tokens, a few per tick: each one a [`step`].
+pub fn sweeps(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
+    type Sweep = fn(&Ait, &Repo, &Config) -> Result<Vec<Value>>;
+    let all: [(&str, Sweep); 5] = [
+        ("claims", crate::claims::sweep),
+        ("orphan-claims", crate::claims::sweep_orphans),
+        ("stale-claims", crate::claims::sweep_stale),
+        ("leftovers", crate::leftovers::sweep),
+        ("recount", |_, r, _| {
+            crate::recount::pass(&r.project).map(|()| Vec::new())
+        }),
+    ];
+    let mut rows = Vec::new();
+    for (name, run) in all {
+        rows.extend(step(repo, name, || run(ait, repo, cfg))?);
+    }
+    Ok(rows)
+}
+
+/// Runs one step of a tick (a sweep, a start): its rows, or on an error
+/// that error's row, logged, so the tick goes on.
+pub fn step(
+    repo: &Repo,
+    name: &str,
+    run: impl FnOnce() -> Result<Vec<Value>>,
+) -> Result<Vec<Value>> {
+    match run() {
+        Ok(rows) => Ok(rows),
+        Err(e) => Ok(vec![logged(repo, name, &e)?]),
+    }
+}
+
+/// An error outside any one job, as an event and a row.
+fn logged(repo: &Repo, name: &str, e: &AiqError) -> Result<Value> {
+    events::append(repo, None, "error", "error", detail(name, None, e))?;
+    Ok(json!({"kind": name, "state": "error", "reason": e.message}))
 }
 
 fn detail(kind: &str, job: Option<i64>, e: &AiqError) -> Value {
@@ -124,30 +145,94 @@ pub fn failed(
         return Ok(row);
     }
     let why = format!("collecting it failed {REPEATS} times: {}", e.message);
-    crate::faults::mark(job, "failed", &why)?;
     let reason = format!(
         "{}aiq could not finish its {kind} job {job} ({}); not charged to the work. \
          NEXT: fix what aiq reports, then Try again on Waits on me",
         crate::faults::PARKED,
         e.message
     );
-    // A park that fails leaves the job ended all the same: it never comes
-    // back on the next tick.
-    let parked = on.is_some_and(|id| {
-        ait.call(&["state", id, "blocked", "--reason", &reason, "--force"])
-            .is_ok()
-    });
+    let (to, why) = match park(ait, job, on, &reason) {
+        Park::Done => ("parked", why),
+        Park::Left(other) => (
+            "ended",
+            format!("{why}; the issue was left as it is: {other}"),
+        ),
+        Park::Refused(r) => {
+            // Not parked: the job stays open and is tried again next tick.
+            events::append(
+                repo,
+                on,
+                kind,
+                "park-failed",
+                json!({"job": job, "reason": r}),
+            )?;
+            return Ok(row);
+        }
+    };
+    crate::faults::mark(job, "failed", &why)?;
     events::append(
         repo,
         on,
         kind,
-        "parked",
-        json!({"job": job, "reason": why, "blocked": parked}),
+        to,
+        json!({"job": job, "reason": why, "blocked": to == "parked"}),
     )?;
-    Ok(
-        json!({"issue": issue, "kind": kind, "job": job, "state": "parked",
-        "reason": reason}),
+    let said = if to == "parked" { reason } else { why };
+    Ok(json!({"issue": issue, "kind": kind, "job": job, "state": to, "reason": said}))
+}
+
+/// What a park came to.
+enum Park {
+    /// ait shows the issue blocked with the reason.
+    Done,
+    /// The issue is not the job's to park (done, dropped, another session's).
+    Left(String),
+    /// ait refused, or does not show it.
+    Refused(String),
+}
+
+/// Blocks `issue` with `reason` when it is still `job`'s work, and reads it
+/// back.
+fn park(ait: &Ait, job: i64, issue: Option<&str>, reason: &str) -> Park {
+    let Some(id) = issue else {
+        return Park::Left("the job has no issue".into());
+    };
+    let show = match ait.fresh(&["show", id]) {
+        Ok(s) => s,
+        Err(e) => return Park::Refused(e.message),
+    };
+    let state = show["issue"]["state"].as_str().unwrap_or("");
+    if matches!(state, "done" | "dropped") {
+        return Park::Left(format!("it is {state}"));
+    }
+    let claim = &show["claim"];
+    let holder = claim["session"].as_str().unwrap_or("");
+    if claim["status"] == "live" && !holder.is_empty() && Some(holder) != session(job).as_deref() {
+        return Park::Left(format!("{holder} holds it"));
+    }
+    if let Err(e) = ait.call(&["state", id, "blocked", "--reason", reason, "--force"]) {
+        return Park::Refused(e.message);
+    }
+    match ait.fresh(&["show", id]) {
+        Ok(s) if s["issue"]["state"] == "blocked" && s["issue"]["reason"] == reason => Park::Done,
+        Ok(s) => Park::Refused(format!(
+            "ait shows it {} after the block",
+            s["issue"]["state"].as_str().unwrap_or("?")
+        )),
+        Err(e) => Park::Refused(e.message),
+    }
+}
+
+/// The session `job` ran as.
+fn session(job: i64) -> Option<String> {
+    let c = db::open().ok()?;
+    c.query_row(
+        "SELECT session FROM jobs WHERE id = ?1",
+        params![job],
+        |r| r.get::<_, Option<String>>(0),
     )
+    .ok()
+    .flatten()
 }
 
 /// Counts one more error on `job`; returns the count.

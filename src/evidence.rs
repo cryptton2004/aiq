@@ -25,7 +25,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{integrate, jobs, launch, proof, review, testkeys};
+use crate::{integrate, launch, proof, review, testkeys};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -56,7 +56,7 @@ fn tried(repo: &Repo, id: &str, hold: &str) -> Result<bool> {
 
 /// The tests the last green gate of `id` passed, and those it names as
 /// failed (none, for a green gate).
-fn passed(repo: &Repo, id: &str) -> Result<(Vec<String>, Vec<String>)> {
+pub(crate) fn passed(repo: &Repo, id: &str) -> Result<(Vec<String>, Vec<String>)> {
     let c = db::open()?;
     let keys: Option<(String, String)> = c
         .query_row(
@@ -77,7 +77,7 @@ fn passed(repo: &Repo, id: &str) -> Result<(Vec<String>, Vec<String>)> {
 }
 
 /// The keys of the criteria that do not hold against `passed`.
-fn unheld(crit: &[Value], passed: &[String]) -> Vec<testkeys::Unheld> {
+pub(crate) fn unheld(crit: &[Value], passed: &[String]) -> Vec<testkeys::Unheld> {
     crit.iter()
         .flat_map(|c| {
             testkeys::resolve(
@@ -302,7 +302,7 @@ fn passed_section(crit: &[Value], passed: &[String]) -> String {
 }
 
 /// Does every line the job wrote say what its criterion says now?
-fn unchanged(crit: &[Value], lines: &[(u64, String)]) -> bool {
+pub(crate) fn unchanged(crit: &[Value], lines: &[(u64, String)]) -> bool {
     lines.iter().all(|(n, ev)| {
         crit.iter().any(|c| {
             c["n"].as_u64() == Some(*n)
@@ -312,7 +312,7 @@ fn unchanged(crit: &[Value], lines: &[(u64, String)]) -> bool {
 }
 
 /// `(criterion, evidence)` lines.
-fn parse(text: &str) -> Vec<(u64, String)> {
+pub(crate) fn parse(text: &str) -> Vec<(u64, String)> {
     text.lines()
         .filter_map(|l| {
             let (n, ev) = l.split_once(':')?;
@@ -321,231 +321,6 @@ fn parse(text: &str) -> Vec<(u64, String)> {
             (!ev.is_empty()).then(|| (n, ev.to_string()))
         })
         .collect()
-}
-
-/// Collects evidence jobs; returns their rows and how many still run.
-pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usize)> {
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT id, issue, state, pid, token, program, started, data FROM jobs
-             WHERE project = ?1 AND kind = 'evidence' AND state IN ('starting', 'running', 'exited')",
-        )
-        .db()?;
-    type Row = (
-        i64,
-        String,
-        String,
-        Option<u32>,
-        String,
-        Option<String>,
-        i64,
-        String,
-    );
-    let open: Vec<Row> = st
-        .query_map(params![repo.project], |r| {
-            Ok((
-                r.get(0)?,
-                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-            ))
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    let mut rows = Vec::new();
-    let mut running = 0;
-    for (job, id, state, pid, token, program, started, data) in open {
-        crate::isolate::at(job, &id);
-        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        // A process not found is looked at again before it counts as gone.
-        let seen = if state == "exited" {
-            crate::faults::Seen::Gone
-        } else {
-            crate::faults::look(
-                job,
-                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                    || (pid.is_none() && now_i64() - started < 60_000),
-                &d,
-            )?
-        };
-        let alive = seen != crate::faults::Seen::Gone;
-        let lost = state != "exited" && !alive;
-        if lost {
-            crate::faults::mark(
-                job,
-                "running",
-                "the worker process is gone (a crash, a reboot or an aiq update)",
-            )?;
-        }
-        if alive {
-            running += 1;
-            rows.push(json!({"issue": id, "kind": "evidence", "job": job, "state": "working"}));
-            continue;
-        }
-        review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
-        let lines =
-            parse(&std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default());
-        let end = |s: &str| -> Result<()> {
-            c.execute(
-                "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-                params![s, now_i64(), job],
-            )
-            .db()?;
-            Ok(())
-        };
-        // A job for a submission that is no longer the issue's writes
-        // nothing and refuses nothing: its keys were found against an
-        // older commit.
-        let tip = d["tip"].as_str().unwrap_or("");
-        let before = ait.fresh(&["show", &id])?;
-        if !tip.is_empty() && integrate::submitted(repo, &before)?.is_none_or(|s| s.sha != tip) {
-            end("stale")?;
-            events::append(
-                repo,
-                Some(&id),
-                "evidence",
-                "stale",
-                json!({"job": job, "tip": tip}),
-            )?;
-            rows.push(
-                json!({"issue": id, "kind": "evidence", "job": job, "state": "stale",
-                "reason": "the issue was submitted again while the job ran: nothing written"}),
-            );
-            continue;
-        }
-        let crit = integrate::criteria(&before);
-        let (passed, _) = passed(repo, &id)?;
-        let hold = d["hold"].as_str().unwrap_or("");
-        let list: Vec<String> = lines.iter().map(|(n, e)| format!("{n}: {e}")).collect();
-        // What the job wrote, read against the gate's passed list as an
-        // integration would (a close spelling re-pointed to the gate's).
-        let mut lines = lines;
-        let mut still: Vec<testkeys::Unheld> = Vec::new();
-        for (n, ev) in lines.iter_mut() {
-            let r = testkeys::resolve(&n.to_string(), ev, &passed);
-            still.extend(r.unheld);
-            // As ait will store it: what is compared below is what is written.
-            *ev = crate::ait_limits::fit_evidence(&r.evidence, crate::ait_limits::TEXT_MAX);
-        }
-        let same = !lines.is_empty() && unchanged(&crit, &lines);
-        let dropped = crate::listkeys::dropped_tests(&crit, &lines);
-        let failure = if lines.is_empty() {
-            Some("an evidence job could not re-point its proof".to_string())
-        } else if !dropped.is_empty() {
-            Some(format!(
-                "an evidence job took the test proof off criteria {}; a test is never swapped \
-                 for weaker proof",
-                dropped.join(", ")
-            ))
-        } else if same {
-            Some(format!(
-                "an evidence job wrote back the evidence it already had ({})",
-                list.join("; ")
-            ))
-        } else if !still.is_empty() && !passed.is_empty() {
-            Some(format!(
-                "an evidence job wrote keys that name no passed test ({})",
-                list.join("; ")
-            ))
-        } else {
-            None
-        };
-        if let Some(why) = failure {
-            // The gate is green and only the names are wrong: never the
-            // owner's (APP-7-05, OPS-100-68/-69/-77). The builder gets the
-            // keys that do not hold and the gate's candidates for each; a
-            // second time for the same cause goes to the owner (§14.1).
-            end("failed")?;
-            let mut bad = unheld(&crit, &passed);
-            if bad.is_empty() {
-                bad = still;
-            }
-            let mut ns: Vec<String> = bad.iter().map(|u| u.n.clone()).collect();
-            ns.extend(dropped.iter().cloned());
-            crate::listkeys::remember(repo, &id, &ns)?;
-            let keys: Vec<String> = bad
-                .iter()
-                .map(|u| {
-                    format!(
-                        "criterion {} `test:{}` (candidates: {})",
-                        u.n,
-                        u.key,
-                        if u.near.is_empty() {
-                            "none named like it".to_string()
-                        } else {
-                            u.near.join(", ")
-                        }
-                    )
-                })
-                .collect();
-            let msg = format!(
-                "the gate is green but test keys name no passed test: {}. {why}. Re-check each \
-                 criterion with a key exactly as the gate's passed list writes it; the code needs \
-                 no change",
-                if keys.is_empty() {
-                    hold.trim_start_matches("finish held: ").to_string()
-                } else {
-                    keys.join("; ")
-                }
-            );
-            // The note keeps it on the issue's record after the state moves on.
-            let what = if same { "unchanged" } else { "not re-pointed" };
-            ait.note(&id, &format!("evidence {what} (job {job}): {why}"))?;
-            let row = integrate::rework(ait, repo, cfg, &id, "evidence-keys", &msg, true)?;
-            events::append(
-                repo,
-                Some(&id),
-                "evidence",
-                "failed",
-                json!({"job": job, "wrote": list, "to": row["to"]}),
-            )?;
-            rows.push(json!({"issue": id, "kind": "evidence", "job": job,
-                "state": row["to"], "reason": row["reason"]}));
-            continue;
-        }
-        let before = integrate::criteria(&before);
-        for (n, ev) in &lines {
-            ait.call(&[
-                "criteria",
-                &id,
-                "--check",
-                &n.to_string(),
-                "--evidence",
-                ev,
-                "--force",
-            ])?;
-        }
-        let list: Vec<String> = lines.iter().map(|(n, e)| format!("{n}: {e}")).collect();
-        ait.note(
-            &id,
-            &format!(
-                "evidence re-pointed by aiq (job {job}): {}",
-                list.join("; ")
-            ),
-        )?;
-        // aiq's own re-point of the commit the review read keeps the
-        // review, when it only took criteria off review proof (onto a test
-        // the gate checks): it voided a review once (2026-12-13).
-        let after = integrate::criteria(&ait.fresh(&["show", &id])?);
-        let kept = !tip.is_empty()
-            && crate::proofkinds::keep_narrowed(repo, &id, &before, &lines, &after)?;
-        end("ok")?;
-        events::append(
-            repo,
-            Some(&id),
-            "evidence",
-            "repointed",
-            json!({"job": job, "keys": list, "review_kept": kept}),
-        )?;
-        rows.push(json!({"issue": id, "kind": "evidence", "job": job, "state": "re-pointed", "keys": list}));
-    }
-    Ok((rows, running))
 }
 
 #[cfg(test)]

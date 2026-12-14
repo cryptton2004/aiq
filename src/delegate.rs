@@ -145,6 +145,11 @@ pub fn waiting(repo: &Repo, why: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// Whether ait says the issue does not exist.
+fn gone(e: &crate::error::AiqError) -> bool {
+    e.details.as_ref().is_some_and(|d| d["code"] == "NOT_FOUND")
+}
+
 /// Starts queued delegations in up to `slots` free worker slots, oldest
 /// first. While `hold` (peak hours, a pause) applies, only `--now` ones
 /// start. A row with `"wip": true` means ait refused a claim at its WIP
@@ -160,7 +165,23 @@ pub fn start(
     let mut started = 0;
     for e in queue(repo)? {
         let id = e["issue"].as_str().unwrap_or("").to_string();
-        if let Some(row) = check(ait, &id)? {
+        // One entry's error is that entry's: the rest of the queue goes on.
+        let looked = check(ait, &id).and_then(|c| Ok((c, ait.show(&id)?)));
+        let (left, show) = match looked {
+            Ok(v) => v,
+            Err(err) if gone(&err) => {
+                let why = "ait no longer has this issue";
+                (
+                    Some(json!({"issue": id, "state": "gone", "reason": why})),
+                    Value::Null,
+                )
+            }
+            Err(err) => {
+                rows.push(json!({"issue": id, "state": "error", "reason": err.message}));
+                continue;
+            }
+        };
+        if let Some(row) = left {
             // Done, dropped, in review or waiting on the owner: not a job
             // for a worker any more.
             take_out(repo, &id)?;
@@ -168,7 +189,6 @@ pub fn start(
             rows.push(row);
             continue;
         }
-        let show = ait.show(&id)?;
         let queued = |why: String| json!({"issue": id, "state": "queued", "reason": why});
         if show["claim"]["status"] == "live" {
             let by = show["claim"]["session"].as_str().unwrap_or("");

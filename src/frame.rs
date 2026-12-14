@@ -327,72 +327,82 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut rows = Vec::new();
     let mut running = 0;
     for (job, id, state, pid, token, program, started, session, data) in open {
-        crate::isolate::at(job, &id);
-        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        // A process not found is looked at again before it counts as gone.
-        let seen = if state == "exited" {
-            crate::faults::Seen::Gone
-        } else {
-            crate::faults::look(
-                job,
-                pid.is_some_and(|p| jobs::is_ours(p, &token, &program.clone().unwrap_or_default()))
-                    || (pid.is_none() && now_i64() - started < 60_000),
-                &d,
-            )?
-        };
-        let alive = seen != crate::faults::Seen::Gone;
-        let lost = state != "exited" && !alive;
-        if lost {
-            crate::faults::mark(
-                job,
-                "running",
-                "the worker process is gone (a crash, a reboot or an aiq update)",
-            )?;
-        }
-        if alive {
-            running += 1;
-            rows.push(json!({"issue": id, "kind": "frame", "job": job, "state": "framing"}));
-            continue;
-        }
-        review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
-        let plan =
-            parse(&std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default());
-        let me = ait.as_session(&session);
-        let g = d["generation"].as_str().unwrap_or("0").to_string();
-        let _ = me.call(&["release", &id, "--gen", &g]);
-        if lost {
-            // aiq's fault, not the planner's: nothing to apply, and the
-            // question is framed again, until `fault_retries` park it.
+        let on = id.clone();
+        // One job's error is that job's (crate::isolate): the others are read.
+        let r = (|| -> Result<()> {
+            let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            // A process not found is looked at again before it counts as gone.
+            let seen = if state == "exited" {
+                crate::faults::Seen::Gone
+            } else {
+                crate::faults::look(
+                    job,
+                    pid.is_some_and(|p| {
+                        jobs::is_ours(p, &token, &program.clone().unwrap_or_default())
+                    }) || (pid.is_none() && now_i64() - started < 60_000),
+                    &d,
+                )?
+            };
+            let alive = seen != crate::faults::Seen::Gone;
+            let lost = state != "exited" && !alive;
+            if lost {
+                crate::faults::mark(
+                    job,
+                    "running",
+                    "the worker process is gone (a crash, a reboot or an aiq update)",
+                )?;
+            }
+            if alive {
+                running += 1;
+                rows.push(json!({"issue": id, "kind": "frame", "job": job, "state": "framing"}));
+                return Ok(());
+            }
+            review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
+            let plan = parse(
+                &std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default(),
+            );
+            let me = ait.as_session(&session);
+            let g = d["generation"].as_str().unwrap_or("0").to_string();
+            let _ = me.call(&["release", &id, "--gen", &g]);
+            if lost {
+                // aiq's fault, not the planner's: nothing to apply, and the
+                // question is framed again, until `fault_retries` park it.
+                c.execute(
+                    "UPDATE jobs SET state = 'interrupted' WHERE id = ?1",
+                    params![job],
+                )
+                .db()?;
+                let n = crate::faults::count(repo, "frame", &id)?;
+                let mut row = json!({"issue": id, "kind": "frame", "job": job, "state": "lost",
+                "reason": "the worker process is gone; not charged"});
+                if n > cfg.num("fault_retries")? as i64 {
+                    let why =
+                        crate::faults::parked_reason("planning", n, "the worker process is gone");
+                    ait.state(&id, "blocked", &why)?;
+                    row["state"] = json!("parked");
+                    row["reason"] = json!(why);
+                }
+                rows.push(row);
+                return Ok(());
+            }
             c.execute(
-                "UPDATE jobs SET state = 'interrupted' WHERE id = ?1",
-                params![job],
+                "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
+                params![now_i64(), job],
             )
             .db()?;
-            let n = crate::faults::count(repo, "frame", &id)?;
-            let mut row = json!({"issue": id, "kind": "frame", "job": job, "state": "lost",
-                "reason": "the worker process is gone; not charged"});
-            if n > cfg.num("fault_retries")? as i64 {
-                let why = crate::faults::parked_reason("planning", n, "the worker process is gone");
-                ait.state(&id, "blocked", &why)?;
-                row["state"] = json!("parked");
-                row["reason"] = json!(why);
+            // A plan aiq could not file must not send the issue back to be
+            // planned again and again (2026-12-08: one issue was planned for
+            // 14 hours while ait refused each filing), nor stop the tick.
+            let mut filed = Vec::new();
+            let mode = d["mode"].as_str().unwrap_or("");
+            match apply(ait, repo, &id, job, mode, &plan, &mut filed) {
+                Ok(r) => rows.push(r),
+                Err(e) => rows.push(not_filed(ait, repo, &id, job, &e, &filed)?),
             }
-            rows.push(row);
-            continue;
-        }
-        c.execute(
-            "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
-            params![now_i64(), job],
-        )
-        .db()?;
-        // A plan aiq could not file must not send the issue back to be
-        // planned again and again (2026-12-08: one issue was planned for
-        // 14 hours while ait refused each filing), nor stop the tick.
-        let mut filed = Vec::new();
-        let mode = d["mode"].as_str().unwrap_or("");
-        match apply(ait, repo, &id, job, mode, &plan, &mut filed) {
-            Ok(r) => rows.push(r),
-            Err(e) => rows.push(not_filed(ait, repo, &id, job, &e, &filed)?),
+            Ok(())
+        })();
+        if let Err(e) = r {
+            rows.push(crate::isolate::failed(ait, repo, "frame", job, &on, &e)?);
         }
     }
     Ok((rows, running))
