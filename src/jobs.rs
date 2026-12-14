@@ -141,10 +141,16 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     {
         return Ok(Outcome::Waiting(why));
     }
-    if place.is_none() {
+    {
         let c = db::open()?;
-        let limit = cfg.num("gate_memory_start")?.to_string();
-        db::kv_set(&c, "*", crate::gatemem::RUNNING_LIMIT, &limit)?;
+        if place.is_none() {
+            let limit = cfg.num("gate_memory_start")?.to_string();
+            db::kv_set(&c, "*", crate::gatemem::RUNNING_LIMIT, &limit)?;
+        }
+        // Where it ran, for a red read again from the cache: this PC's
+        // samples say nothing about an agent's memory.
+        let remote = place.as_deref().unwrap_or("");
+        db::kv_set(&c, &repo.project, &format!("gate_place:{}", t.tree), remote)?;
     }
     // Another project's gate may hold a resource this one needs. The locks
     // stay here, on the host, wherever the gate runs.
@@ -323,6 +329,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     Ok(out)
 }
 
+/// Whether the gate of `tree` ran on this PC (an agent's is named).
+fn local_gate(repo: &Repo, tree: &str) -> Result<bool> {
+    let c = db::open()?;
+    Ok(db::kv_get(&c, &repo.project, &format!("gate_place:{tree}"))?.is_none_or(|m| m.is_empty()))
+}
+
 /// A red gate as integration reads it: the reason with the failing step and
 /// its first error, and whose fault it was (`redgate`).
 fn red(
@@ -351,6 +363,21 @@ fn red(
     let named = crate::redgate::names_changed(&diag.evidence, &changed);
     if matches!(class, crate::redgate::Class::Flake(..)) && named.is_some() {
         class = crate::redgate::Class::Branch;
+    }
+    // Timeouts were the step's only failures, during a memory peak on this
+    // PC: suspected the machine's, gated again with headroom (a real slow
+    // query then fails again with no peak, and is charged).
+    if class == crate::redgate::Class::Branch
+        && named.is_none()
+        && let Some(line) = &diag.timeout
+        && local_gate(repo, t.tree)?
+        && let Some(peak) = crate::gatemem::peak_during(&repo.project, t.tree)?
+    {
+        class = crate::redgate::Class::Environment(format!(
+            "its only failures were timeouts (\"{}\") while {peak}: suspected the machine, \
+             not the change",
+            crate::output::line(line, 120)
+        ));
     }
     if class == crate::redgate::Class::Branch {
         if let Some(why) = crate::redgate::others(&diag, t.members) {

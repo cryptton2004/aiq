@@ -608,7 +608,12 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      `gate-environment`) and is gated again after 15, 30, then every 60
      minutes; from the second such red in a row a `gate` item under
      `needs_you` asks the owner to fix the machine, and the next green gate
-     clears it;
+     clears it. A red on this PC whose failing step's only failures are
+     timeouts (`Timeout expired`, `The wait operation timed out`, ...; no
+     other exception, no assertion quoting one) while memory reached 95% or
+     commit free fell under 2 GB during the gate is suspected the
+     machine's too and handled the same way; a real slow query fails again
+     with headroom and is then charged;
    - **a known flake** (every failing test failed before on a tree that
      later passed): gated again at once, not charged; the same flake twice
      on the same tip is charged as the branch's;

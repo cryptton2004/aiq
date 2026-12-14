@@ -134,6 +134,52 @@ pub fn build_limit(memory_hold: u64) -> Result<u64> {
     })
 }
 
+/// Memory in use (%) at which a gate's timeouts are the machine's.
+pub const PEAK: f64 = 95.0;
+
+/// The worst memory reading on this PC while the gate of `tree` ran (a
+/// minute either side), when it was a peak: memory at or above [`PEAK`]
+/// or under 2 GB of commit free. Read from the gate's own record and the
+/// samples, so a cached red replays the same answer.
+pub fn peak_during(project: &str, tree: &str) -> Result<Option<String>> {
+    let c = db::open()?;
+    let row: Option<(i64, i64)> = rusqlite::OptionalExtension::optional(c.query_row(
+        "SELECT seconds, finished FROM gates WHERE project = ?1 AND tree = ?2",
+        rusqlite::params![project, tree],
+        |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get(1)?)),
+    ))
+    .db()?;
+    let Some((seconds, finished)) = row else {
+        return Ok(None);
+    };
+    let from = finished - seconds * 1000 - 60_000;
+    let mut st = c
+        .prepare(
+            "SELECT at_ms, json_extract(data, '$.mem'), json_extract(data, '$.commit_free_mb')
+             FROM samples WHERE project = '*' AND at_ms BETWEEN ?1 AND ?2",
+        )
+        .db()?;
+    let samples: Vec<Sample> = st
+        .query_map(rusqlite::params![from, finished + 60_000], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    Ok(worst(&samples))
+}
+
+/// The worst peak reading among `samples`, as a reason says it.
+pub fn worst(samples: &[Sample]) -> Option<String> {
+    let peak =
+        |s: &&Sample| s.1.is_some_and(|m| m >= PEAK) || s.2.is_some_and(|f| f < COMMIT_FLOOR_MB);
+    samples
+        .iter()
+        .filter(peak)
+        .max_by(|a, b| a.1.unwrap_or(0.0).total_cmp(&b.1.unwrap_or(0.0)))
+        .map(reads)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -166,6 +212,10 @@ mod tests {
             reads(&short[0]),
             "memory in use is 60%, 0.9 GB of commit free"
         );
+        // The worst peak while a gate ran, if there was one.
+        let run = [s(0, 88.0, None), s(0, 98.0, None), s(0, 96.0, None)];
+        assert_eq!(worst(&run).as_deref(), Some("memory in use is 98%"));
+        assert_eq!(worst(&run[..1]), None);
         // Unknown readings hold nothing.
         assert!(!full(&[(now, None, None), (now - 1, None, None)], 75, now));
     }

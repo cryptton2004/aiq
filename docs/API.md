@@ -295,7 +295,15 @@ part of the contract yet.
   gains a Commit card and a `commit %` series. A machine sample taken at
   90% memory or more (at most once per 10 minutes) gains `top`: `[{name,
   count, mb}]`, the 15 process names using the most memory; the Machines
-  page shows the last one as a table. Feature `gate-memory-hold`.
+  page shows the last one as a table. Feature `gate-memory-hold`. A red
+  gate on this PC whose failing step's only failures are timeouts
+  (`Timeout expired`, `The wait operation timed out`, `timed out after`,
+  `operation timed out`; no other exception, no assertion quoting one),
+  while memory reached 95% or commit free fell under 2048 MB (from a
+  minute before the gate to a minute after), is class `environment` with
+  the reason `its only failures were timeouts ("<line>") while <reading>:
+  suspected the machine, not the change` (cause `gate-environment`, not
+  charged). Feature `timeout-peak`.
 
 - **2026-12-13, api 1**: `review_rounds` defaults to 2: the
   second failed review of an issue (since the owner last answered) blocks
