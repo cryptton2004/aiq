@@ -2022,7 +2022,7 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets
 ```
 
-**How the tests work.** The scenarios in `tests/` run the real `aiq`
+**How the tests work.** The scenarios in `tests/scenarios/` run the real `aiq`
 binary against a temporary git repository under `target/`, with a real ait
 tracker, and assert on its JSON answer, exit code and the resulting git
 state. They need an ait binary in `AIT_EXE`. `.\build.ps1 -Gate` (and
@@ -2035,7 +2035,11 @@ the same pull request as any change that needs it; an ait change that is
 not released yet has to be released first.
 The helpers the scenarios run are in `examples/`: `testgate.rs` is a
 scripted gate (controlled by a `gate.ctl` file) and `testengine.rs` a
-scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
+scripted worker engine. `tests/scenarios/common/mod.rs` holds the shared set-up.
+All scenarios are one test binary, so they run in parallel. Each one
+records its time in `target/tmp/scenario-times.txt`; where
+`AIQ_SCENARIO_BUDGET` is set (Linux CI sets it to 1), a scenario that runs
+over its budget (45 s times that value) fails and says to split it.
 
 | File | What it holds |
 |---|---|

@@ -19,6 +19,22 @@ fn state(o: &common::Out, id: &str) -> String {
         .to_string()
 }
 
+/// The config the frame scenes leave behind: planning jobs on and the
+/// owner's decisions file, committed to main when `commit` is set.
+fn planning_on(t: &T, commit: bool) {
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        format!("{cfg}frame_jobs = on\ndecisions = DECISIONS.md\n"),
+    )
+    .unwrap();
+    t.write("DECISIONS.md", "- Colours come from the palette file.\n");
+    if commit {
+        t.git(&["add", "DECISIONS.md"]);
+        t.git(&["commit", "-q", "-m", "owner decisions"]);
+    }
+}
+
 #[test]
 fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
     let t = T::tenant("build");
@@ -680,6 +696,18 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     std::fs::write(t.cfg(), plain).unwrap();
     // Its three stopped runs would open the breaker for what follows.
     t.aiq_cfg(&["resume"]);
+}
+
+#[test]
+fn a_limit_or_an_early_exit_pauses_or_stops_a_build_without_charging_it() {
+    let t = T::tenant("resume");
+    // A minute lasts 300 ms here, so "no output for 2 minutes" is 0.6 s.
+    let fast = [("AIQ_TEST_MINUTE_MS", "300")];
+    // boot_budget is above the fresh session's start-up (175) and below
+    // the resume's first request, which replays the history (90,175).
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
 
     // The plan usage limit (the 2026-12-02 overnight stall): a build that
     // dies on it is paused until the reset, not counted as a stop and not
@@ -829,6 +857,18 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // is left to count toward the breaker in the scenes below.
     t.tick_until(&fast, |o| state(o, &s) == "released");
     t.ait_ok(&["state", &s, "dropped", "--reason", "test", "--force"]);
+}
+
+#[test]
+fn frame_jobs_plans_loops_and_delegations() {
+    let t = T::tenant("resume");
+    // A minute lasts 300 ms here, so "no output for 2 minutes" is 0.6 s.
+    let fast = [("AIQ_TEST_MINUTE_MS", "300")];
+    // boot_budget is above the fresh session's start-up (175) and below
+    // the resume's first request, which replays the history (90,175).
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
 
     // Frame jobs (frame_jobs = on): a worker's question is answered by a
     // planner before the issue is built again, and a planned issue is split
@@ -977,6 +1017,18 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
     assert!(why.contains("the same Bash call 3 times"), "{why}");
 
+    // An issue blocked on the owner, as a builder that stopped twice
+    // leaves it.
+    let a = t.ready("Stuck", "it is done");
+    t.ait_ok(&[
+        "state",
+        &a,
+        "blocked",
+        "--reason",
+        "build stopped twice: no new output wake: owner",
+        "--force",
+    ]);
+
     // The owner delegates (2026-12-03: a delegation of 26
     // ids claimed them all at once and dropped the rest at ait's WIP
     // limit). The ids are queued and nothing is claimed; the next free
@@ -1036,6 +1088,19 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     for id in &done {
         t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
     }
+}
+
+#[test]
+fn triage_and_waiting_on_another_issue() {
+    let t = T::tenant("resume");
+    // A minute lasts 300 ms here, so "no output for 2 minutes" is 0.6 s.
+    let fast = [("AIQ_TEST_MINUTE_MS", "300")];
+    // boot_budget is above the fresh session's start-up (175) and below
+    // the resume's first request, which replays the history (90,175).
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
+    planning_on(&t, false);
 
     // Triage (triage_jobs = on): with planning jobs off, a builder's
     // question would wait on the owner. A triage worker on another model
@@ -1191,6 +1256,17 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(brief.contains(&format!("{x} is done now")), "{brief}");
     t.tick_until(&fast, |o| state(o, &w) == "released");
     t.ait_ok(&["state", &w, "dropped", "--reason", "test", "--force"]);
+}
+
+#[test]
+fn owner_stops_a_build_and_cited_test_names_are_checked() {
+    let t = T::tenant("resume");
+    // boot_budget is above the fresh session's start-up (175) and below
+    // the resume's first request, which replays the history (90,175).
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
+    planning_on(&t, true);
 
     // The owner watches a running build on the dashboard and stops it: it
     // is not resumed, and the issue waits for them with a take-over line.
@@ -1376,6 +1452,17 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     let m = t.ready("Unlisted", "it works");
     t.tick_until(&[], |_| t.issue(&m)["issue"]["state"] == "done");
+}
+
+#[test]
+fn the_run_gates_beside_scheduling_and_a_full_review_lane_holds_builds() {
+    let t = T::tenant("resume");
+    // boot_budget is above the fresh session's start-up (175) and below
+    // the resume's first request, which replays the history (90,175).
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
+    planning_on(&t, true);
 
     // The gate runs beside scheduling in `aiq run`: a ready issue starts
     // building while a slow gate is still running (seen
@@ -1570,6 +1657,17 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.ait_ok(&["state", &m2, "dropped", "--reason", "test", "--force"]);
     std::fs::write(t.cfg(), plain).unwrap();
     t.tick_until(&lane, |_| t.issue(&n)["issue"]["state"] == "done");
+}
+
+#[test]
+fn a_review_that_sends_work_back_reaches_the_builder() {
+    let t = T::tenant("resume");
+    // boot_budget is above the fresh session's start-up (175) and below
+    // the resume's first request, which replays the history (90,175).
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
+    planning_on(&t, true);
 
     // The builder's session is gone when the review sends the work back:
     // the resume dies in 0 ms. aiq goes on at once in a fresh session on

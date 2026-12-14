@@ -103,7 +103,7 @@ thread_local! {
 /// The seconds a scenario may take by default. Each scenario covers one
 /// outcome and stays short, so that the suite, run in parallel, takes
 /// about as long as its slowest scenario (AGENTS.md section 5).
-pub const BUDGET_SECS: u64 = 30;
+pub const BUDGET_SECS: u64 = 45;
 
 impl T {
     pub fn new(name: &str) -> T {

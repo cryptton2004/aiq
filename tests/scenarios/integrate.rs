@@ -292,10 +292,6 @@ fn open_review_waits_and_writes_nothing() {
 
 #[test]
 fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() {
-    // A door test that fails the same way, wherever it fails.
-    const DOOR: &str = "exit 1\nfail C.Works\nsay   FAIL   Test (Web) (2:10, exit 1)\n\
-         say === Test (Web): FAIL; the last lines ===\n\
-         say error: C.Works: the door did not open within 5 s (took 7 s)\n";
     let t = T::tenant("red");
     ctl(&t, "exit 1\nfail Thing.Works\n");
     let (id, sha) = t.reviewed("Red", &[("r.txt", "r\n")], &["test:Thing.Works"]);
@@ -368,6 +364,19 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     assert_eq!(row(&o, &y)["state"], "published", "{}", o.stdout);
     assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
     assert_eq!(t.issue(&bug)["issue"]["state"], "dropped");
+}
+
+#[test]
+fn gate_steps_that_test_the_wrong_thing_or_the_size_are_named() {
+    let t = T::tenant("red");
+    // An issue blocked by the same red twice, as the scene above leaves it.
+    ctl(&t, "exit 1\nfail Thing.Works\n");
+    let (id, sha) = t.reviewed("Red", &[("r.txt", "r\n")], &["test:Thing.Works"]);
+    t.aiq_cfg(&["tick"]);
+    t.submit(&id, &sha, &["test:Thing.Works"]);
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.issue(&id)["issue"]["state"], "blocked");
+    ctl(&t, "");
 
     // Incident 2026-12-01 (OPS-100-66 and OPS-100-67): a gate step ran an
     // ait.exe without the project's ait config, so every old done issue
@@ -508,6 +517,11 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
         .unwrap();
     assert_eq!(d.json["state"], "failed", "{}", d.stdout);
     assert_eq!(d.json["step"], "Size gate", "{}", d.stdout);
+}
+
+#[test]
+fn a_red_that_is_the_machines_or_another_checks_is_not_charged() {
+    let t = T::tenant("red");
 
     // A red that is the machine's (LocalDB not starting) is not charged:
     // the issue stays in review and is gated again later, by itself.
@@ -552,6 +566,19 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
             .iter()
             .any(|n| n.starts_with("finish refused"))
     );
+}
+
+#[test]
+fn a_test_that_passed_on_main_and_fails_on_a_branch() {
+    // A door test that fails the same way, wherever it fails.
+    const DOOR: &str = "exit 1\nfail C.Works\nsay   FAIL   Test (Web) (2:10, exit 1)\n\
+         say === Test (Web): FAIL; the last lines ===\n\
+         say error: C.Works: the door did not open within 5 s (took 7 s)\n";
+    let t = T::tenant("red");
+    // A green gate on main first, as the scenes above leave it.
+    let (ok, _) = t.reviewed("Green", &[("ok.txt", "ok\n")], &["test:C.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &ok)["state"], "published", "{}", o.stdout);
 
     // A test that passed on main's recent gates fails on a branch that
     // does not touch it (a door test on DOC-9-10 and APP-9-03): gated
@@ -729,12 +756,14 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     for id in differ.iter().chain(&charged) {
         t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
     }
+}
+
+#[test]
+fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
+    let t = T::tenant("red");
 
     // A gate that hangs (no CPU for gate_hang_minutes; a minute is a
     // second here) is stopped, not charged, and gated again at once.
-    for id in [&e, &k, &g2] {
-        t.ait_ok(&["state", id, "dropped", "--reason", "test", "--force"]);
-    }
     let cfg = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(t.cfg(), format!("{cfg}gate_hang_minutes = 1\n")).unwrap();
     let fast = [("AIQ_TEST_MINUTE_MS", "1000")];

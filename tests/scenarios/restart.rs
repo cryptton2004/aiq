@@ -144,6 +144,11 @@ fn killed_after_the_publish_the_next_tick_closes_the_issue() {
     assert_eq!(ev[0]["by"], "gate");
     t.aiq_cfg(&["tick"]);
     assert_eq!(t.events(&e, "publish", "published").len(), 1);
+}
+
+#[test]
+fn worktrees_no_job_comes_back_for_are_removed_unless_they_hold_work() {
+    let t = T::tenant("afterpub");
 
     // Worktrees no job comes back for (one project kept 39, 2026-12-06):
     // a frame worktree whose job died, a task worktree of an issue sent
@@ -245,6 +250,14 @@ fn killed_after_the_publish_the_next_tick_closes_the_issue() {
     // Said once, not every tick.
     t.aiq_cfg(&["tick"]);
     assert_eq!(t.events(&edit, "cleanup", "kept").len(), 1);
+}
+
+#[test]
+fn a_claim_whose_lease_ran_out_is_given_up() {
+    let t = T::tenant("stale");
+    // It waits for ait's shortest lease, a minute, which no test setting
+    // can shorten yet.
+    t.budget(90);
 
     // A claim whose lease ran out while no job of aiq's held it (a review
     // whose job died with the machine out of memory sat a day, 2026-12-05):
