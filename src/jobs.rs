@@ -109,10 +109,17 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     let mark = format!("gate_referee:{}", t.tree);
     let same = db::kv_get(&c, &repo.project, &mark)?.is_none_or(|r| r == fair);
     if let Some(g) = db::gate_get(&c, &repo.project, t.tree)?.filter(|_| same) {
+        // With `test_keys` set, reuse holds only for exact names (a pass of
+        // one row is not another's): a miss runs the gate.
+        let exact = crate::listkeys::command(cfg).is_some();
         if g.result == "green"
-            && t.cited
-                .iter()
-                .all(|k| crate::proof::test_match(k, &g.passed) != crate::proof::TestMatch::Missing)
+            && t.cited.iter().all(|k| {
+                if exact {
+                    crate::listkeys::holds(k, &g.passed)
+                } else {
+                    crate::proof::test_match(k, &g.passed) != crate::proof::TestMatch::Missing
+                }
+            })
         {
             events::append(
                 repo,

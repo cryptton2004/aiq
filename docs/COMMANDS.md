@@ -1009,19 +1009,28 @@ workers; nobody needs to be at the PC.
   `test:a`) goes straight back to the builder, before any review or gate:
   `a test key has no spaces; ...`.
 - **Exact test names.** With `test_keys` set, aiq runs it at submit in the
-  build's folder (with the gate's time limit) whenever a criterion cites a
+  build's folder (so a test only the branch has is listed; at most 10
+  minutes, or the gate's limit if lower) whenever a criterion cites a
   test. Each `test:` key must be, exactly, a name it printed, a printed
-  name without a parameterised row's arguments (`C.M` for `C.M(1,"a")`),
-  or a whole class or namespace of one (`C`, `Ns` for `Ns.C.M`). Anything
-  else (more namespace than the list, a name cut off, another case or
-  separator) goes straight back to the builder before any review or gate:
-  `criterion 2: test:<key> is not a name `test_keys` printed; names like
-  it: ...`. The names like it are only shown, never applied. A listing
-  that fails, runs out of time or prints nothing refuses nothing (event
-  `test_keys` `failed`), and the gate decides. After the gate the same
-  rule holds against its passed list, with no re-point and no evidence
-  job: a key that does not hold goes back to the builder (`finish refused
-  [evidence-keys]`).
+  name without a parameterised row's arguments (`C.M` for `C.M(1,"a")`,
+  which is how to cite a row), or the whole class of one (everything
+  before the test's last `.`: `Ns.C` for `Ns.C.M`). Anything else (a
+  namespace above a class, more namespace than the list, a name cut off,
+  another case or separator) goes straight back to the builder before any
+  review or gate: `criterion 2: test:<key> is not a name `test_keys`
+  printed; names like it: ...`. The names like it are only shown, never
+  applied. A listing that fails, runs out of time or prints nothing
+  refuses nothing (event `test_keys` `failed`, with its last error line),
+  and the gate decides. A listing that passed is not run again for the
+  same tip and keys. After the gate the same rule holds against its passed
+  list (and for reusing a cached gate), with no re-point: a key that does
+  not hold goes back to the builder (`finish refused [evidence-keys]`),
+  not to an evidence job.
+- **A test stays a test.** For every project, a criterion whose `test:`
+  key did not hold (at submit, after the gate or in an evidence job) must
+  cite a test again: a later submit that cites none there, a commit
+  instead, is refused: `criteria <n> cited a test that did not hold and
+  now cite none; ...`.
 - **Token budget.** With `budget.build` set, the worker counts the tokens
   of each engine request; at 85% it stops the engine and the job is
   `paused` for `budget_pause_minutes`, then resumed in the same session. A
@@ -1520,7 +1529,7 @@ project writes the script; aiq only runs it.
   the job, or onto anything but a `test:` key. A job whose issue was
   submitted again while it ran writes nothing (row `stale`). A planning
   job's answer to a builder's question does not restart the count of
-  refusals; only the owner's does. An evidence job never trades a test for weaker proof: a line that leaves a criterion that cited a test with no `test:` key sends the issue back to its builder (`an evidence job took the test proof off criteria ...`) and writes nothing. A job with nothing usable, that writes back the evidence the
+  refusals; only the owner's does. An evidence job never trades a test for weaker proof: a line that leaves a criterion that cited a test with no `test:` key sends the issue back to its builder (`an evidence job took the test proof off criteria ...`) and writes nothing. A job whose issue was submitted again refuses nothing either. A job with nothing usable, that writes back the evidence the
   criteria already have, or whose keys still name no passed test, does
   not wake the owner: the issue goes back to its builder (`finish refused
   [evidence-keys]: the gate is green but test keys name no passed test:

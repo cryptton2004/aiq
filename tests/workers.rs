@@ -1312,21 +1312,27 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // With `test_keys` set, a cited test must be a name it prints, exactly
     // (a project's builders cited namespace + class, or a name cut off,
     // 2026-12-13): refused at submit with the names like it, before any
-    // review or gate, and never guessed.
-    let keys = t.dir.join("keys.txt");
-    std::fs::write(&keys, "Listed.Works\nListed.Other\n").unwrap();
-    let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
-    cfg.push_str(&format!(
-        "test_keys = \"{}\" --list \"{}\"\n",
-        common::testgate().display(),
-        keys.display()
-    ));
-    std::fs::write(t.cfg(), cfg).unwrap();
+    // review or gate, and never guessed. The listing runs in the build's
+    // folder, so a test only the branch has is listed.
+    let set_keys = |list: &str| {
+        let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+        let mut cfg: String = cfg
+            .lines()
+            .filter(|l| !l.starts_with("test_keys"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        cfg.push_str(&format!(
+            "test_keys = \"{}\" --list {list}\n",
+            common::testgate().display()
+        ));
+        std::fs::write(t.cfg(), cfg).unwrap();
+    };
+    set_keys("keys.txt");
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build write l.txt l\non 1 build commit\n\
+        "on 1 build write keys.txt Listed.Works\non 1 build commit\n\
          on 1 build check test:Ns.Listed.Works\n\
-         on 2 build check test:Listed.Works\nverify verdict pass\n",
+         on 2 build check commit:HEAD\n",
     )
     .unwrap();
     let gates = t.gate_calls().len();
@@ -1338,11 +1344,21 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             && why.contains("names like it: Listed.Works"),
         "{why}"
     );
+    // The builder may not trade the test for a commit: refused again (a
+    // second refusal in the session blocks it, as any would).
+    let o = t.tick_until(&[], |o| {
+        worker(o, &l).is_some_and(|w| {
+            w["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("cited a test that did not hold and now cite none")
+        })
+    });
+    assert_eq!(state(&o, &l), "blocked");
     assert_eq!(t.gate_calls().len(), gates);
-    t.tick_until(&[], |_| t.issue(&l)["issue"]["state"] == "done");
     // A listing that fails is not the builder's fault: the work goes on
     // and the gate decides.
-    std::fs::remove_file(&keys).unwrap();
+    set_keys("missing.txt");
     std::fs::write(
         t.dir.join("engine.ctl"),
         "build write m.txt m\nbuild commit\nbuild check test:Unlisted.Works\nverify verdict pass\n",

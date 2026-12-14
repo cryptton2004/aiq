@@ -61,7 +61,10 @@ pub fn finish(
         // to its builder (no evidence job, which could trade a test for a
         // weaker proof).
         if crate::listkeys::command(cfg).is_some() {
-            let mut bad = crate::listkeys::unheld(&crit, passed, "this gate passed");
+            let held = crate::listkeys::unheld(&crit, passed, "this gate passed");
+            let ns: Vec<String> = held.iter().map(|(n, _)| n.clone()).collect();
+            crate::listkeys::remember(repo, id, &ns)?;
+            let mut bad: Vec<String> = held.into_iter().map(|(_, t)| t).collect();
             bad.extend(integrate::bad_commit_keys(repo, id, &l.m.auth.tip, &crit)?);
             if !bad.is_empty() {
                 let msg = format!(

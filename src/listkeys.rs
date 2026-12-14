@@ -4,14 +4,18 @@
 //! again after the gate, with no guessing at what a builder meant.
 //!
 //! A key holds when it is, exactly: a listed name; a listed name without a
-//! parameterised row's arguments (`C.M` for `C.M(1,"a")`); or a whole class
-//! or namespace, the part of a listed name before one of its `.`. A key
-//! that holds by none of these goes back to its builder with the names
-//! like it, which are only shown, never applied.
+//! parameterised row's arguments (`C.M` for `C.M(1,"a")`, the way to cite
+//! a row); or a whole class, the part of a listed test before its last
+//! `.`. A key that holds by none of these goes back to its builder with
+//! the names like it, which are only shown, never applied.
+//!
+//! A criterion whose test key did not hold keeps a test: aiq remembers it,
+//! and a later submit that cites no test there (a commit instead) is
+//! refused, for every project.
 
 use crate::config::{Config, Repo};
 use crate::error::Result;
-use crate::{events, proc, proof, testkeys};
+use crate::{db, events, proc, proof, testkeys};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
@@ -25,19 +29,19 @@ pub fn command(cfg: &Config) -> Option<&str> {
 }
 
 /// Does `key` name tests in `names` exactly (a name, a name without its
-/// row's arguments, or a whole class or namespace of one)?
+/// row's arguments, or the whole class of one)?
 pub fn holds(key: &str, names: &[String]) -> bool {
     !key.is_empty()
         && names.iter().any(|p| {
-            p == key
-                || proof::method(p) == key
-                || p.strip_prefix(key).is_some_and(|r| r.starts_with('.'))
+            let m = proof::method(p);
+            p == key || m == key || m.rsplit_once('.').is_some_and(|(c, _)| c == key)
         })
 }
 
 /// The `test:` keys of the criteria that do not hold against `names`,
-/// each as `criterion <n>: ...` with up to five names like it.
-pub fn unheld(criteria: &[Value], names: &[String], what: &str) -> Vec<String> {
+/// each as its criterion's number and `criterion <n>: ...` with up to five
+/// names like it.
+pub fn unheld(criteria: &[Value], names: &[String], what: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for c in criteria {
         for k in proof::keys(c["evidence"].as_str().unwrap_or(""), "test") {
@@ -45,56 +49,127 @@ pub fn unheld(criteria: &[Value], names: &[String], what: &str) -> Vec<String> {
                 continue;
             }
             let near = testkeys::near(k, names, 5);
-            out.push(format!(
-                "criterion {}: test:{k} is not a name {what}; {}",
-                c["n"],
-                if near.is_empty() {
-                    "no name is like it".to_string()
-                } else {
-                    format!("names like it: {}", near.join(", "))
-                }
+            out.push((
+                c["n"].to_string(),
+                format!(
+                    "criterion {}: test:{k} is not a name {what}; {}",
+                    c["n"],
+                    if near.is_empty() {
+                        "no name is like it".to_string()
+                    } else {
+                        format!("names like it: {}", near.join(", "))
+                    }
+                ),
             ));
         }
     }
     out
 }
 
+fn cited_key(id: &str) -> String {
+    format!("test_cited:{id}")
+}
+
+/// Remembers that criteria `ns` of `id` cited a test that did not hold:
+/// they must cite a test again, not trade it for weaker proof.
+pub fn remember(repo: &Repo, id: &str, ns: &[String]) -> Result<()> {
+    let c = db::open()?;
+    let mut all: Vec<String> = db::kv_get(&c, &repo.project, &cited_key(id))?
+        .unwrap_or_default()
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+        .collect();
+    for n in ns {
+        if !all.contains(n) {
+            all.push(n.clone());
+        }
+    }
+    db::kv_set(&c, &repo.project, &cited_key(id), &all.join(","))
+}
+
+/// Why the criteria do not hold for a criterion [`remember`]ed: it cites no
+/// test now. `None` when each still does.
+pub fn kept_refusal(repo: &Repo, id: &str, criteria: &[Value]) -> Result<Option<String>> {
+    let c = db::open()?;
+    let Some(ns) = db::kv_get(&c, &repo.project, &cited_key(id))? else {
+        return Ok(None);
+    };
+    let lost: Vec<&str> = ns
+        .split(',')
+        .filter(|n| {
+            criteria.iter().any(|c| {
+                n.parse::<u64>().ok() == c["n"].as_u64()
+                    && proof::keys(c["evidence"].as_str().unwrap_or(""), "test").is_empty()
+            })
+        })
+        .collect();
+    Ok((!lost.is_empty()).then(|| {
+        format!(
+            "criteria {} cited a test that did not hold and now cite none; cite the test that \
+             proves each (a commit or other proof does not replace it)",
+            lost.join(", ")
+        )
+    }))
+}
+
 /// Why the criteria's `test:` keys do not hold against the names the
 /// project's `test_keys` prints in `dir`, or `None`. Not this work's fault,
 /// so never a refusal: no command set, no test cited, or a command that
 /// failed, ran out of time or printed nothing (written as a
-/// `test_keys failed` event; the gate decides as without the command).
+/// `test_keys failed` event with its last error line; the gate decides as
+/// without the command). A pass is remembered for the same tip and keys,
+/// so a build held for a full review lane does not list again each tick.
 pub fn refusal(
     repo: &Repo,
     cfg: &Config,
     id: &str,
+    tip: &str,
     criteria: &[Value],
     dir: &Path,
 ) -> Result<Option<String>> {
     let Some(line) = command(cfg) else {
         return Ok(None);
     };
-    if proof::cited_tests(criteria).is_empty() {
+    let cited = proof::cited_tests(criteria);
+    if cited.is_empty() {
         return Ok(None);
     }
-    let run = crate::gate::run_dir(repo, &format!("{id}-testkeys"))?;
-    let out = run.join("test_keys.txt");
-    let minutes = cfg.num("gate_timeout_minutes")?;
+    let print = crate::sha256::hex(format!("{line}\0{tip}\0{}", cited.join("\0")).as_bytes());
+    let mark = format!("test_keys_ok:{id}");
+    let c = db::open()?;
+    if db::kv_get(&c, &repo.project, &mark)?.as_deref() == Some(print.as_str()) {
+        return Ok(None);
+    }
+    let minutes = cfg.num("gate_timeout_minutes")?.min(LIST_MINUTES);
     let limit = Duration::from_millis(minutes.saturating_mul(crate::worker::minute_ms()));
-    let code = proc::split(line)
+    let run = crate::gate::run_dir(repo, &format!("{id}-testkeys"))?;
+    let ran = proc::split(line)
         .and_then(|w| proc::command(&w, dir))
-        .and_then(|c| proc::run_stdout(c, &out, limit));
-    let names: Vec<String> = std::fs::read_to_string(&out)
-        .unwrap_or_default()
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(String::from)
-        .collect();
-    let failed = match &code {
+        .and_then(|c| proc::output_within(c, Some(limit), &run));
+    let (names, err): (Vec<String>, String) = match &ran {
+        Ok(Some(o)) => (
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect(),
+            String::from_utf8_lossy(&o.stderr)
+                .lines()
+                .rfind(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+        ),
+        _ => (Vec::new(), String::new()),
+    };
+    let failed = match &ran {
         Err(e) => Some(e.message.clone()),
         Ok(None) => Some(format!("it ran longer than {minutes} minutes")),
-        Ok(Some(c)) if *c != 0 => Some(format!("it exited with code {c}")),
+        Ok(Some(o)) if !o.status.success() => {
+            Some(format!("it exited with code {:?}", o.status.code()))
+        }
         Ok(_) if names.is_empty() => Some("it printed no test names".to_string()),
         Ok(_) => None,
     };
@@ -104,18 +179,27 @@ pub fn refusal(
             Some(id),
             "test_keys",
             "failed",
-            json!({"why": why, "log": out.to_string_lossy()}),
+            json!({"why": why, "stderr": err}),
         )?;
         return Ok(None);
     }
     let bad = unheld(criteria, &names, "`test_keys` printed");
-    Ok((!bad.is_empty()).then(|| {
-        format!(
-            "{}. Copy each name exactly as `{line}` prints it, or cite a whole class",
-            bad.join("; ")
-        )
-    }))
+    if bad.is_empty() {
+        db::kv_set(&c, &repo.project, &mark, &print)?;
+        return Ok(None);
+    }
+    let ns: Vec<String> = bad.iter().map(|(n, _)| n.clone()).collect();
+    remember(repo, id, &ns)?;
+    let texts: Vec<String> = bad.into_iter().map(|(_, t)| t).collect();
+    Ok(Some(format!(
+        "{}. Copy each name exactly as `{line}` prints it, or cite a whole class",
+        texts.join("; ")
+    )))
 }
+
+/// The most minutes a listing may take (or the gate's limit, if lower): it
+/// runs at every submit that cites a test.
+const LIST_MINUTES: u64 = 10;
 
 /// The criteria that cite a test and that a job's lines leave with none.
 pub fn dropped_tests(crit: &[Value], lines: &[(u64, String)]) -> Vec<String> {
@@ -150,32 +234,43 @@ mod tests {
     #[test]
     fn only_a_listed_name_a_row_s_test_or_a_whole_class_holds() {
         let n = names();
+        // Through the evidence parser, as a criterion cites them.
+        let ok = |k: &str| {
+            let ev = format!("test:{k}, commit:abc");
+            let keys = proof::keys(&ev, "test");
+            keys.len() == 1 && holds(keys[0], &n)
+        };
         for k in [
             "CartTests.AddsTaxes",
             "CartTests",
             "Ns.Area.PriceTests",
-            "Ns",
+            "Ns.Area.PriceTests.Works",
             "Totals.Sum",
-            "Totals.Sum(1,\"a.b\")",
             "Totals",
         ] {
-            assert!(holds(k, &n), "{k}");
+            assert!(ok(k), "{k}");
         }
         for k in [
-            // More namespace than the list, a name cut off, another case or
-            // separator, a bare test name, a fragment of a class.
+            // More namespace than the list, a namespace above a class, a
+            // name cut off, another case or separator, a bare test name, a
+            // fragment of a class, a row cut at its comma.
             "Ns.Area.CartTests",
             "Ns.Area.CartTests.AddsTaxes",
+            "Ns",
+            "Ns.Area",
             "CartTests.AddsTax",
             "carttests.addstaxes",
             "CartTests-AddsTaxes",
             "AddsTaxes",
             "CartTe",
             "Area.PriceTests",
+            "Totals.Sum(1",
             "",
         ] {
-            assert!(!holds(k, &n), "{k}");
+            assert!(!ok(k), "{k}");
         }
+        assert!(!holds("Totals.Sum(1,\"a", &n));
+        assert!(holds("Totals.Sum(1,\"a.b\")", &n));
     }
 
     #[test]
@@ -187,12 +282,15 @@ mod tests {
         ];
         let bad = unheld(&crit, &names(), "listed");
         assert_eq!(bad.len(), 2, "{bad:?}");
+        assert_eq!(bad[0].0, "2");
         assert!(
-            bad[0].starts_with("criterion 2: test:CartTests.AddsTax is not a name listed;"),
-            "{}",
             bad[0]
+                .1
+                .starts_with("criterion 2: test:CartTests.AddsTax is not a name listed;"),
+            "{}",
+            bad[0].1
         );
-        assert!(bad[1].contains("no name is like it"), "{}", bad[1]);
+        assert!(bad[1].1.contains("no name is like it"), "{}", bad[1].1);
     }
 
     #[test]
