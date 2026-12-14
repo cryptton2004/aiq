@@ -1,5 +1,6 @@
 # Runs the quality gate on every push and pull request, on Windows (where aiq
-# runs) and Linux, and keeps the built aiq.exe as a run artifact (30 days).
+# runs) and Linux. Pushes to main (and manual runs) also build the release
+# aiq.exe and keep it as a run artifact (30 days); pull requests skip that.
 name: CI
 
 on:
@@ -61,21 +62,58 @@ jobs:
           "$exe" version --json
           echo "AIT_EXE=$exe" >> "$GITHUB_ENV"
 
+      # Compiled dependencies and the cargo registry, saved by pushes to main
+      # only (one entry per OS and toolchain) and restored by every run.
+      - name: Rust version for the cache key
+        id: rust
+        run: echo "version=$(rustc --version | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the build cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ steps.rust.outputs.version }}-
+
       - name: Format
         run: cargo fmt --all -- --check
 
       - name: Clippy
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+      # The scripted gate and engine the scenarios drive; built here so the
+      # test step shows only test time.
+      - name: Build the example programs
+        run: cargo build --examples
+
+      # Every scenario must finish within its budget (AGENTS.md section 5).
+      # Enforced on Linux; Windows starts processes two to three times more
+      # slowly, so there the times are only listed.
       - name: Tests
-        run: cargo test --all-targets
+        env:
+          AIQ_SCENARIO_BUDGET: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
+        run: |
+          rm -f target/tmp/scenario-times.txt
+          cargo test --all-targets
+
+      - name: Slowest scenarios
+        if: always()
+        run: |
+          if [ -f target/tmp/scenario-times.txt ]; then
+            sort -rn target/tmp/scenario-times.txt | head -10
+          fi
 
       - name: Release build
-        if: matrix.os == 'windows-latest'
+        if: matrix.os == 'windows-latest' && github.event_name != 'pull_request'
         run: cargo build --release
 
       - name: Keep aiq.exe as a run artifact
-        if: matrix.os == 'windows-latest'
+        if: matrix.os == 'windows-latest' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
           name: aiq-windows-x64
@@ -83,3 +121,20 @@ jobs:
             target/release/aiq.exe
             default.cfg
           retention-days: 30
+
+      # Keep only what other runs can reuse: no scenario folders, no
+      # incremental state of aiq itself.
+      - name: Trim the build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: rm -rf target/tmp target/debug/incremental target/release/incremental
+
+      - name: Save the build cache
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock') }}

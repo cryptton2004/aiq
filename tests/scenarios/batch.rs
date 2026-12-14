@@ -1,8 +1,7 @@
 //! S4: up to three reviewed issues land in one gate; a red batch is split,
 //! and only the issue that is red alone is charged; the gate canary.
 
-mod common;
-use common::T;
+use crate::common::{self, T};
 
 fn row<'a>(o: &'a common::Out, id: &str) -> &'a serde_json::Value {
     o.json["issues"]

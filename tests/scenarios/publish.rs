@@ -8,8 +8,7 @@
 //! queues once" into the held-edit test and "works from a linked worktree"
 //! into the clean publish (every assertion kept) for two worker scenarios.
 
-mod common;
-use common::T;
+use crate::common::T;
 
 #[test]
 fn clean_checkout_publishes_and_updates_the_files() {

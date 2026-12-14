@@ -4,9 +4,8 @@
 //! S3 merged the eight S1 tests of this file into three (every assertion
 //! kept) so the restart scenarios fit the cap of 30 (AGENTS.md §5).
 
-mod common;
-use common::T;
-use common::serve::https;
+use crate::common::serve::https;
+use crate::common::{self, T};
 
 #[test]
 fn install_adds_the_gate_worktree_once_and_status_shows_it() {
