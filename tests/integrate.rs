@@ -787,6 +787,97 @@ fn red_gate_sends_it_back_then_blocks_on_the_repeat_and_a_shared_red_is_mains() 
     );
     t.ait_ok(&["state", &m, "dropped", "--reason", "test", "--force"]);
 
+    // No memory headroom on this PC (2026-12-14: a gate took it from 77% to
+    // 98% and its tests timed out): the gate waits, uncharged, and runs
+    // once two fresh samples have room again. The samples are seeded.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let seed = |mem: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        db.execute("DELETE FROM samples WHERE project = '*'", [])
+            .unwrap();
+        for ago in [61_000, 1_000] {
+            db.execute(
+                "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+                rusqlite::params![
+                    now - ago,
+                    format!(r#"{{"mem": {mem}, "commit_free_mb": 9000}}"#)
+                ],
+            )
+            .unwrap();
+        }
+    };
+    seed(90.0);
+    ctl(&t, "");
+    let (h, _) = t.reviewed("Headroom", &[("h.txt", "h\n")], &["test:H.Works"]);
+    let gates = t.gate_calls().len();
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &h);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    assert!(
+        r["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("memory in use is 90% (gate_memory_start = 75); the gate waits"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(t.gate_calls().len(), gates, "no gate ran");
+    assert_eq!(t.issue(&h)["issue"]["state"], "in_review");
+    seed(50.0);
+    let o = t.aiq_env(&["tick"], &fast);
+    assert_eq!(row(&o, &h)["state"], "published", "{}", o.stdout);
+
+    // The gate started with room, then the PC hit a peak and its only
+    // failures were query timeouts (2026-12-14): suspected the machine's,
+    // not charged. A peak with another failure beside it stays charged.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    db.execute(
+        "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+        rusqlite::params![now - 30_000, r#"{"mem": 97, "commit_free_mb": 9000}"#],
+    )
+    .unwrap();
+    const SLOW: &str = "exit 1\nsay   FAIL   Test (Db) (0:40, exit 1)\n\
+         say === Test (Db): FAIL; the last lines ===\n\
+         say Failed Db.Saves [34 s]\n\
+         say System.Data.SqlClient.SqlException : Execution Timeout Expired. ---> \
+         System.ComponentModel.Win32Exception : The wait operation timed out.\n";
+    ctl(&t, SLOW);
+    let (q, _) = t.reviewed("Query", &[("q.txt", "q\n")], &["test:Q.Works"]);
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &q);
+    assert_eq!(r["state"], "waiting", "{}", o.stdout);
+    assert_eq!(r["cause"], "gate-environment", "{}", o.stdout);
+    let why = r["reason"].as_str().unwrap();
+    assert!(
+        why.contains("its only failures were timeouts")
+            && why.contains("while memory in use is 97%"),
+        "{why}"
+    );
+    assert!(
+        !notes(&t, &q)
+            .iter()
+            .any(|n| n.starts_with("finish refused"))
+    );
+    t.ait_ok(&["state", &q, "dropped", "--reason", "test", "--force"]);
+    ctl(
+        &t,
+        &format!("{SLOW}say System.NullReferenceException: Object reference not set\n"),
+    );
+    let (x, _) = t.reviewed("Mixed", &[("x.txt", "x\n")], &["test:X.Works"]);
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &x);
+    assert_eq!(r["cause"], "gate-red", "{}", o.stdout);
+    assert_eq!(r["to"], "ready", "{}", o.stdout);
+    t.ait_ok(&["state", &x, "dropped", "--reason", "test", "--force"]);
+    db.execute("DELETE FROM samples WHERE project = '*'", [])
+        .unwrap();
+
     // A gate stopped at its time limit with nothing named as failing (a
     // busy PC, 2026-12-05) is gated once more, alone, not charged; the
     // same commit running out of time again is the branch's.

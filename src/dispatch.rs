@@ -143,7 +143,7 @@ fn open(repo: &Repo) -> Result<Vec<Open>> {
     Ok(rows)
 }
 
-fn set_state(job: i64, state: &str) -> Result<()> {
+pub(crate) fn set_state(job: i64, state: &str) -> Result<()> {
     let c = db::open()?;
     c.execute(
         "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
@@ -163,6 +163,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         stops,
         from: Some(j.id),
         why: why.to_string(),
+        minutes: None,
     };
     if j.state == "paused" {
         let due = j.data["resume_after"].as_i64().unwrap_or(0);
@@ -324,7 +325,29 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         r["reason"] = json!(said);
         return Ok(r);
     }
-    if stops >= 1
+    // Counted, not carried: a rework or triage's retry does not start it
+    // again (see crate::stops).
+    let (charged, triaged) = crate::stops::before(repo, id)?;
+    let prior = stops.max(charged);
+    if triaged {
+        set_state(j.id, "failed")?;
+        let reason = crate::stops::after_triage(&why);
+        me.state(id, "blocked", &reason)?;
+        events::append(
+            repo,
+            Some(id),
+            "build",
+            "blocked",
+            json!({"job": j.id, "reason": why, "charged": true}),
+        )?;
+        return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": why}));
+    }
+    // A time-limit stop: one short continuation if it committed.
+    let next = resume(&why, prior + 1);
+    if let Some(r) = crate::overtime::after(ait, &me, repo, cfg, id, j.id, &j.data, &why, next)? {
+        return Ok(r);
+    }
+    if prior >= 1
         && let Some(said) = crate::advice::retry(repo, cfg, id, &why)?
     {
         set_state(j.id, "failed")?;
@@ -333,7 +356,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Some(id),
             "build",
             "advised",
-            json!({"job": j.id, "reason": why}),
+            json!({"job": j.id, "reason": why, "charged": true}),
         )?;
         let fresh = Resume {
             engine_session: String::new(),
@@ -344,7 +367,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         r["reason"] = json!(said);
         return Ok(r);
     }
-    if stops >= 1 {
+    if prior >= 1 {
         set_state(j.id, "failed")?;
         let reason = format!("build stopped twice: {why} wake: owner");
         me.state(id, "blocked", &reason)?;
@@ -353,7 +376,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Some(id),
             "build",
             "blocked",
-            json!({"job": j.id, "reason": why}),
+            json!({"job": j.id, "reason": why, "charged": true}),
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": why}));
     }
@@ -370,9 +393,9 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         Some(id),
         "build",
         "resumed",
-        json!({"job": j.id, "reason": why}),
+        json!({"job": j.id, "reason": why, "charged": true}),
     )?;
-    let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(&why, stops + 1)))?;
+    let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(&why, prior + 1)))?;
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)

@@ -12,7 +12,7 @@
 //! `commit`, `check <evidence>` (checks every criterion, through ait), `checkone <n> <evidence>` (checks criterion n),
 //! `question` (a question note and a release), `sleep <seconds>`,
 //! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
-//! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `tool <name> <command>` (a tool call; a `git` command also runs, its output the call's result),
+//! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `stretch <tokens>` (such a request and the result of a stretch: a session that pauses and wakes), `tool <name> <command>` (a tool call; a `git` command also runs, its output the call's result),
 //! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (a line added to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass`, `verdict fail <lens> <where>
 //! <text>`, `verdict new <lens> <where> <text>` (a fail that clears every earlier finding the
 //! brief lists and raises a new one) or `verdict followup <where> <text>` (a pass with a point
@@ -288,6 +288,16 @@ fn main() {
                             "tool_use_id": id, "content": out, "is_error": false}]}})
                     );
                 }
+            }
+            // One stretch of a session that pauses and wakes: a request
+            // and the result the engine writes for that stretch alone.
+            ["stretch", n] => {
+                println!(
+                    "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":{n},\"output_tokens\":0}}}}}}"
+                );
+                println!(
+                    "{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s-{attempt}\",\"usage\":{{\"input_tokens\":{n},\"output_tokens\":0}}}}"
+                );
             }
             ["usage", n] => println!(
                 "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":{n},\"output_tokens\":0}}}}}}"

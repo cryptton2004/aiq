@@ -85,8 +85,14 @@ fn failed_of(repo: &Repo, tree: &str) -> Result<Vec<String>> {
         .unwrap_or_default())
 }
 
-/// Gates main's own tree; returns its failed tests when it is red.
-fn gate_main(repo: &Repo, cfg: &Config, main: &str) -> Result<Option<Vec<String>>> {
+/// Gates main's own tree; returns its failed tests when it is red, or
+/// `Err(why)` when the gate must wait for memory headroom (main's state is
+/// then not known: no bug is filed).
+fn gate_main(
+    repo: &Repo,
+    cfg: &Config,
+    main: &str,
+) -> Result<std::result::Result<Option<Vec<String>>, String>> {
     let tree = git::ok(&repo.root, &["rev-parse", &format!("{main}^{{tree}}")])?
         .trim()
         .to_string();
@@ -100,8 +106,9 @@ fn gate_main(repo: &Repo, cfg: &Config, main: &str) -> Result<Option<Vec<String>
         cited: &[],
     };
     Ok(match jobs::gate_tree(repo, cfg, &t)? {
-        jobs::Outcome::Green { .. } => None,
-        _ => Some(failed_of(repo, &tree)?),
+        jobs::Outcome::Green { .. } => Ok(None),
+        jobs::Outcome::Waiting(why) => Err(why),
+        _ => Ok(Some(failed_of(repo, &tree)?)),
     })
 }
 
@@ -152,8 +159,15 @@ pub fn after_red(
     if shared.is_empty() {
         return Ok(None);
     }
-    let Some(tests) = gate_main(repo, cfg, main)? else {
-        return Ok(None);
+    let tests = match gate_main(repo, cfg, main)? {
+        Ok(Some(tests)) => tests,
+        Ok(None) => return Ok(None),
+        Err(why) => {
+            // Main could not be gated yet: nobody is charged, and this red
+            // is compared again once it can be.
+            set(repo, LAST, &prev)?;
+            return Ok(Some(why));
+        }
     };
     let tests = if tests.is_empty() {
         shared.iter().map(|s| s.to_string()).collect()
@@ -221,7 +235,9 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
     };
     if red["sha"] != main {
         match gate_main(repo, cfg, main)? {
-            None => {
+            // No room to gate main yet: it stays red until it is gated.
+            Err(_) => {}
+            Ok(None) => {
                 set(repo, RED, &Value::Null)?;
                 set(repo, LAST, &Value::Null)?;
                 // Fixed another way: its bug is moot.
@@ -233,7 +249,7 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
                 events::append(repo, None, "main", "green", json!({"sha": main}))?;
                 return Ok(None);
             }
-            Some(tests) => {
+            Ok(Some(tests)) => {
                 red["sha"] = json!(main);
                 if !tests.is_empty() {
                     red["tests"] = json!(tests);

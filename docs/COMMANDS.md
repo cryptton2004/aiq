@@ -102,7 +102,8 @@ own config.
 | `fault_retries` | `2`; how many times aiq restarts an issue's build, review or planning worker lost to its own fault or the machine's (a vanished worker, an engine aiq could not start) before it parks the issue as an aiq fault |
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
-| `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). Missing or old samples hold nothing. `0` turns it off |
+| `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, or less than 2 GB of commit free, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). While a gate runs on this PC, the lower of this and `gate_memory_start` applies. Missing or old samples hold nothing. `0` turns it off |
+| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less than 2 GB of commit free: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom ...`), nothing is charged, a batch stays whole, and a cached result still lands. After 30 minutes of waiting it starts anyway (event `gate` `memory-start`). The gate canary waits the same way. `0` turns it off |
 | `stop_advice` | none; the advice a builder stopped twice gets when aiq starts it once more in a fresh session instead of asking you (unset: a second stop waits on you) |
 | `stop_retries` | `1` (fresh sessions with `stop_advice` per issue before a stop waits on you; your answer on the issue starts the count again) |
 | `goal` | none; one line put at the top of every brief |
@@ -607,7 +608,12 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      `gate-environment`) and is gated again after 15, 30, then every 60
      minutes; from the second such red in a row a `gate` item under
      `needs_you` asks the owner to fix the machine, and the next green gate
-     clears it;
+     clears it. A red on this PC whose failing step's only failures are
+     timeouts (`Timeout expired`, `The wait operation timed out`, ...; no
+     other exception, no assertion quoting one) while memory reached 95% or
+     commit free fell under 2 GB during the gate is suspected the
+     machine's too and handled the same way; a real slow query fails again
+     with headroom and is then charged;
    - **a known flake** (every failing test failed before on a tree that
      later passed): gated again at once, not charged; the same flake twice
      on the same tip is charged as the branch's;
@@ -798,8 +804,17 @@ workers; nobody needs to be at the PC.
   engine makes the same tool call (same name and input) and gets the same
   answer 3 times with no commit in the task folder in between, it stops
   the engine (no progress). A poll whose answer changes is not a loop; one
-  that never ends is still caught by the stall, budget and time limits. It records the exit and the token usage of the engine's last
-  stream-json `result` line in aiq.db.
+  that never ends is still caught by the stall, budget and time limits. It records the exit and the whole job's token usage (every
+  stream-json `result` line, and the requests after the last one) in
+  aiq.db.
+- **A build stopped at its time limit.** If that run made commits of its
+  own on the branch (not main's, not merges of main), it gets one more run
+  of 30 minutes to finish (event `build` `continued`); a second time-limit
+  stop after it blocks the issue for you (`build stopped at the time limit
+  again after its 30-minute continuation: ...`). A run that made no commit
+  blocks the issue for you at once, with what it was doing: `stopped at
+  the time limit (N min) with no commits; it was: <tools, files, last
+  error, last words> wake: owner`. Triage and `stop_advice` take neither.
 - **Collect.** An engine that exited 0 with commits on the branch, every
   criterion checked with evidence, and a passing `evidence_check` (run in
   the task worktree) is submitted by aiq: the note `submitted <sha>`, state
@@ -905,21 +920,35 @@ workers; nobody needs to be at the PC.
   of it. The rework then starts a new session with a tight brief: the
   refusal's exact failure, the branch's diff stat against main, the
   criteria, the handoff and the issue's last 10 notes (`submitted` notes
-  left out), and it is told not to explore again. Every
+  left out), and it is told not to explore again. A run after a stop (its
+  ceiling, a stall, its time limit) is still told what the work was sent
+  back for, findings included, and then why the last run stopped; a first
+  build that was stopped carries on with the issue's criteria. Every
   rework brief lists a review's blocking findings in full (lens, file and
   line). The job's data says which was chosen and why (`session_choice`).
 - **Token ceiling.** Every build job, the first build as well as rework
   and any resume, on this PC or on an agent, may read at most three times
-  the project's median first build (its last 20 that finished; at least
-  1,000,000 tokens; 5,000,000 until three first builds finished), counting
-  cache reads and subagents. `first_build_ceiling = off` lifts it for first
+  the project's median first build (at least 1,000,000 tokens; 5,000,000
+  until three first builds are measured), counting cache reads and
+  subagents. The median is taken over the last 20 first builds that either
+  finished or were stopped at the ceiling; one stopped there needed at
+  least what it read, so it never pulls the ceiling down. When stopped
+  builds leave the median unknown, the last known ceiling holds. Builds
+  stopped for other reasons, and older builds whose logs are gone, are
+  left out. Older jobs are counted again from their logs, a few each tick,
+  newest first. `first_build_ceiling = off` lifts it for first
   builds only. It is a limit per job: past it the job is stopped
   (`stopped at the token ceiling: N tokens read, over its ceiling of C
   (<where C comes from>)`; older aiq wrote `stopped at the rework ceiling:
   ...`) and carried on in a new session on the same branch, as after any
   stop (a second stop goes to `stop_advice` or blocks the issue for the
-  owner). A job stopped before the engine wrote its final usage records
-  the tokens the watchdog counted. Issues still claimed by their
+  owner). Stops are counted per issue since its last submit, its last
+  block or your last action on it, so a rework or a retry does not start
+  the count again; after triage's retry the next stop blocks it for you
+  (`build stopped again after triage's retry: ...`), never for triage. A job's tokens are the whole job: a session that pauses and
+  wakes (a background task ending) writes its usage once per stretch, and
+  aiq adds every stretch and any requests after the last one, so the
+  ceiling is set and enforced on the same count. Issues still claimed by their
   builder's session are started before new work.
 - **Lean worker commands.** Every command aiq runs for a claude worker
   (any job kind, first run and resume alike, and what `aiq boot-cost`
@@ -1651,9 +1680,9 @@ them. A page you open again shows its last answer at once, with a
   `cached`. A batch run's time is shared evenly between its issues, here
   and on Cost; a gate of main alone counts in the totals and is no
   issue's. A ship's runs are each of its issues' runs since that issue
-  last landed, looked up to 7 days before the window), Machines (CPU, memory, free disk, worktree size,
+  last landed, looked up to 7 days before the window), Machines (CPU, memory, commit, free disk, worktree size,
   worker processes and tick time from the samples `aiq run` takes each
-  minute), Agents (per engine, model and job kind: runs, exit 0, tokens,
+  minute, and the biggest memory users at the last peak), Agents (per engine, model and job kind: runs, exit 0, tokens,
   money; review reject rate and findings per lens; shown only, aiq does not
   re-route by it), Cost (tokens, new tokens and cache reads, money and money per publish,
   tokens per day in UTC days, costliest jobs, costliest issues
@@ -1805,8 +1834,10 @@ optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
 paused, breaker) once a minute for the charts and the Machines page, on a
 thread of its own. A sample takes at most about 30 seconds: the machine
-first (CPU, memory and free disk, from one OS call of at most 20 s), then
-aiq.db, then ait (each call at most 20 s and never past the 30 seconds).
+first (CPU, memory, commit and free disk, from one OS call of at most
+20 s; when memory in use is 90% or more, at most once per 10 minutes, also
+the 15 process names using the most memory, grouped by name, with no
+command lines), then aiq.db, then ait (each call at most 20 s and never past the 30 seconds).
 A stage that would start later is skipped and listed in the sample's
 `skipped`; each sample records how long its stages took (`took_ms`) and a
 stage's error (`error`). A sample's rows are written together. A sample
@@ -1978,7 +2009,12 @@ scripted worker engine. `tests/common/mod.rs` holds the shared set-up.
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
-| `src/review.rs` | blind review jobs |
+| `src/review.rs` | blind review jobs, and the refutation brief |
+| `src/overtime.rs` | a build stopped at its time limit: one short continuation if it committed |
+| `src/stops.rs` | how many times an issue's builds were stopped since it last moved on |
+| `src/recount.rs` | older jobs' tokens counted again from their logs |
+| `src/gatemem.rs` | memory headroom for gates, and the build limit while one runs |
+| `src/topmem.rs` | the biggest memory users at a peak |
 | `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
 | `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
 | `src/review/verdict.rs` | reading a reviewer's verdict file and a refutation, and whether a fail is concrete |

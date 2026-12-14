@@ -608,7 +608,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build usage 6000000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
+        "on 1 build stretch 2500000\non 1 build usage 3500000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
     )
     .unwrap();
     let v = t.ready("Advised", "it is done");
@@ -619,7 +619,9 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             && why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
         "{why}"
     );
-    // Killed before its final result, the job still records what it read.
+    // Killed after one stretch's result and another request, the job
+    // records every stretch and what followed (until 2026-12-14 only the
+    // last result counted: 2,500,000).
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
     let read: i64 = db
         .query_row(
@@ -628,7 +630,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             |r| r.get(0),
         )
         .unwrap();
-    assert!(read >= 6_000_000, "{read}");
+    assert_eq!(read, 6_000_000);
     let o = t.tick_until(&fast, |o| {
         state(o, &v) == "resumed"
             && worker(o, &v).unwrap()["reason"]
@@ -653,6 +655,28 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.3"))).unwrap();
     assert!(brief.contains("This is a new session"), "{brief}");
     assert!(brief.contains("Run the tests in the foreground"), "{brief}");
+    // Triage gives it one more run (seeded as triage's applied retry). Its
+    // next stop goes to the owner: the count is kept by aiq, not by the
+    // run, so it does not start again (2026-12-14: 0, 1, 0, 1 stops).
+    let project: String = db
+        .query_row("SELECT project FROM jobs WHERE issue = ?1", [&v], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    db.execute(
+        "INSERT INTO events(at_ms, project, issue, kind, to_state, data)
+         VALUES (0, ?1, ?2, 'triage', 'applied', '{\"action\":\"retry\"}')",
+        [&project, &v],
+    )
+    .unwrap();
+    std::fs::write(t.dir.join("engine.ctl"), "build exit 3\n").unwrap();
+    t.ait_ok(&["state", &v, "ready", "--reason", "triage: retry", "--force"]);
+    t.tick_until(&fast, |_| t.issue(&v)["issue"]["state"] == "blocked");
+    let reason = t.issue(&v)["issue"]["reason"].as_str().unwrap().to_string();
+    assert!(
+        reason.starts_with("build stopped again after triage's retry: "),
+        "{reason}"
+    );
     t.ait_ok(&["state", &v, "dropped", "--reason", "test", "--force"]);
     std::fs::write(t.cfg(), plain).unwrap();
     // Its three stopped runs would open the breaker for what follows.
@@ -698,6 +722,74 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(brief.contains("usage limit stopped it"), "{brief}");
     assert_ne!(t.issue(&u)["issue"]["state"], "blocked");
     t.ait_ok(&["state", &u, "dropped", "--reason", "test", "--force"]);
+
+    // A build stopped at its time limit (2026-12-14: one ran 150 minutes
+    // with no commit, then 150 more). One that committed in that run gets
+    // one 30-minute continuation, and a second time-limit stop goes to
+    // the owner; one that made no commit goes to the owner at once, told
+    // what it was doing. Neither block is triage's.
+    let plain = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        plain.replace(
+            "stall_minutes = 2\n",
+            "stall_minutes = 100\ntimeout.build = 5\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write late.txt yes\non 1 build commit\non 1 build sleep 60\n\
+         on 2 build sleep 60\n",
+    )
+    .unwrap();
+    let late = t.ready("Late", "it is done");
+    let o = t.tick_until(&fast, |o| state(o, &late) == "resumed");
+    let why = worker(&o, &late).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.starts_with("stopped at the time limit (5 min), after 1 commit(s) of its own"),
+        "{why}"
+    );
+    t.tick_until(&fast, |_| t.issue(&late)["issue"]["state"] == "blocked");
+    let reason = t.issue(&late)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.starts_with(
+            "build stopped at the time limit again after its 30-minute continuation: \
+             stopped at the time limit (30 min)"
+        ),
+        "{reason}"
+    );
+    let calls = t.engine_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with(&format!("issue={late} attempt=2 "))),
+        "{calls:?}"
+    );
+    std::fs::write(t.dir.join("engine.ctl"), "on 1 build sleep 60\n").unwrap();
+    let idle = t.ready("Idle", "it is done");
+    t.tick_until(&fast, |_| t.issue(&idle)["issue"]["state"] == "blocked");
+    let reason = t.issue(&idle)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.starts_with("stopped at the time limit (5 min) with no commits; it was: "),
+        "{reason}"
+    );
+    assert!(
+        !t.engine_calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("issue={idle} attempt=2 "))),
+    );
+    for i in [&late, &idle] {
+        t.ait_ok(&["state", i, "dropped", "--reason", "test", "--force"]);
+    }
+    std::fs::write(t.cfg(), plain).unwrap();
+    t.aiq_cfg(&["resume"]);
 
     // A run that finishes and only talks about rate limits did not die on
     // one (2026-12-04: a passing review of a rate-limiter change opened the
@@ -1731,6 +1823,21 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     );
     // The first time, uncharged, it is told how to say the fix is elsewhere.
     assert!(why.contains("rework: <why the fix is elsewhere>"), "{why}");
+    // A run after a stop still carries what the work was sent back for,
+    // with the review's findings (2026-12-14: a session told only that its
+    // last run stopped lost them and was stopped three more times).
+    let third = t.dir.join(format!("engine.ctl.brief.{a}.3"));
+    common::agent::wait_for(|| third.is_file());
+    let brief = std::fs::read_to_string(&third).unwrap();
+    assert!(
+        brief.contains("Why this work came back: your work was sent back: finish refused [review]"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("Your previous run stopped: no progress"),
+        "{brief}"
+    );
+    assert_eq!(brief.matches("nothing runs it").count(), 1, "{brief}");
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "blocked");
     let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
     assert!(

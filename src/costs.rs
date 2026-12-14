@@ -112,6 +112,11 @@ pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
     let model = j.data["model"].as_str().unwrap_or("");
     let er = &j.data["engine_result"];
     let Some(main) = crate::telemetry::job_cost(prices, model, &er["usage"]) else {
+        // Stopped after its last result: the engine's figure misses the
+        // requests that followed, so the money is not known.
+        if er["complete"] == false {
+            return None;
+        }
         return j.own_cost;
     };
     let sub = &er["subagent_tokens"];
@@ -381,5 +386,28 @@ mod tests {
             }
         );
         assert_eq!(s.json()["in"], 301_005);
+    }
+
+    #[test]
+    fn a_job_stopped_after_a_result_is_priced_whole_or_not_at_all() {
+        let job = |complete: bool| Job {
+            id: 1,
+            kind: "build".into(),
+            issue: None,
+            started: 0,
+            ended: None,
+            code: None,
+            tokens: 0,
+            attempt: 1,
+            data: json!({"model": "sonnet", "engine_result": {"complete": complete,
+                "usage": {"input_tokens": 0, "cache_read_input_tokens": 1_000_000, "output_tokens": 0}}}),
+            own_cost: Some(0.5),
+        };
+        let prices = [json!({"model": "sonnet", "cache_read": 0.3})];
+        // With a price: every request, the ones after the last result too.
+        assert_eq!(money(&prices, &job(false)), Some(0.3));
+        // Without one: the engine's figure misses the tail, so unknown.
+        assert_eq!(money(&[], &job(false)), None);
+        assert_eq!(money(&[], &job(true)), Some(0.5));
     }
 }

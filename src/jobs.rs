@@ -40,6 +40,9 @@ pub enum Outcome {
     },
     /// The project's evidence check failed before the gate.
     EvidenceFailed(String),
+    /// Not run yet: this PC has no memory headroom for a gate (see
+    /// [`crate::gatemem`]). Nothing is charged; the members wait.
+    Waiting(String),
 }
 
 /// Test-only fault points (`AIQ_FAULT`): the process exits with code 9 at
@@ -129,11 +132,30 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             return red(repo, cfg, t, g.code, hung, &g.failed, log);
         }
     }
+    let place = crate::machines::place_gate(repo, cfg)?;
+    // A gate on this PC waits for memory headroom, before any lock is
+    // taken, so publishing and other projects go on meanwhile. A gate on
+    // an agent PC is not held by this PC's memory.
+    if place.is_none()
+        && let Some(why) = crate::gatemem::hold(repo, cfg)?
+    {
+        return Ok(Outcome::Waiting(why));
+    }
+    {
+        let c = db::open()?;
+        if place.is_none() {
+            let limit = cfg.num("gate_memory_start")?.to_string();
+            db::kv_set(&c, "*", crate::gatemem::RUNNING_LIMIT, &limit)?;
+        }
+        // Where it ran, for a red read again from the cache: this PC's
+        // samples say nothing about an agent's memory.
+        let remote = place.as_deref().unwrap_or("");
+        db::kv_set(&c, &repo.project, &format!("gate_place:{}", t.tree), remote)?;
+    }
     // Another project's gate may hold a resource this one needs. The locks
     // stay here, on the host, wherever the gate runs.
     let _held = crate::share::gate_resources(cfg)?;
     let dir = gate::run_dir(repo, t.id)?;
-    let place = crate::machines::place_gate(repo, cfg)?;
     let wt = match &place {
         None => {
             let wt = gate::worktree(repo, cfg)?;
@@ -307,6 +329,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     Ok(out)
 }
 
+/// Whether the gate of `tree` ran on this PC (an agent's is named).
+fn local_gate(repo: &Repo, tree: &str) -> Result<bool> {
+    let c = db::open()?;
+    Ok(db::kv_get(&c, &repo.project, &format!("gate_place:{tree}"))?.is_none_or(|m| m.is_empty()))
+}
+
 /// A red gate as integration reads it: the reason with the failing step and
 /// its first error, and whose fault it was (`redgate`).
 fn red(
@@ -335,6 +363,21 @@ fn red(
     let named = crate::redgate::names_changed(&diag.evidence, &changed);
     if matches!(class, crate::redgate::Class::Flake(..)) && named.is_some() {
         class = crate::redgate::Class::Branch;
+    }
+    // Timeouts were the step's only failures, during a memory peak on this
+    // PC: suspected the machine's, gated again with headroom (a real slow
+    // query then fails again with no peak, and is charged).
+    if class == crate::redgate::Class::Branch
+        && named.is_none()
+        && let Some(line) = &diag.timeout
+        && local_gate(repo, t.tree)?
+        && let Some(peak) = crate::gatemem::peak_during(&repo.project, t.tree)?
+    {
+        class = crate::redgate::Class::Environment(format!(
+            "its only failures were timeouts (\"{}\") while {peak}: suspected the machine, \
+             not the change",
+            crate::output::line(line, 120)
+        ));
     }
     if class == crate::redgate::Class::Branch {
         if let Some(why) = crate::redgate::others(&diag, t.members) {

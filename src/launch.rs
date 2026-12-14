@@ -40,6 +40,9 @@ pub struct Resume {
     pub from: Option<i64>,
     /// Why, as the brief says it.
     pub why: String,
+    /// A time limit for this run in place of `timeout.build` (a timed-out
+    /// build's one continuation).
+    pub minutes: Option<u64>,
 }
 
 pub fn clean_room(repo: &Repo) -> Result<bool> {
@@ -150,6 +153,10 @@ pub fn launch(
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let work = match resume {
+        Some(r) => crate::rework::work_of(&r.why, r.from)?,
+        None => None,
+    };
     let b = brief::Brief {
         id,
         show: &show,
@@ -157,6 +164,7 @@ pub fn launch(
         generation: &generation,
         branch: &branch,
         resumed: resume.map(|r| r.why.as_str()),
+        work: work.as_deref(),
         fresh: resume.is_some() && reused.is_none(),
     };
     let text = brief::build(repo, cfg, &b)? + &crate::skills::section("build", &pack, &words);
@@ -182,7 +190,17 @@ pub fn launch(
     let (ceiling, ceiling_why) = if first && !cfg.on("first_build_ceiling") {
         (0, String::new())
     } else {
-        crate::rework::ceiling(first_builds(&repo.project)?)
+        let (c, why, known) = crate::rework::ceiling(&first_builds(&repo.project)?);
+        if known {
+            let k = db::open()?;
+            db::kv_set(
+                &k,
+                &repo.project,
+                crate::rework::LAST_CEILING,
+                &c.to_string(),
+            )?;
+        }
+        (c, why)
     };
     let data = json!({
         "words": words,
@@ -198,7 +216,10 @@ pub fn launch(
         ],
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
-        "timeout_min": timeout,
+        "timeout_min": resume.and_then(|r| r.minutes).unwrap_or(timeout),
+        // Where the branch stood when this run began: its own commits are
+        // the ones after it (crate::overtime).
+        "start_tip": crate::git::ok(&dir, &["rev-parse", "HEAD"]).unwrap_or_default(),
         "stall_min": cfg.num("stall_minutes")?,
         "tool_stall_min": cfg.num("stall_tool_minutes")?,
         "budget": budget,
@@ -215,6 +236,7 @@ pub fn launch(
         "arm": crate::prompts::arm(cfg, id),
         "stops": resume.map_or(0, |r| r.stops),
         "resume_why": resume.map(|r| r.why.as_str()),
+        "work_why": work,
         "resumes": resume.and_then(|r| r.from),
         "session_choice": choice.map(|(resume, why)| json!({"resume": resume && reused.is_some(), "why": why})),
         "ceiling": ceiling,

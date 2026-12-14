@@ -38,6 +38,10 @@ pub fn maybe(repo: &Repo, cfg: &Config) -> Result<Option<Value>> {
         ))
         .next("point canary_commit at a commit (or tag) the gate must fail"));
     };
+    // No room for a gate on this PC now: the canary runs another time.
+    if crate::gatemem::hold(repo, cfg)?.is_some() {
+        return Ok(None);
+    }
     let _gate = queue::file_lock(
         repo,
         "gate.lock",

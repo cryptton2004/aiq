@@ -256,7 +256,56 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-13, api 1 (latest)**: `review_rounds` defaults to 2: the
+- **2026-12-14, api 1 (latest)**: a job's tokens are the whole job. A
+  session that pauses and wakes writes one `result` per stretch; `tokens_in`
+  and `tokens_out` now add every stretch and any requests after the last
+  one (a stopped job), where they held only the last stretch. A job's
+  `engine_result.usage` is that whole-job split; `engine_result` gains
+  `stretches` (results in the log), `complete` (false when requests
+  followed the last result) and `last_result_usage` (the engine's last
+  figure as written). A job stopped after its last result is priced from
+  its whole usage, or its money is unknown when no price matches. Older
+  jobs are counted again from their logs (`engine_result.recounted`); one
+  whose log is gone keeps its figure and gains `tokens_partial: true`. The
+  token ceiling's median now counts first builds stopped at the ceiling as
+  needing at least what they read; when they leave it unknown, the stop
+  reason names `the last known ceiling (<n> of the last first builds were
+  stopped at the ceiling, so the median is not known)`. A build job's data
+  gains `work_why`: the refusal or hold its work came back for, kept
+  through later stops until a newer one. `build` events `resumed`,
+  `advised` and `blocked` for a stop charged to the work gain `charged:
+  true`; the count of them since the issue's last submit, block or owner
+  action decides "stopped twice". New block reason `build stopped again
+  after triage's retry: <why> wake: owner`. Feature `whole-job-tokens`.
+  A build stopped at its time limit continues once for 30 minutes only if
+  it made commits of its own in that run: new `build` event `continued`
+  (`job`, `reason`, `commits`, `charged`), and a build job's data gains
+  `start_tip`. New block reasons `stopped at the time limit (N min) with no
+  commits; it was: <summary> wake: owner` and `build stopped at the time
+  limit again after its 30-minute continuation: <why> wake: owner`.
+  Feature `timeout-resume`. New optional config key `gate_memory_start`
+  (75, 0 is off): a gate on this PC waits for memory headroom; its
+  members' rows are `waiting` with the reason `memory in use is N%
+  (gate_memory_start = M); the gate waits for headroom (it starts anyway
+  after 30 minutes)`, and after 30 minutes a `gate` `memory-start` event
+  (`waited_min`, `reason`) says it started anyway. Machine samples gain
+  `commit` (% of commit in use) and `commit_free_mb` (null where commit is
+  no limit); under 2048 MB free counts as full for `memory_hold` too, whose
+  reason may now read `(a gate is running: limit N)`. The Machines page
+  gains a Commit card and a `commit %` series. A machine sample taken at
+  90% memory or more (at most once per 10 minutes) gains `top`: `[{name,
+  count, mb}]`, the 15 process names using the most memory; the Machines
+  page shows the last one as a table. Feature `gate-memory-hold`. A red
+  gate on this PC whose failing step's only failures are timeouts
+  (`Timeout expired`, `The wait operation timed out`, `timed out after`,
+  `operation timed out`; no other exception, no assertion quoting one),
+  while memory reached 95% or commit free fell under 2048 MB (from a
+  minute before the gate to a minute after), is class `environment` with
+  the reason `its only failures were timeouts ("<line>") while <reading>:
+  suspected the machine, not the change` (cause `gate-environment`, not
+  charged). Feature `timeout-peak`.
+
+- **2026-12-13, api 1**: `review_rounds` defaults to 2: the
   second failed review of an issue (since the owner last answered) blocks
   it for the owner, and triage jobs never take that block. A review
   verdict may carry `followup: <where> | <what>` lines, which never fail

@@ -44,6 +44,7 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
             stops: 0,
             from: Some(job),
             why,
+            minutes: None,
         }));
     }
     let hours = cfg.num("resume_hours")?;
@@ -66,6 +67,7 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
         stops: 0,
         from: Some(job),
         why: format!("your work was sent back: {note}"),
+        minutes: None,
     }))
 }
 
@@ -95,6 +97,33 @@ pub fn choose_session(context: Option<i64>, after_ceiling: bool) -> (bool, Strin
     }
 }
 
+/// A reason that sends the work back (a refusal or a hold), as opposed to
+/// a stop of the run doing it.
+pub fn is_work(why: &str) -> bool {
+    why.contains("finish refused") || why.contains("finish held")
+}
+
+/// What a new run is sent back for: its own reason when that is a refusal
+/// or a hold, else what the run it continues was sent back for.
+pub fn work_of(why: &str, from: Option<i64>) -> Result<Option<String>> {
+    if is_work(why) {
+        return Ok(Some(why.to_string()));
+    }
+    let Some(job) = from else {
+        return Ok(None);
+    };
+    let c = db::open()?;
+    let w: Option<Option<String>> = c
+        .query_row(
+            "SELECT json_extract(data, '$.work_why') FROM jobs WHERE id = ?1",
+            params![job],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    Ok(w.flatten())
+}
+
 pub fn stopped_at_ceiling(job: i64) -> Result<bool> {
     let c = db::open()?;
     let why: Option<Option<String>> = c
@@ -108,20 +137,64 @@ pub fn stopped_at_ceiling(job: i64) -> Result<bool> {
     Ok(why.flatten().is_some_and(|w| crate::worker::at_ceiling(&w)))
 }
 
-/// Input tokens of the project's last 20 first builds that finished.
-pub fn first_builds(project: &str) -> Result<Vec<i64>> {
+/// The project's last 20 first builds that ended in a way that measures
+/// what a first build needs: the ones that finished (their tokens), and
+/// the ones stopped at the ceiling (they needed at least their tokens).
+/// Builds stopped for any other reason (aiq's faults, the owner, a stall,
+/// a budget pause, an engine error) say nothing and are left out, as are
+/// builds whose tokens were counted before 2026-12-14 and not recounted
+/// from their log (the last stretch only).
+pub fn first_builds(project: &str) -> Result<FirstBuilds> {
     let c = db::open()?;
     let mut st = c
         .prepare(
-            "SELECT tokens_in FROM jobs WHERE project = ?1 AND kind = 'build' AND attempt = 1
-             AND code = 0 AND tokens_in > 0 ORDER BY id DESC LIMIT 20",
+            "SELECT tokens_in, code, json_extract(data, '$.why') FROM jobs
+             WHERE project = ?1 AND kind = 'build' AND attempt = 1 AND tokens_in > 0
+               AND ended IS NOT NULL
+               AND json_type(data, '$.engine_result.stretches') IS NOT NULL
+               AND json_extract(data, '$.tokens_partial') IS NULL
+             ORDER BY id DESC LIMIT 200",
         )
         .db()?;
-    st.query_map(params![project], |r| r.get(0))
+    let rows = st
+        .query_map(params![project], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
-        .db()
+        .db()?;
+    let mut f = FirstBuilds::default();
+    for (tokens, code, why) in rows {
+        if f.done.len() + f.stopped.len() >= 20 {
+            break;
+        }
+        if code == Some(0) {
+            f.done.push(tokens);
+        } else if why.as_deref().is_some_and(crate::worker::at_ceiling) {
+            f.stopped.push(tokens);
+        }
+    }
+    f.last = db::kv_get(&c, project, LAST_CEILING)?.and_then(|v| v.parse().ok());
+    Ok(f)
 }
+
+/// What [`ceiling`] is computed from.
+#[derive(Debug, Default)]
+pub struct FirstBuilds {
+    /// Tokens of first builds that finished.
+    pub done: Vec<i64>,
+    /// Tokens of first builds stopped at the ceiling: they needed more.
+    pub stopped: Vec<i64>,
+    /// The last ceiling whose median was known.
+    pub last: Option<i64>,
+}
+
+/// The kv key that keeps the last ceiling whose median was known.
+pub const LAST_CEILING: &str = "ceiling_known";
 
 /// Until a project has three first builds to measure, a build may read
 /// this many tokens.
@@ -130,30 +203,48 @@ pub const REWORK_CEILING_DEFAULT: i64 = 5_000_000;
 /// A build job's ceiling: three times the median first build's input
 /// (at least a million tokens), so a rework that reads far more than a
 /// whole first build is stopped. APP-6-10's last rework read 29.7M where
-/// a first build reads about 1.1M.
-/// Also where it comes from, as a stop reason says it.
-pub fn ceiling(first_builds: Vec<i64>) -> (i64, String) {
-    let default = || {
-        (
+/// a first build reads about 1.1M. A first build stopped at the ceiling
+/// needed at least what it read, so the median is taken twice, with those
+/// builds at what they read and with them above every other: when the two
+/// agree the median is known; when not, the last known ceiling holds (the
+/// default before there is one). A stopped first build so never pulls the
+/// ceiling down. Also where it comes from, as a stop reason says it, and
+/// whether the median was known.
+pub fn ceiling(f: &FirstBuilds) -> (i64, String, bool) {
+    let default = |why: String| match f.last {
+        Some(c) => (c, format!("the last known ceiling {why}"), false),
+        None => (
             REWORK_CEILING_DEFAULT,
-            format!(
-                "the {REWORK_CEILING_DEFAULT} default until three first builds of this project finish"
-            ),
-        )
+            format!("the {REWORK_CEILING_DEFAULT} default {why}"),
+            false,
+        ),
     };
-    if first_builds.len() < 3 {
-        return default();
+    if f.done.len() + f.stopped.len() < 3 {
+        return default("until three first builds of this project finish".into());
     }
-    match crate::measures::median(first_builds) {
-        Some(m) if 3 * m >= 1_000_000 => (
+    let low = crate::measures::median(f.done.iter().chain(&f.stopped).copied().collect());
+    let high = crate::measures::median(
+        f.done
+            .iter()
+            .copied()
+            .chain(f.stopped.iter().map(|_| i64::MAX))
+            .collect(),
+    );
+    match (low, high) {
+        (Some(m), Some(h)) if m == h && 3 * m >= 1_000_000 => (
             3 * m,
             format!("three times this project's median first build of {m}"),
+            true,
         ),
-        Some(m) => (
+        (Some(m), Some(h)) if m == h => (
             1_000_000,
             format!("the 1000000 floor (this project's median first build is {m})"),
+            true,
         ),
-        None => default(),
+        _ => default(format!(
+            "({} of the last first builds were stopped at the ceiling, so the median is not known)",
+            f.stopped.len()
+        )),
     }
 }
 
@@ -201,30 +292,64 @@ mod tests {
 
     #[test]
     fn the_ceiling_is_three_first_builds() {
+        let done = |v: Vec<i64>| FirstBuilds {
+            done: v,
+            ..FirstBuilds::default()
+        };
         // A tenant's first builds, 2026-12-01/02 (tokens in).
         let firsts = vec![
             286_105, 11_280_690, 6_844_094, 7_294_462, 1_549_335, 461_861, 580_364, 6_849_097,
             513_284, 589_650,
         ];
         // median() takes the upper of the middle pair: 1,549,335.
-        assert_eq!(ceiling(firsts).0, 4_648_005);
-        assert_eq!(ceiling(vec![100, 200]).0, REWORK_CEILING_DEFAULT);
-        assert_eq!(ceiling(vec![100, 200, 300]).0, 1_000_000);
+        assert_eq!(ceiling(&done(firsts)).0, 4_648_005);
+        assert_eq!(ceiling(&done(vec![100, 200])).0, REWORK_CEILING_DEFAULT);
+        assert_eq!(ceiling(&done(vec![100, 200, 300])).0, 1_000_000);
         assert!(
-            ceiling(vec![100, 200, 300])
+            ceiling(&done(vec![100, 200, 300]))
                 .1
                 .starts_with("the 1000000 floor")
         );
         assert!(
-            ceiling(vec![1])
+            ceiling(&done(vec![1]))
                 .1
-                .contains("default until three first builds")
+                .contains("until three first builds")
         );
         assert!(
-            ceiling(vec![1_000_000, 2_000_000, 3_000_000])
+            ceiling(&done(vec![1_000_000, 2_000_000, 3_000_000]))
                 .1
                 .contains("median first build of 2000000")
         );
+    }
+
+    #[test]
+    fn a_first_build_stopped_at_the_ceiling_never_pulls_it_down() {
+        // Before 2026-12-14 a stopped first build left the sample, so the
+        // median of the rest fell and the ceiling with it.
+        let f = FirstBuilds {
+            done: vec![1_000_000, 2_000_000, 3_000_000, 4_000_000],
+            stopped: vec![6_000_000],
+            last: None,
+        };
+        // Wherever the stopped one really ends, the median is 3,000,000.
+        let (c, why, known) = ceiling(&f);
+        assert_eq!((c, known), (9_000_000, true), "{why}");
+        // Stopped builds that could move the median: the last known
+        // ceiling holds.
+        let f = FirstBuilds {
+            done: vec![1_000_000, 2_000_000],
+            stopped: vec![1_500_000, 1_600_000],
+            last: Some(7_000_000),
+        };
+        let (c, why, known) = ceiling(&f);
+        assert_eq!((c, known), (7_000_000, false));
+        assert!(
+            why.contains("2 of the last first builds were stopped"),
+            "{why}"
+        );
+        // No known ceiling yet: the default.
+        let f = FirstBuilds { last: None, ..f };
+        assert_eq!(ceiling(&f).0, REWORK_CEILING_DEFAULT);
     }
 
     fn build(attempt: i64, tokens: i64, data: Value) -> Job {

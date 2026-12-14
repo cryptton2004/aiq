@@ -28,7 +28,8 @@ fn machine(dir: &Path) -> Value {
             "$o=Get-CimInstance Win32_OperatingSystem; \
              $c=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; \
              $d=(Get-Item -LiteralPath '.').PSDrive.Free; \
-             Write-Output \"$c $($o.FreePhysicalMemory) $($o.TotalVisibleMemorySize) $d\""
+             Write-Output \"$c $($o.FreePhysicalMemory) $($o.TotalVisibleMemorySize) $d \
+             $($o.FreeVirtualMemory) $($o.TotalVirtualMemorySize)\""
                 .into(),
         ]
     } else {
@@ -40,18 +41,8 @@ fn machine(dir: &Path) -> Value {
         Ok(e) if e.code == Some(0) => std::fs::read_to_string(&log).unwrap_or_default(),
         _ => String::new(),
     };
-    let nums = |s: &str| -> Vec<f64> {
-        s.split_whitespace()
-            .filter_map(|w| w.trim_end_matches('%').parse().ok())
-            .collect()
-    };
     if cfg!(windows) {
-        let n = nums(text.lines().last().unwrap_or(""));
-        if n.len() == 4 && n[2] > 0.0 {
-            return json!({"cpu": n[0], "mem": ((1.0 - n[1] / n[2]) * 100.0).round(),
-                "disk_free_mb": (n[3] / 1_048_576.0).round()});
-        }
-        return json!({"cpu": null, "mem": null, "disk_free_mb": null});
+        return windows_line(text.lines().last().unwrap_or(""));
     }
     // df -Pk: the second line's fourth number is the free space in KB.
     let free = text
@@ -63,16 +54,72 @@ fn machine(dir: &Path) -> Value {
     let load = std::fs::read_to_string("/proc/loadavg")
         .ok()
         .and_then(|l| l.split_whitespace().next()?.parse::<f64>().ok());
-    let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| {
-        let get = |k: &str| {
-            m.lines()
-                .find(|l| l.starts_with(k))
-                .and_then(|l| nums(l).first().copied())
-        };
-        let (t, a) = (get("MemTotal:")?, get("MemAvailable:")?);
-        Some(((1.0 - a / t) * 100.0).round())
-    });
-    json!({"cpu": load, "mem": mem, "disk_free_mb": free})
+    let strict =
+        std::fs::read_to_string("/proc/sys/vm/overcommit_memory").is_ok_and(|v| v.trim() == "2");
+    let mut v = meminfo(
+        &std::fs::read_to_string("/proc/meminfo").unwrap_or_default(),
+        strict,
+    );
+    v["cpu"] = json!(load);
+    v["disk_free_mb"] = json!(free);
+    v
+}
+
+fn nums(s: &str) -> Vec<f64> {
+    s.split_whitespace()
+        .filter_map(|w| w.trim_end_matches('%').parse().ok())
+        .collect()
+}
+
+/// The Windows sampler's line: CPU %, free and total physical memory (KB),
+/// free disk (bytes), then free and total commit (KB): the memory Windows
+/// may still promise to programs. Commit, not physical memory, is the limit
+/// that fails process starts and grows the paging file (2026-12-14: 98%
+/// commit, 0.9 GB free, at 85% physical). An older line without commit
+/// leaves the commit fields unknown.
+pub fn windows_line(line: &str) -> Value {
+    let n = nums(line);
+    if n.len() < 4 || n[2] <= 0.0 {
+        return json!({"cpu": null, "mem": null, "disk_free_mb": null,
+            "commit": null, "commit_free_mb": null});
+    }
+    let (commit, commit_free) = match n.get(4..6) {
+        Some([free, total]) if *total > 0.0 => (
+            json!(((1.0 - free / total) * 100.0).round()),
+            json!((free / 1024.0).round()),
+        ),
+        _ => (Value::Null, Value::Null),
+    };
+    json!({"cpu": n[0], "mem": ((1.0 - n[1] / n[2]) * 100.0).round(),
+        "disk_free_mb": (n[3] / 1_048_576.0).round(),
+        "commit": commit, "commit_free_mb": commit_free})
+}
+
+/// Memory and commit from `/proc/meminfo`. Commit is only a limit under
+/// strict overcommit (`vm.overcommit_memory = 2`); otherwise its free part
+/// is left unknown, so no hold reads it.
+pub fn meminfo(m: &str, strict: bool) -> Value {
+    let get = |k: &str| {
+        m.lines()
+            .find(|l| l.starts_with(k))
+            .and_then(|l| nums(l).first().copied())
+    };
+    let mem = match (get("MemTotal:"), get("MemAvailable:")) {
+        (Some(t), Some(a)) if t > 0.0 => json!(((1.0 - a / t) * 100.0).round()),
+        _ => Value::Null,
+    };
+    let (commit, free) = match (get("CommitLimit:"), get("Committed_AS:")) {
+        (Some(l), Some(u)) if l > 0.0 => (
+            json!(((u / l) * 100.0).round()),
+            if strict {
+                json!(((l - u).max(0.0) / 1024.0).round())
+            } else {
+                Value::Null
+            },
+        ),
+        _ => (Value::Null, Value::Null),
+    };
+    json!({"mem": mem, "commit": commit, "commit_free_mb": free})
 }
 
 /// How long one sample may take in all. A stage that would start after
@@ -122,10 +169,24 @@ pub fn sample(
     // The machine first: one OS call, bounded on its own.
     let t = std::time::Instant::now();
     let mm = machine(&home);
-    for k in ["cpu", "mem", "disk_free_mb"] {
+    for k in ["cpu", "mem", "disk_free_mb", "commit", "commit_free_mb"] {
         m[k] = mm[k].clone();
     }
     took.insert("machine".into(), json!(ms(t)));
+    // At a peak, who uses the memory: once per 10 minutes, in the budget.
+    let peak = m["mem"].as_f64().is_some_and(|v| v >= crate::topmem::PEAK);
+    let top_last = db::kv_get(&c, "*", "top_last")?
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    if peak && now - top_last >= crate::topmem::EVERY_MS && left() {
+        let t = std::time::Instant::now();
+        let top = crate::topmem::snapshot(&home, BUDGET.saturating_sub(start.elapsed()));
+        if !top.is_empty() {
+            m["top"] = json!(top);
+            db::kv_set(&c, "*", "top_last", &now.to_string())?;
+        }
+        took.insert("top".into(), json!(ms(t)));
+    }
     // No ait call outlives the sample's budget.
     let limit = || AIT_LIMIT.min(BUDGET.saturating_sub(start.elapsed()));
     // Each project: its numbers from aiq.db.
@@ -473,4 +534,33 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
         json!({"since_ms": from, "projects": rows}),
         text,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_read_commit_where_it_is_a_limit() {
+        // 2026-12-14 on the owner's PC: commit 41.8 of 42.7 GB in use.
+        let v = windows_line("12 4878000 33340000 134217728000 943718 44774195");
+        assert_eq!(v["mem"], 85.0);
+        assert_eq!(v["commit"], 98.0);
+        assert_eq!(v["commit_free_mb"], 922.0);
+        // An older line without commit: unknown, not zero.
+        let v = windows_line("12 4878000 33340000 134217728000");
+        assert_eq!(v["mem"], 85.0);
+        assert!(v["commit_free_mb"].is_null());
+        assert!(windows_line("").get("mem").is_some_and(Value::is_null));
+        let m = "MemTotal: 16000000 kB\nMemAvailable: 4000000 kB\n\
+                 CommitLimit: 10000000 kB\nCommitted_AS: 9000000 kB\n";
+        let v = meminfo(m, true);
+        assert_eq!(
+            (v["mem"].clone(), v["commit"].clone()),
+            (json!(75.0), json!(90.0))
+        );
+        assert_eq!(v["commit_free_mb"], json!(977.0));
+        // Not strict overcommit: commit is no limit, so no free figure.
+        assert!(meminfo(m, false)["commit_free_mb"].is_null());
+    }
 }

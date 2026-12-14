@@ -62,9 +62,66 @@ pub fn out_of_memory(lines: &[&str]) -> Option<(&'static str, String)> {
     })
 }
 
+/// What a test or a client prints when an operation ran past its own
+/// timeout (lower case). SqlClient's "Execution Timeout Expired ... The wait
+/// operation timed out" (a Win32Exception inside) was read as a process
+/// that could not start (2026-12-14); it is a query that waited too long.
+const TIMEOUT: [&str; 4] = [
+    "timeout expired",
+    "the wait operation timed out",
+    "timed out after",
+    "operation timed out",
+];
+
+/// Lines that quote a failure rather than report one, or report another
+/// kind of failure.
+fn quoted(low: &str) -> bool {
+    ["assert", "expected", "actual:", "should "]
+        .iter()
+        .any(|w| low.contains(w))
+}
+
+/// The failing step's first timeout line, when timeouts are its only
+/// failures: some line reports a timeout, and no line reports another
+/// exception or a failed assertion. A test that asserts on a timeout
+/// message only quotes it, so it never counts.
+pub fn timeout_only(lines: &[&str]) -> Option<String> {
+    let mut first = None;
+    for l in lines {
+        let low = l.to_lowercase();
+        let timeout = TIMEOUT.iter().any(|w| low.contains(w));
+        if quoted(&low) {
+            return None;
+        }
+        if timeout {
+            first.get_or_insert_with(|| l.trim().to_string());
+        } else if low.contains("exception") {
+            return None;
+        }
+    }
+    first
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_step_that_only_timed_out_is_told_from_one_that_failed() {
+        let t = |s: &str| timeout_only(&s.lines().collect::<Vec<_>>());
+        let sql = "Failed Db.Tests.Saves [34 s]\n  Error Message:\n   System.Data.SqlClient.SqlException : \
+                   Execution Timeout Expired.  ---> System.ComponentModel.Win32Exception : The wait \
+                   operation timed out.\n";
+        assert!(t(sql).is_some_and(|l| l.contains("Execution Timeout Expired")));
+        // Another exception beside it: not timeouts only.
+        assert_eq!(t(&format!("{sql}System.NullReferenceException: x\n")), None);
+        // A test that asserts on a timeout message only quotes it.
+        assert_eq!(
+            t("Assert.Equal() Failure: Expected \"Timeout expired\"\n"),
+            None
+        );
+        assert_eq!(t("error CS1503: cannot convert\n"), None);
+    }
 
     #[test]
     fn the_runtime_running_out_of_memory_is_recognised_and_a_quote_is_not() {

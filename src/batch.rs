@@ -178,11 +178,17 @@ fn rounds(
             cited: &cited,
         };
         let outcome = jobs::gate_tree(repo, cfg, &t)?;
+        if let jobs::Outcome::Waiting(why) = &outcome {
+            // No room for a gate now: the batch stays whole and waits.
+            rows.extend(ids.iter().map(|id| waiting(id, "waiting", why)));
+            rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", why)));
+            break;
+        }
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
             // Split: the oldest alone, then the rest.
             let why = match &outcome {
                 jobs::Outcome::Red { msg, .. } | jobs::Outcome::EvidenceFailed(msg) => msg.clone(),
-                jobs::Outcome::Green { .. } => String::new(),
+                jobs::Outcome::Green { .. } | jobs::Outcome::Waiting(_) => String::new(),
             };
             events::append(
                 repo,
@@ -199,6 +205,8 @@ fn rounds(
         }
         solo = false;
         match outcome {
+            // Settled above: the batch waits.
+            jobs::Outcome::Waiting(_) => {}
             jobs::Outcome::EvidenceFailed(msg) => {
                 rows.push(integrate::hold(ait, repo, &last.m.id, &msg, true)?);
             }
