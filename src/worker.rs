@@ -267,7 +267,7 @@ fn watch(
         } else if start.elapsed() > timeout {
             Some(format!(
                 "stopped at the time limit ({} min)",
-                timeout.as_secs() / 60
+                u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX) / minute_ms()
             ))
         } else if let Some(tool) = &meter.looped {
             Some(format!(

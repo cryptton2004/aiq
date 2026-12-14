@@ -723,6 +723,74 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert_ne!(t.issue(&u)["issue"]["state"], "blocked");
     t.ait_ok(&["state", &u, "dropped", "--reason", "test", "--force"]);
 
+    // A build stopped at its time limit (2026-12-14: one ran 150 minutes
+    // with no commit, then 150 more). One that committed in that run gets
+    // one 30-minute continuation, and a second time-limit stop goes to
+    // the owner; one that made no commit goes to the owner at once, told
+    // what it was doing. Neither block is triage's.
+    let plain = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(
+        t.cfg(),
+        plain.replace(
+            "stall_minutes = 2\n",
+            "stall_minutes = 100\ntimeout.build = 5\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "on 1 build write late.txt yes\non 1 build commit\non 1 build sleep 60\n\
+         on 2 build sleep 60\n",
+    )
+    .unwrap();
+    let late = t.ready("Late", "it is done");
+    let o = t.tick_until(&fast, |o| state(o, &late) == "resumed");
+    let why = worker(&o, &late).unwrap()["reason"].as_str().unwrap();
+    assert!(
+        why.starts_with("stopped at the time limit (5 min), after 1 commit(s) of its own"),
+        "{why}"
+    );
+    t.tick_until(&fast, |_| t.issue(&late)["issue"]["state"] == "blocked");
+    let reason = t.issue(&late)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.starts_with(
+            "build stopped at the time limit again after its 30-minute continuation: \
+             stopped at the time limit (30 min)"
+        ),
+        "{reason}"
+    );
+    let calls = t.engine_calls();
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.starts_with(&format!("issue={late} attempt=2 "))),
+        "{calls:?}"
+    );
+    std::fs::write(t.dir.join("engine.ctl"), "on 1 build sleep 60\n").unwrap();
+    let idle = t.ready("Idle", "it is done");
+    t.tick_until(&fast, |_| t.issue(&idle)["issue"]["state"] == "blocked");
+    let reason = t.issue(&idle)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.starts_with("stopped at the time limit (5 min) with no commits; it was: "),
+        "{reason}"
+    );
+    assert!(
+        !t.engine_calls()
+            .iter()
+            .any(|c| c.starts_with(&format!("issue={idle} attempt=2 "))),
+    );
+    for i in [&late, &idle] {
+        t.ait_ok(&["state", i, "dropped", "--reason", "test", "--force"]);
+    }
+    std::fs::write(t.cfg(), plain).unwrap();
+    t.aiq_cfg(&["resume"]);
+
     // A run that finishes and only talks about rate limits did not die on
     // one (2026-12-04: a passing review of a rate-limiter change opened the
     // breaker for 30 minutes): the breaker stays closed and nothing pauses.

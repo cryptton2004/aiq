@@ -18,15 +18,8 @@ use rusqlite::params;
 /// Charged stops of `id`'s builds since it last moved on, and whether
 /// triage has given it a retry since then.
 pub fn before(repo: &Repo, id: &str) -> Result<(i64, bool)> {
+    let since = since(repo, id)?;
     let c = db::open()?;
-    let since: i64 = c
-        .query_row(
-            "SELECT COALESCE(MAX(seq), 0) FROM events WHERE project = ?1 AND issue = ?2
-             AND (kind = 'owner' OR (kind = 'build' AND to_state IN ('submitted', 'blocked')))",
-            params![repo.project, id],
-            |r| r.get(0),
-        )
-        .db()?;
     let n: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM events WHERE project = ?1 AND issue = ?2 AND seq > ?3
@@ -45,6 +38,19 @@ pub fn before(repo: &Repo, id: &str) -> Result<(i64, bool)> {
         )
         .db()?;
     Ok((n, triaged > 0))
+}
+
+/// The event the count starts after: the issue's last submit, block or
+/// owner action.
+pub fn since(repo: &Repo, id: &str) -> Result<i64> {
+    let c = db::open()?;
+    c.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM events WHERE project = ?1 AND issue = ?2
+         AND (kind = 'owner' OR (kind = 'build' AND to_state IN ('submitted', 'blocked')))",
+        params![repo.project, id],
+        |r| r.get(0),
+    )
+    .db()
 }
 
 /// The reason an issue is blocked with when a build stops again after

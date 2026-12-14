@@ -798,8 +798,17 @@ workers; nobody needs to be at the PC.
   engine makes the same tool call (same name and input) and gets the same
   answer 3 times with no commit in the task folder in between, it stops
   the engine (no progress). A poll whose answer changes is not a loop; one
-  that never ends is still caught by the stall, budget and time limits. It records the exit and the token usage of the engine's last
-  stream-json `result` line in aiq.db.
+  that never ends is still caught by the stall, budget and time limits. It records the exit and the whole job's token usage (every
+  stream-json `result` line, and the requests after the last one) in
+  aiq.db.
+- **A build stopped at its time limit.** If that run made commits of its
+  own on the branch (not main's, not merges of main), it gets one more run
+  of 30 minutes to finish (event `build` `continued`); a second time-limit
+  stop after it blocks the issue for you (`build stopped at the time limit
+  again after its 30-minute continuation: ...`). A run that made no commit
+  blocks the issue for you at once, with what it was doing: `stopped at
+  the time limit (N min) with no commits; it was: <tools, files, last
+  error, last words> wake: owner`. Triage and `stop_advice` take neither.
 - **Collect.** An engine that exited 0 with commits on the branch, every
   criterion checked with evidence, and a passing `evidence_check` (run in
   the task worktree) is submitted by aiq: the note `submitted <sha>`, state

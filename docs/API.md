@@ -277,6 +277,13 @@ part of the contract yet.
   true`; the count of them since the issue's last submit, block or owner
   action decides "stopped twice". New block reason `build stopped again
   after triage's retry: <why> wake: owner`. Feature `whole-job-tokens`.
+  A build stopped at its time limit continues once for 30 minutes only if
+  it made commits of its own in that run: new `build` event `continued`
+  (`job`, `reason`, `commits`, `charged`), and a build job's data gains
+  `start_tip`. New block reasons `stopped at the time limit (N min) with no
+  commits; it was: <summary> wake: owner` and `build stopped at the time
+  limit again after its 30-minute continuation: <why> wake: owner`.
+  Feature `timeout-resume`.
 
 - **2026-12-13, api 1**: `review_rounds` defaults to 2: the
   second failed review of an issue (since the owner last answered) blocks

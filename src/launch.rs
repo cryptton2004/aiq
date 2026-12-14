@@ -40,6 +40,9 @@ pub struct Resume {
     pub from: Option<i64>,
     /// Why, as the brief says it.
     pub why: String,
+    /// A time limit for this run in place of `timeout.build` (a timed-out
+    /// build's one continuation).
+    pub minutes: Option<u64>,
 }
 
 pub fn clean_room(repo: &Repo) -> Result<bool> {
@@ -213,7 +216,10 @@ pub fn launch(
         ],
         "brief": brief_path.to_string_lossy(),
         "log": logs.join("engine.log").to_string_lossy(),
-        "timeout_min": timeout,
+        "timeout_min": resume.and_then(|r| r.minutes).unwrap_or(timeout),
+        // Where the branch stood when this run began: its own commits are
+        // the ones after it (crate::overtime).
+        "start_tip": crate::git::ok(&dir, &["rev-parse", "HEAD"]).unwrap_or_default(),
         "stall_min": cfg.num("stall_minutes")?,
         "tool_stall_min": cfg.num("stall_tool_minutes")?,
         "budget": budget,

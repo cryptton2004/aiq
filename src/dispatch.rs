@@ -143,7 +143,7 @@ fn open(repo: &Repo) -> Result<Vec<Open>> {
     Ok(rows)
 }
 
-fn set_state(job: i64, state: &str) -> Result<()> {
+pub(crate) fn set_state(job: i64, state: &str) -> Result<()> {
     let c = db::open()?;
     c.execute(
         "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
@@ -163,6 +163,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         stops,
         from: Some(j.id),
         why: why.to_string(),
+        minutes: None,
     };
     if j.state == "paused" {
         let due = j.data["resume_after"].as_i64().unwrap_or(0);
@@ -340,6 +341,11 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             json!({"job": j.id, "reason": why, "charged": true}),
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": why}));
+    }
+    // A time-limit stop: one short continuation if it committed.
+    let next = resume(&why, prior + 1);
+    if let Some(r) = crate::overtime::after(ait, &me, repo, cfg, id, j.id, &j.data, &why, next)? {
+        return Ok(r);
     }
     if prior >= 1
         && let Some(said) = crate::advice::retry(repo, cfg, id, &why)?

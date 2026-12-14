@@ -57,4 +57,5 @@ pub const FEATURES: &[&str] = &[
     "flake-pairs",
     "review-followups",
     "whole-job-tokens",
+    "timeout-resume",
 ];

@@ -44,6 +44,7 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
             stops: 0,
             from: Some(job),
             why,
+            minutes: None,
         }));
     }
     let hours = cfg.num("resume_hours")?;
@@ -66,6 +67,7 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
         stops: 0,
         from: Some(job),
         why: format!("your work was sent back: {note}"),
+        minutes: None,
     }))
 }
 
