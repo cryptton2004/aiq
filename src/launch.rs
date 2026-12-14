@@ -150,6 +150,10 @@ pub fn launch(
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let work = match resume {
+        Some(r) => crate::rework::work_of(&r.why, r.from)?,
+        None => None,
+    };
     let b = brief::Brief {
         id,
         show: &show,
@@ -157,6 +161,7 @@ pub fn launch(
         generation: &generation,
         branch: &branch,
         resumed: resume.map(|r| r.why.as_str()),
+        work: work.as_deref(),
         fresh: resume.is_some() && reused.is_none(),
     };
     let text = brief::build(repo, cfg, &b)? + &crate::skills::section("build", &pack, &words);
@@ -225,6 +230,7 @@ pub fn launch(
         "arm": crate::prompts::arm(cfg, id),
         "stops": resume.map_or(0, |r| r.stops),
         "resume_why": resume.map(|r| r.why.as_str()),
+        "work_why": work,
         "resumes": resume.and_then(|r| r.from),
         "session_choice": choice.map(|(resume, why)| json!({"resume": resume && reused.is_some(), "why": why})),
         "ceiling": ceiling,

@@ -22,12 +22,16 @@ pub struct Brief<'a> {
     pub branch: &'a str,
     /// Why this run resumes an earlier one, if it does.
     pub resumed: Option<&'a str>,
+    /// What the work was sent back for, when the run before was stopped
+    /// (its ceiling, a stall, its time limit) while doing it: kept through
+    /// every stop until a newer refusal replaces it.
+    pub work: Option<&'a str>,
     /// It carries on earlier work in a new session (the old one's context
     /// was too large to replay).
     pub fresh: bool,
 }
 
-pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
+pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
     let issue = &b.show["issue"];
     let title = issue["title"].as_str().unwrap_or("");
     let mut t = format!("# Build {}: {title}\n\n", b.id);
@@ -88,25 +92,40 @@ pub fn build(repo: &Repo, cfg: &Config, b: &Brief) -> Result<String> {
     }
     t.push_str(&handoff(repo, &main, &b.show["latest_handoff"])?);
     if let Some(why) = b.resumed {
-        let findings = if why.contains("finish refused [review]") {
+        // After a stop, the work is still what it was sent back for
+        // (2026-12-14: a fresh session told only "the token ceiling" lost
+        // the review's findings, and was stopped three more times).
+        let work = b.work.filter(|w| *w != why);
+        let sent = work.unwrap_or(why);
+        let findings = if sent.contains("finish refused [review]") {
             review_findings(repo, b.id)?
         } else {
             Vec::new()
         };
         // The findings are listed in full below: say them once.
-        let said = match why.split_once("; findings:") {
+        let said = |w: &'a str| match w.split_once("; findings:") {
             Some((head, _)) if !findings.is_empty() => head,
-            _ => why,
+            _ => w,
         };
+        t.push_str("\n## You are resuming\n\n");
+        if let Some(w) = work {
+            t.push_str(&format!("Why this work came back: {}\n", said(w)));
+        }
         t.push_str(&format!(
-            "\n## You are resuming\n\nYour previous run stopped: {said}\nContinue from where the branch is.\n"
+            "Your previous run stopped: {}\nContinue from where the branch is.\n",
+            said(why)
         ));
         if b.fresh {
-            t.push_str(
+            let what = if work.is_some() || crate::rework::is_work(why) {
+                "finish exactly what it was sent back for"
+            } else {
+                "carry on with the issue's criteria"
+            };
+            t.push_str(&format!(
                 "This is a new session: the earlier conversation is not here. Read the handoff \
-                 above and `git log` on the branch instead of exploring again, and fix exactly \
-                 what the reason names; leave the rest of the branch as it is.\n",
-            );
+                 above and `git log` on the branch instead of exploring again, and {what}; \
+                 leave the rest of the branch as it is.\n"
+            ));
             let stat = git::ok(
                 &repo.root,
                 &[

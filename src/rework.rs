@@ -95,6 +95,33 @@ pub fn choose_session(context: Option<i64>, after_ceiling: bool) -> (bool, Strin
     }
 }
 
+/// A reason that sends the work back (a refusal or a hold), as opposed to
+/// a stop of the run doing it.
+pub fn is_work(why: &str) -> bool {
+    why.contains("finish refused") || why.contains("finish held")
+}
+
+/// What a new run is sent back for: its own reason when that is a refusal
+/// or a hold, else what the run it continues was sent back for.
+pub fn work_of(why: &str, from: Option<i64>) -> Result<Option<String>> {
+    if is_work(why) {
+        return Ok(Some(why.to_string()));
+    }
+    let Some(job) = from else {
+        return Ok(None);
+    };
+    let c = db::open()?;
+    let w: Option<Option<String>> = c
+        .query_row(
+            "SELECT json_extract(data, '$.work_why') FROM jobs WHERE id = ?1",
+            params![job],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?;
+    Ok(w.flatten())
+}
+
 pub fn stopped_at_ceiling(job: i64) -> Result<bool> {
     let c = db::open()?;
     let why: Option<Option<String>> = c

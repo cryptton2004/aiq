@@ -905,7 +905,10 @@ workers; nobody needs to be at the PC.
   of it. The rework then starts a new session with a tight brief: the
   refusal's exact failure, the branch's diff stat against main, the
   criteria, the handoff and the issue's last 10 notes (`submitted` notes
-  left out), and it is told not to explore again. Every
+  left out), and it is told not to explore again. A run after a stop (its
+  ceiling, a stall, its time limit) is still told what the work was sent
+  back for, findings included, and then why the last run stopped; a first
+  build that was stopped carries on with the issue's criteria. Every
   rework brief lists a review's blocking findings in full (lens, file and
   line). The job's data says which was chosen and why (`session_choice`).
 - **Token ceiling.** Every build job, the first build as well as rework

@@ -1733,6 +1733,21 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     );
     // The first time, uncharged, it is told how to say the fix is elsewhere.
     assert!(why.contains("rework: <why the fix is elsewhere>"), "{why}");
+    // A run after a stop still carries what the work was sent back for,
+    // with the review's findings (2026-12-14: a session told only that its
+    // last run stopped lost them and was stopped three more times).
+    let third = t.dir.join(format!("engine.ctl.brief.{a}.3"));
+    common::agent::wait_for(|| third.is_file());
+    let brief = std::fs::read_to_string(&third).unwrap();
+    assert!(
+        brief.contains("Why this work came back: your work was sent back: finish refused [review]"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains("Your previous run stopped: no progress"),
+        "{brief}"
+    );
+    assert_eq!(brief.matches("nothing runs it").count(), 1, "{brief}");
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "blocked");
     let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
     assert!(
