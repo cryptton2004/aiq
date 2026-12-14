@@ -56,4 +56,5 @@ pub const FEATURES: &[&str] = &[
     "leftover-sweep",
     "flake-pairs",
     "review-followups",
+    "whole-job-tokens",
 ];

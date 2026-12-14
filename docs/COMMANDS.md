@@ -918,8 +918,10 @@ workers; nobody needs to be at the PC.
   (<where C comes from>)`; older aiq wrote `stopped at the rework ceiling:
   ...`) and carried on in a new session on the same branch, as after any
   stop (a second stop goes to `stop_advice` or blocks the issue for the
-  owner). A job stopped before the engine wrote its final usage records
-  the tokens the watchdog counted. Issues still claimed by their
+  owner). A job's tokens are the whole job: a session that pauses and
+  wakes (a background task ending) writes its usage once per stretch, and
+  aiq adds every stretch and any requests after the last one, so the
+  ceiling is set and enforced on the same count. Issues still claimed by their
   builder's session are started before new work.
 - **Lean worker commands.** Every command aiq runs for a claude worker
   (any job kind, first run and resume alike, and what `aiq boot-cost`

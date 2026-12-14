@@ -256,7 +256,18 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-13, api 1 (latest)**: `review_rounds` defaults to 2: the
+- **2026-12-14, api 1 (latest)**: a job's tokens are the whole job. A
+  session that pauses and wakes writes one `result` per stretch; `tokens_in`
+  and `tokens_out` now add every stretch and any requests after the last
+  one (a stopped job), where they held only the last stretch. A job's
+  `engine_result.usage` is that whole-job split; `engine_result` gains
+  `stretches` (results in the log), `complete` (false when requests
+  followed the last result) and `last_result_usage` (the engine's last
+  figure as written). A job stopped after its last result is priced from
+  its whole usage, or its money is unknown when no price matches. Feature
+  `whole-job-tokens`.
+
+- **2026-12-13, api 1**: `review_rounds` defaults to 2: the
   second failed review of an issue (since the owner last answered) blocks
   it for the owner, and triage jobs never take that block. A review
   verdict may carry `followup: <where> | <what>` lines, which never fail

@@ -381,35 +381,109 @@ pub fn last_context(log: &std::path::Path) -> Option<i64> {
 
 fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     let text = std::fs::read_to_string(log).unwrap_or_default();
-    let Some(r) = text
+    usage_of(&text)
+}
+
+/// A job's whole token use from its stream-json log. A session that
+/// pauses and wakes (a background task ending) writes one `result` per
+/// stretch, each with that stretch's own usage, so the stretches are
+/// summed; requests after the last `result` (a job stopped by the
+/// watchdog) are added from their own usage, each message id once. Until
+/// 2026-12-14 only the last `result` counted: a first build that read
+/// 4.97M was recorded at 0.44M, and the ceiling, three times that
+/// median, stopped ordinary rework. The engine's result counts its own
+/// requests only, not those of the subagents it started (APP-6-10's job
+/// 63: 0.44M recorded, 20.8M read): each subagent request is counted
+/// once, by its message id.
+pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
+    let keys = [
+        "input_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+        "output_tokens",
+    ];
+    let mut sum = [0i64; 4];
+    let mut tail = [0i64; 4];
+    let mut seen = std::collections::HashSet::new();
+    let mut last: Option<Value> = None;
+    let mut stretches = 0i64;
+    let mut after = false;
+    // A line cut short (the engine killed mid-write) does not parse and
+    // is skipped.
+    for v in text
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .rfind(|v| v["type"] == "result")
-    else {
-        return (None, None, Value::Null);
+    {
+        if v["type"] == "result" {
+            stretches += 1;
+            for (k, s) in keys.iter().zip(sum.iter_mut()) {
+                *s += v["usage"][*k].as_i64().unwrap_or(0);
+            }
+            tail = [0; 4];
+            after = false;
+            last = Some(v);
+            continue;
+        }
+        if v["type"] != "assistant" || v["parent_tool_use_id"].is_string() {
+            continue;
+        }
+        if v["message"]["model"] == "<synthetic>" {
+            continue;
+        }
+        let u = &v["message"]["usage"];
+        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
+        if !u.is_object() || (!id.is_empty() && !seen.insert(id)) {
+            continue;
+        }
+        for (k, t) in keys.iter().zip(tail.iter_mut()) {
+            *t += u[*k].as_i64().unwrap_or(0);
+        }
+        after = true;
+    }
+    let sub = crate::costs::subagents(text);
+    let Some(r) = last else {
+        if !after {
+            return (None, None, Value::Null);
+        }
+        // No result at all: the requests' own usage (a stopped job).
+        let main = usage_json(&keys, &tail);
+        let keep = json!({"usage": main, "subagent_tokens": sub.json(),
+            "stretches": 0, "complete": false});
+        return (
+            Some(tail[0] + tail[1] + tail[2] + sub.tokens_in()),
+            Some(tail[3] + sub.out),
+            keep,
+        );
     };
-    let u = &r["usage"];
-    let n = |k: &str| u[k].as_i64().unwrap_or(0);
-    let tin = n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
-    // The engine's result counts its own requests only, not those of the
-    // subagents it started (APP-6-10's job 63: 0.44M recorded, 20.8M
-    // read). Each subagent request is counted once, by its message id.
-    let sub = crate::costs::subagents(&text);
+    let total: Vec<i64> = sum.iter().zip(tail.iter()).map(|(a, b)| a + b).collect();
     let keep = json!({
         "session_id": r["session_id"],
         "subtype": r["subtype"],
-        "usage": r["usage"],
+        "usage": usage_json(&keys, &total),
+        "last_result_usage": r["usage"],
+        "stretches": stretches,
+        // Requests after the last result: stopped mid-stretch, so the
+        // engine's own cost figure misses them.
+        "complete": !after,
         "subagent_tokens": sub.json(),
         "result": r["result"].as_str().map(|s| s.chars().take(2000).collect::<String>()),
     });
-    if u.is_null() {
+    if !r["usage"].is_object() && !after && stretches == 1 {
         return (None, None, keep);
     }
     (
-        Some(tin + sub.tokens_in()),
-        Some(n("output_tokens") + sub.out),
+        Some(total[0] + total[1] + total[2] + sub.tokens_in()),
+        Some(total[3] + sub.out),
         keep,
     )
+}
+
+fn usage_json(keys: &[&str; 4], n: &[i64]) -> Value {
+    let mut m = serde_json::Map::new();
+    for (k, v) in keys.iter().zip(n) {
+        m.insert((*k).to_string(), json!(v));
+    }
+    Value::Object(m)
 }
 
 #[cfg(test)]
@@ -438,5 +512,54 @@ mod tests {
         assert_eq!(tout, Some(60));
         assert_eq!(keep["subagent_tokens"]["in"], 300_005);
         assert_eq!(ctx, Some(80_005));
+    }
+
+    #[test]
+    fn every_stretch_counts_and_a_stopped_tail_too() {
+        // A session that woke twice (three stretches), then was stopped
+        // after one more request: the record of 2026-12-13 kept only the
+        // last result (here 300).
+        let a = |id: &str, read: i64| {
+            format!(
+                r#"{{"type":"assistant","message":{{"id":"{id}","usage":{{"input_tokens":1,"cache_read_input_tokens":{read},"output_tokens":2}}}}}}"#
+            )
+        };
+        let r = |read: i64, cost: f64| {
+            format!(
+                r#"{{"type":"result","subtype":"success","session_id":"s","total_cost_usd":{cost},"usage":{{"input_tokens":1,"cache_read_input_tokens":{read},"output_tokens":5}}}}"#
+            )
+        };
+        let lines = [
+            a("m1", 100),
+            a("m1", 100),
+            r(100, 1.0),
+            a("m2", 200),
+            r(200, 2.0),
+            a("m3", 300),
+            r(300, 3.0),
+            a("m4", 400),
+            a("m4", 400),
+            a("", 50),
+            r#"{"type":"assistant","message":{"id":"m5","usage":{"input"#.to_string(),
+        ];
+        let (tin, tout, keep) = usage_of(&lines.join("\n"));
+        // Three results (101 + 201 + 301) and the tail: m4 once, the
+        // request with no id, the cut-short line skipped.
+        assert_eq!(tin, Some(603 + 401 + 51));
+        assert_eq!(tout, Some(15 + 2 + 2));
+        assert_eq!(keep["stretches"], 3);
+        assert_eq!(keep["complete"], false);
+        assert_eq!(keep["usage"]["cache_read_input_tokens"], 1050);
+        assert_eq!(keep["last_result_usage"]["cache_read_input_tokens"], 300);
+        // A finished multi-stretch job is complete.
+        let done = [a("m1", 100), r(100, 1.0), a("m2", 200), r(200, 2.0)];
+        let (tin, _, keep) = usage_of(&format!("{}\n", done.join("\n")));
+        assert_eq!(tin, Some(302));
+        assert_eq!(keep["complete"], true);
+        // Stopped before any result: its requests alone.
+        let (tin, _, keep) = usage_of(&format!("{}\n", a("m1", 100)));
+        assert_eq!(tin, Some(101));
+        assert_eq!(keep["stretches"], 0);
+        assert_eq!(usage_of("").0, None);
     }
 }
