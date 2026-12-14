@@ -76,8 +76,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     for j in open {
         let r = match collect_one(ait, repo, cfg, &j) {
             Ok(r) => r,
-            Err(e) => json!({"issue": j.issue, "kind": "verify", "job": j.id, "state": "error",
-                "reason": e.message}),
+            Err(e) => crate::isolate::failed(ait, repo, "verify", j.id, &j.issue, &e)?,
         };
         if matches!(
             r["state"].as_str(),

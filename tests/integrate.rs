@@ -1041,6 +1041,52 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
         notes(&t, &id2)
     );
 
+    // Evidence longer than ait takes is written with its keys kept whole
+    // (2026-12-14: ait refused one such line on every tick and the whole
+    // factory stopped for hours).
+    let prose = "because the totals now add tax as the case shows ".repeat(12);
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!("evidence repoint 1 test:Works; {prose}\n"),
+    )
+    .unwrap();
+    let (id5, _) = t.reviewed("Proof five", &[("long.txt", "l\n")], &["test:Never.Ran"]);
+    t.tick_until(&[], |_| t.issue(&id5)["issue"]["state"] == "done");
+    let crit = t.issue(&id5)["criteria"][0]["evidence"].clone();
+    let ev = crit.as_str().unwrap();
+    assert!(
+        ev.starts_with("test:CartTotalsTests.Works") && ev.chars().count() <= 500,
+        "{ev}"
+    );
+
+    // An error while one job is collected stays that job's: the tick still
+    // ends well (new work starts), and a second such error ends the job and
+    // parks its issue as aiq's fault, with Try again on Waits on me.
+    std::fs::write(t.dir.join("engine.ctl"), "evidence repoint 9 test:Works\n").unwrap();
+    let (id6, _) = t.reviewed("Proof six", &[("nine.txt", "n\n")], &["test:Never.Ran"]);
+    let errored =
+        |o: &common::Out| {
+            o.json["workers"].as_array().into_iter().flatten().any(|r| {
+                r["issue"] == id6.as_str() && r["kind"] == "evidence" && r["state"] == "error"
+            })
+        };
+    let o = t.tick_until(&[], |o| errored(o));
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    t.tick_until(&[], |_| t.issue(&id6)["issue"]["state"] == "blocked");
+    let reason = t.issue(&id6)["issue"]["reason"].clone();
+    let reason = reason.as_str().unwrap();
+    assert!(
+        reason.starts_with("aiq fault: aiq could not finish its evidence job")
+            && reason.contains("criterion #9"),
+        "{reason}"
+    );
+    let o = t.aiq_cfg(&["tick"]);
+    assert!(
+        !errored(&o),
+        "an ended job is not collected again: {}",
+        o.stdout
+    );
+
     // A job that writes back the keys it already had changes nothing. The
     // gate is green and only names are wrong, so it is never the owner's
     // (APP-7-05): the work goes back to its builder with the candidates.

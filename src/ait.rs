@@ -97,9 +97,13 @@ impl Ait {
 
     fn run_for(&self, args: &[&str], limit: Option<Duration>) -> Result<Value> {
         let mut c = proc::command(&self.words, &self.dir)?;
+        // Texts over ait's limits are fitted, never refused on every tick.
+        let fitted = crate::ait_limits::fit_args(args);
         // The session goes in AIT_SESSION, not --as: an ait in remote mode
         // (on a PC that is not ait's host) refuses --as.
-        c.args(args).arg("--json").env("AIT_SESSION", &self.session);
+        c.args(&fitted)
+            .arg("--json")
+            .env("AIT_SESSION", &self.session);
         let scratch = crate::home::dir()?.join("tmp");
         let what = args.first().copied().unwrap_or("");
         let out = proc::output_within(c, limit, &scratch).map_err(|e| {

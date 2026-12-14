@@ -360,6 +360,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut rows = Vec::new();
     let mut running = 0;
     for (job, id, state, pid, token, program, started, data) in open {
+        crate::isolate::at(job, &id);
         let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
         // A process not found is looked at again before it counts as gone.
         let seen = if state == "exited" {
@@ -408,7 +409,8 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
         for (n, ev) in lines.iter_mut() {
             let r = testkeys::resolve(&n.to_string(), ev, &passed);
             still.extend(r.unheld);
-            *ev = r.evidence;
+            // As ait will store it: what is compared below is what is written.
+            *ev = crate::ait_limits::fit_evidence(&r.evidence, crate::ait_limits::TEXT_MAX);
         }
         let same = !lines.is_empty() && unchanged(&crit, &lines);
         let failure = if lines.is_empty() {

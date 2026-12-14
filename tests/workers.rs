@@ -890,14 +890,19 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let kids = t.ait_ok(&["list", "--parent", &p, "--all"]);
     assert_eq!(kids["issues"].as_array().unwrap().len(), 2, "{kids}");
 
-    // A plan ait refuses to file (a title over its limit) is planned once:
-    // the issue waits for the owner with ait's reason, the child filed
-    // before the refusal is dropped unbuilt, and later ticks plan nothing.
-    // Once the owner sets it back to planned it is planned again.
+    // A plan ait refuses to file (links that close a cycle) is planned
+    // once: the issue waits for the owner with ait's reason, the children
+    // filed before the refusal are dropped unbuilt, and later ticks plan
+    // nothing. Once the owner sets it back to planned it is planned again.
+    // A title over ait's limit is no refusal: aiq files it cut to 300
+    // characters (ait's limits are fitted before every call, 2026-12-14).
     let long = "x".repeat(400);
     std::fs::write(
         t.dir.join("engine.ctl"),
-        format!("frame plan child: Fine | ok | ok works\nframe plan child: {long} | o | c\n"),
+        format!(
+            "frame plan child: Fine | ok | ok works\nframe plan child: {long} | o | c\n\
+             frame plan needs: 1 2\nframe plan needs: 2 1\n"
+        ),
     )
     .unwrap();
     let r = t.ait_ok(&["add", "APP", "Refused plan", "--state", "planned"])["issue"]["id"]
@@ -910,13 +915,19 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(calm(&o), "{}", o.stdout);
     let why = t.issue(&r)["issue"]["reason"].to_string();
     assert!(
-        why.contains("could not record") && why.contains("300"),
+        why.contains("could not record") && why.contains("cycle"),
         "{why}"
     );
     let filed = t.ait_ok(&["list", "--parent", &r, "--all"]);
     let filed = filed["issues"].as_array().unwrap();
-    assert_eq!(filed.len(), 1, "{filed:?}");
-    assert_eq!(filed[0]["state"], "dropped", "{filed:?}");
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    assert!(filed.iter().all(|k| k["state"] == "dropped"), "{filed:?}");
+    assert!(
+        filed.iter().any(|k| k["title"]
+            .as_str()
+            .is_some_and(|t| t.chars().count() == 300 && t.ends_with('…'))),
+        "{filed:?}"
+    );
     for _ in 0..2 {
         let o = t.aiq_env(&["tick"], &fast);
         assert!(calm(&o), "{}", o.stdout);

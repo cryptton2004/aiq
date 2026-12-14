@@ -60,4 +60,6 @@ pub const FEATURES: &[&str] = &[
     "timeout-resume",
     "gate-memory-hold",
     "timeout-peak",
+    "isolated-collect",
+    "ait-limits",
 ];

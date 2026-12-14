@@ -77,34 +77,17 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
                 rows.push(r);
             }
             Err(e) => {
-                // A failed collect is an event too, so the log shows it.
-                events::append(
-                    repo,
-                    Some(&id),
-                    "error",
-                    "error",
-                    json!({"job": j.id, "reason": e.message, "code": e.code}),
-                )?;
-                rows.push(json!({"issue": id, "job": j.id, "state": "error", "reason": e.message}));
+                // Logged and counted; a second time parks the issue.
+                rows.push(crate::isolate::failed(&ait, repo, "build", j.id, &id, &e)?);
                 // Its job is not collected yet: no second build starts on it.
                 paused.push(id);
             }
         }
     }
-    let (verify, verifying) = crate::review::collect(&ait, repo, cfg)?;
-    rows.extend(verify);
-    rows.extend(crate::guard::cap_ideas(&ait, repo, cfg)?);
-    let (evidence, evidencing) = crate::evidence::collect(&ait, repo, cfg)?;
-    rows.extend(evidence);
-    let (frames, framing) = crate::frame::collect(&ait, repo, cfg)?;
-    rows.extend(frames);
-    let (refines, refining) = crate::refine::collect(&ait, repo, cfg)?;
-    rows.extend(refines);
-    let (retros, reflecting) = crate::retro::collect(&ait, repo, cfg)?;
-    rows.extend(retros);
-    let (triages, triaging) = crate::triage::collect(&ait, repo, cfg)?;
-    rows.extend(triages);
-    let verifying = verifying + evidencing + framing + refining + reflecting + triaging;
+    // Reviews, evidence, frames, refines, retros and triage: one job's
+    // error never stops the tick (crate::isolate).
+    let (collected, verifying) = crate::isolate::collect_all(&ait, repo, cfg)?;
+    rows.extend(collected);
     rows.extend(crate::slots::start(
         &ait, repo, cfg, &running, &paused, verifying,
     )?);
