@@ -119,6 +119,7 @@ mod testkeys;
 mod tick;
 mod tiers;
 mod timeout;
+mod timesplit;
 mod tls;
 mod tooling;
 mod topmem;

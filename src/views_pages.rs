@@ -115,6 +115,8 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                     vec![
                         x["name"].clone(),
                         json!(mins(x["ms"].as_i64().unwrap_or(0))),
+                        json!(mins(x["job_ms"].as_i64().unwrap_or(0))),
+                        json!(mins(x["other_ms"].as_i64().unwrap_or(0))),
                         json!(format!("{}%", x["pct"])),
                     ]
                 })
@@ -160,8 +162,14 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         crate::controls::running_builds(repo)?,
                     ),
                     table(
-                        "Where the time went (items published in the window)",
-                        &["Phase", "Total", "Share"],
+                        "Where the time went (items published in the window, in item-hours: items that overlap each count)",
+                        &[
+                            "Phase",
+                            "Total",
+                            "A job of the item ran",
+                            "Other elapsed",
+                            "Share",
+                        ],
                         parts,
                     ),
                     table(

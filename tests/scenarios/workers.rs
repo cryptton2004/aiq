@@ -1329,16 +1329,33 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
     // split too (the two pages showed the same charts).
     let time = srv.json(&format!("/api/{p}/page/time"));
     assert_eq!(time["title"], "Builders", "{time}");
-    assert!(
-        builders["tables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["title"]
+    // Its phases say how much of each a job of the item ran: one week's
+    // 545 hours of "rework" held 55 hours of jobs (2026-12-15).
+    let split = builders["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| {
+            t["title"]
                 .as_str()
                 .unwrap_or("")
-                .starts_with("Where the time went")),
-        "{builders}"
+                .starts_with("Where the time went")
+        })
+        .unwrap_or_else(|| panic!("{builders}"));
+    assert!(
+        split["title"].as_str().unwrap().contains("item-hours"),
+        "{split}"
+    );
+    assert_eq!(
+        split["columns"],
+        serde_json::json!([
+            "Phase",
+            "Total",
+            "A job of the item ran",
+            "Other elapsed",
+            "Share"
+        ]),
+        "{split}"
     );
     let view = srv.json(&format!("/api/{p}/job/{job}"));
     assert_eq!(view["stoppable"], true, "{view}");

@@ -393,75 +393,7 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Where the time went for issues published since `from`: building,
-/// waiting for review, review, waiting for the gate, gate, rework (ms).
-pub fn time_split(project: &str, from: i64) -> Result<Value> {
-    let pubs = events(project, "publish", "published", from)?;
-    let started = events(project, "build", "started", 0)?;
-    let submitted = events(project, "build", "submitted", 0)?;
-    let refused = events(project, "integrate", "refused", 0)?;
-    let vstart = events(project, "verify", "started", 0)?;
-    let vpass = events(project, "verify", "passed", 0)?;
-    let gates = events(project, "gate", "", 0)?;
-    let mut sum: BTreeMap<&str, i64> = BTreeMap::new();
-    let mut items = 0;
-    for (at, id, _) in &pubs {
-        let first = |v: &[(i64, String, Value)], m: &dyn Fn(&(i64, String, Value)) -> bool| {
-            v.iter().filter(|e| m(e)).map(|e| e.0).min()
-        };
-        let last = |v: &[(i64, String, Value)], m: &dyn Fn(&(i64, String, Value)) -> bool| {
-            v.iter().filter(|e| e.0 <= *at && m(e)).map(|e| e.0).max()
-        };
-        let mine = |e: &(i64, String, Value)| e.1 == *id;
-        let parent = |e: &(i64, String, Value)| e.2["parent"] == id.as_str();
-        let Some(b0) = first(&started, &mine) else {
-            continue;
-        };
-        let Some(sub) = last(&submitted, &mine) else {
-            continue;
-        };
-        let first_refusal = first(&refused, &mine);
-        let vs = last(&vstart, &parent).filter(|v| *v >= sub);
-        let vp = last(&vpass, &parent).filter(|v| *v >= sub);
-        let g = gates
-            .iter()
-            .filter(|e| {
-                e.0 <= *at
-                    && e.2["members"]
-                        .as_array()
-                        .is_some_and(|m| m.iter().any(|x| x == id.as_str()))
-            })
-            .max_by_key(|e| e.0);
-        let gate_ms = g.and_then(|e| e.2["seconds"].as_i64()).unwrap_or(0) * 1000;
-        let gate_end = g.map_or(*at, |e| e.0);
-        let rework = first_refusal.map_or(0, |r| (sub - r).max(0));
-        items += 1;
-        *sum.entry("building").or_default() += (sub - b0 - rework).max(0);
-        *sum.entry("rework").or_default() += rework;
-        let review_end = vp.unwrap_or(sub);
-        *sum.entry("wait review").or_default() += vs.map_or(0, |v| (v - sub).max(0));
-        *sum.entry("review").or_default() +=
-            vs.map_or((review_end - sub).max(0), |v| (review_end - v).max(0));
-        *sum.entry("wait gate").or_default() += (gate_end - gate_ms - review_end).max(0);
-        *sum.entry("gate").or_default() += gate_ms;
-    }
-    let total: i64 = sum.values().sum();
-    let parts: Vec<Value> = [
-        "building",
-        "wait review",
-        "review",
-        "wait gate",
-        "gate",
-        "rework",
-    ]
-    .iter()
-    .map(|k| {
-        let ms = sum.get(k).copied().unwrap_or(0);
-        json!({"name": k, "ms": ms, "pct": if total > 0 { ms * 100 / total } else { 0 }})
-    })
-    .collect();
-    Ok(json!({"items": items, "parts": parts}))
-}
+pub use crate::timesplit::time_split;
 
 /// Samples of one project (or `*`, the machine) since `from`.
 pub fn samples(project: &str, from: i64) -> Result<Vec<(i64, Value)>> {

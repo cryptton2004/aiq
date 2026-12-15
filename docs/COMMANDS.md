@@ -1870,7 +1870,10 @@ them. A page you open again shows its last answer at once, with a
   (typed in on the page), markers such as "switch to aiq" are drawn, and a
   week aiq has no record for shows "n/m" (not measured), never a zero.
 - **Pages**: Builders (slots, builds, why slots are idle now, where the
-  time went for the items published in the window, idle slot hours with
+  time went for the items published in the window, in item-hours (items
+  that overlap each count), each phase split into the time one of the
+  item's own build, review or gate runs was running and the other elapsed
+  time (waiting for a slot, for you, or for a gate), idle slot hours with
   work ready and with nothing ready, counted only outside pauses and peak
   hours, and their share of the scheduled slot-hours; the old Time page's
   address shows this page), Ship (publish queue, published, refused),

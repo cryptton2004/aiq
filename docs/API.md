@@ -284,6 +284,13 @@ part of the contract yet.
   ran while <reading>: the machine's, not the change's (once per
   submission)`) whatever its output, once per tip; this replaces the
   timeouts-only rule (`its only failures were timeouts ...`).
+  "Where the time went" (the Bridge's `last24.split.parts` and the
+  Builders page's table): each part keeps `name`, `ms` and `pct` and gains
+  `job_ms` (one of the item's own build, review or gate runs was running)
+  and `other_ms` (the rest of `ms`); the table gains the columns "A job of
+  the item ran" and "Other elapsed" and says its totals are item-hours.
+  A ready issue refused back to ready since its last build start now
+  starts before newer ready issues whatever its claim.
 - **2026-12-15, api 1**: briefs that cannot fit the engine
   (feature `brief-fits`). New keys `context_tokens` (default 1000000,
   `context_tokens.<model>` per model) and `context_margin_tokens` (default
