@@ -2,7 +2,7 @@
 //! acting on it, and what happens when a reviewer leaves none.
 
 use super::read;
-use super::rounds::{next_round, within};
+use super::rounds::{base_of, next_round, within};
 use super::verdict::{Verdict, concrete, parse, refuted};
 use super::{Carry, launch_one, remove_worktree};
 use crate::ait::Ait;
@@ -204,12 +204,17 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
                 j.data["tip"].as_str().unwrap_or(""),
             );
             let sizes = crate::reviewdiff::bytes(&repo.root, (base, tip), &next.supply);
-            set_state(j.id, "failed")?;
-            let supply = match within(brief, &next.supply, &sizes, room) {
+            // The diffs this brief showed whole are names in the next one.
+            let shown =
+                crate::reviewdiff::bytes(&repo.root, (base, tip), &strs(&j.data["supplied"]));
+            let supply = match within(base_of(brief, &shown), &next.supply, &sizes, room) {
                 Ok(s) => s,
                 Err(cause) => return too_big(repo, &me, j, &format!("{w}; {cause}")),
             };
+            // The tracker first: a release it refuses leaves this job to be
+            // collected again.
             me.call(&["release", rid, "--gen", &g])?;
+            set_state(j.id, "failed")?;
             let rev = ait.show(rid)?;
             let said = if supply.len() == unread.len() {
                 "reviewed again with their diff in the brief".to_string()
@@ -293,7 +298,8 @@ fn with_cause(w: &str, data: &Value) -> String {
 
 /// A review whose next round cannot fit its reviewer's context: it is not
 /// started (it would fail for certain); the review waits for the owner,
-/// with the cause.
+/// with the cause. The tracker first: a block it refuses leaves the job to
+/// be collected again.
 fn too_big(repo: &Repo, me: &Ait, j: &Open, why: &str) -> Result<Value> {
     let rid = j.issue.as_str();
     me.state(
@@ -301,6 +307,7 @@ fn too_big(repo: &Repo, me: &Ait, j: &Open, why: &str) -> Result<Value> {
         "blocked",
         &format!("review stopped: {why} wake: owner"),
     )?;
+    set_state(j.id, "failed")?;
     events::append(
         repo,
         Some(rid),
@@ -512,7 +519,7 @@ mod tests {
         // context (2026-12-15's brief came to 2.8 MB): not one fits, so no
         // round starts, and the reason names the cause.
         let files = names(&["a.cs", "b.cs"]);
-        let why = within(379_619, &files, &[1_400_000, 1_400_000], 850_000).unwrap_err();
+        let why = within(379_619, &files, &[Some(1_400_000); 2], 850_000).unwrap_err();
         assert!(
             why.starts_with("the brief with the unread files' diff (3.2 MB, about 1589810 tokens)"),
             "{why}"
@@ -520,19 +527,21 @@ mod tests {
         assert!(why.contains("does not fit the reviewer's context"), "{why}");
         // Some fit: only those are supplied, in order, past one too big.
         let files = names(&["a.cs", "big.cs", "c.cs"]);
-        let got = within(379_619, &files, &[200_000, 2_000_000, 100_000], 850_000).unwrap();
+        let sizes = [Some(200_000), Some(2_000_000), Some(100_000)];
+        let got = within(379_619, &files, &sizes, 850_000).unwrap();
         assert_eq!(got, ["a.cs", "c.cs"]);
-        assert_eq!(within(1, &files, &[1, 1, 1], 850_000).unwrap(), files);
+        assert_eq!(within(1, &files, &[Some(1); 3], 850_000).unwrap(), files);
     }
 
     #[test]
     fn an_engine_errors_text_reaches_the_reason() {
-        let data = json!({"why": "the engine exited with code 1: Prompt is too long · \
-            the request is ~1047508 tokens (limit 1000000)"});
-        let why = with_cause("it wrote no verdict", &data);
+        let r = json!({"is_error": true, "result": "Prompt is too long · the request is \
+            ~1047508 tokens (limit 1000000)"});
+        let said = crate::aiq_errors::said(Some(1), "the engine exited with code 1".into(), &r);
+        let why = with_cause("it wrote no verdict", &json!({ "why": said }));
         assert!(
             why.starts_with(
-                "it wrote no verdict (the engine exited with code 1: Prompt is too long"
+                "it wrote no verdict (the engine exited with code 1; engine said: Prompt is too long"
             ),
             "{why}"
         );

@@ -56,7 +56,52 @@ pub fn too_big(what: &str, bytes: u64, room: u64) -> Option<String> {
 pub fn unfit(d: &Value) -> Option<String> {
     let room = u64::try_from(d["brief_room"].as_i64()?).ok()?;
     let bytes = std::fs::metadata(d["brief"].as_str()?).ok()?.len();
-    too_big("its brief", bytes, room).map(|w| format!("not started: {w}; nothing was sent"))
+    too_big("its brief", bytes, room).map(|w| format!("{NOT_STARTED}{w}; nothing was sent"))
+}
+
+/// How the reason of a job whose engine was never started begins.
+pub const NOT_STARTED: &str = "not started: ";
+
+/// Whether a job that ended this way (`code`, `why`, the engine's last
+/// result) could not take its brief: aiq never started the engine, or the
+/// engine refused the prompt as too long. Such a job is no one's work to
+/// charge: it is parked by [`sweep`] before any collector reads it.
+pub fn refused(code: Option<i32>, why: &str, result: &Value) -> bool {
+    (code.is_none() && why.starts_with(NOT_STARTED))
+        || result["terminal_reason"] == "prompt_too_long"
+}
+
+/// Parks the issue of each job whose brief did not fit (state `unfit`),
+/// whatever its kind, with the cause and not charged to the work. Run
+/// before the sweeps that give up claims, so its claim is still the job's.
+pub fn sweep(ait: &crate::ait::Ait, repo: &crate::config::Repo) -> Result<Vec<Value>> {
+    use crate::db::Db;
+    let c = crate::db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT id, kind, COALESCE(issue, ''), COALESCE(json_extract(data, '$.why'), '')
+             FROM jobs WHERE project = ?1 AND state = 'unfit' ORDER BY id",
+        )
+        .db()?;
+    let jobs = st
+        .query_map(rusqlite::params![repo.project], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    let mut rows = Vec::new();
+    for (job, kind, issue, why) in jobs {
+        rows.push(crate::isolate::park_unfit(
+            ait, repo, &kind, job, &issue, &why,
+        )?);
+    }
+    Ok(rows)
 }
 
 #[cfg(test)]

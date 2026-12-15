@@ -100,6 +100,7 @@ pub fn choose_session(context: Option<i64>, after_ceiling: bool) -> (bool, Strin
 /// A reason that sends the work back (a refusal or a hold), as opposed to
 /// a stop of the run doing it.
 pub fn is_work(why: &str) -> bool {
+    let why = crate::aiq_errors::own(why);
     why.contains("finish refused") || why.contains("finish held")
 }
 

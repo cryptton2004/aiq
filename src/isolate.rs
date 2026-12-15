@@ -72,7 +72,9 @@ pub fn collect_all(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, 
 /// recount of older jobs' tokens, a few per tick: each one a [`step`].
 pub fn sweeps(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     type Sweep = fn(&Ait, &Repo, &Config) -> Result<Vec<Value>>;
-    let all: [(&str, Sweep); 5] = [
+    let all: [(&str, Sweep); 6] = [
+        // First: an unfit job's claim is still its own here.
+        ("unfit", |a, r, _| crate::context::sweep(a, r)),
         ("claims", crate::claims::sweep),
         ("orphan-claims", crate::claims::sweep_orphans),
         ("stale-claims", crate::claims::sweep_stale),
@@ -230,6 +232,56 @@ pub fn failed(
         json!({"job": job, "reason": why, "blocked": to == "parked"}),
     )?;
     let said = if to == "parked" { reason } else { why };
+    Ok(json!({"issue": issue, "kind": kind, "job": job, "state": to, "reason": said}))
+}
+
+/// Parks the issue of `job`, whose brief did not fit its engine (`why`):
+/// not charged to the work, never tried again by itself. A park ait
+/// refuses leaves the job as it is, for the next tick.
+pub fn park_unfit(
+    ait: &Ait,
+    repo: &Repo,
+    kind: &str,
+    job: i64,
+    issue: &str,
+    why: &str,
+) -> Result<Value> {
+    let on = (!issue.is_empty()).then_some(issue);
+    let reason = format!(
+        "{}its {kind} job {job} was not run: {why}; not charged to the work. NEXT: raise \
+         context_tokens for its model or make its brief smaller, then Try again on Waits on me",
+        crate::faults::PARKED
+    );
+    let to = match park(ait, job, on, &reason) {
+        Park::Done => "parked",
+        Park::Left(_) => "ended",
+        Park::Refused(r) => {
+            events::append(
+                repo,
+                on,
+                kind,
+                "park-failed",
+                json!({"job": job, "reason": r}),
+            )?;
+            return Ok(
+                json!({"issue": issue, "kind": kind, "job": job, "state": "unfit",
+                "reason": why}),
+            );
+        }
+    };
+    crate::faults::mark(job, "failed", why)?;
+    events::append(
+        repo,
+        on,
+        kind,
+        to,
+        json!({"job": job, "reason": why, "blocked": to == "parked", "unfit": true}),
+    )?;
+    let said = if to == "parked" {
+        reason
+    } else {
+        why.to_string()
+    };
     Ok(json!({"issue": issue, "kind": kind, "job": job, "state": to, "reason": said}))
 }
 

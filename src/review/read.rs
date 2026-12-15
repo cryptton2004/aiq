@@ -66,8 +66,10 @@ pub(super) fn missing(
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(path)
+        // Git's own path, before it is made to look like a reviewer's:
+        // `'a'` is not `a`.
         .filter(|f| !gone(f))
+        .map(path)
         .collect();
     let log = Log::parse(log);
     let (by, files): (&'static str, Vec<String>) = if log.logs_results {
@@ -449,7 +451,7 @@ mod tests {
         // 43 deleted files looked at as a folder (`git diff --stat`), never
         // as their own diff: the pass stands for them, and only the
         // changed file left unread is missing.
-        let unshown = json!(["db/Old.gen.cs", "db\\Older.cs", "src/kept.rs"]);
+        let unshown = json!(["db/Old.gen.cs", "db/Older.cs", "src/kept.rs"]);
         let log = [
             call("t1", "Bash", "command", "git diff --stat a b -- db"),
             result("t1", " db/Old.gen.cs | 900 ------", false),
@@ -468,5 +470,14 @@ mod tests {
                 .files
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_deleted_file_excuses_only_its_own_exact_path() {
+        // `a b` is deleted; a changed file literally named `'a b'` stays
+        // required, and so does `a`.
+        let unshown = json!(["a b", "'a b'", "a"]);
+        let m = missing(&[], &unshown, "", |f| f == "a b");
+        assert_eq!(m.files, ["a b", "a"]);
     }
 }

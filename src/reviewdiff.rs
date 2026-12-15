@@ -36,6 +36,9 @@ pub struct Split {
     /// Files an earlier round of this review proved read: listed by name,
     /// not required again.
     pub done: Vec<String>,
+    /// Supplied files whose whole diff this brief shows: only these count
+    /// as read when the review passes.
+    pub supplied: Vec<String>,
 }
 
 /// What a review's earlier rounds and git say about some changed files.
@@ -93,16 +96,17 @@ pub fn deleted(root: &Path, (base, tip): (&str, &str)) -> Vec<String> {
     changed(root, &["--name-only", "--diff-filter=D", "-z", base, tip]).unwrap_or_default()
 }
 
-/// The diff's size in bytes of each of `files` (0 for one git cannot
-/// show), to tell whether they fit in a brief before it is built.
-pub fn bytes(root: &Path, (base, tip): (&str, &str), files: &[String]) -> Vec<usize> {
+/// The diff's size in bytes of each of `files` (`None` for one git cannot
+/// show, which then never counts as fitting), to tell whether they fit in
+/// a brief before it is built.
+pub fn bytes(root: &Path, (base, tip): (&str, &str), files: &[String]) -> Vec<Option<u64>> {
     files
         .iter()
         .map(|f| {
             git::run(root, &["--literal-pathspecs", "diff", base, tip, "--", f])
                 .ok()
-                .filter(|r| r.ok)
-                .map_or(0, |r| r.stdout.len())
+                .filter(|r| r.ok && !r.stdout.is_empty())
+                .map(|r| r.stdout.len() as u64)
         })
         .collect()
 }
@@ -145,9 +149,12 @@ fn generated(dir: &Path, names: &[String]) -> Vec<String> {
 
 /// Splits `diff` into whole files that fit in `max` lines, files that do
 /// not, and files `skip` leaves out. `names` are the changed paths in the
-/// diff's order (`git diff --name-only`). If the two do not line up, the
-/// first `max` lines are shown and, when that is not the whole diff,
-/// every file not skipped, deleted or done is listed to read.
+/// diff's order (`git diff --name-only`). If the two do not line up (each
+/// chunk's header must end with its own name; a quoted one cannot be told
+/// and counts as not lining up), the first `max` lines are shown and, when
+/// that is not the whole diff, every file not skipped, deleted or done is
+/// listed to read, supplied or not.
+/// A deleted file is never supplied: deletion wins.
 pub fn fit(
     diff: &str,
     names: &[String],
@@ -172,13 +179,22 @@ pub fn fit(
     let skipped: Vec<String> = skipped.into_iter().cloned().collect();
     let pick = |l: &[String]| -> Vec<String> {
         rest.iter()
-            .filter(|n| l.contains(n) && !supply.contains(n))
+            .filter(|n| l.contains(n))
             .map(|n| (*n).clone())
             .collect()
     };
-    let (deleted, done) = (pick(deleted), pick(done));
+    let deleted = pick(deleted);
+    let done: Vec<String> = pick(done)
+        .into_iter()
+        .filter(|n| !supply.contains(n))
+        .collect();
     let listed = |n: &String| deleted.contains(n) || done.contains(n);
-    if chunks.len() != names.len() {
+    let aligned = chunks.len() == names.len()
+        && chunks
+            .iter()
+            .zip(names)
+            .all(|(c, n)| c.first().is_some_and(|h| h.ends_with(&format!(" b/{n}"))));
+    if !aligned {
         let cut = lines > max;
         let unshown: Vec<String> = if cut {
             rest.into_iter().filter(|n| !listed(n)).cloned().collect()
@@ -194,11 +210,13 @@ pub fn fit(
             skipped,
             deleted,
             done,
+            supplied: Vec::new(),
         };
     }
     let mut shown: Vec<&str> = Vec::new();
     let mut unshown = Vec::new();
     let mut sizes = Vec::new();
+    let mut supplied = Vec::new();
     let mut used = 0;
     let (first, rest): (Vec<_>, Vec<_>) = chunks
         .into_iter()
@@ -211,6 +229,7 @@ pub fn fit(
         // Supplied files do not use up the brief's lines.
         if supply.contains(name) {
             shown.extend(c);
+            supplied.push(name.clone());
         } else if used + c.len() <= max {
             used += c.len();
             shown.extend(c);
@@ -228,6 +247,7 @@ pub fn fit(
         skipped,
         deleted,
         done,
+        supplied,
     }
 }
 
@@ -417,6 +437,7 @@ mod tests {
             skipped: Vec::new(),
             deleted: Vec::new(),
             done: Vec::new(),
+            supplied: Vec::new(),
         };
         let b = super::batches(&s, "B", "T");
         assert_eq!(
@@ -471,5 +492,25 @@ mod tests {
         // Even when the diff and its names do not line up.
         let s = fit(DIFF, &names()[..2], 1, given, |_| false);
         assert_eq!(s.unshown, ["a.txt"]);
+    }
+
+    #[test]
+    fn only_a_whole_supplied_diff_counts_and_deletion_wins_over_supply() {
+        let asked = ["b.txt".to_string(), "c.txt".to_string()];
+        let deleted = ["c.txt".to_string()];
+        let given = Given {
+            supply: &asked,
+            done: &[],
+            deleted: &deleted,
+        };
+        let s = fit(DIFF, &names(), 3, given, |_| false);
+        assert_eq!(s.supplied, ["b.txt"]);
+        assert_eq!(s.deleted, ["c.txt"]);
+        // Names that do not match their chunks: nothing counts as supplied,
+        // and every live file stays to read.
+        let wrong = ["a.txt", "c.txt", "b.txt"].map(String::from).to_vec();
+        let s = fit(DIFF, &wrong, 3, sup(&asked[..1]), |_| false);
+        assert!(s.supplied.is_empty());
+        assert_eq!(s.unshown, ["a.txt", "c.txt", "b.txt"]);
     }
 }

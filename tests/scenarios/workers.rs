@@ -1834,6 +1834,44 @@ verify verdict fail tests c.txt:1 nothing runs it
 }
 
 #[test]
+fn a_brief_too_big_for_the_engine_is_never_sent_and_parks_its_issue_uncharged() {
+    // A review brief of 2.8 MB went to an engine with a 1M-token context:
+    // it refused it at once and the issue waited with "the engine exited
+    // with code 1" (2026-12-15). Now no engine starts with a brief over the
+    // context less the margin, whatever the job; its issue is parked as an
+    // aiq fault with the cause, not charged, and not tried again by itself.
+    let t = T::tenant("unfit");
+    t.with_engine("workers = 1\ncontext_tokens = 1000\ncontext_margin_tokens = 900\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write a.txt alpha\nbuild commit\nbuild check test:Read.Works\n",
+    )
+    .unwrap();
+    let a = t.ready("Too big", "its brief is over two hundred bytes long");
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "blocked");
+    let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
+    assert!(reason.starts_with("aiq fault: its build job "), "{reason}");
+    assert!(reason.contains("not started: its brief ("), "{reason}");
+    assert!(
+        reason.contains("does not fit the engine's context (100 tokens"),
+        "{reason}"
+    );
+    assert!(reason.contains("not charged to the work"), "{reason}");
+    // A tick later it is still parked, and no engine ever ran.
+    t.aiq(&["tick"]);
+    assert_eq!(t.issue(&a)["issue"]["state"], "blocked");
+    let ran = std::fs::read_dir(&t.dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("engine.ctl.brief.")
+        });
+    assert!(!ran, "an engine was started");
+}
+
+#[test]
 fn a_deleted_file_needs_no_reading_and_its_review_passes() {
     // A deleted file is never one to read: two passing reviews were
     // refused for 43 deleted files looked at as a folder, and the diff

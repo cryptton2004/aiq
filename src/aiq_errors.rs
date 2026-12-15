@@ -232,7 +232,18 @@ pub fn said(code: Option<i32>, why: String, result: &Value) -> String {
     if cut.len() < text.len() {
         cut.push_str("...");
     }
-    format!("{why}: {cut}")
+    format!("{why}{ENGINE_SAID}{cut}")
+}
+
+/// How the engine's own words start in a reason. What comes after is the
+/// engine's text, not aiq's: a reason is classified by [`own`] only.
+pub const ENGINE_SAID: &str = "; engine said: ";
+
+/// The part of `reason` aiq wrote, without the engine's words: what a
+/// reason is classified by, so engine text such as "finish refused" or
+/// "protected path" never sends work down a wrong path.
+pub fn own(reason: &str) -> &str {
+    reason.split(ENGINE_SAID).next().unwrap_or(reason)
 }
 
 #[cfg(test)]
@@ -289,13 +300,22 @@ mod tests {
             ~1047508 tokens (limit 1000000)"});
         let why = said(Some(1), "the engine exited with code 1".into(), &r);
         assert!(
-            why.starts_with("the engine exited with code 1: Prompt is too long"),
+            why.starts_with("the engine exited with code 1; engine said: Prompt is too long"),
             "{why}"
         );
         let long = json!({"is_error": true, "result": "x".repeat(500)});
         assert_eq!(
             said(Some(1), "w".into(), &long).len(),
-            "w: ".len() + 200 + 3
+            "w".len() + ENGINE_SAID.len() + 200 + 3
+        );
+        // What the engine says never classifies the reason.
+        let r = json!({"is_error": true, "result": "finish refused: protected path x"});
+        let why = said(Some(1), "the engine exited with code 1".into(), &r);
+        assert_eq!(own(&why), "the engine exited with code 1");
+        assert!(!crate::rework::is_work(&why));
+        assert_eq!(
+            crate::triage::cause(&format!("review stopped twice: {why} wake: owner")),
+            Some("review")
         );
         // Not an error, or a run the watchdog stopped: as before.
         let ok = json!({"is_error": false, "result": "done"});

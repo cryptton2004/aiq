@@ -92,6 +92,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         Some(cut) if code == Some(0) => cut,
         _ => crate::aiq_errors::said(code, why, &usage.2),
     };
+    // A brief the engine could not take: parked, not collected (crate::context).
+    let refused = crate::context::refused(code, &why, &usage.2);
     let seen = json!({"engine_result": usage.2, "digest": digest});
     let aiq_error = crate::aiq_errors::classify(code, &log, &seen);
     // A rework of a red gate: its failing tests again, before the review.
@@ -105,7 +107,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     }
     db::write(&c, |c| {
         c.execute(
-            "UPDATE jobs SET state = 'exited', code = ?1, ended = ?2, tokens_in = ?3,
+            "UPDATE jobs SET state = ?13, code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
                     '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10,
                     '$.aiq_error', ?11, '$.recheck_result', json(?12))
@@ -122,7 +124,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 digest.to_string(),
                 last_context(&log),
                 aiq_error,
-                recheck.to_string()
+                recheck.to_string(),
+                if refused { "unfit" } else { "exited" }
             ],
         )
         .db()?;
@@ -473,6 +476,7 @@ pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
         "subagent_tokens": sub.json(),
         "result": r["result"].as_str().map(|s| s.chars().take(2000).collect::<String>()),
         "is_error": r["is_error"],
+        "terminal_reason": r["terminal_reason"],
     });
     if !r["usage"].is_object() && !after && stretches == 1 {
         return (None, None, keep);

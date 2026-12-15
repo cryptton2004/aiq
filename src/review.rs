@@ -110,7 +110,7 @@ pub fn pick(cfg: &Config, tier: &str) -> (String, String) {
 }
 
 /// What a review round takes from the rounds before it.
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 pub struct Carry {
     /// Files an earlier round left unread, shown in this one's brief whole.
     pub supply: Vec<String>,
@@ -119,6 +119,29 @@ pub struct Carry {
     pub supplied_before: Vec<String>,
     /// Files earlier passing rounds proved read: listed, not required.
     pub done: Vec<String>,
+    /// The change (base, tip) the earlier rounds read: credit and the
+    /// supply history hold for that change only.
+    pub change: (String, String),
+}
+
+impl Carry {
+    /// What holds for a round of the change `(base, tip)`: after a new
+    /// submission, nothing read or supplied before counts.
+    fn for_change(&self, base: &str, tip: &str) -> Carry {
+        if self.change == (base.to_string(), tip.to_string()) {
+            return Carry {
+                supply: self.supply.clone(),
+                supplied_before: self.supplied_before.clone(),
+                done: self.done.clone(),
+                change: self.change.clone(),
+            };
+        }
+        Carry {
+            supply: self.supply.clone(),
+            change: (base.to_string(), tip.to_string()),
+            ..Carry::default()
+        }
+    }
 }
 
 /// Starts one review job. `refute` makes it a refutation pass (the
@@ -194,14 +217,19 @@ fn launch_one(
         })
         .collect();
     let verdict = logs.join("verdict.txt");
-    let (text, unshown) = match refute {
+    let carry = &carry.for_change(&base, &tip);
+    let (text, unshown, supplied) = match refute {
         None => {
-            let (brief, unshown) =
+            let (brief, unshown, supplied) =
                 crate::brief::review(repo, cfg, ait, &show, (&base, &tip), &verdict, &dir, carry)?;
             let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
-            (brief, unshown)
+            (brief, unshown, supplied)
         }
-        Some((f, _)) => (refute_brief(&show, &base, &tip, f, &verdict), Vec::new()),
+        Some((f, _)) => (
+            refute_brief(&show, &base, &tip, f, &verdict),
+            Vec::new(),
+            Vec::new(),
+        ),
     };
     let text = text + &crate::skills::section("verify", &pack, &words);
     let brief_path = logs.join("brief.md");
@@ -239,7 +267,8 @@ fn launch_one(
         "findings": refute.map(|r| r.0).unwrap_or_default(),
         "partial": refute.map(|r| r.1).unwrap_or_default(),
         "unshown": unshown,
-        "supplied": carry.supply,
+        "supplied": supplied,
+        "supply_asked": carry.supply,
         "supplied_before": carry.supplied_before,
         "read_before": carry.done,
     });

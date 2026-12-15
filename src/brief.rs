@@ -286,7 +286,7 @@ pub fn review(
     verdict: &Path,
     dir: &Path,
     carry: &crate::review::Carry,
-) -> Result<(String, Vec<String>)> {
+) -> Result<(String, Vec<String>, Vec<String>)> {
     let issue = &show["issue"];
     let id = issue["id"].as_str().unwrap_or("");
     let title = issue["title"].as_str().unwrap_or("");
@@ -394,7 +394,7 @@ pub fn review(
         t.push_str(text.trim_end());
         t.push('\n');
     }
-    Ok((t, split.unshown))
+    Ok((t, split.unshown, split.supplied))
 }
 
 /// The owner's rulings on the issue, for its review: each `answer:` or
