@@ -1309,6 +1309,13 @@ protected path, the breaker, approvals or spend.
 - The planner writes `child: <title> | <outcome> | <criterion>; ...`,
   `needs: <n> <m>`, `answer: <text>` or `owner: <question>` lines to
   `AIQ_PLAN`. `owner:`, or nothing usable, blocks the issue for you.
+- A child line may end with `| review: <tier>`: `light` when a reviewer
+  only has to confirm mechanical work (comment wording, renames, moves, a
+  rule a named check proves), `deep` when it must judge behaviour or design.
+  aiq files it as the child's ait `reviewer`, so its review runs on that
+  tier (still never on the builder's own model; a high-risk issue still
+  gets its second pass). A name that is not a tier is ignored: the default
+  applies.
 - Children are filed in the parent's id group; when that group has no free
   number left, ait places them in another (`--group auto`), as it does for
   reviews. They are filed planned and made ready only once all of them and

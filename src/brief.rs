@@ -474,9 +474,10 @@ pub fn frame(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) ->
             "\n## How to finish\n\nSplit this outcome into small issues a worker can each build and prove with a test. \
              Together they deliver this outcome and nothing beyond it. Write to `{}` one line per issue, \
              and one line per dependency:\n\n```\nchild: <title> | <outcome, one line> | <criterion>; <criterion>\nneeds: <n> <m>\n```\n\n\
-             (`needs: 2 1`: the second needs the first.) When only the owner can decide how, write \
-             `owner: <the question>` instead. Then stop.\n",
-            out.display()
+             (`needs: 2 1`: the second needs the first.) {} When only the owner can decide how, \
+             write `owner: <the question>` instead. Then stop.\n",
+            out.display(),
+            crate::frame_plan::REVIEW_HELP
         ));
     }
     t.push_str(&crate::tooling::brief(cfg, &repo.root));

@@ -14,6 +14,7 @@ mod install;
 mod integrate;
 mod publish;
 mod restart;
+mod review_tier;
 mod rework;
 mod tooling;
 mod workers;

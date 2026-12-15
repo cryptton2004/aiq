@@ -32,6 +32,11 @@ fn names(cfg: &Config) -> Vec<String> {
     v
 }
 
+/// Whether `name` is a tier (built-in or `tier.<name>`).
+pub fn is_tier(cfg: &Config, name: &str) -> bool {
+    names(cfg).iter().any(|n| n == name)
+}
+
 /// `want` as a tier: itself when it is one; else the tier whose engine,
 /// model or `engine:model` it names (`fallback` first when that one
 /// matches); else `fallback`.

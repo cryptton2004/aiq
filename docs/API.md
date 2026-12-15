@@ -262,7 +262,11 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-16, api 1 (latest)**: effort per tier (feature `effort-per-tier`).
+- **2026-12-16, api 1 (latest)**: the planner picks the review tier
+  (feature `planner-review-tier`). A planner's `child:` line may end with
+  `| review: <tier>`; aiq files a known tier as the child's ait `reviewer`
+  (`ait add --reviewer`), and its review runs on that tier.
+- **2026-12-16, api 1**: effort per tier (feature `effort-per-tier`).
   New keys `effort.<tier>` (`light`, `standard`, `deep`, `frame`, `triage`
   and any `tier.<name>`): `low`, `medium` (default), `high`, `xhigh`, `max`
   or `engine`. A bad value is a config error (exit code of a config error,

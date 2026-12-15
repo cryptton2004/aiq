@@ -45,6 +45,7 @@ mod faults;
 mod features;
 mod flaky;
 mod frame;
+mod frame_plan;
 mod gate;
 mod gate_times;
 mod gatemem;

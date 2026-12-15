@@ -72,5 +72,6 @@ pub const FEATURES: &[&str] = &[
     "gate-admission",
     "codex-usage",
     "effort-per-tier",
+    "planner-review-tier",
     "check-proof",
 ];
