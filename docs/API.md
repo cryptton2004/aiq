@@ -261,7 +261,16 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-15, api 1 (latest)**: briefs that cannot fit the engine
+- **2026-12-16, api 1 (latest)**: a review that ends the way the last
+  review of the same submission did (no verdict, a verdict aiq cannot use,
+  or no fewer files left unread), across an owner's release too, is
+  `blocked` at once with the new reason `review ended the same way twice:
+  <why> wake: owner` (row `blocked`, event `verify` `blocked` with `repeat:
+  true`); triage treats it like `review stopped twice`. Triage whose
+  `tier.triage` model built or reviewed the issue now runs on `tier.deep`'s
+  or `tier.standard`'s model instead of being `skipped`; the skip reason now
+  names all three tiers. Feature `same-end-stops`.
+- **2026-12-15, api 1**: briefs that cannot fit the engine
   (feature `brief-fits`). New keys `context_tokens` (default 1000000,
   `context_tokens.<model>` per model) and `context_margin_tokens` (default
   150000). A job whose brief, counted at one token per two bytes, is over

@@ -67,4 +67,5 @@ pub const FEATURES: &[&str] = &[
     "gate-flaky-file",
     "approve-starts",
     "brief-fits",
+    "same-end-stops",
 ];

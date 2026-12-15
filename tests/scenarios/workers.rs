@@ -1834,6 +1834,66 @@ verify verdict fail tests c.txt:1 nothing runs it
 }
 
 #[test]
+fn a_review_that_ends_the_same_way_again_waits_for_the_owner_at_once() {
+    // One change's review ran eight times on a strong model, in two rounds
+    // of four after the owner released the first block, each ending the
+    // same way (2026-12-15). A review that ends as the one before it did
+    // waits for the owner, and after a release one more such end is enough.
+    let t = T::tenant("repeat");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write r.txt r\nbuild commit\nbuild check test:R.Works\nverify exit 1\n",
+    )
+    .unwrap();
+    let a = t.ready("Repeat", "it repeats");
+    let o = t.tick_until(&[], |o| {
+        o.json["workers"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|r| r["kind"] == "verify"))
+    });
+    let rev = o.json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "verify")
+        .unwrap()["issue"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.tick_until(&[], |_| t.issue(&rev)["issue"]["state"] == "blocked");
+    let reason = t.issue(&rev)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.starts_with("review ended the same way twice: it wrote no verdict")
+            && reason.ends_with("wake: owner"),
+        "{reason}"
+    );
+    let reviews = || {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={rev} attempt=")))
+            .count()
+    };
+    assert_eq!(reviews(), 2);
+    // The owner releases it unchanged: it ends the same way once more and
+    // is back with the owner, not run four times again.
+    t.ait_ok(&["release", &rev, "--force"]);
+    t.ait_ok(&["state", &rev, "ready", "--reason", "owner retry", "--force"]);
+    t.tick_until(&[], |_| {
+        t.issue(&rev)["issue"]["state"] == "blocked" && reviews() >= 3
+    });
+    for _ in 0..3 {
+        t.aiq(&["tick"]);
+    }
+    assert_eq!(reviews(), 3, "{:?}", t.engine_calls());
+    assert_eq!(t.issue(&rev)["issue"]["state"], "blocked");
+    assert_eq!(t.issue(&a)["issue"]["state"], "in_review");
+}
+
+#[test]
 fn a_brief_too_big_for_the_engine_is_never_sent_and_parks_its_issue_uncharged() {
     // A review brief of 2.8 MB went to an engine with a 1M-token context:
     // it refused it at once and the issue waited with "the engine exited

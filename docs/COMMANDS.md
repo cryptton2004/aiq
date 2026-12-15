@@ -138,7 +138,7 @@ own config.
 | `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions |
 | `triage_jobs` | `off`; `on` sends the stops listed under "Triage jobs" to a triage worker before they wait on the owner |
 | `triage_max` | `2`; triage jobs per issue in all, whatever their causes |
-| `tier.triage` / `timeout.triage` / `budget.triage` / `pack.triage` | `claude:opus` / `15` / `300000` / none (triage jobs; the model must differ from the one that last built or reviewed the issue) |
+| `tier.triage` / `timeout.triage` / `budget.triage` / `pack.triage` | `claude:opus` / `15` / `300000` / none (triage jobs; the model must differ from the one that last built or reviewed the issue, else `tier.deep`'s or `tier.standard`'s is used) |
 | `frame_when_idle` | `on`: a worker slot left free after every buildable issue has started plans the next issue `ait next --frame` offers; `off` turns it off |
 | `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) |
 | `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) |
@@ -1230,7 +1230,8 @@ inside a worker (`AIQ_JOB_TOKEN` set).
 
 With `triage_jobs = on` (off by default), a `blocked` issue whose reason
 is one of these stops gets one triage job before it waits on the owner:
-`build stopped twice: ...`, `review stopped twice: ...`, `finish refused
+`build stopped twice: ...`, `review stopped twice: ...`, `review ended the
+same way twice: ...`, `finish refused
 [<cause>]: ...` (not a protected path, and not `[review]`: a failed-review
 block stays with the owner, as triage's ruling only sent it back for yet
 another round), `aiq fault: ...`, and a
@@ -1261,8 +1262,9 @@ protected path, the breaker, approvals or spend.
 - **Caps.** `triage_max` jobs per issue, `timeout.triage`,
   `budget.triage`, free worker slots only. A job lost to aiq's fault is
   not counted and runs again, up to `fault_retries`. If `tier.triage`
-  resolves to the model that last built or reviewed the issue, no job
-  starts (row `skipped`).
+  resolves to the model that last built or reviewed the issue, triage runs
+  on `tier.deep`'s model, or else `tier.standard`'s, whichever differs; only
+  when all three are that model does no job start (row `skipped`).
 - **Waits on me.** "Decided for you" lists the rulings of the last 3
   days, each with Overrule: while the issue is not done, it goes back to
   `blocked` with the stop it had (`the owner overruled triage job <n>:
@@ -1606,6 +1608,16 @@ issue is in review is reviewed by a headless worker:
   worker that vanished" above).
 - A reviewer that leaves no usable verdict is started once more, fresh; a
   second time the review is `blocked ... wake: owner`.
+- **The same end twice waits for you at once.** Each review that ends
+  without a usable verdict records how (`no-verdict`, `bad-verdict`, or
+  `unread` with how many files it left unread). When a review ends the way
+  the last review of the same submission did, with nothing gained (for
+  unread files: no fewer of them), it neither runs another round nor starts
+  fresh: it is `blocked` with `review ended the same way twice: <why> wake:
+  owner`, uncharged (event `verify` `blocked` with `repeat: true`). This
+  holds across your release of a blocked review: released unchanged, one
+  more such end is enough to bring it back to you. A new submission starts
+  over.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
   `risk-high` fails, a second fresh job (same session, `AIQ_KIND=refute`)
   gets only the change and the numbered findings and writes `upheld: <n>`

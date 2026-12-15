@@ -3,7 +3,7 @@
 //! aiq checks it and applies it once, or leaves the stop with the owner.
 //!
 //! - **Which stops.** Only these, from a `blocked` issue's reason: a build
-//!   stopped twice, a review stopped twice, a finish refused twice (any cause
+//!   stopped twice, a review stopped twice (or ended the same way twice), a finish refused twice (any cause
 //!   but a protected path or a failed review), an issue parked as an aiq fault, and a builder's
 //!   question while planning jobs are off (with them on, the planner takes
 //!   it: each question goes to one of the two, once). Never an owner stop, a
@@ -23,7 +23,8 @@
 //! - **Caps.** `triage_max` jobs per issue in all (any causes), tokens
 //!   `budget.triage`, minutes `timeout.triage`, and free worker slots only.
 //!   Its model (`tier.triage`) must differ from the one that built or
-//!   reviewed the issue, or it does not start.
+//!   reviewed the issue; when it does not, `tier.deep`'s and then
+//!   `tier.standard`'s are tried, and it starts only on one that differs.
 //!
 //! What triage decided is listed on Waits on me under "Decided for you",
 //! where the owner can overrule it; it never counts toward the badge or
@@ -62,7 +63,9 @@ pub fn cause(reason: &str) -> Option<&'static str> {
     }
     if r.starts_with("build stopped twice:") {
         Some("build")
-    } else if r.starts_with("review stopped twice:") {
+    } else if r.starts_with("review stopped twice:")
+        || r.starts_with("review ended the same way twice:")
+    {
         Some("review")
     } else if r.starts_with("finish refused [gate-red]") {
         Some("gate-red")
@@ -126,6 +129,18 @@ fn worker_model(repo: &Repo, cfg: &Config, id: &str) -> Result<String> {
         .unwrap_or_else(|| review::pick(cfg, "standard").1))
 }
 
+/// The engine and model a triage runs on: `tier.triage`'s, or, when that
+/// is the model that worked on the issue (`worked`), the first of
+/// `tier.deep` and `tier.standard` that is not. `None` when all are: a
+/// review skipped triage that way twice and the owner got both stops
+/// (2026-12-15).
+pub fn model_for(cfg: &Config, worked: &str) -> Option<(String, String)> {
+    ["triage", "deep", "standard"]
+        .into_iter()
+        .map(|t| review::pick(cfg, t))
+        .find(|(_, m)| m != worked)
+}
+
 /// Triage jobs for the slots left free, up to `slots`.
 pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
@@ -161,16 +176,17 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
         {
             continue;
         }
-        let (engine, model) = review::pick(cfg, "triage");
-        if model == worker_model(repo, cfg, id)? {
+        let worked = worker_model(repo, cfg, id)?;
+        let Some((engine, model)) = model_for(cfg, &worked) else {
             let why = format!(
-                "not triaged: tier.triage uses {model}, the model that worked on it; triage needs another"
+                "not triaged: tier.triage, tier.deep and tier.standard all use {worked}, the model \
+                 that worked on it; triage needs another"
             );
             db::kv_set(&c, &repo.project, &key(id), reason)?;
             events::append(repo, Some(id), "triage", "skipped", json!({"reason": why}))?;
             rows.push(json!({"issue": id, "kind": "triage", "state": "skipped", "reason": why}));
             continue;
-        }
+        };
         rows.push(launch_one(
             ait, repo, cfg, id, reason, cause, &engine, &model,
         )?);
@@ -449,5 +465,22 @@ mod tests {
         assert!(!actions("fault").contains(&"decided"));
         assert!(actions("gate-red").contains(&"regate"));
         assert!(!actions("finish").contains(&"regate"));
+        assert_eq!(
+            cause("review ended the same way twice: it wrote no verdict wake: owner"),
+            Some("review")
+        );
+    }
+
+    #[test]
+    fn triage_takes_another_tier_when_its_own_did_the_work() {
+        let cfg = Config::from_text("").unwrap();
+        assert_eq!(model_for(&cfg, "sonnet").unwrap().1, "opus");
+        // Opus reviewed it: triage runs on the standard tier's model.
+        assert_eq!(model_for(&cfg, "opus").unwrap().1, "sonnet");
+        let one = Config::from_text(
+            "tier.triage = claude:opus\ntier.deep = claude:opus\ntier.standard = claude:opus\n",
+        )
+        .unwrap();
+        assert!(model_for(&one, "opus").is_none());
     }
 }

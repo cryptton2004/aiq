@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 mod collect;
 mod read;
+mod repeat;
 mod rounds;
 mod verdict;
 

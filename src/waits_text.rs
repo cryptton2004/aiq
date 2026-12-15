@@ -210,6 +210,10 @@ pub fn blocked(repo: &Repo, cfg: &Config, id: &str, ask: &str) -> Result<Value> 
             "review stopped twice:",
             format!("The review of {id} stopped twice"),
         ),
+        (
+            "review ended the same way twice:",
+            format!("The review of {id} ended the same way twice"),
+        ),
     ] {
         if let Some(msg) = ask.strip_prefix(prefix) {
             return Ok(shaped(head, msg, repeat));
