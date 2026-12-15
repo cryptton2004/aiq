@@ -629,9 +629,16 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let v = t.ready("Advised", "it is done");
     let o = t.tick_until(&fast, |o| state(o, &v) == "resumed");
     let why = worker(&o, &v).unwrap()["reason"].as_str().unwrap();
+    // Both stretches (6,000,000) plus the brief, which the live count adds
+    // at a token per two bytes (a brief of a few kilobytes).
+    let read: i64 = why
+        .strip_prefix("stopped at the token ceiling: ")
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{why}"));
+    assert!((6_000_000..6_010_000).contains(&read), "{why}");
     assert!(
-        why.starts_with("stopped at the token ceiling: 6000")
-            && why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
+        why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
         "{why}"
     );
     // Killed after one stretch's result and another request, the job
