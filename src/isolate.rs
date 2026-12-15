@@ -90,6 +90,39 @@ pub fn sweeps(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
+/// How often a project with no workers is swept: its claims and folders
+/// change only when someone works on it by hand.
+const IDLE_SWEEP_MS: i64 = 30 * 60 * 1000;
+
+/// Whether this pass sweeps the project: always while it has workers
+/// (`workers` above 0) or any job of aiq's is open, else once every
+/// [`IDLE_SWEEP_MS`]. A project with no workers swept on every tick ran
+/// all of aiq's ait timeouts at memory peaks and held the other project's
+/// dispatch (2026-12-14).
+pub fn sweep_due(repo: &Repo, cfg: &Config) -> Result<bool> {
+    if cfg.num("workers")? > 0 {
+        return Ok(true);
+    }
+    let c = db::open()?;
+    let open: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE project = ?1
+             AND state IN ('starting', 'running', 'exited', 'paused', 'unfit')",
+            params![repo.project],
+            |r| r.get(0),
+        )
+        .db()?;
+    let now = events::now_i64();
+    let last = db::kv_get(&c, &repo.project, "swept_at")?
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    if open == 0 && now - last < IDLE_SWEEP_MS {
+        return Ok(false);
+    }
+    db::kv_set(&c, &repo.project, "swept_at", &now.to_string())?;
+    Ok(true)
+}
+
 /// Runs one step of a tick (a sweep, a start): its rows, or on an error
 /// that error's row, logged, so the tick goes on.
 pub fn step(

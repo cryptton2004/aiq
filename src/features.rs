@@ -68,4 +68,5 @@ pub const FEATURES: &[&str] = &[
     "approve-starts",
     "brief-fits",
     "same-end-stops",
+    "one-list-per-pass",
 ];

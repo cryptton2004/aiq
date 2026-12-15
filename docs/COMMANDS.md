@@ -2048,7 +2048,21 @@ Every ait call aiq makes has a time limit: 120 seconds for routine calls
 (claims, notes, state changes, show, list, next), none for maintenance
 (`ait backup`, `ait check`, and a list of every issue with `--all`). A
 call that runs past its limit is stopped and fails with `AIT_TIMEOUT`
-(retryable); what it was asked may or may not have happened. A review's verdict is
+(retryable); what it was asked may or may not have happened.
+
+**One list per scheduling pass.** Within one scheduling pass of a
+project, every plain `ait list` (by state, type, prefix, claimed, stale,
+`--all`, `--limit`) is answered from one `ait list --all` made for that
+pass (a 120-second limit), filtered the way ait filters it. Nothing is
+kept after the pass, and any write aiq makes during it makes the next list
+ask ait again. `next`, `show` and every write still go to ait each time.
+A project with `workers = 0` and no job of aiq's open is swept (claims,
+stale claims, leftover folders) once every 30 minutes instead of on every
+tick. Each ait launch at a memory peak could stall up to its limit; a
+tick that made a dozen of them took up to 9 minutes and held the other
+project on the dispatch lock (`BUSY`).
+
+A review's verdict is
 recorded as collected only after the tracker took it: a failed or
 stopped tracker call leaves it to be collected again on the next tick,
 which picks up where the tracker stands.

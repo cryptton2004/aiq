@@ -46,6 +46,11 @@ impl Ait {
         a
     }
 
+    /// Which tracker this is: ait's command line and the folder it runs in.
+    pub fn tracker(&self) -> String {
+        format!("{:?}|{}", self.words, self.dir.display())
+    }
+
     /// The same ait, writing as `session`.
     pub fn as_session(&self, session: &str) -> Ait {
         let mut a = self.clone();
@@ -67,6 +72,16 @@ impl Ait {
     /// Under `aiq serve`, a read is answered from memory while the tracker
     /// has not changed since (see `cache`).
     pub fn call(&self, args: &[&str]) -> Result<Value> {
+        // During a scheduling pass, a plain list comes from the pass's one
+        // `ait list --all` (crate::ait_snap); a write drops that list.
+        if let Some(v) = crate::ait_snap::answer(&self.tracker(), args, || {
+            self.run_for(&["list", "--all", "--limit", "100000"], Some(ROUTINE))
+        }) {
+            return v;
+        }
+        if !cache::is_read(args) {
+            crate::ait_snap::written();
+        }
         if !cache::on() {
             return self.run(args);
         }

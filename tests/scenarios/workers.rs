@@ -1894,6 +1894,36 @@ fn a_review_that_ends_the_same_way_again_waits_for_the_owner_at_once() {
 }
 
 #[test]
+fn a_project_with_no_workers_is_swept_every_half_hour_not_every_tick() {
+    // A project with no workers was swept on every tick: all of aiq's ait
+    // timeouts at memory peaks were its sweeps, and they held the other
+    // project's dispatch (2026-12-14). With `workers = 0` its claims are
+    // swept on the first tick, then not again for 30 minutes.
+    let t = T::tenant("quiet");
+    t.with_engine("workers = 0\nneeds_you_max = 100\n");
+    let orphan = |title: &str| {
+        let k = t.ready(title, "it waits");
+        let ks = format!("aiq-build-{k}");
+        t.ait_as(&ks, &["claim", &k]);
+        t.ait_as(
+            &ks,
+            &["state", &k, "blocked", "--reason", "gone wake: owner"],
+        );
+        k
+    };
+    let first = orphan("First");
+    t.aiq_cfg(&["tick"]);
+    assert!(t.issue(&first)["claim"]["session"].is_null());
+    let second = orphan("Second");
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(
+        t.issue(&second)["claim"]["session"],
+        format!("aiq-build-{second}"),
+        "swept again within 30 minutes"
+    );
+}
+
+#[test]
 fn a_brief_too_big_for_the_engine_is_never_sent_and_parks_its_issue_uncharged() {
     // A review brief of 2.8 MB went to an engine with a 1M-token context:
     // it refused it at once and the issue waited with "the engine exited

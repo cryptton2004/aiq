@@ -269,7 +269,11 @@ part of the contract yet.
   true`); triage treats it like `review stopped twice`. Triage whose
   `tier.triage` model built or reviewed the issue now runs on `tier.deep`'s
   or `tier.standard`'s model instead of being `skipped`; the skip reason now
-  names all three tiers. Feature `same-end-stops`.
+  names all three tiers. Feature `same-end-stops`. A scheduling pass
+  answers its plain lists from one `ait list --all` (no longer from one
+  ait call each), and a project with `workers = 0` and no open job is
+  swept once every 30 minutes (its `aiq tick` rows show sweeps only then).
+  Feature `one-list-per-pass`.
 - **2026-12-15, api 1**: briefs that cannot fit the engine
   (feature `brief-fits`). New keys `context_tokens` (default 1000000,
   `context_tokens.<model>` per model) and `context_margin_tokens` (default
