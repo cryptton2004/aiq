@@ -69,6 +69,7 @@ listed:
 | `tooling-approval` | `tooling_label`; tooling work is skipped (`tooling work waits for the owner's go ...`) until `aiq approve <ID>`, the `approve` action or a delegation (`owner` `approved` event; a `tooling` `waiting` event when first passed by); the Waits on me kind `Tooling to approve`; planning and retro jobs' `aiq:` lines as points with `kind: "aiq"`, the `point_noted` action and `points.noted` |
 | `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
+| `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is not started (reason `not started: its brief (...) does not fit the engine's context ...`), `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied_before` and `read_before`; an engine's own error text after `the engine exited with code N:` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -260,7 +261,23 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-14, api 1 (latest)**: `aiq approve <ID>` is enough on its own
+- **2026-12-15, api 1 (latest)**: briefs that cannot fit the engine
+  (feature `brief-fits`). New keys `context_tokens` (default 1000000,
+  `context_tokens.<model>` per model) and `context_margin_tokens` (default
+  150000). A job whose brief, counted at one token per two bytes, is over
+  the context less the margin is not started: it ends as a stopped job with
+  reason `not started: its brief (<size>, about <n> tokens) does not fit the
+  engine's context ...`. A review's deleted files are listed by name under
+  "Files deleted", never shown and never in its list to read. A review
+  round that left files unread is run again with as many of their diffs as
+  fit (reason `...; reviewed again with the diff of <n> of them in the
+  brief ...` when not all fit), while it supplies a file no earlier round
+  did; when none fits, the review is `blocked` with `review stopped: ...;
+  the brief with the unread files' diff (...) does not fit the reviewer's
+  context ... wake: owner`. A job's `why` adds the engine's own error text
+  (`the engine exited with code 1: Prompt is too long ...`, at most 200
+  characters) when its last result is an error.
+- **2026-12-14, api 1**: `aiq approve <ID>` is enough on its own
   to start an issue (feature `approve-starts`). An issue with the owner's
   go in aiq (its own or its direct parent's) is built when ready and
   planned when idea or planned, even when ait's approvals file does not

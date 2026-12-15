@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 mod collect;
 mod read;
+mod rounds;
 mod verdict;
 
 /// Open review children nobody holds, whose parent is in review.
@@ -68,7 +69,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             if ait.show(parent)?["issue"]["state"] != "in_review" {
                 return Ok(None);
             }
-            launch_one(ait, repo, cfg, &rev, 1, 0, None, &[]).map(Some)
+            launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()).map(Some)
         })?;
         rows.extend(row);
     }
@@ -108,9 +109,21 @@ pub fn pick(cfg: &Config, tier: &str) -> (String, String) {
     (e.to_string(), m.to_string())
 }
 
+/// What a review round takes from the rounds before it.
+#[derive(Default)]
+pub struct Carry {
+    /// Files an earlier round left unread, shown in this one's brief whole.
+    pub supply: Vec<String>,
+    /// Files earlier rounds supplied: a round that would supply none
+    /// beyond these is not run, so the rounds always end.
+    pub supplied_before: Vec<String>,
+    /// Files earlier passing rounds proved read: listed, not required.
+    pub done: Vec<String>,
+}
+
 /// Starts one review job. `refute` makes it a refutation pass (the
-/// findings, and the files the review left unread); `supply` are files a
-/// first review left unread, shown in this one's brief whole.
+/// findings, and the files the review left unread); `carry` is what the
+/// rounds before this one leave it.
 #[allow(clippy::too_many_arguments)]
 fn launch_one(
     ait: &Ait,
@@ -120,7 +133,7 @@ fn launch_one(
     attempt: i64,
     stops: i64,
     refute: Option<(&[String], &[String])>,
-    supply: &[String],
+    carry: &Carry,
 ) -> Result<Value> {
     let rid = rev["id"].as_str().unwrap_or("");
     let parent = rev["parent"].as_str().unwrap_or("");
@@ -184,7 +197,7 @@ fn launch_one(
     let (text, unshown) = match refute {
         None => {
             let (brief, unshown) =
-                crate::brief::review(repo, cfg, ait, &show, (&base, &tip), &verdict, &dir, supply)?;
+                crate::brief::review(repo, cfg, ait, &show, (&base, &tip), &verdict, &dir, carry)?;
             let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
             (brief, unshown)
         }
@@ -226,7 +239,9 @@ fn launch_one(
         "findings": refute.map(|r| r.0).unwrap_or_default(),
         "partial": refute.map(|r| r.1).unwrap_or_default(),
         "unshown": unshown,
-        "supplied": supply,
+        "supplied": carry.supply,
+        "supplied_before": carry.supplied_before,
+        "read_before": carry.done,
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",

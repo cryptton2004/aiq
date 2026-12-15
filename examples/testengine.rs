@@ -137,6 +137,9 @@ fn main() {
             ["write", p, text @ ..] => {
                 let _ = std::fs::write(p, format!("{}\n", text.join(" ")));
             }
+            ["remove", p] => {
+                let _ = std::fs::remove_file(p);
+            }
             ["commit"] => {
                 let _ = Command::new("git").args(["add", "-A"]).status();
                 let _ = Command::new("git")

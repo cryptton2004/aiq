@@ -1834,6 +1834,50 @@ verify verdict fail tests c.txt:1 nothing runs it
 }
 
 #[test]
+fn a_deleted_file_needs_no_reading_and_its_review_passes() {
+    // A deleted file is never one to read: two passing reviews were
+    // refused for 43 deleted files looked at as a folder, and the diff
+    // then put into the brief overflowed the reviewer's context
+    // (2026-12-15). Past the brief's lines, b.txt's deletion is listed by
+    // name, the reviewer reads nothing, and its pass stands.
+    let t = T::tenant("deleted");
+    t.with_engine("workers = 1\nreview_diff_lines = 7\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write b.txt beta-old\nbuild commit\nbuild check test:Read.Works\n\
+         verify verdict pass\n",
+    )
+    .unwrap();
+    let b = t.ready("Add b", "b is there");
+    t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write a2.txt alpha-two\nbuild remove b.txt\nbuild commit\n\
+         build check test:Read.Works\nverify tool Bash git status\nverify verdict pass\n",
+    )
+    .unwrap();
+    let d = t.ready("Delete", "b is gone");
+    t.tick_until(&[], |_| t.issue(&d)["issue"]["state"] == "done");
+    let briefs: Vec<String> = std::fs::read_dir(&t.dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with("engine.ctl.brief."))
+        .filter(|n| {
+            std::fs::read_to_string(t.dir.join(n))
+                .unwrap()
+                .contains("## Files deleted")
+        })
+        .collect();
+    assert_eq!(briefs.len(), 1, "one review, never run again: {briefs:?}");
+    let gone = std::fs::read_to_string(t.dir.join(&briefs[0])).unwrap();
+    assert!(gone.contains("+alpha-two"), "{gone}");
+    assert!(gone.contains("- `b.txt`\n"), "{gone}");
+    assert!(!gone.contains("-beta-old"), "{gone}");
+    assert!(!gone.contains("## Files not shown above"), "{gone}");
+}
+
+#[test]
 fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let t = T::tenant("rework");
     // Reviews run a copy of the engine named claude, so aiq treats them as

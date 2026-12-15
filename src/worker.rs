@@ -53,10 +53,15 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         params![std::process::id(), job],
     )
     .db()?;
+    // A brief that cannot fit the engine's context is never sent: the
+    // engine would refuse it at once. The job ends as a stopped one, with
+    // the cause, and nothing spent.
+    let unfit = crate::context::unfit(&d);
     // A job placed on an agent: this process hands it over and waits.
-    let ended = match d["machine"].as_str() {
-        Some(m) => crate::relay::job(job, &d, m),
-        None => run(&d),
+    let ended = match (unfit, d["machine"].as_str()) {
+        (Some(why), _) => Ok((None, why, None)),
+        (None, Some(m)) => crate::relay::job(job, &d, m),
+        (None, None) => run(&d),
     };
     // Start-up is measured on fresh sessions only: a resumed one replays
     // its earlier conversation in its first request.
@@ -85,7 +90,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     let digest = crate::digest::of_log(&log);
     let why = match cut_short(&digest) {
         Some(cut) if code == Some(0) => cut,
-        _ => why,
+        _ => crate::aiq_errors::said(code, why, &usage.2),
     };
     let seen = json!({"engine_result": usage.2, "digest": digest});
     let aiq_error = crate::aiq_errors::classify(code, &log, &seen);
@@ -467,6 +472,7 @@ pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
         "complete": !after,
         "subagent_tokens": sub.json(),
         "result": r["result"].as_str().map(|s| s.chars().take(2000).collect::<String>()),
+        "is_error": r["is_error"],
     });
     if !r["usage"].is_object() && !after && stretches == 1 {
         return (None, None, keep);

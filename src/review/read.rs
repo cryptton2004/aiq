@@ -9,6 +9,10 @@
 //! An engine whose log holds tool calls but no tool results is judged by
 //! its commands' text, as before; one whose log holds no tool calls at all
 //! is taken at its word, from the verdict's `read:` lines.
+//!
+//! A file the reviewed change deletes never needs reading: there is
+//! nothing left of it but the deletion. Two passing reviews were refused
+//! for 43 deleted files they had looked at as a folder (2026-12-15).
 
 use serde_json::Value;
 use std::collections::HashMap;
@@ -50,13 +54,20 @@ impl Missing {
 
 /// The files of `unshown` (the job's list) that `log` (stream-json) does
 /// not show the reviewer reading; `read` are the verdict's `read:` lines.
-pub(super) fn missing(read: &[String], unshown: &Value, log: &str) -> Missing {
+/// A file `gone` says the change deleted is never missing.
+pub(super) fn missing(
+    read: &[String],
+    unshown: &Value,
+    log: &str,
+    gone: impl Fn(&str) -> bool,
+) -> Missing {
     let files: Vec<String> = unshown
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
         .map(path)
+        .filter(|f| !gone(f))
         .collect();
     let log = Log::parse(log);
     let (by, files): (&'static str, Vec<String>) = if log.logs_results {
@@ -327,18 +338,20 @@ mod tests {
     }
 
     fn gone(log: &[String], unshown: serde_json::Value) -> Vec<String> {
-        missing(&[], &unshown, &log.join("\n")).files
+        missing(&[], &unshown, &log.join("\n"), |_| false).files
     }
 
     #[test]
     fn with_no_tool_log_the_read_lines_are_the_proof() {
         let unshown = json!(["src/b.rs", "c d.txt"]);
-        let m = missing(&["src/b.rs".into()], &unshown, "");
+        let m = missing(&["src/b.rs".into()], &unshown, "", |_| false);
         assert_eq!(m.files, ["c d.txt"]);
         assert!(m.why().contains("no `read:` line for 1"), "{}", m.why());
-        let m = missing(&["src/b.rs".into(), "c d.txt".into()], &unshown, "");
+        let m = missing(&["src/b.rs".into(), "c d.txt".into()], &unshown, "", |_| {
+            false
+        });
         assert!(m.files.is_empty());
-        assert!(missing(&[], &json!(null), "").files.is_empty());
+        assert!(missing(&[], &json!(null), "", |_| false).files.is_empty());
     }
 
     #[test]
@@ -413,7 +426,7 @@ mod tests {
     fn with_calls_but_no_results_the_commands_text_is_the_proof() {
         let unshown = json!(["src/b.rs", "data.txt"]);
         let log = [call("t1", "Bash", "command", "git status")];
-        let m = missing(&["src/b.rs".into()], &unshown, &log.join("\n"));
+        let m = missing(&["src/b.rs".into()], &unshown, &log.join("\n"), |_| false);
         assert!(m.why().starts_with("it never read 2 of"), "{}", m.why());
         let log = [
             call("t1", "Read", "file_path", "C:\\w\\src\\b.rs"),
@@ -429,5 +442,31 @@ mod tests {
         assert_eq!(gone(&log, unshown.clone()).len(), 2);
         let log = [call("t1", "Bash", "command", "git diff a1 b2")];
         assert!(gone(&log, unshown).is_empty());
+    }
+
+    #[test]
+    fn a_deleted_file_is_never_missing() {
+        // 43 deleted files looked at as a folder (`git diff --stat`), never
+        // as their own diff: the pass stands for them, and only the
+        // changed file left unread is missing.
+        let unshown = json!(["db/Old.gen.cs", "db\\Older.cs", "src/kept.rs"]);
+        let log = [
+            call("t1", "Bash", "command", "git diff --stat a b -- db"),
+            result("t1", " db/Old.gen.cs | 900 ------", false),
+        ];
+        let gone = |f: &str| f.starts_with("db/");
+        let m = missing(&[], &unshown, &log.join("\n"), gone);
+        assert_eq!(m.files, ["src/kept.rs"]);
+        // Every way of proving: commands only, or read lines only.
+        let log = [call("t1", "Bash", "command", "git status")];
+        assert_eq!(
+            missing(&[], &unshown, &log.join("\n"), gone).files,
+            ["src/kept.rs"]
+        );
+        assert!(
+            missing(&["src/kept.rs".into()], &unshown, "", gone)
+                .files
+                .is_empty()
+        );
     }
 }

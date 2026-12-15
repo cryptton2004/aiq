@@ -25,6 +25,7 @@ mod chart;
 mod claims;
 mod client;
 mod config;
+mod context;
 mod controls;
 mod costs;
 mod db;

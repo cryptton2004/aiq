@@ -218,6 +218,23 @@ pub fn tile(project: &str, now: i64) -> Result<Value> {
     }))
 }
 
+/// How an engine that ended itself (`code`) ended, with the text of its
+/// last result when that result is an error (`is_error`): "Prompt is too
+/// long", an API error, a usage limit. Without it a review stopped as
+/// "the engine exited with code 1" and the owner had to open its log
+/// (2026-12-15).
+pub fn said(code: Option<i32>, why: String, result: &Value) -> String {
+    let text = result["result"].as_str().map(str::trim).unwrap_or("");
+    if code.is_none() || result["is_error"] != true || text.is_empty() {
+        return why;
+    }
+    let mut cut: String = text.chars().take(200).collect();
+    if cut.len() < text.len() {
+        cut.push_str("...");
+    }
+    format!("{why}: {cut}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +281,25 @@ mod tests {
         for p in [lost, early, worked] {
             let _ = std::fs::remove_dir_all(p.parent().unwrap());
         }
+    }
+
+    #[test]
+    fn an_engine_errors_text_goes_into_its_reason() {
+        let r = json!({"is_error": true, "result": "Prompt is too long · the request is \
+            ~1047508 tokens (limit 1000000)"});
+        let why = said(Some(1), "the engine exited with code 1".into(), &r);
+        assert!(
+            why.starts_with("the engine exited with code 1: Prompt is too long"),
+            "{why}"
+        );
+        let long = json!({"is_error": true, "result": "x".repeat(500)});
+        assert_eq!(
+            said(Some(1), "w".into(), &long).len(),
+            "w: ".len() + 200 + 3
+        );
+        // Not an error, or a run the watchdog stopped: as before.
+        let ok = json!({"is_error": false, "result": "done"});
+        assert_eq!(said(Some(0), "w".into(), &ok), "w");
+        assert_eq!(said(None, "w".into(), &r), "w");
     }
 }
