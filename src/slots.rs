@@ -225,7 +225,13 @@ pub fn start(
                 .into_iter()
                 .filter(buildable)
                 .collect();
-            for issue in crate::policy::order(policy, ready.clone()) {
+            // Rework keeps its place in line once its claim has lapsed.
+            let line = crate::reworkq::first(
+                repo,
+                crate::policy::order(policy, ready.clone()),
+                crate::events::now_i64(),
+            )?;
+            for issue in line {
                 if busy >= workers {
                     break 'lane;
                 }

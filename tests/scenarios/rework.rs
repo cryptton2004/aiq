@@ -1,0 +1,70 @@
+//! Rework outcomes the owner sees as time from ready to main.
+
+use crate::common::{self, T};
+
+fn started(o: &common::Out, id: &str) -> bool {
+    o.json["workers"].as_array().is_some_and(|w| {
+        w.iter().any(|r| {
+            r["issue"] == id
+                && matches!(r["state"].as_str(), Some("started" | "rework" | "resumed"))
+        })
+    })
+}
+
+#[test]
+fn a_refused_issue_goes_before_newer_work_after_its_claim_lapsed() {
+    // In one week, 11 refused issues waited 4.6 to 66 hours for a slot
+    // while 91 first builds of newer issues started ahead of them: rework
+    // went first only while the builder's claim was live, and that lease
+    // ran out while it waited (2026-12-15). Now a refusal back to ready
+    // keeps its place whatever its claim, even before a higher-priority
+    // issue that came ready later.
+    let t = T::tenant("line");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write refused.txt r1\nbuild commit\nbuild check test:A.Works\n\
+         verify verdict fail tests refused.txt:1 nothing runs it\n",
+    )
+    .unwrap();
+    let a = t.ready("Refused", "it is refused once");
+    t.tick_until(&[], |o| {
+        o.json["workers"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|r| r["kind"] == "verify"))
+    });
+    // No slot while the review is read back: the refusal waits.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(t.cfg(), cfg.replace("workers = 1", "workers = 0")).unwrap();
+    t.tick_until(&[], |_| {
+        t.issue(&a)["issue"]["reason"]
+            .as_str()
+            .is_some_and(|r| r.starts_with("finish refused [review]"))
+    });
+    assert_eq!(t.issue(&a)["issue"]["state"], "ready");
+    // Its builder's claim lapses while it waits, and newer, more urgent
+    // work comes ready.
+    let ks = format!("aiq-build-{a}");
+    if t.issue(&a)["claim"]["session"] == ks.as_str() {
+        t.ait_as(&ks, &["release", &a]);
+    }
+    assert!(t.issue(&a)["claim"]["session"].is_null());
+    let b = t.ait_ok(&[
+        "add",
+        "APP",
+        "Urgent",
+        "--criteria",
+        "it is new",
+        "--priority",
+        "P0",
+    ])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.ait_ok(&["state", &b, "ready"]);
+    // A slot frees: the refused issue starts, the newer one waits.
+    std::fs::write(t.cfg(), cfg).unwrap();
+    let o = t.tick_until(&[], |o| started(o, &a) || started(o, &b));
+    assert!(started(&o, &a), "{}", o.stdout);
+    assert!(!started(&o, &b), "{}", o.stdout);
+}

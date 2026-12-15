@@ -100,6 +100,7 @@ mod review;
 mod review_history;
 mod reviewdiff;
 mod rework;
+mod reworkq;
 mod run_projects;
 mod runlog;
 mod serve;

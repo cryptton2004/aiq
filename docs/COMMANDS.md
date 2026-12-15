@@ -1044,7 +1044,12 @@ workers; nobody needs to be at the PC.
   wakes (a background task ending) writes its usage once per stretch, and
   aiq adds every stretch and any requests after the last one, so the
   ceiling is set and enforced on the same count. Issues still claimed by their
-  builder's session are started before new work.
+  builder's session are started before new work, and so is any ready
+  issue refused back to ready since its last build started, whatever its
+  claim (the oldest refusal first), so a refusal that waited for a slot
+  longer than its claim's lease keeps its place ahead of newer issues. It
+  still passes every check a new start does (an open question, approval,
+  a `wait:` note, ait's dependencies).
 - **Lean worker commands.** Every command aiq runs for a claude worker
   (any job kind, first run and resume alike, and what `aiq boot-cost`
   measures) gets `--strict-mcp-config` unless it names

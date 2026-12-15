@@ -12,5 +12,6 @@ mod install;
 mod integrate;
 mod publish;
 mod restart;
+mod rework;
 mod tooling;
 mod workers;
