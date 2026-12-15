@@ -79,6 +79,8 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
          needs it on main), do not ask the owner and do not watch for it: commit what you have, \
          record `ait note {id} \"wait: <OTHER-ID> <why>\"` and stop. aiq resumes you in this \
          session once <OTHER-ID> is done.\n\
+         - Before you finish, reread each place the outcome names and verify that the evidence \
+         for each criterion shows the requested behaviour.\n\
          - When you stop with commits and every criterion checked, aiq submits the work for review.\n",
         branch = b.branch,
         keys = key_line(repo, cfg)?

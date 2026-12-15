@@ -835,8 +835,10 @@ workers; nobody needs to be at the PC.
 - **The brief** (written by aiq): the project's `goal`, the parent issue's
   outcome, the outcome, the criteria, how to finish (commit on the branch,
   check each criterion with `test:` evidence, a question goes in a note and
-  the issue is released, a wait on another issue goes in a `wait:` note),
-  and `prompt.build` if set.
+  the issue is released, a wait on another issue goes in a `wait:` note,
+  and before finishing reread each place the outcome names and check that
+  each criterion's evidence shows the requested behaviour), and
+  `prompt.build` if set.
 - **Waiting on another issue.** A worker that can finish only once another
   issue is done (a check that needs it on main) writes `ait note <ID>
   "wait: <OTHER-ID> <why>"` and stops. aiq gives its claim back, links

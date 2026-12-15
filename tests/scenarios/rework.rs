@@ -68,3 +68,38 @@ fn a_refused_issue_goes_before_newer_work_after_its_claim_lapsed() {
     assert!(started(&o, &a), "{}", o.stdout);
     assert!(!started(&o, &b), "{}", o.stdout);
 }
+
+#[test]
+fn a_builder_is_asked_to_reread_the_outcome_before_it_finishes() {
+    // Over half of one week's failed reviews were the builder's: a place
+    // the outcome named left undone, or a test that could not fail
+    // (2026-12-15). Every build brief asks for a reread of the outcome's
+    // places and the evidence before the work is submitted.
+    let t = T::tenant("reread");
+    t.with_engine("workers = 1\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write reread.txt r\nbuild commit\nbuild check test:R.Works\n",
+    )
+    .unwrap();
+    let a = t.ready("Reread", "it is read again");
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] != "ready");
+    let brief = std::fs::read_dir(&t.dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("engine.ctl.brief.")
+        })
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .find(|b| b.starts_with(&format!("# Build {a}")))
+        .expect("a build brief");
+    assert!(
+        brief.contains(
+            "Before you finish, reread each place the outcome names and verify that the \
+             evidence for each criterion shows the requested behaviour."
+        ),
+        "{brief}"
+    );
+}
