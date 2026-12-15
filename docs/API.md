@@ -69,6 +69,7 @@ listed:
 | `tooling-approval` | `tooling_label`; tooling work is skipped (`tooling work waits for the owner's go ...`) until `aiq approve <ID>`, the `approve` action or a delegation (`owner` `approved` event; a `tooling` `waiting` event when first passed by); the Waits on me kind `Tooling to approve`; planning and retro jobs' `aiq:` lines as points with `kind: "aiq"`, the `point_noted` action and `points.noted` |
 | `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
+| `codex-usage` | a job run by `codex exec --json` records its tokens like a Claude job (`tokens_in`/`tokens_out`, `engine_result.usage` in the same four keys: Codex's cache reads and writes taken out of its input; `engine_result.engine` `codex`, `session_id` its thread id, `stretches` its turns, `result`/`is_error` its last message or failure, `terminal_reason` `prompt_too_long` when it ran out of context) and is priced by `aiq price` for its model; `unpriced_jobs` in the numbers (`aiq stats`, Measures); a running Codex command gets the longer quiet time |
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
 
 Every new optional ability adds a name here and a changelog line.
@@ -261,7 +262,20 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-16, api 1 (latest)**: a review that ends the way the last
+- **2026-12-16, api 1 (latest)**: Codex usage (feature `codex-usage`). A job whose
+  engine log is `codex exec --json` output records its tokens and
+  `engine_result` as a Claude job does: `usage` in the same four keys
+  (Codex's `input_tokens` less its cached and cache-written tokens as
+  `input_tokens`, `cached_input_tokens` as `cache_read_input_tokens`,
+  `cache_write_input_tokens` as `cache_creation_input_tokens`,
+  `output_tokens` with reasoning), `engine` `codex`, `session_id` the thread
+  id, `stretches` the turns that ended, `complete`, `result` and `is_error`
+  (a `turn.failed` or `error` line's message), and `terminal_reason`
+  `prompt_too_long` when Codex ran out of context. Usage is known only once
+  a turn ends: a run stopped before has none (unknown, not zero). The
+  numbers (`aiq stats`, the Measures page) gain `unpriced_jobs`: jobs that
+  used tokens but have no price and no engine figure.
+- **2026-12-16, api 1**: a review that ends the way the last
   review of the same submission did (no verdict, a verdict aiq cannot use,
   or no fewer files left unread), across an owner's release too, is
   `blocked` at once with the new reason `review ended the same way twice:

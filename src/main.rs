@@ -26,6 +26,7 @@ mod chart;
 mod checks;
 mod claims;
 mod client;
+mod codex_log;
 mod config;
 mod context;
 mod controls;

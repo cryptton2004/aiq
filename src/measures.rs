@@ -294,10 +294,18 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
             )
         })
         .collect();
-    let costs: Vec<f64> = all
+    let money: Vec<Option<f64>> = all
         .iter()
-        .filter_map(|j| crate::costs::money(&prices, j))
+        .map(|j| crate::costs::money(&prices, j))
         .collect();
+    let costs: Vec<f64> = money.iter().flatten().copied().collect();
+    // Jobs that used tokens but have no price (a model with none set):
+    // a total missing them must not read as a saving.
+    let unpriced = all
+        .iter()
+        .zip(&money)
+        .filter(|(j, m)| j.tokens > 0 && m.is_none())
+        .count();
     let money_total = (!costs.is_empty()).then(|| costs.iter().sum::<f64>());
     // Escapes: main went red after a publish (the gate let something
     // through that broke main), per publish.
@@ -339,6 +347,7 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
         "refused": refusals.len(), "refused_issues": refused_issues, "redone": redone, "causes": causes,
         "jobs": all.len(), "tokens": tokens, "new_tokens": new_tokens, "cache_read_tokens": cache_read,
         "money": money_total,
+        "unpriced_jobs": unpriced,
         "tokens_per_publish": per(tokens), "new_tokens_per_publish": per(new_tokens),
         "tokens_by_spend": per_publish_by,
         "build_tokens_by_attempt": by_attempt,
