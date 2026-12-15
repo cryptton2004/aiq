@@ -237,6 +237,7 @@ pub const FAMILIES: &[(&str, Kind, Edit)] = &[
     ("clean.", Command, Local),
     ("clean-resume.", Command, Local),
     ("verify.", Command, Local),
+    ("check.", Command, Local),
     ("pack.", Path, Local),
     ("prompt.", Path, Local),
     ("budget.", Num(0, 1_000_000_000), Live),

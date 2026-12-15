@@ -6,7 +6,9 @@
 //! - `file:<path>`: the task's own change adds or edits that path (no
 //!   spaces in the path: evidence is split at spaces);
 //! - `review:` (optionally `review:<words>`): the blind reviewer checks the
-//!   criterion against the diff.
+//!   criterion against the diff;
+//! - `check:<name>`: the project's check `check.<name>` passes on the
+//!   change (`crate::checks`).
 //!
 //! An issue with at least one `test:` key is read as before. One with none
 //! needs a known kind on every criterion; then its review is never skipped,
@@ -18,7 +20,7 @@ use crate::{db, git, proof};
 use serde_json::Value;
 
 /// The kinds of proof a criterion may name.
-pub const KINDS: [&str; 4] = ["test", "commit", "file", "review"];
+pub const KINDS: [&str; 5] = ["test", "commit", "file", "review", "check"];
 
 /// Does `evidence` hold a `<kind>:` token (a bare `review:` counts)?
 pub fn has_kind(evidence: &str, kind: &str) -> bool {
@@ -45,7 +47,7 @@ pub fn refusal(criteria: &[Value]) -> Option<String> {
         .collect();
     (!bare.is_empty()).then(|| {
         format!(
-            "criterion {} names no proof (test:, file:, commit: or review:)",
+            "criterion {} names no proof (test:, file:, commit:, check: or review:)",
             bare.join(", ")
         )
     })
@@ -291,7 +293,7 @@ mod tests {
         assert_eq!(refusal(&[c(1, "file:docs/a.md"), c(2, "review:")]), None);
         assert_eq!(
             refusal(&[c(1, "file:docs/a.md"), c(2, "looked at it")]).as_deref(),
-            Some("criterion 2 names no proof (test:, file:, commit: or review:)")
+            Some("criterion 2 names no proof (test:, file:, commit:, check: or review:)")
         );
         // With a test cited, the older rules read it as before.
         assert_eq!(refusal(&[c(1, "test:A.b"), c(2, "looked at it")]), None);

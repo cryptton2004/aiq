@@ -33,7 +33,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Worktrees aiq makes for a job and removes once it is collected.
-const SCRATCH: [&str; 5] = ["frame-", "verify-", "evidence-", "recheck-", "triage-"];
+const SCRATCH: [&str; 6] = [
+    "frame-",
+    "verify-",
+    "evidence-",
+    "recheck-",
+    "triage-",
+    "check-",
+];
 
 /// How often a kept folder is looked at again.
 const AGAIN_MS: i64 = 3_600_000;

@@ -290,7 +290,14 @@ part of the contract yet.
   and `other_ms` (the rest of `ms`); the table gains the columns "A job of
   the item ran" and "Other elapsed" and says its totals are item-hours.
   A ready issue refused back to ready since its last build start now
-  starts before newer ready issues whatever its claim.
+  starts before newer ready issues whatever its claim. Check proofs
+  (feature `check-proof`): config keys `check.<name>`; a criterion's
+  evidence may cite `check:<name>`; a submit whose cited check fails is
+  sent back with `it stopped before its criteria were proven: check <name>
+  failed: <last lines>`, and one citing an unknown name with `criterion <n>
+  cites check:<name>, which the config does not name; NEXT: ...`; new
+  events `check` `passed`/`failed`/`error` (`name`, `tip`, `reason`); the
+  "names no proof" refusal now lists `check:`.
 - **2026-12-15, api 1**: briefs that cannot fit the engine
   (feature `brief-fits`). New keys `context_tokens` (default 1000000,
   `context_tokens.<model>` per model) and `context_margin_tokens` (default

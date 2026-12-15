@@ -130,7 +130,11 @@ gate, workers, and a smoke test.
    whole class of one) before a review or gate is spent on it. Work no test can prove (a document, a setting, a check
    that already holds) is proven by `file:<path>`, a file the change
    writes, or `review:`, which the blind reviewer checks; such an issue
-   always gets its review.
+   always gets its review. A rule a script can check ("no label is left in
+   these folders") is better cited as `check:<name>`, a check you name in
+   the config: aiq runs it when the builder stops and sends a red one
+   straight back, instead of a reviewer reading the tree round after
+   round.
 4. **You decide what only you can.** Questions, protected paths, agents'
    ideas and the same failure twice wait for you on Waits on me. Nothing
    else does.

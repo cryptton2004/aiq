@@ -75,6 +75,7 @@ own config.
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
 | `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
+| `check.<name>` | none; a check of the project's own (a script that fails when, say, a label is left in comments). A criterion cites it as `check:<name>` (names: letters, digits, `-`, `_`, at most 40). When the builder stops, aiq runs each cited check on the committed tip in a fresh checkout (`<worktrees>/check-<ID>`), with `AIQ_ISSUE`, `AIQ_TIP` and `AIQ_BASE` (where the branch left main) set, under `gate_timeout_minutes`: a failing one sends the work back before a review is spent; one that cannot run is recorded (event `check` `error`) and left to the reviewer, never charged. The review brief says which checks passed on the change it reads, under "Proved by the project's checks". The build and plan briefs list the checks |
 | `task_branch` | `task/{id}` |
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
@@ -600,8 +601,10 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    already holds), every criterion must name a proof: `commit:<sha>`,
    `file:<path>` (the branch's own change adds or edits that file, counted
    from where it left main; a deleted file does not count; no spaces in
-   the path) or `review:` (optionally `review:<words>`: the blind reviewer
-   checks it). Such an issue always gets its review, even when labelled
+   the path), `check:<name>` (the project's check `check.<name>` passes on
+   the committed tip; aiq runs it at submit) or `review:` (optionally
+   `review:<words>`: the blind reviewer checks it). A criterion may cite a
+   check beside a test too. Such an issue always gets its review, even when labelled
    `risk-low`, and its review brief lists those criteria under "Proved by
    your review". If a `review:` or `file:` proof changes after the review
    read it, the issue is held until it is resubmitted for review.

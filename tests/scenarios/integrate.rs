@@ -1232,7 +1232,8 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     );
     assert_eq!(row(&o, &words)["state"], "held", "{}", o.stdout);
     assert!(
-        why(&words).contains("criterion 1 names no proof (test:, file:, commit: or review:)"),
+        why(&words)
+            .contains("criterion 1 names no proof (test:, file:, commit:, check: or review:)"),
         "{}",
         o.stdout
     );

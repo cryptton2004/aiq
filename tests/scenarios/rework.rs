@@ -103,3 +103,81 @@ fn a_builder_is_asked_to_reread_the_outcome_before_it_finishes() {
         "{brief}"
     );
 }
+
+/// Configures `check.labels`: red when the tree it runs on has label.txt.
+fn labels_check(t: &T) -> String {
+    let ctl = t.dir.join("check.ctl");
+    std::fs::write(&ctl, "redif label.txt\n").unwrap();
+    format!(
+        "check.labels = \"{}\" \"{}\"\n",
+        common::testgate().display(),
+        ctl.display()
+    )
+}
+
+#[test]
+fn a_cited_check_that_fails_sends_the_work_back_before_any_review() {
+    // A quarter of one week's failed reviews were sweeps no reader could
+    // finish ("no label remains in these folders"), each round finding more
+    // (2026-12-15). A criterion can cite a project check instead; aiq runs
+    // it on the committed tip when the builder stops, and a red one goes
+    // straight back, before a review is spent.
+    let t = T::tenant("checkred");
+    t.with_engine(&format!(
+        "workers = 1\nneeds_you_max = 100\n{}",
+        labels_check(&t)
+    ));
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write label.txt left\nbuild commit\nbuild check check:labels\n",
+    )
+    .unwrap();
+    let a = t.ready("Sweep", "no label is left");
+    let o = t.tick_until(&[], |o| o.stdout.contains("check labels failed"));
+    assert!(
+        o.stdout
+            .contains("it stopped before its criteria were proven: check labels failed"),
+        "{}",
+        o.stdout
+    );
+    assert!(
+        !t.engine_calls().iter().any(|c| c.contains("verify")),
+        "a review ran: {:?}",
+        t.engine_calls()
+    );
+    assert!(t.issue(&a)["issue"]["state"] != "in_review");
+}
+
+#[test]
+fn a_passed_check_is_named_in_the_review_brief() {
+    // A criterion a project check proves is not judged again by reading the
+    // whole tree: the reviewer is told the check passed on that change.
+    let t = T::tenant("checkok");
+    t.with_engine(&format!(
+        "workers = 1\nneeds_you_max = 100\n{}",
+        labels_check(&t)
+    ));
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write clean.txt clean\nbuild commit\nbuild check check:labels\n\
+         verify verdict pass\n",
+    )
+    .unwrap();
+    let a = t.ready("Sweep", "no label is left");
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
+    let review = std::fs::read_dir(&t.dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("engine.ctl.brief.")
+        })
+        .map(|e| std::fs::read_to_string(e.path()).unwrap())
+        .find(|b| b.contains("## Proved by the project's checks"))
+        .expect("a review brief naming the check");
+    assert!(
+        review.contains("- criterion 1: check `labels` passed on this change"),
+        "{review}"
+    );
+}

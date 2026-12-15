@@ -23,6 +23,7 @@ mod breaker;
 mod brief;
 mod canary;
 mod chart;
+mod checks;
 mod claims;
 mod client;
 mod config;

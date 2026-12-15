@@ -553,6 +553,12 @@ pub fn submit_checks(
             "it stopped before its criteria were proven: {why}"
         )));
     }
+    // A cited check that fails goes back now, before a review is spent.
+    if let Some(why) = crate::checks::at_submit(repo, cfg, id, &tip, &crit)? {
+        return Ok(Err(format!(
+            "it stopped before its criteria were proven: {why}"
+        )));
+    }
     if !rechecked && let Some(why) = crate::repairs::no_progress(repo, cfg, show, &tip)? {
         return Ok(Err(why));
     }

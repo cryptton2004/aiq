@@ -83,7 +83,7 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
          for each criterion shows the requested behaviour.\n\
          - When you stop with commits and every criterion checked, aiq submits the work for review.\n",
         branch = b.branch,
-        keys = key_line(repo, cfg)?
+        keys = key_line(repo, cfg)? + &crate::checks::brief_line(cfg)
     ));
     if let Some(check) = cfg.values.get("pregate").filter(|c| !c.trim().is_empty()) {
         t.push_str(&format!(
@@ -338,6 +338,7 @@ pub fn review(
             tests.join(", ")
         ));
     }
+    t.push_str(&crate::checks::review_section(repo, id, tip, &crit)?);
     let by_review = crate::proofkinds::reviewed(&crit);
     if !by_review.is_empty() {
         t.push_str("\n## Proved by your review\n\nNo test proves these: check that each holds in this change. One that does not hold is a `criteria` finding and fails the review.\n\n");
@@ -479,6 +480,7 @@ pub fn frame(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) ->
         ));
     }
     t.push_str(&crate::tooling::brief(cfg, &repo.root));
+    t.push_str(&crate::checks::brief_line(cfg));
     if let Some(file) = cfg.values.get("prompt.frame") {
         let text = std::fs::read_to_string(repo.root.join(file))
             .map_err(|e| AiqError::config(format!("prompt.frame {file}: {e}")))?;
