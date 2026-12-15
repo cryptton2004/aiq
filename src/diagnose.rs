@@ -13,9 +13,6 @@ pub struct Diagnosis {
     /// What the runtime or the OS said ran out (memory), when the step's
     /// own output says so ([`crate::redwords::out_of_memory`]).
     pub machine: Option<&'static str>,
-    /// The step's first timeout line, when timeouts are its only failures
-    /// ([`crate::redwords::timeout_only`]).
-    pub timeout: Option<String>,
     /// Every line of the failing step that names a failure (or, when none
     /// does, its verdict), whole, with the worktree path taken out and `\\`
     /// as `/`: where a path the change touched is looked for
@@ -158,15 +155,10 @@ pub fn diagnose_text(text: &str, listed: Option<String>, strip: &str) -> Diagnos
     {
         evidence.push(unrooted(v, strip));
     }
-    // Only a step's own block: a timeout elsewhere in the log is not its.
-    let timeout = located
-        .as_ref()
-        .and_then(|b| crate::redwords::timeout_only(b));
     Diagnosis {
         step,
         errors,
         machine,
-        timeout,
         evidence,
     }
 }

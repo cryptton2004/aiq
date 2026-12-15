@@ -69,4 +69,5 @@ pub const FEATURES: &[&str] = &[
     "brief-fits",
     "same-end-stops",
     "one-list-per-pass",
+    "gate-admission",
 ];

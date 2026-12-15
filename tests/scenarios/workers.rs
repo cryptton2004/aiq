@@ -1924,6 +1924,56 @@ fn a_project_with_no_workers_is_swept_every_half_hour_not_every_tick() {
 }
 
 #[test]
+fn builds_wait_while_a_gate_waits_for_memory_on_this_pc() {
+    // A gate started at 66% memory with two builds beside it and reached
+    // 95%; its tests crashed (2026-12-15). While a gate on this PC waits
+    // for headroom (or runs), no new build starts. The samples are seeded:
+    // 80% is under the build hold (85) and over the gate's start (75).
+    let t = T::tenant("yield");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let seed = |mem: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        db.execute("DELETE FROM samples WHERE project = '*'", [])
+            .unwrap();
+        for ago in [61_000, 1_000] {
+            db.execute(
+                "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+                rusqlite::params![
+                    now - ago,
+                    format!(r#"{{"mem": {mem}, "commit_free_mb": 9000}}"#)
+                ],
+            )
+            .unwrap();
+        }
+    };
+    seed(80.0);
+    let (g, _) = t.reviewed("Gate me", &[("g.txt", "g\n")], &["test:G.Works"]);
+    let b = t.ready("Build me", "it is built");
+    let o = t.aiq_cfg(&["tick"]);
+    let gated = o.json["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["issue"] == g.as_str() && r["state"] == "waiting");
+    assert!(gated, "{}", o.stdout);
+    let idle = o.json["workers"].as_array().unwrap().iter().any(|r| {
+        r["reason"]
+            .as_str()
+            .is_some_and(|w| w.contains("a gate on this PC waits for memory headroom"))
+    });
+    assert!(idle, "{}", o.stdout);
+    assert!(worker(&o, &b).is_none(), "{}", o.stdout);
+    // Headroom again: the gate runs and lands, then the build starts.
+    seed(50.0);
+    t.tick_until(&[], |o| worker(o, &b).is_some());
+    assert_eq!(t.issue(&g)["issue"]["state"], "done");
+}
+
+#[test]
 fn a_brief_too_big_for_the_engine_is_never_sent_and_parks_its_issue_uncharged() {
     // A review brief of 2.8 MB went to an engine with a 1M-token context:
     // it refused it at once and the issue waited with "the engine exited

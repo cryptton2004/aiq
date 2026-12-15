@@ -273,7 +273,17 @@ part of the contract yet.
   answers its plain lists from one `ait list --all` (no longer from one
   ait call each), and a project with `workers = 0` and no open job is
   swept once every 30 minutes (its `aiq tick` rows show sweeps only then).
-  Feature `one-list-per-pass`.
+  Feature `one-list-per-pass`. Gate admission (feature `gate-admission`):
+  a local gate also waits while free commit is under what the last 10
+  local gates used plus 2 GB (reason `N GB of commit free, and gates here
+  have needed M GB ...`); while a local gate runs or waits for headroom no
+  new build starts (worker row `idle`, reason `a gate is running on this
+  PC; ...` or `a gate on this PC waits for memory headroom; ...`), which
+  replaces the build reason `(a gate is running: limit N)`. A local gate's
+  red whose samples show a peak is class `environment` (reason `the gate
+  ran while <reading>: the machine's, not the change's (once per
+  submission)`) whatever its output, once per tip; this replaces the
+  timeouts-only rule (`its only failures were timeouts ...`).
 - **2026-12-15, api 1**: briefs that cannot fit the engine
   (feature `brief-fits`). New keys `context_tokens` (default 1000000,
   `context_tokens.<model>` per model) and `context_margin_tokens` (default
