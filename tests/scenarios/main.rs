@@ -7,6 +7,7 @@ mod common;
 
 mod approve;
 mod batch;
+mod codex;
 mod dashboard;
 mod install;
 mod integrate;

@@ -54,6 +54,25 @@ impl Meter {
             let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
                 continue;
             };
+            // Codex (`codex exec --json`): a command runs from its
+            // `item.started` to its `item.completed`.
+            if let Some(id) = v["item"]["id"].as_str()
+                && matches!(
+                    v["item"]["type"].as_str(),
+                    Some("command_execution" | "mcp_tool_call")
+                )
+            {
+                match v["type"].as_str() {
+                    Some("item.started") => {
+                        self.open.insert(id.to_string());
+                    }
+                    Some("item.completed") => {
+                        self.open.remove(id);
+                    }
+                    _ => {}
+                }
+                continue;
+            }
             if v["type"] == "user" {
                 for t in v["message"]["content"].as_array().into_iter().flatten() {
                     if let Some(id) = t["tool_use_id"].as_str() {
@@ -173,6 +192,26 @@ mod tests {
         assert_eq!(quiet(&m, stall, tool), tool);
         let answer = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#;
         std::fs::write(&log, format!("{call}\n{answer}\n")).unwrap();
+        m.feed(&log);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(quiet(&m, stall, tool), stall);
+    }
+
+    #[test]
+    fn a_running_codex_command_gets_the_longer_quiet_time() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-quiet-codex-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("engine.log");
+        let start = r#"{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"pregate","status":"in_progress"}}"#;
+        std::fs::write(&log, format!("{start}\n")).unwrap();
+        let (stall, tool) = (Duration::from_secs(20), Duration::from_secs(90));
+        let mut m = Meter::default();
+        m.feed(&log);
+        assert_eq!(quiet(&m, stall, tool), tool);
+        let done = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","exit_code":0,"status":"completed"}}"#;
+        std::fs::write(&log, format!("{start}\n{done}\n")).unwrap();
         m.feed(&log);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(quiet(&m, stall, tool), stall);

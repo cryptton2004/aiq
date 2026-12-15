@@ -1997,6 +1997,17 @@ published, and `redo_rate` is its share of publishes: the Bridge's Last
 The text output prints both. A job's tokens include those of the
 subagents its engine started (the engine's own result leaves them out). `--since` takes `30m`, `24h` or `7d`.
 
+A Codex engine is counted too when its command prints JSON lines
+(`codex exec --json`): its tokens, with Codex's cached input as cache
+reads, are recorded once each turn ends, so a run stopped mid-turn has no
+count. Give it a model to price, for example `tier.deep = codex:gpt-5.5`,
+`verify.codex = codex exec --json --model {model} --sandbox workspace-write
+--add-dir <AIQ_HOME>\logs --skip-git-repo-check -` (the brief comes on
+stdin; the extra folder lets it write its verdict) and `aiq price gpt-5.5
+<in> <out> <cache read>`. Codex reports no cost of its own, so without a
+price its money is unknown; `unpriced_jobs` in the numbers says how many
+jobs that leaves out.
+
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists
 the prices. A price applies to every model whose name contains it. A job no price

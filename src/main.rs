@@ -25,6 +25,7 @@ mod canary;
 mod chart;
 mod claims;
 mod client;
+mod codex_log;
 mod config;
 mod context;
 mod controls;
