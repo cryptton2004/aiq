@@ -94,6 +94,7 @@ own config.
 | `engine.<name>` | none: build dispatch is off until one is set |
 | `resume.<name>` | none (a resume starts the engine afresh, same ait session) |
 | `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`) |
+| `effort.<tier>` | `medium` for every tier (`light`, `standard`, `deep`, `frame`, `triage`, any `tier.<name>`); one of `low`, `medium`, `high`, `xhigh`, `max`, or `engine`. aiq sets it on every job so no worker takes the effort from its user's own settings: it fills `{effort}` in the command; for Claude Code it also sets `CLAUDE_CODE_EFFORT_LEVEL` (which wins over the flag); for `codex exec` it adds or replaces `-c model_reasoning_effort=<level>` (`max` is `xhigh` there). Any other engine without `{effort}` keeps its own setting, and `aiq status` says so. `engine` sets nothing. Each job records `effort` and how it was passed |
 | `workers` | `2` (builds at once in this project) |
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
 | `timeout.build` | `150` minutes |

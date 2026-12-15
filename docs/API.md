@@ -262,7 +262,17 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-16, api 1 (latest)**: Codex usage (feature `codex-usage`). A job whose
+- **2026-12-16, api 1 (latest)**: effort per tier (feature `effort-per-tier`).
+  New keys `effort.<tier>` (`light`, `standard`, `deep`, `frame`, `triage`
+  and any `tier.<name>`): `low`, `medium` (default), `high`, `xhigh`, `max`
+  or `engine`. A bad value is a config error (exit code of a config error,
+  NEXT names the key). Every job's data gains `effort` (the level),
+  `effort_how` (`command`, `env`, `arg`, `unset` or `engine`),
+  `effort_tier` and `effort_sent` (the value the engine got, or null); its
+  started event gains `effort`. `aiq status` warnings name a tier whose
+  engine takes no effort from aiq. The Agents page table gains an Effort
+  column (jobs from before show none), and so does the Builders job table.
+- **2026-12-16, api 1**: Codex usage (feature `codex-usage`). A job whose
   engine log is `codex exec --json` output records its tokens and
   `engine_result` as a Claude job does: `usage` in the same four keys
   (Codex's `input_tokens` less its cached and cache-written tokens as

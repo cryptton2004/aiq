@@ -62,6 +62,15 @@ fn main() {
             args[1..].join(" ")
         );
     }
+    // The effort Claude Code would run at (`-` when none was set).
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path(".effort"))
+    {
+        let effort = std::env::var("CLAUDE_CODE_EFFORT_LEVEL").unwrap_or_else(|_| "-".into());
+        let _ = writeln!(f, "kind={kind} effort={effort}");
+    }
     // As the real engine: a session exists once `--session-id` started it
     // (in `<control-file>.sessions`); resuming any other one fails at once,
     // before a turn ("No conversation found", 2026-12-04).

@@ -129,16 +129,20 @@ fn worker_model(repo: &Repo, cfg: &Config, id: &str) -> Result<String> {
         .unwrap_or_else(|| review::pick(cfg, "standard").1))
 }
 
-/// The engine and model a triage runs on: `tier.triage`'s, or, when that
+/// The tier, engine and model a triage runs on (the tier names its
+/// effort): `tier.triage`'s, or, when that
 /// is the model that worked on the issue (`worked`), the first of
 /// `tier.deep` and `tier.standard` that is not. `None` when all are: a
 /// review skipped triage that way twice and the owner got both stops
 /// (2026-12-15).
-pub fn model_for(cfg: &Config, worked: &str) -> Option<(String, String)> {
+pub fn model_for(cfg: &Config, worked: &str) -> Option<(String, String, String)> {
     ["triage", "deep", "standard"]
         .into_iter()
-        .map(|t| review::pick(cfg, t))
-        .find(|(_, m)| m != worked)
+        .map(|t| {
+            let (e, m) = review::pick(cfg, t);
+            (t.to_string(), e, m)
+        })
+        .find(|(_, _, m)| m != worked)
 }
 
 /// Triage jobs for the slots left free, up to `slots`.
@@ -177,7 +181,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             continue;
         }
         let worked = worker_model(repo, cfg, id)?;
-        let Some((engine, model)) = model_for(cfg, &worked) else {
+        let Some((tier, engine, model)) = model_for(cfg, &worked) else {
             let why = format!(
                 "not triaged: tier.triage, tier.deep and tier.standard all use {worked}, the model \
                  that worked on it; triage needs another"
@@ -188,7 +192,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             continue;
         };
         rows.push(launch_one(
-            ait, repo, cfg, id, reason, cause, &engine, &model,
+            ait, repo, cfg, id, reason, cause, &tier, &engine, &model,
         )?);
     }
     Ok(rows)
@@ -218,6 +222,7 @@ fn launch_one(
     id: &str,
     stop: &str,
     cause: &str,
+    tier: &str,
     engine: &str,
     model: &str,
 ) -> Result<Value> {
@@ -250,7 +255,7 @@ fn launch_one(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "triage", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "triage", &template))?
+    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "triage", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", model)
@@ -258,6 +263,7 @@ fn launch_one(
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let effort = crate::effort::apply(cfg, tier, &mut words)?;
     let out = logs.join("triage.txt");
     let brief_path = logs.join("brief.md");
     let rules = crate::triage_apply::decisions(repo, cfg)?;
@@ -266,7 +272,7 @@ fn launch_one(
         crate::triage_apply::brief(&show, stop, cause, rules.as_deref(), &out)
             + &crate::skills::section("triage", &pack, &words),
     )?;
-    let data = json!({
+    let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
         "env": [
@@ -291,6 +297,7 @@ fn launch_one(
         "claim": claim(&show),
         "tip": tip,
     });
+    effort.stamp(&mut data);
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -302,7 +309,7 @@ fn launch_one(
         Some(id),
         "triage",
         "started",
-        json!({"job": job, "cause": cause}),
+        json!({"job": job, "effort": effort.level, "cause": cause}),
     )?;
     Ok(
         json!({"issue": id, "kind": "triage", "job": job, "state": "started", "cause": cause,
@@ -474,9 +481,9 @@ mod tests {
     #[test]
     fn triage_takes_another_tier_when_its_own_did_the_work() {
         let cfg = Config::from_text("").unwrap();
-        assert_eq!(model_for(&cfg, "sonnet").unwrap().1, "opus");
+        assert_eq!(model_for(&cfg, "sonnet").unwrap().2, "opus");
         // Opus reviewed it: triage runs on the standard tier's model.
-        assert_eq!(model_for(&cfg, "opus").unwrap().1, "sonnet");
+        assert_eq!(model_for(&cfg, "opus").unwrap().2, "sonnet");
         let one = Config::from_text(
             "tier.triage = claude:opus\ntier.deep = claude:opus\ntier.standard = claude:opus\n",
         )

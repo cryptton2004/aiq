@@ -36,6 +36,7 @@ mod delegate;
 mod diagnose;
 mod digest;
 mod dispatch;
+mod effort;
 mod error;
 mod events;
 mod evidence;

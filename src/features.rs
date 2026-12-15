@@ -71,5 +71,6 @@ pub const FEATURES: &[&str] = &[
     "one-list-per-pass",
     "gate-admission",
     "codex-usage",
+    "effort-per-tier",
     "check-proof",
 ];

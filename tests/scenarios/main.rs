@@ -9,6 +9,7 @@ mod approve;
 mod batch;
 mod codex;
 mod dashboard;
+mod effort;
 mod install;
 mod integrate;
 mod publish;

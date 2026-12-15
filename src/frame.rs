@@ -181,7 +181,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "frame", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "frame", &template))?
+    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "frame", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)
@@ -189,6 +189,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let effort = crate::effort::apply(cfg, "frame", &mut words)?;
     let out = logs.join("plan.txt");
     let brief_path = logs.join("brief.md");
     std::fs::write(
@@ -196,7 +197,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         crate::brief::frame(repo, cfg, show, mode, &out)?
             + &crate::skills::section("frame", &pack, &words),
     )?;
-    let data = json!({
+    let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
         "env": [
@@ -219,6 +220,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         "mode": mode,
         "generation": g,
     });
+    effort.stamp(&mut data);
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -230,7 +232,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         Some(id),
         "frame",
         "started",
-        json!({"job": job, "mode": mode}),
+        json!({"job": job, "effort": effort.level, "mode": mode}),
     )?;
     Ok(
         json!({"issue": id, "kind": "frame", "mode": mode, "job": job, "state": "started",

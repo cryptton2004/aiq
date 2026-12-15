@@ -299,7 +299,10 @@ context than 1,000,000 tokens, set `context_tokens.<model>` (for example
 the context less `context_margin_tokens` (150,000 by default), and tells
 you instead. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
-model. An issue's second failed review waits for you on Waits on me
+model. Every job runs at its tier's effort (`effort.<tier>`, `medium` by
+default), which aiq sets itself, so a change to the effort in your own
+Claude or Codex app never reaches the workers; the Agents page shows the
+effort each job ran at. An issue's second failed review waits for you on Waits on me
 (`review_rounds`, 2 by default; triage never takes it), instead of being
 built a third time. Minor points a review leaves for later never block a
 merge: Waits on me shows them under "Review points", one at a time, with

@@ -365,12 +365,13 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
 }
 
 /// Engine, model and job kind.
-type AgentKey = (String, String, String);
+type AgentKey = (String, String, String, String);
 /// Runs, exit 0, tokens, money, and whether any money was priced.
 type AgentTally = (i64, i64, i64, f64, bool);
 
-/// Per engine, model and job kind: runs, pass rate, tokens and money
-/// (the Agents page; shown only, aiq never re-routes by it).
+/// Per engine, model, effort and job kind: runs, pass rate, tokens and
+/// money (the Agents page; shown only, aiq never re-routes by it). Jobs
+/// from before aiq set the effort show `-` (the engine's own setting).
 pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
     let prices = crate::telemetry::prices()?;
     let mut by: BTreeMap<AgentKey, AgentTally> = BTreeMap::new();
@@ -378,6 +379,7 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
         let key = (
             j.data["engine"].as_str().unwrap_or("-").to_string(),
             j.data["model"].as_str().unwrap_or("-").to_string(),
+            j.data["effort"].as_str().unwrap_or("-").to_string(),
             j.kind.clone(),
         );
         let e = by.entry(key).or_default();
@@ -394,8 +396,8 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
     // Redo per kind: refusals after a build of that engine and model.
     Ok(by
         .into_iter()
-        .map(|((engine, model, kind), (n, ok, t, m, priced))| {
-            json!({"engine": engine, "model": model, "kind": kind, "runs": n,
+        .map(|((engine, model, effort, kind), (n, ok, t, m, priced))| {
+            json!({"engine": engine, "model": model, "effort": effort, "kind": kind, "runs": n,
                 "pass_rate": ok * 100 / n.max(1), "tokens": t,
                 "money": priced.then_some(m)})
         })
