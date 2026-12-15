@@ -5,6 +5,7 @@
 
 mod common;
 
+mod approve;
 mod batch;
 mod dashboard;
 mod install;

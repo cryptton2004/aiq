@@ -504,7 +504,7 @@ not the one `build.ps1` leaves in this repository.
 | `aiq land <rev>` | queues a commit and publishes it to main if it can go now |
 | `aiq status [--line]` | what is held and why, stalls, why slots are idle (the same reason dispatch has) |
 | `aiq tick` / `aiq run` | one pass / a pass every minute until stopped |
-| `aiq approve <ID>` | lets tooling work (labelled `tooling`, or naming a protected path) be planned and built |
+| `aiq approve <ID>` | lets an issue be planned and built, even one the ait approvals file does not cover (tooling work waits for it); says what happens next |
 | `aiq allow <ID>` | lets an issue's change to protected paths land, as that change is now |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
 | `aiq unpark <ID>` | integrates again an issue parked because its green gate did not publish (see `AIQ_HOME/logs/run.log` for what `aiq run` saw) |

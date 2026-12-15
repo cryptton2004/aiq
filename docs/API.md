@@ -67,6 +67,7 @@ listed:
 | `leftover-sweep` | each tick removes leftover worktrees that hold no work and gives up stale claims of aiq's worker sessions; `status` `cleanup`; `aiq release --as` on a stale claim |
 | `flake-pairs` | the `flake` `confirmed` event and the Gate page's `Confirmed flaky tests` table; no `flaky` item under `needs_you` |
 | `tooling-approval` | `tooling_label`; tooling work is skipped (`tooling work waits for the owner's go ...`) until `aiq approve <ID>`, the `approve` action or a delegation (`owner` `approved` event; a `tooling` `waiting` event when first passed by); the Waits on me kind `Tooling to approve`; planning and retro jobs' `aiq:` lines as points with `kind: "aiq"`, the `point_noted` action and `points.noted` |
+| `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
 
 Every new optional ability adds a name here and a changelog line.
@@ -259,7 +260,18 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-14, api 1 (latest)**: every Over time chart object
+- **2026-12-14, api 1 (latest)**: `aiq approve <ID>` is enough on its own
+  to start an issue (feature `approve-starts`). An issue with the owner's
+  go in aiq (its own or its direct parent's) is built when ready and
+  planned when idea or planned, even when ait's approvals file does not
+  cover it; every other check stays. Uncovered tooling work without the go
+  gets the `tooling` `waiting` event and is listed under `Tooling to
+  approve`; agent ideas nobody promoted are not. `aiq approve` and the
+  `approve` action answer `then` (`build`, `plan`, `waits`, `none`),
+  `waits_for` (list of reasons) and `text`. The touch for an approval is
+  counted as `approve` (was `approve tooling`).
+
+- **2026-12-14, api 1**: every Over time chart object
   (`charts` on the Bridge, `series` on `page/gate`, `page/machines` and
   `page/cost`) gains `edges_ms` (one more than its values: value i covers
   `edges_ms[i]` to `edges_ms[i+1]`; the first and last may be partial),

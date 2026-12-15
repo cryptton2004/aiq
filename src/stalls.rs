@@ -205,8 +205,7 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
         .into_iter()
         .map(|w| w.0)
         .collect();
-    let ready = ait
-        .next(None)?
+    let ready = crate::offer::build(&ait, repo, cfg, None, false)?
         .into_iter()
         .filter(|i| !matches!(i["type"].as_str(), Some("review" | "milestone" | "release")))
         .filter(|i| !held.iter().any(|h| i["id"] == h.as_str()))

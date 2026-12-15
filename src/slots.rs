@@ -221,7 +221,10 @@ pub fn start(
             lane.iter().map(|p| Some(p.as_str())).collect()
         };
         'lane: for p in prefixes {
-            let ready: Vec<Value> = ait.next(p)?.into_iter().filter(buildable).collect();
+            let ready: Vec<Value> = crate::offer::build(ait, repo, cfg, p, true)?
+                .into_iter()
+                .filter(buildable)
+                .collect();
             for issue in crate::policy::order(policy, ready.clone()) {
                 if busy >= workers {
                     break 'lane;

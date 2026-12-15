@@ -396,13 +396,50 @@ held again with `it changed since you allowed it`. JSON: `{"issue", "tip",
 
 ### `aiq approve <ID>`
 
-The owner's go for tooling work (see "Tooling work waits for the owner"):
-the next tick may plan or build the issue, and its children. It is one
-`owner` `approved` event (a second approve records nothing) and counts as
-the owner's promotion of agent work. It never stands for `aiq allow`: the
-build's change to protected paths still waits for that before its gate.
-Refused inside a worker. JSON: `{"issue", "approved": true, "already",
-"matched"}` (`matched`: why aiq counts it as tooling, or null).
+The owner's go for one issue, tooling or not: on its own it is enough for
+the next tick to plan or build the issue, and its children, even when the
+project's ait approvals file does not cover it (see "What aiq may build or
+plan"). It is one `owner` `approved` event (a second approve records
+nothing) and counts as the owner's promotion of agent work. It never
+stands for `aiq allow`: the build's change to protected paths still waits
+for that before its gate. Refused inside a worker.
+
+The answer says what happens next: `APP-1-02 will be built when a worker
+is free`, `... will be planned when a worker is free`, `... is approved;
+it still waits for <what>` (an unfinished need, a claim someone holds, a
+blocked or decision state, an open question, a `wait:` note, planning
+switched off), or `... is approved; nothing to start: <why>` (already in
+review, done or dropped; framed already, so its children carry the work;
+a review, milestone or release). JSON: `{"issue", "approved": true,
+"already", "matched", "then", "waits_for", "text"}` (`matched`: why aiq
+counts it as tooling, or null; `then`: `build`, `plan`, `waits` or
+`none`; `waits_for`: the reasons, empty for `build` and `plan`).
+
+### What aiq may build or plan
+
+ait offers only issues its approvals file covers (`ait next`, `ait next
+--frame`). aiq starts from that offer and adds the issues that have the
+owner's go in aiq (`aiq approve`, **Build it**, a delegation, or the go of
+the issue's direct parent):
+
+- **Building:** every `ready` issue that `ait next --explain --all` holds
+  back only for approval (`NOT_APPROVED`, `FRAME_ONLY`, `EXCLUDED`,
+  `EXPIRED`, `NOT_STARTED`, `NO_APPROVALS_FILE`) and nothing else, so its
+  needs are done, nobody claims it and ait's WIP limits have room. aiq
+  checks this itself because `ait claim` does not check needs.
+- **Planning:** every unclaimed `idea` or `planned` issue ait does not
+  offer for framing.
+- **Order:** ait's offer first; an added issue comes after ait's issues of
+  the same priority. The project's `policy` then applies as before.
+- Every other check is unchanged: open questions, `wait:` notes, agent
+  promotion, peak hours, memory and launch holds, lanes, WIP limits.
+- Uncovered issues without the go stay held and are not listed, except
+  tooling work, which is listed under **Tooling to approve** (agent ideas
+  nobody promoted are left out). At most 100 uncovered issues are read
+  per tick to tell tooling work apart.
+
+Dispatch, planning, the idle alarm and the demand number all read this
+one answer.
 
 ### `aiq unpark <ID>`
 
@@ -1246,7 +1283,8 @@ protected path, the breaker, approvals or spend.
 - **Planning when idle** (`frame_when_idle`, on by default). Building
   comes first: when a worker slot is still free after every buildable
   issue has started (and nothing holds new builds), the next issue
-  `ait next --frame` offers (idea or planned, approved for framing in ait),
+  `ait next --frame` offers (idea or planned, approved for framing in ait,
+  or approved by the owner in aiq: see "What aiq may build or plan"),
   in its order, that no agent filed and that has no children yet gets one
   planning job in a checkout of main (row reason `a worker was free and
   nothing was ready to build`). aiq files the children it proposes as
