@@ -285,8 +285,8 @@ pub fn review(
     (base, tip): (&str, &str),
     verdict: &Path,
     dir: &Path,
-    supply: &[String],
-) -> Result<(String, Vec<String>)> {
+    carry: &crate::review::Carry,
+) -> Result<(String, Vec<String>, Vec<String>)> {
     let issue = &show["issue"];
     let id = issue["id"].as_str().unwrap_or("");
     let title = issue["title"].as_str().unwrap_or("");
@@ -318,7 +318,7 @@ pub fn review(
         ));
     }
     let stat = git::ok(&repo.root, &["diff", "--stat", base, tip])?;
-    let split = crate::reviewdiff::split(&repo.root, dir, cfg, (base, tip), supply)?;
+    let split = crate::reviewdiff::split(&repo.root, dir, cfg, (base, tip), carry)?;
     t.push_str(&format!(
         "\n## The change\n\n\
          This folder is a checkout of the change at `{tip}`. Its base on main is `{base}`; \
@@ -394,7 +394,7 @@ pub fn review(
         t.push_str(text.trim_end());
         t.push('\n');
     }
-    Ok((t, split.unshown))
+    Ok((t, split.unshown, split.supplied))
 }
 
 /// The owner's rulings on the issue, for its review: each `answer:` or

@@ -66,4 +66,5 @@ pub const FEATURES: &[&str] = &[
     "tooling-approval",
     "gate-flaky-file",
     "approve-starts",
+    "brief-fits",
 ];

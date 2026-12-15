@@ -53,6 +53,8 @@ pub fn cause(reason: &str) -> Option<&'static str> {
         return Some("fault");
     }
     let r = r.strip_suffix("wake: owner")?.trim_end();
+    // Only aiq's own words classify it, never the engine's it quotes.
+    let r = crate::aiq_errors::own(r);
     // A protected path is the owner's; so is a review loop: triage's answer
     // sent it back to the builder for yet another round (2026-12-13).
     if r.contains("protected path") || r.starts_with("finish refused [review]") {

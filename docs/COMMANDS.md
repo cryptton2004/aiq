@@ -117,6 +117,7 @@ own config.
 | `first_build_ceiling` | `on`; off: a first build has no token ceiling (rework keeps it) |
 | `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% |
 | `budget_pause_minutes` | `60` (how long a job paused at its budget waits) |
+| `context_tokens` / `context_margin_tokens` | `1000000` / `150000`; the engine's context in tokens (`context_tokens.<model>` sets one model's, e.g. `context_tokens.haiku = 200000`) and the part of it kept free of the brief (the engine's own start-up and room to work). A job whose brief, counted at one token per two bytes, is over the difference is never started (an agent PC checks the brief as it writes it); its issue is parked as an aiq fault with the cause, not charged to the work and not tried again until you choose Try again. A job the engine refuses as too long is treated the same |
 | `boot_budget` | `0` (none); a build's start-up tokens over it (fresh sessions only) raise a Needs-you item |
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
@@ -1485,7 +1486,9 @@ issue is in review is reviewed by a headless worker:
   changed file must be read before a pass.
   Files matched by `review_skip`, or marked `linguist-generated` in the
   change's `.gitattributes`, are not shown and not required; the brief
-  lists them under "Files left out". It asks for four lenses (criteria, tests,
+  lists them under "Files left out". Files the change deletes are listed
+  by name under "Files deleted": their old content is not shown and they
+  are never required, since nothing is left to read but the deletion. It asks for four lenses (criteria, tests,
   wired, reuse and legibility) and "does the diff do anything beyond the
   outcome?", and `prompt.verify` if set.
 - **The project's own lenses.** With `review_rules`, the project's rules
@@ -1574,12 +1577,31 @@ issue is in review is reviewed by a headless worker:
   session wrote, such as a planning job's answer, and not `owner: gate
   again`), each after the `question:` it answers, as part of the outcome.
   Builder notes and handoffs stay out.
-- **Files left unread are supplied.** The first time a review's verdict
-  leaves listed files unread, the review runs again, uncharged, with those
-  files' diff shown whole in its brief (beyond `review_diff_lines`, which
-  still applies to the rest); the first run's spend stays on its job (row
+- **Files left unread are supplied.** When a review's verdict leaves
+  listed files unread, the review runs again, uncharged, with those files'
+  diff shown whole in its brief (beyond `review_diff_lines`, which still
+  applies to the rest); the earlier run's spend stays on its job (row
   `resumed`, reason `...; reviewed again with their diff in the brief`).
-  If that run leaves files unread too, it is a stop as below.
+  Only as many as fit the reviewer's context (`context_tokens` less
+  `context_margin_tokens`, the last brief's size less the diffs it showed
+  whole, plus each file's diff; a diff git cannot show never fits) are
+  supplied; the rest stay listed to read with git (reason `...; reviewed
+  again with the diff of <n> of them in the brief ...`). Files an earlier
+  passing round proved read (by its commands, or shown whole in its brief)
+  are listed under "Files read in an earlier round" and not required
+  again, as long as the submission is the same: a new tip starts over.
+  Another round runs only while it asks for a file no earlier round asked
+  for; after that, files left unread are
+  a stop as below. When not one unread file fits, no round is started: the
+  review is `blocked` at once with `review stopped: ...; the brief with the
+  unread files' diff (<size>, about <n> tokens) does not fit the
+  reviewer's context ... wake: owner`.
+- **The engine's own error is named.** When an engine exits after an
+  error result (a prompt too long, an API error), the reason a job stopped
+  carries its text: `it wrote no verdict (the engine exited with code 1;
+  engine said: Prompt is too long ...)`, at most 200 characters of it. The
+  engine's words never decide what aiq does next: only the part before
+  `; engine said:` is read for that.
 - A reviewer whose worker vanished is started again uncharged (see "A
   worker that vanished" above).
 - A reviewer that leaves no usable verdict is started once more, fresh; a

@@ -2,8 +2,9 @@
 //! acting on it, and what happens when a reviewer leaves none.
 
 use super::read;
+use super::rounds::{base_of, next_round, within};
 use super::verdict::{Verdict, concrete, parse, refuted};
-use super::{launch_one, remove_worktree};
+use super::{Carry, launch_one, remove_worktree};
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
@@ -133,6 +134,8 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     } else {
         let text = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""));
         let mut unread: Vec<String> = Vec::new();
+        // The files this round proved read, when its verdict was a pass.
+        let mut proved: Vec<String> = Vec::new();
         let read = if j.data["mode"] == "refute" {
             let v = refuted(&text.unwrap_or_default(), &j.data["findings"]);
             let partial = strs(&j.data["partial"]);
@@ -151,13 +154,18 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
             let log =
                 std::fs::read_to_string(j.data["log"].as_str().unwrap_or("")).unwrap_or_default();
             let tip = j.data["tip"].as_str().unwrap_or("");
+            let base = j.data["base"].as_str().unwrap_or("");
             let exists = |f: &str| {
                 git::run(&repo.root, &["cat-file", "-e", &format!("{tip}:{f}")]).is_ok_and(|r| r.ok)
             };
+            // Asked of git, for reviews started before deleted files were
+            // left out of the list to read.
+            let deleted = crate::reviewdiff::deleted(&repo.root, (base, tip));
+            let gone = |f: &str| deleted.iter().any(|d| d == f);
             text.map_err(|_| "it wrote no verdict".to_string())
                 .and_then(|t| parse(&t))
                 .and_then(|v| {
-                    let m = read::missing(&v.read, &j.data["unshown"], &log);
+                    let m = read::missing(&v.read, &j.data["unshown"], &log, gone);
                     if m.files.is_empty() {
                         Ok((v, Vec::new()))
                     } else if !v.pass && concrete(&v.findings, &m.files, exists) {
@@ -166,20 +174,58 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
                         Ok((v, m.files))
                     } else {
                         unread = m.files.clone();
+                        if v.pass {
+                            proved = strs(&j.data["unshown"])
+                                .iter()
+                                .map(|f| read::path(f))
+                                .filter(|f| !m.files.contains(f))
+                                .chain(strs(&j.data["supplied"]))
+                                .collect();
+                        }
                         Err(m.why())
                     }
                 })
         };
-        // A verdict that left files unread, the first time: the review runs
-        // again with those files' diff in its brief, uncharged. The spend
-        // of the first run stays on its job.
+        // A verdict that left files unread: the review runs again with
+        // those files' diff in its brief, uncharged, as many of them as fit
+        // the reviewer's context; the rest stay listed to read with git,
+        // for a later round. A round runs only while it supplies a file no
+        // round supplied before, so the rounds end. The spend of each run
+        // stays on its job.
         if let Err(w) = &read
-            && !unread.is_empty()
-            && j.data["supplied"].as_array().is_none_or(|a| a.is_empty())
+            && let Some(next) = next_round(&j.data, &unread, &proved)
         {
-            set_state(j.id, "failed")?;
+            let model = j.data["model"].as_str().unwrap_or("");
+            let room = crate::context::room(cfg, model)?;
+            let brief =
+                std::fs::metadata(j.data["brief"].as_str().unwrap_or("")).map_or(0, |m| m.len());
+            let (base, tip) = (
+                j.data["base"].as_str().unwrap_or(""),
+                j.data["tip"].as_str().unwrap_or(""),
+            );
+            let sizes = crate::reviewdiff::bytes(&repo.root, (base, tip), &next.supply);
+            // The diffs this brief showed whole are names in the next one.
+            let shown =
+                crate::reviewdiff::bytes(&repo.root, (base, tip), &strs(&j.data["supplied"]));
+            let supply = match within(base_of(brief, &shown), &next.supply, &sizes, room) {
+                Ok(s) => s,
+                Err(cause) => return too_big(repo, &me, j, &format!("{w}; {cause}")),
+            };
+            // The tracker first: a release it refuses leaves this job to be
+            // collected again.
             me.call(&["release", rid, "--gen", &g])?;
+            set_state(j.id, "failed")?;
             let rev = ait.show(rid)?;
+            let said = if supply.len() == unread.len() {
+                "reviewed again with their diff in the brief".to_string()
+            } else {
+                format!(
+                    "reviewed again with the diff of {} of them in the brief (the rest do not \
+                     fit the reviewer's context and stay listed to read)",
+                    supply.len()
+                )
+            };
+            let carry = Carry { supply, ..next };
             let mut r = launch_one(
                 ait,
                 repo,
@@ -188,18 +234,15 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
                 j.attempt + 1,
                 stops,
                 None,
-                &unread,
+                &carry,
             )?;
             r["state"] = json!("resumed");
-            r["reason"] = json!(format!("{w}; reviewed again with their diff in the brief"));
+            r["reason"] = json!(format!("{w}; {said}"));
             return Ok(r);
         }
         match read {
             Ok((v, partial)) => return verdict_done(ait, &me, repo, cfg, j, &g, &v, &partial),
-            Err(w) => match j.data["why"].as_str().filter(|w| !w.is_empty()) {
-                Some(e) => format!("{w} ({e})"),
-                None => w,
-            },
+            Err(w) => with_cause(&w, &j.data),
         }
     };
     if !held {
@@ -237,11 +280,42 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
         j.attempt + 1,
         stops + 1,
         None,
-        &[],
+        &Carry::default(),
     )?;
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
+}
+
+/// A stop's reason with how the engine ended (`why` in the job's record),
+/// which names the engine's own error when it gave one.
+fn with_cause(w: &str, data: &Value) -> String {
+    match data["why"].as_str().filter(|e| !e.is_empty()) {
+        Some(e) => format!("{w} ({e})"),
+        None => w.to_string(),
+    }
+}
+
+/// A review whose next round cannot fit its reviewer's context: it is not
+/// started (it would fail for certain); the review waits for the owner,
+/// with the cause. The tracker first: a block it refuses leaves the job to
+/// be collected again.
+fn too_big(repo: &Repo, me: &Ait, j: &Open, why: &str) -> Result<Value> {
+    let rid = j.issue.as_str();
+    me.state(
+        rid,
+        "blocked",
+        &format!("review stopped: {why} wake: owner"),
+    )?;
+    set_state(j.id, "failed")?;
+    events::append(
+        repo,
+        Some(rid),
+        "verify",
+        "blocked",
+        json!({"job": j.id, "reason": why}),
+    )?;
+    Ok(json!({"issue": rid, "kind": "verify", "job": j.id, "state": "blocked", "reason": why}))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -342,7 +416,7 @@ fn verdict_done(
             1,
             0,
             Some((&v.findings, partial)),
-            &[],
+            &Carry::default(),
         )?;
         r["state"] = json!("refuting");
         return Ok(r);
@@ -424,9 +498,56 @@ fn lost(ait: &Ait, me: &Ait, repo: &Repo, cfg: &Config, j: &Open, g: &str) -> Re
         j.attempt + 1,
         stops,
         None,
-        &[],
+        &Carry::default(),
     )?;
     r["state"] = json!("resumed");
     r["reason"] = json!(format!("{GONE}; not charged to the work"));
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(n: &[&str]) -> Vec<String> {
+        n.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn an_oversized_fallback_is_never_launched() {
+        // A 380 KB brief and two unread diffs of 1.4 MB each against a 1M
+        // context (2026-12-15's brief came to 2.8 MB): not one fits, so no
+        // round starts, and the reason names the cause.
+        let files = names(&["a.cs", "b.cs"]);
+        let why = within(379_619, &files, &[Some(1_400_000); 2], 850_000).unwrap_err();
+        assert!(
+            why.starts_with("the brief with the unread files' diff (3.2 MB, about 1589810 tokens)"),
+            "{why}"
+        );
+        assert!(why.contains("does not fit the reviewer's context"), "{why}");
+        // Some fit: only those are supplied, in order, past one too big.
+        let files = names(&["a.cs", "big.cs", "c.cs"]);
+        let sizes = [Some(200_000), Some(2_000_000), Some(100_000)];
+        let got = within(379_619, &files, &sizes, 850_000).unwrap();
+        assert_eq!(got, ["a.cs", "c.cs"]);
+        assert_eq!(within(1, &files, &[Some(1); 3], 850_000).unwrap(), files);
+    }
+
+    #[test]
+    fn an_engine_errors_text_reaches_the_reason() {
+        let r = json!({"is_error": true, "result": "Prompt is too long · the request is \
+            ~1047508 tokens (limit 1000000)"});
+        let said = crate::aiq_errors::said(Some(1), "the engine exited with code 1".into(), &r);
+        let why = with_cause("it wrote no verdict", &json!({ "why": said }));
+        assert!(
+            why.starts_with(
+                "it wrote no verdict (the engine exited with code 1; engine said: Prompt is too long"
+            ),
+            "{why}"
+        );
+        assert_eq!(
+            with_cause("it wrote no verdict", &json!({})),
+            "it wrote no verdict"
+        );
+    }
 }

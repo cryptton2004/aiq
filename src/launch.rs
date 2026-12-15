@@ -266,6 +266,24 @@ pub fn launch(
 /// an agent does, the job is placed on that agent (`data.machine`): the
 /// worker then hands it over and waits for it (`src/relay.rs`).
 pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
+    // The tokens its brief may use, for the worker to check before it
+    // starts the engine (crate::context), whatever the kind of job.
+    let c = db::open()?;
+    let model: String = c
+        .query_row(
+            "SELECT COALESCE(json_extract(data, '$.model'), '') FROM jobs WHERE id = ?1",
+            params![job],
+            |r| r.get(0),
+        )
+        .db()?;
+    c.execute(
+        "UPDATE jobs SET data = json_set(data, '$.brief_room', ?1) WHERE id = ?2",
+        params![
+            i64::try_from(crate::context::room(cfg, &model)?).unwrap_or(i64::MAX),
+            job
+        ],
+    )
+    .db()?;
     if let Some(m) = crate::machines::place_job(repo, cfg, job)? {
         let c = db::open()?;
         c.execute(

@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 mod collect;
 mod read;
+mod rounds;
 mod verdict;
 
 /// Open review children nobody holds, whose parent is in review.
@@ -68,7 +69,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             if ait.show(parent)?["issue"]["state"] != "in_review" {
                 return Ok(None);
             }
-            launch_one(ait, repo, cfg, &rev, 1, 0, None, &[]).map(Some)
+            launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()).map(Some)
         })?;
         rows.extend(row);
     }
@@ -108,9 +109,44 @@ pub fn pick(cfg: &Config, tier: &str) -> (String, String) {
     (e.to_string(), m.to_string())
 }
 
+/// What a review round takes from the rounds before it.
+#[derive(Default, Debug, PartialEq)]
+pub struct Carry {
+    /// Files an earlier round left unread, shown in this one's brief whole.
+    pub supply: Vec<String>,
+    /// Files earlier rounds supplied: a round that would supply none
+    /// beyond these is not run, so the rounds always end.
+    pub supplied_before: Vec<String>,
+    /// Files earlier passing rounds proved read: listed, not required.
+    pub done: Vec<String>,
+    /// The change (base, tip) the earlier rounds read: credit and the
+    /// supply history hold for that change only.
+    pub change: (String, String),
+}
+
+impl Carry {
+    /// What holds for a round of the change `(base, tip)`: after a new
+    /// submission, nothing read or supplied before counts.
+    fn for_change(&self, base: &str, tip: &str) -> Carry {
+        if self.change == (base.to_string(), tip.to_string()) {
+            return Carry {
+                supply: self.supply.clone(),
+                supplied_before: self.supplied_before.clone(),
+                done: self.done.clone(),
+                change: self.change.clone(),
+            };
+        }
+        Carry {
+            supply: self.supply.clone(),
+            change: (base.to_string(), tip.to_string()),
+            ..Carry::default()
+        }
+    }
+}
+
 /// Starts one review job. `refute` makes it a refutation pass (the
-/// findings, and the files the review left unread); `supply` are files a
-/// first review left unread, shown in this one's brief whole.
+/// findings, and the files the review left unread); `carry` is what the
+/// rounds before this one leave it.
 #[allow(clippy::too_many_arguments)]
 fn launch_one(
     ait: &Ait,
@@ -120,7 +156,7 @@ fn launch_one(
     attempt: i64,
     stops: i64,
     refute: Option<(&[String], &[String])>,
-    supply: &[String],
+    carry: &Carry,
 ) -> Result<Value> {
     let rid = rev["id"].as_str().unwrap_or("");
     let parent = rev["parent"].as_str().unwrap_or("");
@@ -181,14 +217,19 @@ fn launch_one(
         })
         .collect();
     let verdict = logs.join("verdict.txt");
-    let (text, unshown) = match refute {
+    let carry = &carry.for_change(&base, &tip);
+    let (text, unshown, supplied) = match refute {
         None => {
-            let (brief, unshown) =
-                crate::brief::review(repo, cfg, ait, &show, (&base, &tip), &verdict, &dir, supply)?;
+            let (brief, unshown, supplied) =
+                crate::brief::review(repo, cfg, ait, &show, (&base, &tip), &verdict, &dir, carry)?;
             let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
-            (brief, unshown)
+            (brief, unshown, supplied)
         }
-        Some((f, _)) => (refute_brief(&show, &base, &tip, f, &verdict), Vec::new()),
+        Some((f, _)) => (
+            refute_brief(&show, &base, &tip, f, &verdict),
+            Vec::new(),
+            Vec::new(),
+        ),
     };
     let text = text + &crate::skills::section("verify", &pack, &words);
     let brief_path = logs.join("brief.md");
@@ -226,7 +267,10 @@ fn launch_one(
         "findings": refute.map(|r| r.0).unwrap_or_default(),
         "partial": refute.map(|r| r.1).unwrap_or_default(),
         "unshown": unshown,
-        "supplied": supply,
+        "supplied": supplied,
+        "supply_asked": carry.supply,
+        "supplied_before": carry.supplied_before,
+        "read_before": carry.done,
     });
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",

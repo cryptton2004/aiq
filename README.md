@@ -86,7 +86,9 @@ gate, workers, and a smoke test.
    show each of them and reviews again. A fail that names a file and line
    goes back to the builder at once. Files you mark as generated
    (`review_skip`, or `linguist-generated` in `.gitattributes`) are left
-   out of the review. Findings send the issue back to its builder, with
+   out of the review, and deleted files are listed by name only, never
+   required. A brief too big for the engine's context (`context_tokens`)
+   is never sent: the job stops at once and says why. Findings send the issue back to its builder, with
    the reasons, in the same model session. A re-review is told what
    earlier rounds found, what the rework changed and what you ruled on
    the issue, and says of each earlier finding whether it still holds;

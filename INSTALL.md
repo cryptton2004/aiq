@@ -293,7 +293,11 @@ review's brief carries the diff (whole files, up to `review_diff_lines`;
 the reviewer reads the rest with git, a folder at a time), so neither
 counts as start-up. The brief
 itself is taken off (counted at most, a token per two bytes), so a long
-rebuild brief does not raise the alarm. Reviews run on the same engine with another model
+rebuild brief does not raise the alarm. If a model you use has a smaller
+context than 1,000,000 tokens, set `context_tokens.<model>` (for example
+`context_tokens.haiku = 200000`): aiq never sends a brief that cannot fit
+the context less `context_margin_tokens` (150,000 by default), and tells
+you instead. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
 model. An issue's second failed review waits for you on Waits on me
 (`review_rounds`, 2 by default; triage never takes it), instead of being

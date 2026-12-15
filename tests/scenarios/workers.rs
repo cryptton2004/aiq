@@ -1834,6 +1834,88 @@ verify verdict fail tests c.txt:1 nothing runs it
 }
 
 #[test]
+fn a_brief_too_big_for_the_engine_is_never_sent_and_parks_its_issue_uncharged() {
+    // A review brief of 2.8 MB went to an engine with a 1M-token context:
+    // it refused it at once and the issue waited with "the engine exited
+    // with code 1" (2026-12-15). Now no engine starts with a brief over the
+    // context less the margin, whatever the job; its issue is parked as an
+    // aiq fault with the cause, not charged, and not tried again by itself.
+    let t = T::tenant("unfit");
+    t.with_engine("workers = 1\ncontext_tokens = 1000\ncontext_margin_tokens = 900\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write a.txt alpha\nbuild commit\nbuild check test:Read.Works\n",
+    )
+    .unwrap();
+    let a = t.ready("Too big", "its brief is over two hundred bytes long");
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "blocked");
+    let reason = t.issue(&a)["issue"]["reason"].as_str().unwrap().to_string();
+    assert!(reason.starts_with("aiq fault: its build job "), "{reason}");
+    assert!(reason.contains("not started: its brief ("), "{reason}");
+    assert!(
+        reason.contains("does not fit the engine's context (100 tokens"),
+        "{reason}"
+    );
+    assert!(reason.contains("not charged to the work"), "{reason}");
+    // A tick later it is still parked, and no engine ever ran.
+    t.aiq(&["tick"]);
+    assert_eq!(t.issue(&a)["issue"]["state"], "blocked");
+    let ran = std::fs::read_dir(&t.dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("engine.ctl.brief.")
+        });
+    assert!(!ran, "an engine was started");
+}
+
+#[test]
+fn a_deleted_file_needs_no_reading_and_its_review_passes() {
+    // A deleted file is never one to read: two passing reviews were
+    // refused for 43 deleted files looked at as a folder, and the diff
+    // then put into the brief overflowed the reviewer's context
+    // (2026-12-15). Past the brief's lines, b.txt's deletion is listed by
+    // name, the reviewer reads nothing, and its pass stands.
+    let t = T::tenant("deleted");
+    t.with_engine("workers = 1\nreview_diff_lines = 7\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write b.txt beta-old\nbuild commit\nbuild check test:Read.Works\n\
+         verify verdict pass\n",
+    )
+    .unwrap();
+    let b = t.ready("Add b", "b is there");
+    t.tick_until(&[], |_| t.issue(&b)["issue"]["state"] == "done");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write a2.txt alpha-two\nbuild remove b.txt\nbuild commit\n\
+         build check test:Read.Works\nverify tool Bash git status\nverify verdict pass\n",
+    )
+    .unwrap();
+    let d = t.ready("Delete", "b is gone");
+    t.tick_until(&[], |_| t.issue(&d)["issue"]["state"] == "done");
+    let briefs: Vec<String> = std::fs::read_dir(&t.dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with("engine.ctl.brief."))
+        .filter(|n| {
+            std::fs::read_to_string(t.dir.join(n))
+                .unwrap()
+                .contains("## Files deleted")
+        })
+        .collect();
+    assert_eq!(briefs.len(), 1, "one review, never run again: {briefs:?}");
+    let gone = std::fs::read_to_string(t.dir.join(&briefs[0])).unwrap();
+    assert!(gone.contains("+alpha-two"), "{gone}");
+    assert!(gone.contains("- `b.txt`\n"), "{gone}");
+    assert!(!gone.contains("-beta-old"), "{gone}");
+    assert!(!gone.contains("## Files not shown above"), "{gone}");
+}
+
+#[test]
 fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let t = T::tenant("rework");
     // Reviews run a copy of the engine named claude, so aiq treats them as
