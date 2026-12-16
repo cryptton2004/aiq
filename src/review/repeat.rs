@@ -5,9 +5,9 @@
 //! four, each ending the same way (no verdict, or the same files left
 //! unread); the second round came after the owner released the first
 //! block (2026-12-15). Every finished review that ended without a usable
-//! verdict records how it ended (`end` in its job's record); before
-//! another review of the same change starts, the last one's end is
-//! compared with this one's. The comparison reaches across an owner's
+//! verdict records how it ended (`end` in its job's record); when no read
+//! round can make progress, this end is compared with the last earlier
+//! end of the same kind on the same change. The comparison reaches across an owner's
 //! release, since it reads the jobs, not a counter.
 
 use crate::config::Repo;
@@ -84,9 +84,10 @@ pub(super) fn end_of(why: &str) -> Option<End> {
     None
 }
 
-/// Records how job `job` ended, and returns how the review of the same
-/// change before it ended, when that one also ended without a usable
-/// verdict. Jobs lost to aiq's own faults are passed over.
+/// Records how job `job` ended, and returns how the last earlier review of
+/// the same change that ended the same way (class) ended, if one did, so
+/// alternating ends (unread, no verdict, unread) still meet. Jobs lost to
+/// aiq's own faults are passed over.
 pub(super) fn record(
     repo: &Repo,
     job: i64,
@@ -105,8 +106,9 @@ pub(super) fn record(
             "SELECT data FROM jobs WHERE project = ?1 AND kind = 'verify' AND issue = ?2
              AND id < ?3 AND state <> 'interrupted'
              AND json_extract(data, '$.base') = ?4 AND json_extract(data, '$.tip') = ?5
+             AND json_extract(data, '$.end.class') = ?6
              ORDER BY id DESC LIMIT 1",
-            params![repo.project, issue, job, change.0, change.1],
+            params![repo.project, issue, job, change.0, change.1, end.class],
             |r| r.get(0),
         )
         .optional()

@@ -289,15 +289,17 @@ part of the contract yet.
   a turn ends: a run stopped before has none (unknown, not zero). The
   numbers (`aiq stats`, the Measures page) gain `unpriced_jobs`: jobs that
   used tokens but have no price and no engine figure.
-- **2026-12-16, api 1**: a review that ends the way the last
-  review of the same submission did (no verdict, a verdict aiq cannot use,
-  or no fewer files left unread), across an owner's release too, is
+- **2026-12-16, api 1**: a review that ends the way an earlier
+  review of the same submission did (the last with that kind of end: no
+  verdict, a verdict aiq cannot use, or no fewer files left unread), when
+  no read round can supply a new file, across an owner's release too, is
   `blocked` at once with the new reason `review ended the same way twice:
   <why> wake: owner` (row `blocked`, event `verify` `blocked` with `repeat:
   true`); triage treats it like `review stopped twice`. Triage whose
   `tier.triage` model built or reviewed the issue now runs on `tier.deep`'s
   or `tier.standard`'s model instead of being `skipped`; the skip reason now
-  names all three tiers. Feature `same-end-stops`. A scheduling pass
+  names all three tiers, and the `triage` `started` event gains `tier`,
+  `engine` and `model`. Feature `same-end-stops`. A scheduling pass
   answers its plain lists from one `ait list --all` (no longer from one
   ait call each), and a project with `workers = 0` and no open job is
   swept once every 30 minutes (its `aiq tick` rows show sweeps only then).

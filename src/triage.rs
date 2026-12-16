@@ -315,7 +315,8 @@ fn launch_one(
         Some(id),
         "triage",
         "started",
-        json!({"job": job, "effort": effort.level, "cause": cause}),
+        json!({"job": job, "effort": effort.level, "cause": cause, "tier": tier,
+            "engine": engine, "model": model}),
     )?;
     Ok(
         json!({"issue": id, "kind": "triage", "job": job, "state": "started", "cause": cause,

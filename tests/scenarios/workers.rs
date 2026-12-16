@@ -1918,6 +1918,62 @@ fn a_review_that_ends_the_same_way_again_waits_for_the_owner_at_once() {
 }
 
 #[test]
+fn a_review_whose_ends_alternate_still_meets_its_earlier_end() {
+    // The 2026-12-15 review alternated between ends (files unread, no
+    // verdict) so no two in a row matched. Here: no verdict, then an odd
+    // verdict (stopped twice: the owner's); released unchanged, it ends
+    // with no verdict again, which meets the first one: back at once.
+    let t = T::tenant("alternate");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write r.txt r\nbuild commit\nbuild check test:R.Works\n\
+         on 1 verify exit 1\non 2 verify verdict odd\n",
+    )
+    .unwrap();
+    t.ready("Alternate", "its ends alternate");
+    let o = t.tick_until(&[], |o| {
+        o.json["workers"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|r| r["kind"] == "verify"))
+    });
+    let rev = o.json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "verify")
+        .unwrap()["issue"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let reviews = || {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={rev} attempt=")))
+            .count()
+    };
+    t.tick_until(&[], |_| t.issue(&rev)["issue"]["state"] == "blocked");
+    assert_eq!(reviews(), 2);
+    t.ait_ok(&["release", &rev, "--force"]);
+    t.ait_ok(&["state", &rev, "ready", "--reason", "owner retry", "--force"]);
+    t.tick_until(&[], |_| {
+        t.issue(&rev)["issue"]["state"] == "blocked" && reviews() >= 3
+    });
+    for _ in 0..3 {
+        t.aiq(&["tick"]);
+    }
+    assert_eq!(reviews(), 3, "{:?}", t.engine_calls());
+    let reason = t.issue(&rev)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.starts_with("review ended the same way twice"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn a_project_with_no_workers_is_swept_every_half_hour_not_every_tick() {
     // A project with no workers was swept on every tick: all of aiq's ait
     // timeouts at memory peaks were its sweeps, and they held the other

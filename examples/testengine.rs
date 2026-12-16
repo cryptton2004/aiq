@@ -257,6 +257,11 @@ fn main() {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
                 let _ = std::fs::write(to, "verdict: pass\nsummary: looks right\nscope: none\n");
             }
+            ["verdict", "odd"] => {
+                // A verdict line that is neither pass nor fail.
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                let _ = std::fs::write(to, "verdict: maybe\nsummary: unsure\nscope: none\n");
+            }
             ["verdict", "followup", at, text @ ..] => {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
                 let _ = std::fs::write(

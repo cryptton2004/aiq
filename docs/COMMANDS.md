@@ -1628,14 +1628,17 @@ issue is in review is reviewed by a headless worker:
   `; engine said:` is read for that.
 - A reviewer whose worker vanished is started again uncharged (see "A
   worker that vanished" above).
-- A reviewer that leaves no usable verdict is started once more, fresh; a
-  second time the review is `blocked ... wake: owner`.
+- A reviewer that leaves no usable verdict is started once more, fresh
+  (keeping which files earlier rounds supplied and which passing rounds
+  proved read, so its rounds still end); a second time the review is
+  `blocked ... wake: owner`.
 - **The same end twice waits for you at once.** Each review that ends
   without a usable verdict records how (`no-verdict`, `bad-verdict`, or
-  `unread` with how many files it left unread). When a review ends the way
-  the last review of the same submission did, with nothing gained (for
-  unread files: no fewer of them), it neither runs another round nor starts
-  fresh: it is `blocked` with `review ended the same way twice: <why> wake:
+  `unread` with how many files it left unread). When no read round can
+  supply a file not supplied before, and a review ends the way an earlier
+  review of the same submission ended (the last one with that kind of end,
+  so alternating ends still meet), with nothing gained (for unread files:
+  no fewer of them), it does not start fresh: it is `blocked` with `review ended the same way twice: <why> wake:
   owner`, uncharged (event `verify` `blocked` with `repeat: true`). This
   holds across your release of a blocked review: released unchanged, one
   more such end is enough to bring it back to you. A new submission starts
