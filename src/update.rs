@@ -85,7 +85,7 @@ fn numbers(v: &str) -> Vec<u64> {
         .collect()
 }
 
-fn curl(url: &str, to: &Path) -> Result<()> {
+pub(crate) fn curl(url: &str, to: &Path) -> Result<()> {
     let out = Command::new("curl")
         .args([
             "-fsSL",
@@ -113,7 +113,7 @@ fn curl(url: &str, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn work_dir(name: &str) -> Result<PathBuf> {
+pub(crate) fn work_dir(name: &str) -> Result<PathBuf> {
     let d = crate::home::dir()?
         .join("updates")
         .join(format!("{name}-{}", crate::events::now_i64()));
@@ -175,6 +175,12 @@ fn find_exe(dir: &Path, depth: usize) -> Option<PathBuf> {
 }
 
 fn unzip(zip: &Path, into: &Path) -> Result<PathBuf> {
+    unpack(zip, into)?;
+    find_exe(into, 2).ok_or_else(|| AiqError::usage(format!("{} holds no aiq{EXE}", zip.display())))
+}
+
+/// Unpacks a zip into `into`.
+pub(crate) fn unpack(zip: &Path, into: &Path) -> Result<()> {
     // bsdtar's -C cannot enter a folder that is not there yet.
     std::fs::create_dir_all(into)?;
     // Windows 10 and later ship bsdtar, which reads zip files.
@@ -206,7 +212,7 @@ fn unzip(zip: &Path, into: &Path) -> Result<PathBuf> {
             String::from_utf8_lossy(&out.stderr).trim()
         )));
     }
-    find_exe(into, 2).ok_or_else(|| AiqError::usage(format!("{} holds no aiq{EXE}", zip.display())))
+    Ok(())
 }
 
 /// Downloads the latest release, checks its sha256, and unpacks it.
@@ -218,6 +224,13 @@ fn download(rel: &Value) -> Result<PathBuf> {
         ));
     };
     let d = work_dir("release")?;
+    let z = fetch_checked(zip, sum, &d)?;
+    unzip(&z, &d.join("x"))
+}
+
+/// Downloads `zip` into `d` and checks it against the sha256 file at
+/// `sum`; the zip's path, or `REFUSED` when they differ.
+pub(crate) fn fetch_checked(zip: &str, sum: &str, d: &Path) -> Result<PathBuf> {
     let z = d.join("release.zip");
     let s = d.join("release.zip.sha256");
     curl(zip, &z)?;
@@ -236,7 +249,7 @@ fn download(rel: &Value) -> Result<PathBuf> {
             ),
         ));
     }
-    unzip(&z, &d.join("x"))
+    Ok(z)
 }
 
 /// A file the owner has: an aiq binary or a release zip.

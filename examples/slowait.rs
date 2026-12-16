@@ -1,7 +1,9 @@
 //! A stand-in for ait in aiq's scenarios (built by `cargo test`, never
 //! shipped): it runs the real ait (`SLOWAIT_REAL`) with the same arguments,
 //! except that while the file `SLOWAIT_FLAG` exists a `list` or `next`
-//! first hangs for 60 seconds, the way a stuck tracker call does.
+//! first hangs for 60 seconds, the way a stuck tracker call does. With
+//! `SLOWAIT_LOG` set it appends each call's arguments to that file, and
+//! with `SLOWAIT_VERSION` set `version` answers that version itself.
 
 #![forbid(unsafe_code)]
 
@@ -9,6 +11,21 @@ use std::process::Command;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Ok(log) = std::env::var("SLOWAIT_LOG")
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+    {
+        use std::io::Write;
+        let _ = writeln!(f, "{}", args.join(" "));
+    }
+    if let Ok(v) = std::env::var("SLOWAIT_VERSION")
+        && args.first().map(String::as_str) == Some("version")
+    {
+        println!("{{\"api\":1,\"version\":\"{v}\"}}");
+        return;
+    }
     let slow = std::env::var("SLOWAIT_FLAG")
         .ok()
         .is_some_and(|f| std::path::Path::new(&f).exists());

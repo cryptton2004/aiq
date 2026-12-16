@@ -17,6 +17,8 @@ use std::time::Duration;
 pub struct Ait {
     words: Vec<String>,
     dir: PathBuf,
+    /// The project whose tracker this is ([`crate::ait_backoff`]).
+    project: String,
     /// The session aiq writes as (`<session_prefix>integrator`).
     pub session: String,
     /// A time limit for every call, in place of [`limit_for`]'s.
@@ -33,6 +35,7 @@ impl Ait {
         Ok(Ait {
             words: resolve(repo, cfg)?.0,
             dir: repo.root.clone(),
+            project: repo.project.clone(),
             session: format!("{prefix}integrator"),
             limit: None,
         })
@@ -76,7 +79,7 @@ impl Ait {
         // `ait list --all` (crate::ait_snap); a write drops that list.
         if let Some(v) = crate::ait_snap::answer(&self.tracker(), args, || {
             let most = crate::ait_snap::MOST.to_string();
-            self.run_for(&["list", "--all", "--limit", &most], Some(ROUTINE))
+            self.run_for(&["list", "--all", "--limit", &most], Some(routine()))
         }) {
             return v;
         }
@@ -112,6 +115,29 @@ impl Ait {
     }
 
     fn run_for(&self, args: &[&str], limit: Option<Duration>) -> Result<Value> {
+        // A tracker that timed out is not asked again until its wait is over
+        // (crate::ait_backoff); only routine calls start or end a wait.
+        let routine = limit == Some(routine());
+        if args.first() != Some(&"version")
+            && let Some(why) = crate::ait_backoff::active(&self.project)
+        {
+            return Err(crate::ait_backoff::refused(why));
+        }
+        let started = crate::events::now_i64();
+        let v = self.run_once(args, limit);
+        if routine {
+            match &v {
+                Err(e) if e.code == "AIT_TIMEOUT" => {
+                    crate::ait_backoff::timed_out(&self.project, started)?
+                }
+                Ok(_) => crate::ait_backoff::answered(&self.project, started),
+                Err(_) => {}
+            }
+        }
+        v
+    }
+
+    fn run_once(&self, args: &[&str], limit: Option<Duration>) -> Result<Value> {
         let mut c = proc::command(&self.words, &self.dir)?;
         // Texts over ait's limits are fitted, never refused on every tick.
         let fitted = crate::ait_limits::fit_args(args);
@@ -292,10 +318,13 @@ pub fn is_wip_limit(e: &AiqError) -> bool {
 }
 
 /// Where the ait command comes from, for `aiq project list` and errors.
-pub const SOURCES: [&str; 4] = ["registry", "config", "AIT_EXE", "PATH"];
+pub const SOURCES: [&str; 5] = ["registry", "config", "AIT_EXE", "bundled", "PATH"];
 
 /// The ait command line, each relative program path made absolute, and
-/// where it came from (one of [`SOURCES`]).
+/// where it came from (one of [`SOURCES`]): the registry's pin (a path, or
+/// `bundled` for the ait aiq ships), the config's `ait`, `AIT_EXE`, the ait
+/// aiq ships ([`crate::ait_pin`]), `ait` on PATH. The ait aiq ships is used
+/// only once the project's tracker is backed up for it.
 pub fn resolve(repo: &Repo, cfg: &Config) -> Result<(Vec<String>, &'static str)> {
     let absolute = |mut words: Vec<String>, base: &Path| {
         if let Some(first) = words.first_mut() {
@@ -306,21 +335,33 @@ pub fn resolve(repo: &Repo, cfg: &Config) -> Result<(Vec<String>, &'static str)>
         }
         words
     };
-    if let Some(a) = &repo.ait {
+    let pinned = repo.ait.as_deref() == Some(Path::new("bundled"));
+    if let Some(a) = repo.ait.as_ref().filter(|_| !pinned) {
         let w = vec![a.to_string_lossy().to_string()];
         return Ok((absolute(w, &repo.root), SOURCES[0]));
     }
-    if let Some(line) = cfg.values.get("ait") {
-        return Ok((absolute(proc::split(line)?, &repo.root), SOURCES[1]));
-    }
-    if let Some(v) = std::env::var("AIT_EXE")
+    let own = if let Some(line) = cfg.values.get("ait").filter(|_| !pinned) {
+        Some((absolute(proc::split(line)?, &repo.root), SOURCES[1]))
+    } else if let Some(v) = std::env::var("AIT_EXE")
         .ok()
-        .filter(|v| !v.trim().is_empty())
+        .filter(|v| !v.trim().is_empty() && !pinned)
     {
         // AIT_EXE names one program; spaces are part of its path.
-        return Ok((absolute(vec![v], &std::env::current_dir()?), SOURCES[2]));
+        Some((absolute(vec![v], &std::env::current_dir()?), SOURCES[2]))
+    } else {
+        None
+    };
+    if let Some(o) = own {
+        return Ok(o);
     }
-    Ok((vec!["ait".to_string()], SOURCES[3]))
+    let before = vec!["ait".to_string()];
+    if let Some(p) = crate::ait_pin::exe()
+        && crate::ait_pin::switch_ok(repo, &p, &before)?
+    {
+        let from = if pinned { SOURCES[0] } else { SOURCES[3] };
+        return Ok((vec![p.to_string_lossy().to_string()], from));
+    }
+    Ok((before, SOURCES[4]))
 }
 
 /// The ait program for the gate's `AIT_EXE`: the project's ait (see
@@ -340,16 +381,16 @@ pub fn program(repo: &Repo, cfg: &Config) -> Option<PathBuf> {
 /// How long aiq waits for a routine ait call (claims, notes, state,
 /// show, list, next): ait answers these in well under a second, so one
 /// that takes this long is stuck, and stopping it keeps a tick from
-/// hanging behind it.
-pub const ROUTINE: Duration = Duration::from_secs(120);
+/// hanging behind it (120 s; see [`crate::ait_backoff::routine`]).
+pub use crate::ait_backoff::routine;
 
 /// How long one ait call may take: maintenance (`backup`, `check`, and a
-/// list of every issue) as long as it takes, everything else [`ROUTINE`].
+/// list of every issue) as long as it takes, everything else [`routine`].
 pub fn limit_for(args: &[&str]) -> Option<Duration> {
     match args.first() {
         Some(&("backup" | "check")) => None,
         _ if args.contains(&"--all") => None,
-        _ => Some(ROUTINE),
+        _ => Some(routine()),
     }
 }
 

@@ -70,6 +70,8 @@ listed:
 | `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
 | `codex-session-model` | a Codex job's `engine_result.model` is the model Codex's session file names; money, the job page's `model` and the Agents page group by it, falling back to the job's `model` when unknown |
+| `bundled-ait` | `aiq version --json` answers `ait` (the ait release aiq ships); a project with no ait of its own uses it (`ait_from: bundled`), after a backup (events `ait` `switched` / `switch-refused`); `project add --ait bundled`; an older project ait is a `status` warning and a Waits on me item `Old ait` |
+| `ait-backoff` | a project whose ait timed out is not asked again for 10 minutes, doubling up to 2 hours (`AIT_BACKOFF`), and shows on Waits on me |
 | `codex-usage` | a job run by `codex exec --json` records its tokens like a Claude job (`tokens_in`/`tokens_out`, `engine_result.usage` in the same four keys: Codex's cache reads and writes taken out of its input; `engine_result.engine` `codex`, `session_id` its thread id, `stretches` its turns, `result`/`is_error` its last message or failure, `terminal_reason` `prompt_too_long` when it ran out of context) and is priced by `aiq price` for its model; `unpriced_jobs` in the numbers (`aiq stats`, Measures); a running Codex command gets the longer quiet time |
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
 
@@ -128,6 +130,7 @@ message goes to stderr, ending in `NEXT: <command>` when there is one.
 | `DB_ERROR` | 1 | 500 | aiq.db failed |
 | `AIT` | 1 | 500 | an ait call failed (`details` carries ait's own error) |
 | `AIT_TIMEOUT` | 1 | 500 | an ait call ran past its time limit and was stopped (retryable; it may or may not have taken effect) |
+| `AIT_BACKOFF` | 1 | 500 | the project's tracker timed out recently and is not asked until its wait is over (retryable) |
 | `UNAVAILABLE` | 1 | 500 | a download (`aiq update`) could not be made; `retryable` is true |
 | `USAGE` | 2 | 500 | a wrong command, option or value |
 | `CONFIG` | 2 | 500 | the config, or a tool it names, is wrong or missing |
@@ -159,7 +162,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `tick` | `{"issues": [issue rows], "results": [publish rows], "canary": {"state": "ok" or "alarm"}}` |
 | `run` | one `{"tick", "project", "pass"}` object per line, `pass` being a `tick` answer; `BUSY` when another `aiq run` holds the machine |
 | `project remove` / `project pause` / `project resume` | `{"project", "removed": true}` / `{"project", "project_paused": string or null}` |
-| `project add` / `project list` | `{"project", "path", "config", "ait", "ait_from"}` / `{"home", "projects": [{"name", "path", "weight", "ait", "ait_from"}]}`; `ait` is the command aiq runs for the project's ait and `ait_from` where it came from (`registry`, `config`, `AIT_EXE`, `PATH`); in `project list` a project whose repository or config cannot be read has `ait: null` and the reason in `ait_from` |
+| `project add` / `project list` | `{"project", "path", "config", "ait", "ait_from"}` / `{"home", "projects": [{"name", "path", "weight", "ait", "ait_from"}]}`; `ait` is the command aiq runs for the project's ait and `ait_from` where it came from (`registry`, `config`, `AIT_EXE`, `bundled`, `PATH`); in `project list` a project whose repository or config cannot be read has `ait: null` and the reason in `ait_from` |
 | `workers [<n>\|off]` | `{"workers": number or null}` |
 | `start <ID> --as <s>` | `{"dir": string, "generation": string, "brief": path}` |
 | `submit <ID> --as <s>` | `{"state": "submitted"}`, or `CHECK_FAILED` naming what is missing |
@@ -273,6 +276,24 @@ part of the contract yet.
   such as `default` no longer prices a job whose model is known, which is
   then counted in `unpriced_jobs` until its model has a price. The job
   page's `model` and the Agents page's `model` show it too.
+- **2026-12-16, api 1**: the ait aiq ships (feature `bundled-ait`).
+  `aiq version --json` gains `ait` (a release tag). `ait_from` may be
+  `bundled`: a project with no registry pin, config `ait` or `AIT_EXE` uses
+  the ait aiq ships (fetched into `<AIQ_HOME>/ait/<tag>/`) before `ait` on
+  PATH. New events `ait` `switched` (`from`, `to`, `backup`) and `ait`
+  `switch-refused` (`reason`). `aiq project add --ait bundled` pins the
+  ait aiq ships over the config and `AIT_EXE`. A project's ait older than
+  the one aiq ships is a `status` warning and a Waits on me item, kind `Old
+  ait`.
+- **2026-12-16, api 1**: a tracker that times out is backed off
+  (feature `ait-backoff`). New error code `AIT_BACKOFF`: after a routine
+  ait call times out, the project's ait is not asked for 10 minutes,
+  doubling while it keeps timing out, at most 2 hours; `aiq tick` answers
+  `AIT_BACKOFF` and both halves of the project's pass are skipped. Waits
+  on me shows one item, kind `Tracker not answering`, and nothing else for
+  that project meanwhile. A project with `workers = 0` and no open job is
+  and no agent PC serving it is now scheduled only when its 30-minute sweep
+  is due.
 - **2026-12-16, api 1**: a local gate waits for memory only
   while aiq's own jobs run on this PC (of any project, not on an agent).
   With none running it starts at once, and a `gate` `memory-start` event

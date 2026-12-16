@@ -173,7 +173,7 @@ pub fn tasks() -> Result<Vec<Value>> {
 }
 
 /// The online agents that serve `project` (their checks passed for it).
-fn serving(project: &str) -> Result<Vec<Value>> {
+pub(crate) fn serving(project: &str) -> Result<Vec<Value>> {
     Ok(agents()?
         .into_iter()
         .filter(|m| {

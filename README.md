@@ -103,7 +103,7 @@ gate, workers, and a smoke test.
    without charging the work, and parked as an aiq fault after
    `fault_retries`. An error on one finished job never stops the tick:
    it is logged, the rest of the work goes on, and a second one parks
-   that issue as an aiq fault. Each scheduling pass asks ait for one list and answers the rest from it, and a project with no workers is swept every 30 minutes, not every tick. Titles, evidence and criteria are fitted
+   that issue as an aiq fault. Each scheduling pass asks ait for one list and answers the rest from it, a project with no ait of its own uses the ait aiq ships (fetched and kept current with aiq, after a backup of its tracker), one on an older ait is told so, a project with no workers is swept and scheduled every 30 minutes, not every tick, and a project whose ait timed out is not asked again for 10 minutes (doubling up to 2 hours) and shows on Waits on me. Titles, evidence and criteria are fitted
    to ait's length limits before aiq writes them. With `triage_jobs = on` (off by default), a stop
    that would wait on you (a build or review stopped twice, a finish
    refused twice for a cause other than review, an aiq fault, a question while planning jobs are off)

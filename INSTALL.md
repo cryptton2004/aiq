@@ -170,7 +170,11 @@ aiq project list
 
 `--ait` is the `ait.exe` this project's tracker uses; aiq, its workers and
 the gate then all use that one, whatever `AIT_EXE` or PATH say. Leave it
-out to use the config's `ait`, else `AIT_EXE`, else `ait` on PATH.
+out to use the config's `ait`, else `AIT_EXE`, else the ait aiq ships
+(fetched by aiq into its own folder the first time, after a backup of the
+project's tracker; `--ait bundled` picks it over the config too), else
+`ait` on PATH. aiq tells you when a project's own ait is older than the one
+it ships.
 `project list` shows which ait each project uses and where that came from.
 `--weight <n>` gives a project a bigger share of the PC's worker slots. To
 change either later, run `aiq project add` on the same folder again;

@@ -70,7 +70,7 @@ own config.
 |---|---|
 | `main_branch` | `main` |
 | `worktrees` | `../{repo}.worktrees` (relative to the main worktree; `{repo}` is its folder name) |
-| `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
+| `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, the ait aiq ships, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
 | `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
@@ -194,7 +194,7 @@ limit).
 JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
 "scheduled_task"}`.
 
-### `aiq project add <path> [--name <n>] [--weight <w>] [--ait <program>|off]`, `aiq project list`
+### `aiq project add <path> [--name <n>] [--weight <w>] [--ait <program>|bundled|off]`, `aiq project list`
 
 Registers a repository (its config must load) under a name (default: its
 folder name). The same folder under two names is refused (4). `--project
@@ -211,10 +211,28 @@ each PC can keep ait wherever it likes.
 
 Adding a registered folder again changes it: a new `--weight` or `--ait`
 replaces the old one, and what you leave out is kept. `--ait off` removes
-the link, so the config's `ait` (or `AIT_EXE`, or PATH) applies again.
+the link, so the config's `ait` (or `AIT_EXE`, or the ait aiq ships, or
+PATH) applies again.
+
+The ait aiq ships: each aiq names one ait release (`aiq version --json`
+answers it as `ait`, such as `v0.3.5`). A project with no ait of its own
+(no `--ait`, no config `ait`, no `AIT_EXE`) uses that one instead of
+`ait` on PATH: aiq fetches it from ait's public releases into
+`<AIQ_HOME>\ait\<tag>\` the first time it is needed (checked against the
+release's sha256; a failed download is tried again after an hour, and
+meanwhile PATH applies), and a newer aiq brings a newer ait. Before that
+ait first reads a project's tracker, aiq runs `ait backup` with the ait the
+project used before (or with the new one, when there was none), with a
+10-minute limit; if the backup fails the project stays on its old ait
+(event `ait` `switch-refused`), else event `ait` `switched` with the
+backup. `--ait bundled` pins a project to the ait aiq ships, over its
+config's `ait` and `AIT_EXE`. A project whose own ait is older than the one
+aiq ships is named in `aiq status` warnings and on Waits on me (`Old ait`),
+with the command that moves it; nothing moves it by itself.
+
 
 Both answer the ait each project uses and where it came from (`ait`,
-`ait_from`: `registry`, `config`, `AIT_EXE` or `PATH`). `project list` reads
+`ait_from`: `registry`, `config`, `AIT_EXE`, `bundled` or `PATH`). `project list` reads
 each project's default config for that, and says whether it is paused
 (`paused`: the reason, or null).
 
@@ -2097,6 +2115,18 @@ Every ait call aiq makes has a time limit: 120 seconds for routine calls
 call that runs past its limit is stopped and fails with `AIT_TIMEOUT`
 (retryable); what it was asked may or may not have happened.
 
+**A tracker that does not answer is backed off.** After a routine ait
+call of a project times out, aiq does not ask that project's ait again
+for 10 minutes, then 20, 40 and so on up to 2 hours while it keeps timing
+out (calls that time out together count once). Meanwhile both halves of
+the project's pass are skipped at once, any ait call aiq would make for
+it fails with `AIT_BACKOFF` without starting ait, `aiq tick` answers
+`AIT_BACKOFF` (`<project>'s tracker is not answering (N ait timeout(s) in
+a row); aiq asks it again in M min`), and Waits on me shows only a
+`Tracker not answering` item, read from aiq's own record. The first
+routine call that answers after the wait clears it. Other projects go on
+as usual.
+
 **One list per scheduling pass.** Within one scheduling pass of a
 project, every plain `ait list` (by state, type, prefix, claimed, stale,
 `--all`, `--limit`) is answered from one `ait list --all` made for that
@@ -2104,8 +2134,9 @@ pass (a 120-second limit), filtered the way ait filters it. Nothing is
 kept after the pass, and any write aiq makes during it makes the next list
 ask ait again. `next`, `show` and every write still go to ait each time.
 A project with `workers = 0` and no job of aiq's open is swept (claims,
-stale claims, leftover folders) once every 30 minutes instead of on every
-tick. Each ait launch at a memory peak could stall up to its limit; a
+stale claims, leftover folders) once every 30 minutes instead of on
+every tick, and, when no agent PC serves it either, scheduled only then;
+its other scheduling passes ask ait nothing. Each ait launch at a memory peak could stall up to its limit; a
 tick that made a dozen of them took up to 9 minutes and held the other
 project on the dispatch lock (`BUSY`).
 
