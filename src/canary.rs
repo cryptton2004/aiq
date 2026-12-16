@@ -39,9 +39,11 @@ pub fn maybe(repo: &Repo, cfg: &Config) -> Result<Option<Value>> {
         .next("point canary_commit at a commit (or tag) the gate must fail"));
     };
     // No room for a gate on this PC now: the canary runs another time.
-    if crate::gatemem::hold(repo, cfg)?.is_some() {
+    // The canary has no job row: its starting mark, kept for its whole
+    // run, lets builds and other gates see it.
+    let crate::gatemem::Room::Go(mut starting) = crate::gatemem::hold(repo, cfg)? else {
         return Ok(None);
-    }
+    };
     let _gate = queue::file_lock(
         repo,
         "gate.lock",
@@ -54,6 +56,7 @@ pub fn maybe(repo: &Repo, cfg: &Config) -> Result<Option<Value>> {
         ("GATE_CITED_TESTS", String::new()),
         ("AIQ_CANARY", "1".to_string()),
     ];
+    starting.started(repo, false)?;
     let Some(ran) = gate::run(repo, cfg, "gate", &wt, &dir, &env, &mut |_| Ok(()))? else {
         return Ok(None);
     };

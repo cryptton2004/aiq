@@ -273,6 +273,18 @@ part of the contract yet.
   such as `default` no longer prices a job whose model is known, which is
   then counted in `unpriced_jobs` until its model has a price. The job
   page's `model` and the Agents page's `model` show it too.
+- **2026-12-16, api 1**: a local gate waits for memory only
+  while aiq's own jobs run on this PC (of any project, not on an agent).
+  With none running it starts at once, and a `gate` `memory-start` event
+  says why (`reason`: `the gate started at <reading>: nothing else of
+  aiq's runs on this PC, so waiting would not free memory`). The event is
+  now written when the gate starts (its job row exists, or the canary
+  runs), not when it is admitted. The waiting reason reads `<reading>
+  (gate_memory_start = M); the gate waits for headroom while N of aiq's
+  jobs run on this PC (it starts once they end, or after 30 minutes)`.
+  Builds also yield to a gate between its admission and its start, and to
+  a running gate canary. A batch's `batch` `split` event is written once
+  per tree, not again on each tick that replays its cached red.
 - **2026-12-16, api 1**: the planner picks the review tier
   (feature `planner-review-tier`). A planner's `child:` line may end with
   `| review: <tier>`; aiq files a known tier as the child's ait `reviewer`

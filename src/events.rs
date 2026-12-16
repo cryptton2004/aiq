@@ -24,6 +24,19 @@ pub fn now_i64() -> i64 {
 /// `integrate`, ...), `to` the state it ended in, `data` anything else.
 pub fn append(repo: &Repo, issue: Option<&str>, kind: &str, to: &str, data: Value) -> Result<()> {
     let c = db::open()?;
+    append_on(&c, repo, issue, kind, to, data)
+}
+
+/// [`append`] on an open connection, so the event can share a write with
+/// what it records.
+pub fn append_on(
+    c: &rusqlite::Connection,
+    repo: &Repo,
+    issue: Option<&str>,
+    kind: &str,
+    to: &str,
+    data: Value,
+) -> Result<()> {
     c.execute(
         "INSERT INTO events(at_ms, project, issue, kind, to_state, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![now_i64(), repo.project, issue, kind, to, data.to_string()],

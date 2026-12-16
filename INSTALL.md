@@ -128,8 +128,9 @@ itself: it cannot tell a gate's leftover from a process that only looks
 like one. While memory in use stays at or above `memory_hold` (85%), aiq
 starts no new build, and a red whose output says memory ran out is
 charged to nobody. A gate on this PC waits while memory in use stays at
-or above `gate_memory_start` (75%) or under 2 GB of commit is free (it
-starts anyway after 30 minutes), and while it runs, new builds use that
+or above `gate_memory_start` (75%) or under 2 GB of commit is free, but
+only while aiq's own jobs run on this PC and could free it (with none
+running it starts at once; it starts anyway after 30 minutes), and while it runs, new builds use that
 lower limit. Commit is what Windows may still promise to programs: a small
 fixed paging file leaves little of it even with memory free.
 

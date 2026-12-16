@@ -10,7 +10,8 @@
 //! `on <n> <step>` runs only on attempt n, `for <ISSUE> <step>` only for that issue, and a step after `build` or
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait), `checkone <n> <evidence>` (checks criterion n),
-//! `question` (a question note and a release), `sleep <seconds>`,
+//! `question` (a question note and a release), `sleep <seconds>`, `waitfile <path>`
+//! (wait, at most 120 s, until that file exists; a scenario writes it),
 //! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
 //! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `stretch <tokens>` (such a request and the result of a stretch: a session that pauses and wakes), `tool <name> <command>` (a tool call; a `git` command also runs, its output the call's result),
 //! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (a line added to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass`, `verdict fail <lens> <where>
@@ -221,6 +222,14 @@ fn main() {
             ["sleep", s] => {
                 let s: u64 = s.parse().unwrap_or(1);
                 std::thread::sleep(std::time::Duration::from_secs(s));
+            }
+            ["waitfile", p] => {
+                let start = std::time::Instant::now();
+                while !std::path::Path::new(p).exists()
+                    && start.elapsed() < std::time::Duration::from_secs(120)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
             ["subagent", what @ ..] => {

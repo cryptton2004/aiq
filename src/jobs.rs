@@ -143,10 +143,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // A gate on this PC waits for memory headroom, before any lock is
     // taken, so publishing and other projects go on meanwhile. A gate on
     // an agent PC is not held by this PC's memory.
-    if place.is_none()
-        && let Some(why) = crate::gatemem::hold(repo, cfg)?
-    {
-        return Ok(Outcome::Waiting(why));
+    let mut starting = None;
+    if place.is_none() {
+        match crate::gatemem::hold(repo, cfg)? {
+            crate::gatemem::Room::Wait(why) => return Ok(Outcome::Waiting(why)),
+            crate::gatemem::Room::Go(s) => starting = Some(s),
+        }
     }
     {
         let c = db::open()?;
@@ -221,6 +223,9 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         .db()?;
         Ok(c.last_insert_rowid())
     })?;
+    if let Some(s) = starting.as_mut() {
+        s.started(repo, true)?;
+    }
     let mut record = |pid: u32| -> Result<()> {
         c.execute("UPDATE jobs SET pid = ?1 WHERE id = ?2", params![pid, job])
             .db()?;

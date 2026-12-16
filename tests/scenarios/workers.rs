@@ -2015,34 +2015,75 @@ fn a_project_with_no_workers_is_swept_every_half_hour_not_every_tick() {
     assert!(t.issue(&second)["claim"]["session"].is_null());
 }
 
+/// Runs one tick that starts a build which keeps running (its engine
+/// waits for a file). The tick's output is not read: the engine keeps the
+/// pipes it inherited open until it ends.
+pub fn tick_starting_a_build(t: &T) {
+    let c = t.cfg().to_string_lossy().to_string();
+    let status = t
+        .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "{status}");
+    assert_eq!(t.engine_calls().len(), 1, "the build started");
+}
+
+/// Seeds this PC's last two machine samples at `mem` percent.
+fn seed_memory(t: &T, mem: f64) {
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    db.execute("DELETE FROM samples WHERE project = '*'", [])
+        .unwrap();
+    for ago in [61_000, 1_000] {
+        db.execute(
+            "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+            rusqlite::params![
+                now - ago,
+                format!(r#"{{"mem": {mem}, "commit_free_mb": 9000}}"#)
+            ],
+        )
+        .unwrap();
+    }
+}
+
+/// The reasons of the `gate` `memory-start` events, oldest first.
+fn memory_starts(t: &T) -> Vec<String> {
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    db.prepare(
+        "SELECT json_extract(data, '$.reason') FROM events
+         WHERE kind = 'gate' AND to_state = 'memory-start' ORDER BY seq",
+    )
+    .unwrap()
+    .query_map([], |r| r.get(0))
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
 #[test]
 fn builds_wait_while_a_gate_waits_for_memory_on_this_pc() {
     // A gate started at 66% memory with two builds beside it and reached
     // 95%; its tests crashed (2026-12-15). While a gate on this PC waits
-    // for headroom (or runs), no new build starts. The samples are seeded:
-    // 80% is under the build hold (85) and over the gate's start (75).
+    // for headroom (or runs), no new build starts. A gate waits only while
+    // aiq's own jobs run here (2026-12-16), so one build runs throughout.
+    // The samples are seeded: 80% is under the build hold (85) and over
+    // the gate's start (75).
     let t = T::tenant("yield");
-    t.with_engine("workers = 1\nneeds_you_max = 100\n");
-    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
-    let seed = |mem: f64| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
-        db.execute("DELETE FROM samples WHERE project = '*'", [])
-            .unwrap();
-        for ago in [61_000, 1_000] {
-            db.execute(
-                "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
-                rusqlite::params![
-                    now - ago,
-                    format!(r#"{{"mem": {mem}, "commit_free_mb": 9000}}"#)
-                ],
-            )
-            .unwrap();
-        }
-    };
-    seed(80.0);
+    t.with_engine("workers = 2\nneeds_you_max = 100\n");
+    let done = t.dir.join("build-a-ends");
+    let a = t.ready("Busy", "it is built");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!("on 1 for {a} build waitfile {}\n", done.display()),
+    )
+    .unwrap();
+    tick_starting_a_build(&t);
+    seed_memory(&t, 80.0);
     let (g, _) = t.reviewed("Gate me", &[("g.txt", "g\n")], &["test:G.Works"]);
     let b = t.ready("Build me", "it is built");
     let o = t.aiq_cfg(&["tick"]);
@@ -2050,8 +2091,16 @@ fn builds_wait_while_a_gate_waits_for_memory_on_this_pc() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["issue"] == g.as_str() && r["state"] == "waiting");
-    assert!(gated, "{}", o.stdout);
+        .find(|r| r["issue"] == g.as_str())
+        .unwrap_or_else(|| panic!("{}", o.stdout));
+    assert_eq!(gated["state"], "waiting", "{}", o.stdout);
+    assert_eq!(
+        gated["reason"],
+        "memory in use is 80% (gate_memory_start = 75); the gate waits for headroom \
+         while 1 of aiq's jobs run on this PC (it starts once they end, or after 30 minutes)"
+    );
+    assert!(t.gate_calls().is_empty(), "no gate ran");
+    assert_eq!(t.issue(&g)["issue"]["state"], "in_review");
     let idle = o.json["workers"].as_array().unwrap().iter().any(|r| {
         r["reason"]
             .as_str()
@@ -2059,10 +2108,52 @@ fn builds_wait_while_a_gate_waits_for_memory_on_this_pc() {
     });
     assert!(idle, "{}", o.stdout);
     assert!(worker(&o, &b).is_none(), "{}", o.stdout);
-    // Headroom again: the gate runs and lands, then the build starts.
-    seed(50.0);
+    // Headroom again while the build still runs: the gate runs and lands,
+    // then the build starts.
+    seed_memory(&t, 50.0);
     t.tick_until(&[], |o| worker(o, &b).is_some());
     assert_eq!(t.issue(&g)["issue"]["state"], "done");
+    assert!(memory_starts(&t).is_empty(), "it started with room");
+    std::fs::write(&done, "").unwrap();
+}
+
+#[test]
+fn a_waiting_gate_starts_once_aiqs_own_jobs_end() {
+    // A gate short of memory waits while aiq's own build runs, since that
+    // build can free it; once nothing of aiq's runs, waiting cannot help
+    // and the gate starts at once, memory or not (2026-12-16).
+    let t = T::tenant("ends");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    let done = t.dir.join("build-a-ends");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!("on 1 build waitfile {}\n", done.display()),
+    )
+    .unwrap();
+    t.ready("Busy", "it is built");
+    tick_starting_a_build(&t);
+    seed_memory(&t, 80.0);
+    let (g, _) = t.reviewed("Gate me", &[("g.txt", "g\n")], &["test:G.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert!(
+        o.json["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["issue"] == g.as_str() && r["state"] == "waiting"),
+        "{}",
+        o.stdout
+    );
+    assert!(t.gate_calls().is_empty(), "no gate ran");
+    std::fs::write(&done, "").unwrap();
+    t.tick_until(&[], |_| t.issue(&g)["issue"]["state"] == "done");
+    let starts = memory_starts(&t);
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert_eq!(
+        starts[0],
+        "the gate started at memory in use is 80%: nothing else of aiq's runs on this PC, \
+         so waiting would not free memory"
+    );
 }
 
 #[test]

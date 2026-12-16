@@ -229,3 +229,74 @@ fn the_canary_raises_an_alarm_when_the_gate_passes_a_known_bad_commit() {
     );
     assert_eq!(t.git(&["log", "-1", "--format=%s", "main"]), "init");
 }
+
+#[test]
+fn a_split_batch_is_logged_once_while_its_solo_gate_waits() {
+    // A red batch's solo gate waited for memory, and every tick replayed
+    // the cached red and logged "batch split" again (2026-12-16). The
+    // split is logged once per tree. A build runs throughout, so the solo
+    // gate has a reason to wait.
+    let t = T::tenant("splitonce");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    let done = t.dir.join("build-ends");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        format!("on 1 build waitfile {}\n", done.display()),
+    )
+    .unwrap();
+    t.ready("Busy", "it is built");
+    crate::workers::tick_starting_a_build(&t);
+    let go = t.dir.join("release");
+    std::fs::write(
+        t.ctl(),
+        format!("waitfile {}\nredif bad.txt\n", go.display()),
+    )
+    .unwrap();
+    let (a, _) = t.reviewed("A", &[("x.txt", "x\n")], &["test:A.Ok"]);
+    let (b, _) = t.reviewed("B", &[("bad.txt", "b\n")], &["test:B.Ok"]);
+    let c = t.cfg().to_string_lossy().to_string();
+    let tick = t
+        .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
+        .spawn()
+        .unwrap();
+    // While the batch gate runs, this PC runs short of memory.
+    let start = std::time::Instant::now();
+    while t.gate_calls().is_empty() {
+        assert!(start.elapsed().as_secs() < 20, "the batch gate never ran");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    for ago in [61_000, 1_000] {
+        db.execute(
+            "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+            rusqlite::params![now - ago, r#"{"mem": 80, "commit_free_mb": 9000}"#],
+        )
+        .unwrap();
+    }
+    std::fs::write(&go, "").unwrap();
+    let o = common::wait(tick);
+    for id in [&a, &b] {
+        assert_eq!(row(&o, id)["state"], "waiting", "{}", o.stdout);
+    }
+    let splits = || -> i64 {
+        db.query_row(
+            "SELECT COUNT(*) FROM events WHERE kind = 'batch' AND to_state = 'split'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(splits(), 1);
+    // The next ticks replay the cached red and split again: no new line.
+    for _ in 0..2 {
+        let o = t.aiq_cfg(&["tick"]);
+        assert_eq!(row(&o, &a)["state"], "waiting", "{}", o.stdout);
+    }
+    assert_eq!(splits(), 1);
+    assert_eq!(t.gate_calls().len(), 1, "no gate ran again");
+    std::fs::write(&done, "").unwrap();
+}

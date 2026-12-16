@@ -190,13 +190,23 @@ fn rounds(
                 jobs::Outcome::Red { msg, .. } | jobs::Outcome::EvidenceFailed(msg) => msg.clone(),
                 jobs::Outcome::Green { .. } | jobs::Outcome::Waiting(_) => String::new(),
             };
-            events::append(
-                repo,
-                None,
-                "batch",
-                "split",
-                json!({"members": ids, "tree": last.tree, "reason": why}),
-            )?;
+            // Said once per tree: a cached red splits the batch again on
+            // every tick while its solo gate waits for memory (2026-12-16).
+            let c = db::open()?;
+            db::write(&c, |c| {
+                let first = c
+                    .execute(
+                        "INSERT INTO kv(project, key, value) VALUES (?1, ?2, '1')
+                         ON CONFLICT(project, key) DO NOTHING",
+                        params![repo.project, format!("batch_split:{}", last.tree)],
+                    )
+                    .db()?;
+                if first == 1 {
+                    let data = json!({"members": ids, "tree": last.tree, "reason": why});
+                    events::append_on(c, repo, None, "batch", "split", data)?;
+                }
+                Ok(())
+            })?;
             let mut again: Vec<&Member> = links.iter().map(|l| l.m).collect();
             again.append(&mut todo);
             todo = again;
