@@ -174,11 +174,14 @@ fn launch_one(
     let mut tier = rev["agent"]
         .as_str()
         .map_or_else(|| review_tier(cfg, &show["issue"]), str::to_string);
-    let (mut engine, mut model) = pick(cfg, &tier);
-    if (engine.clone(), model.clone()) == builder(repo, parent)? {
-        tier = if tier == "deep" { "standard" } else { "deep" }.to_string();
-        (engine, model) = pick(cfg, &tier);
-    }
+    let (engine, model);
+    (tier, engine, model) = crate::tiers::independent(cfg, &tier, &builder(repo, parent)?)
+        .ok_or_else(|| {
+            crate::error::AiqError::config(format!(
+                "no tier reviews {parent} on a model other than the one that built it"
+            ))
+            .next("give tier.deep or tier.standard a model the builds do not use")
+        })?;
     let clean = launch::clean_room(repo)?;
     let template = match cfg.values.get(&format!("verify.{engine}")) {
         Some(t) if !clean => t.clone(),

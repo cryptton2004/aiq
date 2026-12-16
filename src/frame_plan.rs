@@ -57,10 +57,12 @@ pub fn parse(text: &str) -> Plan {
                     .filter(|c| !c.is_empty())
                     .map(str::to_string)
                     .collect();
-                let review = f.find_map(|x| {
+                // Only the line's last field, and only as `review: <tier>`:
+                // of several, the last wins; other text means none.
+                let review = f.next_back().and_then(|x| {
                     let (k, v) = x.split_once(':')?;
                     (k.trim().eq_ignore_ascii_case("review") && !v.trim().is_empty())
-                        .then(|| v.trim().to_lowercase())
+                        .then(|| v.trim().to_string())
                 });
                 if !title.is_empty() && !criteria.is_empty() {
                     p.children.push(Child {
@@ -90,11 +92,14 @@ pub fn parse(text: &str) -> Plan {
 
 /// The reviewer tier to file for `child`: the one it asked for when that
 /// is a tier of this project, else none (the default applies).
-pub fn reviewer<'a>(cfg: &Config, child: &'a Child) -> Option<&'a str> {
-    child
-        .review
-        .as_deref()
-        .filter(|t| crate::tiers::is_tier(cfg, t))
+/// Built-in tiers match in any case; the config's own as spelled.
+pub fn reviewer(cfg: &Config, child: &Child) -> Option<String> {
+    let t = child.review.as_deref()?;
+    let low = t.to_lowercase();
+    if ["light", "standard", "deep"].contains(&low.as_str()) {
+        return Some(low);
+    }
+    crate::tiers::is_tier(cfg, t).then(|| t.to_string())
 }
 
 #[cfg(test)]
@@ -118,12 +123,24 @@ mod tests {
 
     #[test]
     fn a_child_may_name_its_review_tier() {
-        let cfg = Config::from_text("tier.quick = claude:haiku").unwrap();
+        let cfg = Config::from_text("tier.Quick = claude:haiku").unwrap();
         let p = parse(
             "child: A | a | a holds | review: Light\nchild: B | b | b holds | review: huge\n\
-             child: C | c | c holds | review: quick",
+             child: C | c | c holds | review: Quick\nchild: D | d | d holds | review: quick\n\
+             child: E | e | e holds | review: light | review: deep\n\
+             child: F | f | f holds | review: light | more text\n\
+             child: G | g | g holds",
         );
-        let r: Vec<Option<&str>> = p.children.iter().map(|c| reviewer(&cfg, c)).collect();
-        assert_eq!(r, [Some("light"), None, Some("quick")]);
+        let r: Vec<Option<String>> = p.children.iter().map(|c| reviewer(&cfg, c)).collect();
+        let want = [
+            Some("light"),
+            None,
+            Some("Quick"),
+            None,
+            Some("deep"),
+            None,
+            None,
+        ];
+        assert_eq!(r, want.map(|x| x.map(str::to_string)));
     }
 }

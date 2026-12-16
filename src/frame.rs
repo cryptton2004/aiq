@@ -413,8 +413,9 @@ fn apply(
         let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, outcome, &crit]);
         let mut more = vec!["--body", outcome, "--criteria", &crit, "--state", "planned"];
         more.extend(tag.iter().map(String::as_str));
-        if let Some(r) = crate::frame_plan::reviewer(cfg, ch) {
-            more.extend(["--reviewer", r]);
+        let reviewer = crate::frame_plan::reviewer(cfg, ch);
+        if let Some(r) = &reviewer {
+            more.extend(["--reviewer", r.as_str()]);
         }
         let v = crate::ait::add_child(ait, id, title, &more)?;
         ids.push(v["issue"]["id"].as_str().unwrap_or("").to_string());
