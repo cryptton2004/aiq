@@ -79,9 +79,11 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
          needs it on main), do not ask the owner and do not watch for it: commit what you have, \
          record `ait note {id} \"wait: <OTHER-ID> <why>\"` and stop. aiq resumes you in this \
          session once <OTHER-ID> is done.\n\
+         - Before you finish, reread each place the outcome names and verify that the evidence \
+         for each criterion shows the requested behaviour.\n\
          - When you stop with commits and every criterion checked, aiq submits the work for review.\n",
         branch = b.branch,
-        keys = key_line(repo, cfg)?
+        keys = key_line(repo, cfg)? + &crate::checks::brief_line(cfg)
     ));
     if let Some(check) = cfg.values.get("pregate").filter(|c| !c.trim().is_empty()) {
         t.push_str(&format!(
@@ -336,6 +338,7 @@ pub fn review(
             tests.join(", ")
         ));
     }
+    t.push_str(&crate::checks::review_section(repo, id, tip, &crit)?);
     let by_review = crate::proofkinds::reviewed(&crit);
     if !by_review.is_empty() {
         t.push_str("\n## Proved by your review\n\nNo test proves these: check that each holds in this change. One that does not hold is a `criteria` finding and fails the review.\n\n");
@@ -471,12 +474,14 @@ pub fn frame(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) ->
             "\n## How to finish\n\nSplit this outcome into small issues a worker can each build and prove with a test. \
              Together they deliver this outcome and nothing beyond it. Write to `{}` one line per issue, \
              and one line per dependency:\n\n```\nchild: <title> | <outcome, one line> | <criterion>; <criterion>\nneeds: <n> <m>\n```\n\n\
-             (`needs: 2 1`: the second needs the first.) When only the owner can decide how, write \
-             `owner: <the question>` instead. Then stop.\n",
-            out.display()
+             (`needs: 2 1`: the second needs the first.) {} When only the owner can decide how, \
+             write `owner: <the question>` instead. Then stop.\n",
+            out.display(),
+            crate::frame_plan::REVIEW_HELP
         ));
     }
     t.push_str(&crate::tooling::brief(cfg, &repo.root));
+    t.push_str(&crate::checks::brief_line(cfg));
     if let Some(file) = cfg.values.get("prompt.frame") {
         let text = std::fs::read_to_string(repo.root.join(file))
             .map_err(|e| AiqError::config(format!("prompt.frame {file}: {e}")))?;

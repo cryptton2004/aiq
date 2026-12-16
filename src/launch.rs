@@ -145,7 +145,7 @@ pub fn launch(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = pack(repo, cfg, "build", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&with_tools(cfg, "build", &template))?
+    let mut words: Vec<String> = crate::proc::split(&with_tools(cfg, "build", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", model)
@@ -153,6 +153,7 @@ pub fn launch(
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let effort = crate::effort::apply(cfg, tier, &mut words)?;
     let work = match resume {
         Some(r) => crate::rework::work_of(&r.why, r.from)?,
         None => None,
@@ -202,7 +203,7 @@ pub fn launch(
         }
         (c, why)
     };
-    let data = json!({
+    let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
         "env": [
@@ -243,6 +244,7 @@ pub fn launch(
         "ceiling_why": ceiling_why,
         "recheck": crate::recheck::spec(repo, cfg, id, &show)?,
     });
+    effort.stamp(&mut data);
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -254,7 +256,7 @@ pub fn launch(
         Some(id),
         "build",
         "started",
-        json!({"job": job, "attempt": attempt, "engine": engine, "model": model, "clean_room": clean}),
+        json!({"job": job, "effort": effort.level, "attempt": attempt, "engine": engine, "model": model, "clean_room": clean}),
     )?;
     Ok(
         json!({"issue": id, "job": job, "state": "started", "attempt": attempt,
@@ -549,6 +551,12 @@ pub fn submit_checks(
         None => crate::listkeys::refusal(repo, cfg, id, &tip, &crit, dir)?,
     };
     if let Some(why) = why {
+        return Ok(Err(format!(
+            "it stopped before its criteria were proven: {why}"
+        )));
+    }
+    // A cited check that fails goes back now, before a review is spent.
+    if let Some(why) = crate::checks::at_submit(repo, cfg, id, &tip, &crit)? {
         return Ok(Err(format!(
             "it stopped before its criteria were proven: {why}"
         )));

@@ -145,21 +145,23 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "evidence", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "evidence", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> =
+        crate::proc::split(&launch::with_tools(cfg, "evidence", &template))?
+            .into_iter()
+            .map(|w| {
+                w.replace("{model}", &model)
+                    .replace("{session}", &launch::uuid())
+                    .replace("{pack}", &pack.to_string_lossy())
+            })
+            .collect();
+    let effort = crate::effort::apply(cfg, "light", &mut words)?;
     let out = logs.join("evidence.txt");
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
         brief(repo, cfg, show, hold, &out)? + &crate::skills::section("evidence", &pack, &words),
     )?;
-    let data = json!({
+    let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
         "env": [
@@ -181,13 +183,20 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         "hold": hold,
         "tip": tip,
     });
+    effort.stamp(&mut data);
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
     )
     .db()?;
     launch::spawn(repo, cfg, job, &token)?;
-    events::append(repo, Some(id), "evidence", "started", json!({"job": job}))?;
+    events::append(
+        repo,
+        Some(id),
+        "evidence",
+        "started",
+        json!({"job": job, "effort": effort.level}),
+    )?;
     Ok(
         json!({"issue": id, "kind": "evidence", "job": job, "state": "started",
         "engine": engine, "model": model}),

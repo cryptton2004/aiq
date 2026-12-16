@@ -294,10 +294,18 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
             )
         })
         .collect();
-    let costs: Vec<f64> = all
+    let money: Vec<Option<f64>> = all
         .iter()
-        .filter_map(|j| crate::costs::money(&prices, j))
+        .map(|j| crate::costs::money(&prices, j))
         .collect();
+    let costs: Vec<f64> = money.iter().flatten().copied().collect();
+    // Jobs that used tokens but have no price (a model with none set):
+    // a total missing them must not read as a saving.
+    let unpriced = all
+        .iter()
+        .zip(&money)
+        .filter(|(j, m)| j.tokens > 0 && m.is_none())
+        .count();
     let money_total = (!costs.is_empty()).then(|| costs.iter().sum::<f64>());
     // Escapes: main went red after a publish (the gate let something
     // through that broke main), per publish.
@@ -339,6 +347,7 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
         "refused": refusals.len(), "refused_issues": refused_issues, "redone": redone, "causes": causes,
         "jobs": all.len(), "tokens": tokens, "new_tokens": new_tokens, "cache_read_tokens": cache_read,
         "money": money_total,
+        "unpriced_jobs": unpriced,
         "tokens_per_publish": per(tokens), "new_tokens_per_publish": per(new_tokens),
         "tokens_by_spend": per_publish_by,
         "build_tokens_by_attempt": by_attempt,
@@ -356,12 +365,13 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
 }
 
 /// Engine, model and job kind.
-type AgentKey = (String, String, String);
+type AgentKey = (String, String, String, String);
 /// Runs, exit 0, tokens, money, and whether any money was priced.
 type AgentTally = (i64, i64, i64, f64, bool);
 
-/// Per engine, model and job kind: runs, pass rate, tokens and money
-/// (the Agents page; shown only, aiq never re-routes by it).
+/// Per engine, model, effort and job kind: runs, pass rate, tokens and
+/// money (the Agents page; shown only, aiq never re-routes by it). Jobs
+/// from before aiq set the effort show `-` (the engine's own setting).
 pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
     let prices = crate::telemetry::prices()?;
     let mut by: BTreeMap<AgentKey, AgentTally> = BTreeMap::new();
@@ -369,6 +379,7 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
         let key = (
             j.data["engine"].as_str().unwrap_or("-").to_string(),
             j.data["model"].as_str().unwrap_or("-").to_string(),
+            j.data["effort"].as_str().unwrap_or("-").to_string(),
             j.kind.clone(),
         );
         let e = by.entry(key).or_default();
@@ -385,83 +396,15 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
     // Redo per kind: refusals after a build of that engine and model.
     Ok(by
         .into_iter()
-        .map(|((engine, model, kind), (n, ok, t, m, priced))| {
-            json!({"engine": engine, "model": model, "kind": kind, "runs": n,
+        .map(|((engine, model, effort, kind), (n, ok, t, m, priced))| {
+            json!({"engine": engine, "model": model, "effort": effort, "kind": kind, "runs": n,
                 "pass_rate": ok * 100 / n.max(1), "tokens": t,
                 "money": priced.then_some(m)})
         })
         .collect())
 }
 
-/// Where the time went for issues published since `from`: building,
-/// waiting for review, review, waiting for the gate, gate, rework (ms).
-pub fn time_split(project: &str, from: i64) -> Result<Value> {
-    let pubs = events(project, "publish", "published", from)?;
-    let started = events(project, "build", "started", 0)?;
-    let submitted = events(project, "build", "submitted", 0)?;
-    let refused = events(project, "integrate", "refused", 0)?;
-    let vstart = events(project, "verify", "started", 0)?;
-    let vpass = events(project, "verify", "passed", 0)?;
-    let gates = events(project, "gate", "", 0)?;
-    let mut sum: BTreeMap<&str, i64> = BTreeMap::new();
-    let mut items = 0;
-    for (at, id, _) in &pubs {
-        let first = |v: &[(i64, String, Value)], m: &dyn Fn(&(i64, String, Value)) -> bool| {
-            v.iter().filter(|e| m(e)).map(|e| e.0).min()
-        };
-        let last = |v: &[(i64, String, Value)], m: &dyn Fn(&(i64, String, Value)) -> bool| {
-            v.iter().filter(|e| e.0 <= *at && m(e)).map(|e| e.0).max()
-        };
-        let mine = |e: &(i64, String, Value)| e.1 == *id;
-        let parent = |e: &(i64, String, Value)| e.2["parent"] == id.as_str();
-        let Some(b0) = first(&started, &mine) else {
-            continue;
-        };
-        let Some(sub) = last(&submitted, &mine) else {
-            continue;
-        };
-        let first_refusal = first(&refused, &mine);
-        let vs = last(&vstart, &parent).filter(|v| *v >= sub);
-        let vp = last(&vpass, &parent).filter(|v| *v >= sub);
-        let g = gates
-            .iter()
-            .filter(|e| {
-                e.0 <= *at
-                    && e.2["members"]
-                        .as_array()
-                        .is_some_and(|m| m.iter().any(|x| x == id.as_str()))
-            })
-            .max_by_key(|e| e.0);
-        let gate_ms = g.and_then(|e| e.2["seconds"].as_i64()).unwrap_or(0) * 1000;
-        let gate_end = g.map_or(*at, |e| e.0);
-        let rework = first_refusal.map_or(0, |r| (sub - r).max(0));
-        items += 1;
-        *sum.entry("building").or_default() += (sub - b0 - rework).max(0);
-        *sum.entry("rework").or_default() += rework;
-        let review_end = vp.unwrap_or(sub);
-        *sum.entry("wait review").or_default() += vs.map_or(0, |v| (v - sub).max(0));
-        *sum.entry("review").or_default() +=
-            vs.map_or((review_end - sub).max(0), |v| (review_end - v).max(0));
-        *sum.entry("wait gate").or_default() += (gate_end - gate_ms - review_end).max(0);
-        *sum.entry("gate").or_default() += gate_ms;
-    }
-    let total: i64 = sum.values().sum();
-    let parts: Vec<Value> = [
-        "building",
-        "wait review",
-        "review",
-        "wait gate",
-        "gate",
-        "rework",
-    ]
-    .iter()
-    .map(|k| {
-        let ms = sum.get(k).copied().unwrap_or(0);
-        json!({"name": k, "ms": ms, "pct": if total > 0 { ms * 100 / total } else { 0 }})
-    })
-    .collect();
-    Ok(json!({"items": items, "parts": parts}))
-}
+pub use crate::timesplit::time_split;
 
 /// Samples of one project (or `*`, the machine) since `from`.
 pub fn samples(project: &str, from: i64) -> Result<Vec<(i64, Value)>> {

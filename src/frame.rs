@@ -29,6 +29,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::frame_plan::{Plan, parse};
 use crate::{git, jobs, launch, review};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -181,7 +182,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "frame", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "frame", &template))?
+    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "frame", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)
@@ -189,6 +190,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let effort = crate::effort::apply(cfg, "frame", &mut words)?;
     let out = logs.join("plan.txt");
     let brief_path = logs.join("brief.md");
     std::fs::write(
@@ -196,7 +198,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         crate::brief::frame(repo, cfg, show, mode, &out)?
             + &crate::skills::section("frame", &pack, &words),
     )?;
-    let data = json!({
+    let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
         "env": [
@@ -219,6 +221,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         "mode": mode,
         "generation": g,
     });
+    effort.stamp(&mut data);
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -230,62 +233,12 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         Some(id),
         "frame",
         "started",
-        json!({"job": job, "mode": mode}),
+        json!({"job": job, "effort": effort.level, "mode": mode}),
     )?;
     Ok(
         json!({"issue": id, "kind": "frame", "mode": mode, "job": job, "state": "started",
         "engine": engine, "model": model}),
     )
-}
-
-/// A planner's output.
-#[derive(Debug, Default, PartialEq)]
-struct Plan {
-    children: Vec<(String, String, Vec<String>)>,
-    needs: Vec<(usize, usize)>,
-    answer: Option<String>,
-    owner: Option<String>,
-}
-
-fn parse(text: &str) -> Plan {
-    let mut p = Plan::default();
-    for l in text.lines() {
-        let Some((k, v)) = l.split_once(':') else {
-            continue;
-        };
-        let v = v.trim();
-        match k.trim().to_lowercase().as_str() {
-            "child" => {
-                let mut f = v.split('|').map(str::trim);
-                let title = f.next().unwrap_or("").to_string();
-                let outcome = f.next().unwrap_or("").to_string();
-                let crit: Vec<String> = f
-                    .next()
-                    .unwrap_or("")
-                    .split(';')
-                    .map(str::trim)
-                    .filter(|c| !c.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                if !title.is_empty() && !crit.is_empty() {
-                    p.children.push((title, outcome, crit));
-                }
-            }
-            "needs" => {
-                let n: Vec<usize> = v
-                    .split_whitespace()
-                    .filter_map(|x| x.parse().ok())
-                    .collect();
-                if let [a, b] = n[..] {
-                    p.needs.push((a, b));
-                }
-            }
-            "answer" if !v.is_empty() => p.answer = Some(v.to_string()),
-            "owner" if !v.is_empty() => p.owner = Some(v.to_string()),
-            _ => {}
-        }
-    }
-    p
 }
 
 /// Collects frame jobs; returns their rows and how many still run.
@@ -454,11 +407,16 @@ fn apply(
     }
     // Children are filed planned and made ready only once all of them and
     // their links are in: a half-filed plan never starts a build.
-    for (title, outcome, crit) in &plan.children {
-        let crit = crit.join("\n");
+    for ch in &plan.children {
+        let (title, outcome) = (&ch.title, &ch.outcome);
+        let crit = ch.criteria.join("\n");
         let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, outcome, &crit]);
         let mut more = vec!["--body", outcome, "--criteria", &crit, "--state", "planned"];
         more.extend(tag.iter().map(String::as_str));
+        let reviewer = crate::frame_plan::reviewer(cfg, ch);
+        if let Some(r) = &reviewer {
+            more.extend(["--reviewer", r.as_str()]);
+        }
         let v = crate::ait::add_child(ait, id, title, &more)?;
         ids.push(v["issue"]["id"].as_str().unwrap_or("").to_string());
     }
@@ -571,20 +529,6 @@ pub fn not_filed_since(repo: &Repo, id: &str, show: &Value) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plans() {
-        let p = parse(
-            "child: A | a works | a passes; a is fast\nchild: B | b | b passes\nneeds: 2 1\nnoise\n",
-        );
-        assert_eq!(p.children.len(), 2);
-        assert_eq!(p.children[0].2, ["a passes", "a is fast"]);
-        assert_eq!(p.needs, [(2, 1)]);
-        assert_eq!(
-            parse("owner: which map?").owner.as_deref(),
-            Some("which map?")
-        );
-    }
 
     #[test]
     fn questions() {

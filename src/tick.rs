@@ -82,12 +82,16 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
         return Ok(json!({"issues": [], "workers": []}));
     }
     let _one = crate::share::dispatch_lock()?;
+    let ait = crate::ait::Ait::new(repo, cfg)?;
+    // One `ait list` for the whole pass (crate::ait_snap).
+    let _snap = crate::ait_snap::begin(ait.tracker());
     let mut rows = Vec::new();
-    if crate::migrate::holding()?.is_none() {
-        let ait = crate::ait::Ait::new(repo, cfg)?;
+    if crate::migrate::holding()?.is_none() && crate::isolate::sweep_due(repo, cfg)? {
         // Claims and worktrees swept, older jobs counted again: each step
         // on its own, so one error never stops the tick.
-        rows.extend(crate::isolate::sweeps(&ait, repo, cfg)?);
+        let swept = crate::isolate::sweeps(&ait, repo, cfg)?;
+        crate::isolate::swept(repo, &swept)?;
+        rows.extend(swept);
     }
     crate::trials::markers(repo, cfg)?;
     let workers = crate::dispatch::pass(repo, cfg)?;

@@ -138,7 +138,7 @@ fn launch_one(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "refine", id, &logs)?;
-    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "refine", &template))?
+    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "refine", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)
@@ -146,12 +146,13 @@ fn launch_one(
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let effort = crate::effort::apply(cfg, "light", &mut words)?;
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
         brief(repo, cfg, &show, paths) + &crate::skills::section("refine", &pack, &words),
     )?;
-    let data = json!({
+    let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
         "env": [
@@ -174,6 +175,7 @@ fn launch_one(
         "paths": paths,
         "marked": marked,
     });
+    effort.stamp(&mut data);
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -185,7 +187,7 @@ fn launch_one(
         Some(id),
         "refine",
         "started",
-        json!({"job": job, "paths": paths}),
+        json!({"job": job, "effort": effort.level, "paths": paths}),
     )?;
     Ok(
         json!({"issue": id, "kind": "refine", "job": job, "state": "refining",

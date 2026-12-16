@@ -203,6 +203,7 @@ fn warnings(repo: &Repo, cfg: &Config, checkout: Option<&std::path::Path>) -> Ve
              keep it in the repository and name it by a relative path"
         ));
     }
+    out.extend(crate::effort::unset(cfg));
     let Some(dir) = checkout else { return out };
     let missing: Vec<String> = git::run(dir, &["ls-files", "--deleted", "-z"])
         .map(|r| git::split_z(&r.stdout))

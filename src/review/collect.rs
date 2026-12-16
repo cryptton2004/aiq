@@ -2,6 +2,7 @@
 //! acting on it, and what happens when a reviewer leaves none.
 
 use super::read;
+use super::repeat;
 use super::rounds::{base_of, next_round, within};
 use super::verdict::{Verdict, concrete, parse, refuted};
 use super::{Carry, launch_one, remove_worktree};
@@ -240,6 +241,26 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
             r["reason"] = json!(format!("{w}; {said}"));
             return Ok(r);
         }
+        // No round can make progress, and it ended the way an earlier
+        // review of this change did, with nothing gained: running it again
+        // would repeat it (crate docs of `repeat`). Checked after the
+        // rounds, so a round that supplies new files always runs.
+        if let Err(w) = &read
+            && let Some(end) = repeat::end_of(w)
+            && let Some(before) = repeat::record(
+                repo,
+                j.id,
+                rid,
+                (
+                    j.data["base"].as_str().unwrap_or(""),
+                    j.data["tip"].as_str().unwrap_or(""),
+                ),
+                &end,
+            )?
+            && end.repeats(&before)
+        {
+            return same_again(repo, &me, j, &with_cause(w, &j.data));
+        }
         match read {
             Ok((v, partial)) => return verdict_done(ait, &me, repo, cfg, j, &g, &v, &partial),
             Err(w) => with_cause(&w, &j.data),
@@ -280,11 +301,30 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
         j.attempt + 1,
         stops + 1,
         None,
-        &Carry::default(),
+        &Carry::kept(&j.data),
     )?;
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
+}
+
+/// A review that ended the way the one before it did: it waits for the
+/// owner (or triage) at once, with nothing run again.
+fn same_again(repo: &Repo, me: &Ait, j: &Open, why: &str) -> Result<Value> {
+    let rid = j.issue.as_str();
+    set_state(j.id, "failed")?;
+    me.state(rid, "blocked", &repeat::reason(why))?;
+    events::append(
+        repo,
+        Some(rid),
+        "verify",
+        "blocked",
+        json!({"job": j.id, "reason": why, "repeat": true}),
+    )?;
+    Ok(
+        json!({"issue": rid, "kind": "verify", "job": j.id, "state": "blocked",
+        "reason": repeat::reason(why)}),
+    )
 }
 
 /// A stop's reason with how the engine ended (`why` in the job's record),
@@ -498,7 +538,7 @@ fn lost(ait: &Ait, me: &Ait, repo: &Repo, cfg: &Config, j: &Open, g: &str) -> Re
         j.attempt + 1,
         stops,
         None,
-        &Carry::default(),
+        &Carry::kept(&j.data),
     )?;
     r["state"] = json!("resumed");
     r["reason"] = json!(format!("{GONE}; not charged to the work"));

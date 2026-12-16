@@ -404,6 +404,9 @@ fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
 /// 63: 0.44M recorded, 20.8M read): each subagent request is counted
 /// once, by its message id.
 pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
+    if let Some(codex) = crate::codex_log::usage(text) {
+        return codex;
+    }
     let keys = [
         "input_tokens",
         "cache_creation_input_tokens",

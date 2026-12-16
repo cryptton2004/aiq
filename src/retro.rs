@@ -193,7 +193,7 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "retro", "", &logs)?;
-    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "retro", &template))?
+    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "retro", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)
@@ -201,6 +201,7 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let effort = crate::effort::apply(cfg, "standard", &mut words)?;
     let out = logs.join("retro.txt");
     let brief_path = logs.join("brief.md");
     std::fs::write(
@@ -208,7 +209,7 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         brief(repo, cfg, &digest(ait, repo, since)?, &out)
             + &crate::skills::section("retro", &pack, &words),
     )?;
-    let data = json!({
+    let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
         "env": [
@@ -228,13 +229,20 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         "engine": engine,
         "model": model,
     });
+    effort.stamp(&mut data);
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
     )
     .db()?;
     launch::spawn(repo, cfg, job, &token)?;
-    events::append(repo, None, "retro", "started", json!({"job": job}))?;
+    events::append(
+        repo,
+        None,
+        "retro",
+        "started",
+        json!({"job": job, "effort": effort.level}),
+    )?;
     Ok(json!({"kind": "retro", "job": job, "state": "started", "engine": engine, "model": model}))
 }
 

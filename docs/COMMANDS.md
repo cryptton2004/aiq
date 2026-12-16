@@ -75,6 +75,7 @@ own config.
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
 | `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
+| `check.<name>` | none; a check of the project's own (a script that fails when, say, a label is left in comments). A criterion cites it as `check:<name>` (names: letters, digits, `-`, `_`, at most 40). When the builder stops, aiq runs each cited check on the committed tip in a fresh checkout (`<worktrees>/check-<ID>`), with `AIQ_ISSUE`, `AIQ_TIP` and `AIQ_BASE` (where the branch left main) set, under `gate_timeout_minutes`: a failing one sends the work back before a review is spent; one that cannot run is recorded (event `check` `error`) and left to the reviewer, never charged. The review brief says which checks passed on the change it reads, under "Proved by the project's checks". The build and plan briefs list the checks |
 | `task_branch` | `task/{id}` |
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
@@ -93,6 +94,7 @@ own config.
 | `engine.<name>` | none: build dispatch is off until one is set |
 | `resume.<name>` | none (a resume starts the engine afresh, same ait session) |
 | `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`) |
+| `effort.<tier>` | `medium` for every tier (`light`, `standard`, `deep`, `frame`, `triage`, any `tier.<name>`); one of `low`, `medium`, `high`, `xhigh`, `max`, or `engine`. aiq sets it on every job so no worker takes the effort from its user's own settings: it fills `{effort}` in the command; for Claude Code it also sets `CLAUDE_CODE_EFFORT_LEVEL` (which wins over the flag); for `codex exec` it adds or replaces `-c model_reasoning_effort=<level>` (`max` is `xhigh` there). Any other engine without `{effort}` keeps its own setting, and `aiq status` says so. `engine` sets nothing. Each job records `effort` and how it was passed |
 | `workers` | `2` (builds at once in this project) |
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
 | `timeout.build` | `150` minutes |
@@ -103,7 +105,7 @@ own config.
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
 | `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, or less than 2 GB of commit free, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). While a gate runs on this PC, the lower of this and `gate_memory_start` applies. Missing or old samples hold nothing. `0` turns it off |
-| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less than 2 GB of commit free: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom ...`), nothing is charged, a batch stays whole, and a cached result still lands. After 30 minutes of waiting it starts anyway (event `gate` `memory-start`). The gate canary waits the same way. `0` turns it off |
+| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less than 2 GB of commit free, or less free commit than past gates here used (the largest drop in free commit during the last 10 gates on this PC, plus 2 GB): its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. After 30 minutes of waiting it starts anyway (event `gate` `memory-start`). The gate canary waits the same way. While a gate runs on this PC or waits for headroom, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or under 2 GB of commit free) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A batch's red at a peak is split as any red and spends no member's free retry. `0` turns admission and the build wait off |
 | `stop_advice` | none; the advice a builder stopped twice gets when aiq starts it once more in a fresh session instead of asking you (unset: a second stop waits on you) |
 | `stop_retries` | `1` (fresh sessions with `stop_advice` per issue before a stop waits on you; your answer on the issue starts the count again) |
 | `goal` | none; one line put at the top of every brief |
@@ -138,7 +140,7 @@ own config.
 | `frame_jobs` | `off`; `on` lets planning jobs answer workers' questions |
 | `triage_jobs` | `off`; `on` sends the stops listed under "Triage jobs" to a triage worker before they wait on the owner |
 | `triage_max` | `2`; triage jobs per issue in all, whatever their causes |
-| `tier.triage` / `timeout.triage` / `budget.triage` / `pack.triage` | `claude:opus` / `15` / `300000` / none (triage jobs; the model must differ from the one that last built or reviewed the issue) |
+| `tier.triage` / `timeout.triage` / `budget.triage` / `pack.triage` | `claude:opus` / `15` / `300000` / none (triage jobs; the model must differ from the one that last built or reviewed the issue, else `tier.deep`'s or `tier.standard`'s is used) |
 | `frame_when_idle` | `on`: a worker slot left free after every buildable issue has started plans the next issue `ait next --frame` offers; `off` turns it off |
 | `tier.frame` / `timeout.frame` / `budget.frame` / `prompt.frame` / `pack.frame` | `claude:sonnet` / `30` / `0` / none / none (frame jobs) |
 | `timeout.refine` / `budget.refine` / `prompt.refine` / `pack.refine` | `20` / `0` / none / none (refine jobs, light tier) |
@@ -600,8 +602,10 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    already holds), every criterion must name a proof: `commit:<sha>`,
    `file:<path>` (the branch's own change adds or edits that file, counted
    from where it left main; a deleted file does not count; no spaces in
-   the path) or `review:` (optionally `review:<words>`: the blind reviewer
-   checks it). Such an issue always gets its review, even when labelled
+   the path), `check:<name>` (the project's check `check.<name>` passes on
+   the committed tip; aiq runs it at submit) or `review:` (optionally
+   `review:<words>`: the blind reviewer checks it). A criterion may cite a
+   check beside a test too. Such an issue always gets its review, even when labelled
    `risk-low`, and its review brief lists those criteria under "Proved by
    your review". If a `review:` or `file:` proof changes after the review
    read it, the issue is held until it is resubmitted for review.
@@ -835,8 +839,10 @@ workers; nobody needs to be at the PC.
 - **The brief** (written by aiq): the project's `goal`, the parent issue's
   outcome, the outcome, the criteria, how to finish (commit on the branch,
   check each criterion with `test:` evidence, a question goes in a note and
-  the issue is released, a wait on another issue goes in a `wait:` note),
-  and `prompt.build` if set.
+  the issue is released, a wait on another issue goes in a `wait:` note,
+  and before finishing reread each place the outcome names and check that
+  each criterion's evidence shows the requested behaviour), and
+  `prompt.build` if set.
 - **Waiting on another issue.** A worker that can finish only once another
   issue is done (a check that needs it on main) writes `ait note <ID>
   "wait: <OTHER-ID> <why>"` and stops. aiq gives its claim back, links
@@ -1044,7 +1050,12 @@ workers; nobody needs to be at the PC.
   wakes (a background task ending) writes its usage once per stretch, and
   aiq adds every stretch and any requests after the last one, so the
   ceiling is set and enforced on the same count. Issues still claimed by their
-  builder's session are started before new work.
+  builder's session are started before new work, and so is any ready
+  issue refused back to ready since its last build started, whatever its
+  claim (the oldest refusal first), so a refusal that waited for a slot
+  longer than its claim's lease keeps its place ahead of newer issues. It
+  still passes every check a new start does (an open question, approval,
+  a `wait:` note, ait's dependencies).
 - **Lean worker commands.** Every command aiq runs for a claude worker
   (any job kind, first run and resume alike, and what `aiq boot-cost`
   measures) gets `--strict-mcp-config` unless it names
@@ -1230,7 +1241,8 @@ inside a worker (`AIQ_JOB_TOKEN` set).
 
 With `triage_jobs = on` (off by default), a `blocked` issue whose reason
 is one of these stops gets one triage job before it waits on the owner:
-`build stopped twice: ...`, `review stopped twice: ...`, `finish refused
+`build stopped twice: ...`, `review stopped twice: ...`, `review ended the
+same way twice: ...`, `finish refused
 [<cause>]: ...` (not a protected path, and not `[review]`: a failed-review
 block stays with the owner, as triage's ruling only sent it back for yet
 another round), `aiq fault: ...`, and a
@@ -1261,8 +1273,9 @@ protected path, the breaker, approvals or spend.
 - **Caps.** `triage_max` jobs per issue, `timeout.triage`,
   `budget.triage`, free worker slots only. A job lost to aiq's fault is
   not counted and runs again, up to `fault_retries`. If `tier.triage`
-  resolves to the model that last built or reviewed the issue, no job
-  starts (row `skipped`).
+  resolves to the model that last built or reviewed the issue, triage runs
+  on `tier.deep`'s model, or else `tier.standard`'s, whichever differs; only
+  when all three are that model does no job start (row `skipped`).
 - **Waits on me.** "Decided for you" lists the rulings of the last 3
   days, each with Overrule: while the issue is not done, it goes back to
   `blocked` with the stop it had (`the owner overruled triage job <n>:
@@ -1296,6 +1309,17 @@ protected path, the breaker, approvals or spend.
 - The planner writes `child: <title> | <outcome> | <criterion>; ...`,
   `needs: <n> <m>`, `answer: <text>` or `owner: <question>` lines to
   `AIQ_PLAN`. `owner:`, or nothing usable, blocks the issue for you.
+- A child line may end with `| review: <tier>`: `light` when a reviewer
+  only has to confirm mechanical work (comment wording, renames, moves, a
+  rule a named check proves), `deep` when it must judge behaviour or design.
+  aiq files it as the child's ait `reviewer`, so its review runs on that
+  tier (still never on the builder's own model; a high-risk issue still
+  gets its second pass). Only the line's last field counts; a name that is
+  not a tier is ignored and the default applies (built-in tiers in any case,
+  the config's own as spelled). When the asked tier's model is the one that
+  built the issue, aiq takes the first tier (deep, standard, light, then the
+  config's own) whose model differs; when every tier uses that model, the
+  review is refused as a config error saying so.
 - Children are filed in the parent's id group; when that group has no free
   number left, ait places them in another (`--group auto`), as it does for
   reviews. They are filed planned and made ready only once all of them and
@@ -1604,8 +1628,21 @@ issue is in review is reviewed by a headless worker:
   `; engine said:` is read for that.
 - A reviewer whose worker vanished is started again uncharged (see "A
   worker that vanished" above).
-- A reviewer that leaves no usable verdict is started once more, fresh; a
-  second time the review is `blocked ... wake: owner`.
+- A reviewer that leaves no usable verdict is started once more, fresh
+  (keeping which files earlier rounds supplied and which passing rounds
+  proved read, so its rounds still end); a second time the review is
+  `blocked ... wake: owner`.
+- **The same end twice waits for you at once.** Each review that ends
+  without a usable verdict records how (`no-verdict`, `bad-verdict`, or
+  `unread` with how many files it left unread). When no read round can
+  supply a file not supplied before, and a review ends the way an earlier
+  review of the same submission ended (the last one with that kind of end,
+  so alternating ends still meet), with nothing gained (for unread files:
+  no fewer of them), it does not start fresh: it is `blocked` with `review ended the same way twice: <why> wake:
+  owner`, uncharged (event `verify` `blocked` with `repeat: true`). This
+  holds across your release of a blocked review: released unchanged, one
+  more such end is enough to bring it back to you. A new submission starts
+  over.
 - **Risk-high: a refutation pass.** When the review of an issue labelled
   `risk-high` fails, a second fresh job (same session, `AIQ_KIND=refute`)
   gets only the change and the numbered findings and writes `upheld: <n>`
@@ -1851,7 +1888,10 @@ them. A page you open again shows its last answer at once, with a
   (typed in on the page), markers such as "switch to aiq" are drawn, and a
   week aiq has no record for shows "n/m" (not measured), never a zero.
 - **Pages**: Builders (slots, builds, why slots are idle now, where the
-  time went for the items published in the window, idle slot hours with
+  time went for the items published in the window, in item-hours (items
+  that overlap each count), each phase split into the time one of the
+  item's own build, review or gate runs was running and the other elapsed
+  time (waiting for a slot, for you, or for a gate), idle slot hours with
   work ready and with nothing ready, counted only outside pauses and peak
   hours, and their share of the scheduled slot-hours; the old Time page's
   address shows this page), Ship (publish queue, published, refused),
@@ -1985,6 +2025,17 @@ published, and `redo_rate` is its share of publishes: the Bridge's Last
 The text output prints both. A job's tokens include those of the
 subagents its engine started (the engine's own result leaves them out). `--since` takes `30m`, `24h` or `7d`.
 
+A Codex engine is counted too when its command prints JSON lines
+(`codex exec --json`): its tokens, with Codex's cached input as cache
+reads, are recorded once each turn ends, so a run stopped mid-turn has no
+count. Give it a model to price, for example `tier.deep = codex:gpt-5.5`,
+`verify.codex = codex exec --json --model {model} --sandbox workspace-write
+--add-dir <AIQ_HOME>\logs --skip-git-repo-check -` (the brief comes on
+stdin; the extra folder lets it write its verdict) and `aiq price gpt-5.5
+<in> <out> <cache read>`. Codex reports no cost of its own, so without a
+price its money is unknown; `unpriced_jobs` in the numbers says how many
+jobs that leaves out.
+
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists
 the prices. A price applies to every model whose name contains it. A job no price
@@ -2036,7 +2087,21 @@ Every ait call aiq makes has a time limit: 120 seconds for routine calls
 (claims, notes, state changes, show, list, next), none for maintenance
 (`ait backup`, `ait check`, and a list of every issue with `--all`). A
 call that runs past its limit is stopped and fails with `AIT_TIMEOUT`
-(retryable); what it was asked may or may not have happened. A review's verdict is
+(retryable); what it was asked may or may not have happened.
+
+**One list per scheduling pass.** Within one scheduling pass of a
+project, every plain `ait list` (by state, type, prefix, claimed, stale,
+`--all`, `--limit`) is answered from one `ait list --all` made for that
+pass (a 120-second limit), filtered the way ait filters it. Nothing is
+kept after the pass, and any write aiq makes during it makes the next list
+ask ait again. `next`, `show` and every write still go to ait each time.
+A project with `workers = 0` and no job of aiq's open is swept (claims,
+stale claims, leftover folders) once every 30 minutes instead of on every
+tick. Each ait launch at a memory peak could stall up to its limit; a
+tick that made a dozen of them took up to 9 minutes and held the other
+project on the dispatch lock (`BUSY`).
+
+A review's verdict is
 recorded as collected only after the tracker took it: a failed or
 stopped tracker call leaves it to be collected again on the next tick,
 which picks up where the tracker stands.

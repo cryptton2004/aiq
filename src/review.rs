@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 
 mod collect;
 mod read;
+mod repeat;
 mod rounds;
 mod verdict;
 
@@ -173,11 +174,14 @@ fn launch_one(
     let mut tier = rev["agent"]
         .as_str()
         .map_or_else(|| review_tier(cfg, &show["issue"]), str::to_string);
-    let (mut engine, mut model) = pick(cfg, &tier);
-    if (engine.clone(), model.clone()) == builder(repo, parent)? {
-        tier = if tier == "deep" { "standard" } else { "deep" }.to_string();
-        (engine, model) = pick(cfg, &tier);
-    }
+    let (engine, model);
+    (tier, engine, model) = crate::tiers::independent(cfg, &tier, &builder(repo, parent)?)
+        .ok_or_else(|| {
+            crate::error::AiqError::config(format!(
+                "no tier reviews {parent} on a model other than the one that built it"
+            ))
+            .next("give tier.deep or tier.standard a model the builds do not use")
+        })?;
     let clean = launch::clean_room(repo)?;
     let template = match cfg.values.get(&format!("verify.{engine}")) {
         Some(t) if !clean => t.clone(),
@@ -208,7 +212,7 @@ fn launch_one(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "verify", parent, &logs)?;
-    let words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "verify", &template))?
+    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "verify", &template))?
         .into_iter()
         .map(|w| {
             w.replace("{model}", &model)
@@ -216,6 +220,7 @@ fn launch_one(
                 .replace("{pack}", &pack.to_string_lossy())
         })
         .collect();
+    let effort = crate::effort::apply(cfg, &tier, &mut words)?;
     let verdict = logs.join("verdict.txt");
     let carry = &carry.for_change(&base, &tip);
     let (text, unshown, supplied) = match refute {
@@ -234,7 +239,7 @@ fn launch_one(
     let text = text + &crate::skills::section("verify", &pack, &words);
     let brief_path = logs.join("brief.md");
     std::fs::write(&brief_path, &text)?;
-    let data = json!({
+    let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
         "env": [
@@ -272,6 +277,7 @@ fn launch_one(
         "supplied_before": carry.supplied_before,
         "read_before": carry.done,
     });
+    effort.stamp(&mut data);
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -283,7 +289,7 @@ fn launch_one(
         Some(rid),
         "verify",
         "started",
-        json!({"job": job, "parent": parent, "attempt": attempt, "engine": engine, "model": model}),
+        json!({"job": job, "effort": effort.level, "parent": parent, "attempt": attempt, "engine": engine, "model": model}),
     )?;
     Ok(
         json!({"issue": rid, "kind": "verify", "parent": parent, "job": job,

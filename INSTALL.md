@@ -299,7 +299,10 @@ context than 1,000,000 tokens, set `context_tokens.<model>` (for example
 the context less `context_margin_tokens` (150,000 by default), and tells
 you instead. Reviews run on the same engine with another model
 (`tier.deep`, opus, by default), so a build is never reviewed by its own
-model. An issue's second failed review waits for you on Waits on me
+model. Every job runs at its tier's effort (`effort.<tier>`, `medium` by
+default), which aiq sets itself, so a change to the effort in your own
+Claude or Codex app never reaches the workers; the Agents page shows the
+effort each job ran at. An issue's second failed review waits for you on Waits on me
 (`review_rounds`, 2 by default; triage never takes it), instead of being
 built a third time. Minor points a review leaves for later never block a
 merge: Waits on me shows them under "Review points", one at a time, with
@@ -380,7 +383,10 @@ To open it from another PC or a phone on your home network:
 money by your own prices, set them once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
 Without prices, aiq shows the cost the engine itself reports (US
-dollars).
+dollars). Codex reports none: to count reviews run on Codex, put `--json`
+and `--model {model}` in its command, name the model in the tier (for
+example `tier.deep = codex:gpt-5.5`) and set its price
+(`aiq price gpt-5.5 <in> <out> <cache read>`).
 To compare with how things went before aiq, type the old weeks into the
 Measures page ("Weeks before aiq"), and add a marker on switch day
 (`aiq marker add "switch to aiq"`).

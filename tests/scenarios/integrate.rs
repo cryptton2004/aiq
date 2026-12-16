@@ -865,24 +865,30 @@ fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
     let o = t.aiq_env(&["tick"], &fast);
     assert_eq!(row(&o, &h)["state"], "published", "{}", o.stdout);
 
-    // The gate started with room, then the PC hit a peak and its only
-    // failures were query timeouts (2026-12-14): suspected the machine's,
-    // not charged. A peak with another failure beside it stays charged.
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
-    db.execute(
-        "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
-        rusqlite::params![now - 30_000, r#"{"mem": 97, "commit_free_mb": 9000}"#],
-    )
-    .unwrap();
-    const SLOW: &str = "exit 1\nsay   FAIL   Test (Db) (0:40, exit 1)\n\
+    // The gate started with room, then the PC hit a peak: its tests timed
+    // out (2026-12-14) or crashed (2026-12-15) beside other errors. The
+    // samples, not the output, decide: a red at a peak is the machine's,
+    // not charged, once per submission; the same submission red at a peak
+    // again is charged, so a real failure never loops.
+    let peak = || {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        db.execute(
+            "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+            rusqlite::params![now - 30_000, r#"{"mem": 97, "commit_free_mb": 9000}"#],
+        )
+        .unwrap();
+    };
+    peak();
+    ctl(
+        &t,
+        "exit 1\nsay   FAIL   Test (Db) (0:40, exit 1)\n\
          say === Test (Db): FAIL; the last lines ===\n\
          say Failed Db.Saves [34 s]\n\
-         say System.Data.SqlClient.SqlException : Execution Timeout Expired. ---> \
-         System.ComponentModel.Win32Exception : The wait operation timed out.\n";
-    ctl(&t, SLOW);
+         say System.NullReferenceException: Object reference not set\n",
+    );
     let (q, _) = t.reviewed("Query", &[("q.txt", "q\n")], &["test:Q.Works"]);
     let o = t.aiq_env(&["tick"], &fast);
     let r = row(&o, &q);
@@ -890,8 +896,8 @@ fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
     assert_eq!(r["cause"], "gate-environment", "{}", o.stdout);
     let why = r["reason"].as_str().unwrap();
     assert!(
-        why.contains("its only failures were timeouts")
-            && why.contains("while memory in use is 97%"),
+        why.contains("the gate ran through a memory peak (memory in use is 97%)")
+            && why.contains("once per submission"),
         "{why}"
     );
     assert!(
@@ -899,17 +905,28 @@ fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
             .iter()
             .any(|n| n.starts_with("finish refused"))
     );
-    t.ait_ok(&["state", &q, "dropped", "--reason", "test", "--force"]);
-    ctl(
-        &t,
-        &format!("{SLOW}say System.NullReferenceException: Object reference not set\n"),
-    );
-    let (x, _) = t.reviewed("Mixed", &[("x.txt", "x\n")], &["test:X.Works"]);
+    // Its retry, due now, is red at a peak again: charged this time.
+    db.execute(
+        "UPDATE kv SET value = json_set(value, '$.until', 0) WHERE key = ?1",
+        rusqlite::params![format!("envred:{q}")],
+    )
+    .unwrap();
+    peak();
     let o = t.aiq_env(&["tick"], &fast);
-    let r = row(&o, &x);
+    let r = row(&o, &q);
     assert_eq!(r["cause"], "gate-red", "{}", o.stdout);
     assert_eq!(r["to"], "ready", "{}", o.stdout);
-    t.ait_ok(&["state", &x, "dropped", "--reason", "test", "--force"]);
+    t.ait_ok(&["state", &q, "dropped", "--reason", "test", "--force"]);
+    // A named test that never passed on main fails at a peak: that is the
+    // change's own test, charged at once, peak or not.
+    peak();
+    ctl(&t, "exit 1\nfail Report.Totals\n");
+    let (n, _) = t.reviewed("Named", &[("n.txt", "n\n")], &["test:Report.Totals"]);
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &n);
+    assert_eq!(r["cause"], "gate-red", "{}", o.stdout);
+    assert_eq!(r["to"], "ready", "{}", o.stdout);
+    t.ait_ok(&["state", &n, "dropped", "--reason", "test", "--force"]);
     db.execute("DELETE FROM samples WHERE project = '*'", [])
         .unwrap();
 
@@ -1225,7 +1242,8 @@ fn evidence_that_did_not_pass_holds_it_in_review() {
     );
     assert_eq!(row(&o, &words)["state"], "held", "{}", o.stdout);
     assert!(
-        why(&words).contains("criterion 1 names no proof (test:, file:, commit: or review:)"),
+        why(&words)
+            .contains("criterion 1 names no proof (test:, file:, commit:, check: or review:)"),
         "{}",
         o.stdout
     );

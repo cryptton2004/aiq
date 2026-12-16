@@ -16,7 +16,8 @@
 //! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (a line added to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass`, `verdict fail <lens> <where>
 //! <text>`, `verdict new <lens> <where> <text>` (a fail that clears every earlier finding the
 //! brief lists and raises a new one) or `verdict followup <where> <text>` (a pass with a point
-//! for later), written to `AIQ_VERDICT`.
+//! for later), written to `AIQ_VERDICT`. With `exec` as the first argument it prints
+//! Codex's `codex exec --json` lines instead of stream-json.
 
 #![forbid(unsafe_code)]
 
@@ -61,6 +62,15 @@ fn main() {
             args[1..].join(" ")
         );
     }
+    // The effort Claude Code would run at (`-` when none was set).
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path(".effort"))
+    {
+        let effort = std::env::var("CLAUDE_CODE_EFFORT_LEVEL").unwrap_or_else(|_| "-".into());
+        let _ = writeln!(f, "kind={kind} effort={effort}");
+    }
     // As the real engine: a session exists once `--session-id` started it
     // (in `<control-file>.sessions`); resuming any other one fails at once,
     // before a turn ("No conversation found", 2026-12-04).
@@ -88,7 +98,15 @@ fn main() {
         );
         std::process::exit(1);
     }
-    println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
+    // `exec` as the first argument: Codex's `codex exec --json` lines
+    // instead (a thread, one turn, its usage at the turn's end).
+    let codex = args.get(1).is_some_and(|a| a == "exec");
+    if codex {
+        println!("{{\"type\":\"thread.started\",\"thread_id\":\"t-{attempt}\"}}");
+        println!("{{\"type\":\"turn.started\"}}");
+    } else {
+        println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
+    }
     // The first request: what the engine loaded before the brief (175). A
     // resumed session replays its earlier conversation too (90,000 more,
     // read from the cache).
@@ -100,10 +118,12 @@ fn main() {
     // The brief costs a token per two bytes (as dense as briefs get), so
     // the start-up before it stays 175 whatever its length.
     let replay = replay + brief.len() / 2;
-    println!(
-        "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":{},\"output_tokens\":1}}}}}}",
-        150 + replay
-    );
+    if !codex {
+        println!(
+            "{{\"type\":\"assistant\",\"message\":{{\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":20,\"cache_read_input_tokens\":{},\"output_tokens\":1}}}}}}",
+            150 + replay
+        );
+    }
     let script = std::fs::read_to_string(&ctl).unwrap_or_default();
     let mut code = 0;
     let mut said = "done".to_string();
@@ -237,6 +257,11 @@ fn main() {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
                 let _ = std::fs::write(to, "verdict: pass\nsummary: looks right\nscope: none\n");
             }
+            ["verdict", "odd"] => {
+                // A verdict line that is neither pass nor fail.
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                let _ = std::fs::write(to, "verdict: maybe\nsummary: unsure\nscope: none\n");
+            }
             ["verdict", "followup", at, text @ ..] => {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
                 let _ = std::fs::write(
@@ -315,6 +340,16 @@ fn main() {
             _ => {}
         }
         println!("{{\"type\":\"assistant\",\"step\":\"{}\"}}", l.trim());
+    }
+    if codex {
+        // Codex counts cached tokens inside input_tokens.
+        println!(
+            "{{\"type\":\"item.completed\",\"item\":{{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"{said}\"}}}}"
+        );
+        println!(
+            "{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":4000,\"cached_input_tokens\":3000,\"cache_write_input_tokens\":0,\"output_tokens\":40,\"reasoning_output_tokens\":10}}}}"
+        );
+        std::process::exit(code);
     }
     println!(
         "{{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s-{attempt}\",\"result\":\"{said}\",\"usage\":{{\"input_tokens\":10,\"cache_creation_input_tokens\":200,\"cache_read_input_tokens\":3000,\"output_tokens\":40}}}}"

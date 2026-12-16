@@ -74,6 +74,7 @@ const LIMITS: &str = "Limits, timeouts and budgets";
 const ALARMS: &str = "Stalls and alarms";
 const TRIALS: &str = "Trials and measures";
 const PCS: &str = "Several PCs and the dashboard";
+const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max", "engine"];
 
 const fn s(
     key: &'static str,
@@ -143,6 +144,9 @@ pub const ALL: &[Setting] = &[
     s("tier.light", WORK, Tier, "claude:haiku", Local, "Engine and model of the light tier."),
     s("tier.standard", WORK, Tier, "claude:sonnet", Local, "Engine and model of the standard tier."),
     s("tier.deep", WORK, Tier, "claude:opus", Local, "Engine and model of the deep tier."),
+    s("effort.light", WORK, Choice(EFFORTS), "medium", Live, "Effort the light tier runs at. engine: leave it to the engine's own settings."),
+    s("effort.standard", WORK, Choice(EFFORTS), "medium", Live, "Effort the standard tier runs at."),
+    s("effort.deep", WORK, Choice(EFFORTS), "medium", Live, "Effort the deep tier runs at."),
     s("tools.build", WORK, Text, "", Local, "Words appended to a build's command in place of its own --tools."),
     s("tools.verify", WORK, Text, "", Local, "The same for reviews."),
     s("skills.build", WORK, Skills, "engineering:debug", Local, "The skills a build loads."),
@@ -171,11 +175,13 @@ pub const ALL: &[Setting] = &[
     s("frame_jobs", PLAN, Switch, "off", Live, "On: planning jobs answer workers' questions."),
     s("frame_when_idle", PLAN, Switch, "on", Live, "A worker with nothing to build frames the next issue."),
     s("tier.frame", PLAN, Tier, "claude:sonnet", Local, "Engine and model of planning jobs."),
+    s("effort.frame", PLAN, Choice(EFFORTS), "medium", Live, "Effort planning jobs run at."),
     s("retro_every", PLAN, Num(0, 10_000), "20", Live, "A retro after this many publishes (0: off)."),
     s("decisions", PLAN, Path, "", Local, "The owner's decisions file planners and triage read. Unset: none."),
     s("triage_jobs", PLAN, Switch, "off", Live, "On: a triage job takes a stop before it waits on you, and applies only what the decisions file or the stop allows."),
     s("triage_max", PLAN, Num(1, 20), "2", Live, "Triage jobs per issue in all, whatever their causes."),
     s("tier.triage", PLAN, Tier, "claude:opus", Local, "Engine and model of triage jobs; must differ from the model that built the issue."),
+    s("effort.triage", PLAN, Choice(EFFORTS), "medium", Live, "Effort triage jobs run at."),
     s("timeout.build", LIMITS, POS_MIN, "150", Live, "Minutes a build may run."),
     s("timeout.verify", LIMITS, POS_MIN, "60", Live, "Minutes a review may run."),
     s("timeout.evidence", LIMITS, POS_MIN, "20", Live, "Minutes an evidence job may run."),
@@ -237,11 +243,13 @@ pub const FAMILIES: &[(&str, Kind, Edit)] = &[
     ("clean.", Command, Local),
     ("clean-resume.", Command, Local),
     ("verify.", Command, Local),
+    ("check.", Command, Local),
     ("pack.", Path, Local),
     ("prompt.", Path, Local),
     ("budget.", Num(0, 1_000_000_000), Live),
     ("context_tokens.", Num(1_000, 100_000_000), Live),
     ("tier.", Tier, Local),
+    ("effort.", Choice(EFFORTS), Live),
     ("timeout.", POS_MIN, Live),
     ("tools.", Text, Local),
     ("skills.", Skills, Local),

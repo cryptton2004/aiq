@@ -150,10 +150,6 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     }
     {
         let c = db::open()?;
-        if place.is_none() {
-            let limit = cfg.num("gate_memory_start")?.to_string();
-            db::kv_set(&c, "*", crate::gatemem::RUNNING_LIMIT, &limit)?;
-        }
         // Where it ran, for a red read again from the cache: this PC's
         // samples say nothing about an agent's memory.
         let remote = place.as_deref().unwrap_or("");
@@ -374,20 +370,17 @@ fn red(
     if matches!(class, crate::redgate::Class::Flake(..)) && named.is_some() {
         class = crate::redgate::Class::Branch;
     }
-    // Timeouts were the step's only failures, during a memory peak on this
-    // PC: suspected the machine's, gated again with headroom (a real slow
-    // query then fails again with no peak, and is charged).
+    // The gate ran through a memory peak on this PC: the machine's, once
+    // per tip (crate::gatemem::machine_red).
     if class == crate::redgate::Class::Branch
         && named.is_none()
-        && let Some(line) = &diag.timeout
+        && t.members.len() == 1
         && local_gate(repo, t.tree)?
-        && let Some(peak) = crate::gatemem::peak_during(&repo.project, t.tree)?
+        && let Some(why) = crate::gatemem::machine_red(repo, t.id, t.tip, t.tree, failed, || {
+            passing_on_main(repo, cfg, failed, &changed)
+        })?
     {
-        class = crate::redgate::Class::Environment(format!(
-            "its only failures were timeouts (\"{}\") while {peak}: suspected the machine, \
-             not the change",
-            crate::output::line(line, 120)
-        ));
+        class = crate::redgate::Class::Environment(why);
     }
     if class == crate::redgate::Class::Branch {
         if let Some(why) = crate::redgate::others(&diag, t.members) {

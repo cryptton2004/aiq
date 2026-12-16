@@ -32,6 +32,11 @@ fn names(cfg: &Config) -> Vec<String> {
     v
 }
 
+/// Whether `name` is a tier (built-in or `tier.<name>`).
+pub fn is_tier(cfg: &Config, name: &str) -> bool {
+    names(cfg).iter().any(|n| n == name)
+}
+
 /// `want` as a tier: itself when it is one; else the tier whose engine,
 /// model or `engine:model` it names (`fallback` first when that one
 /// matches); else `fallback`.
@@ -58,6 +63,30 @@ pub fn tier(cfg: &Config, want: &str, fallback: &str) -> String {
         .unwrap_or_else(|| fallback.to_string())
 }
 
+/// The tier, engine and model a review asked for on `want` runs on: `want`
+/// itself unless its model is the builder's (`built`, engine and model),
+/// else the first of deep, standard, light and the config's own tiers
+/// whose model is not. `None` when every tier uses the builder's model: an
+/// independent review is impossible (two tiers can share one model, so a
+/// single re-pick could land on the builder's model again, 2026-12-16).
+pub fn independent(
+    cfg: &Config,
+    want: &str,
+    built: &(String, String),
+) -> Option<(String, String, String)> {
+    let mut order = vec![want.to_string()];
+    let fallback = if want == "deep" { "standard" } else { "deep" };
+    for t in std::iter::once(fallback.to_string()).chain(names(cfg)) {
+        if !order.contains(&t) {
+            order.push(t);
+        }
+    }
+    order.into_iter().find_map(|t| {
+        let (e, m) = crate::review::pick(cfg, &t);
+        ((e.as_str(), m.as_str()) != (built.0.as_str(), built.1.as_str())).then_some((t, e, m))
+    })
+}
+
 /// The tier of `issue`'s review: its `reviewer` as a tier, else deep
 /// (standard when the build was deep).
 pub fn review(cfg: &Config, issue: &serde_json::Value) -> String {
@@ -75,6 +104,24 @@ mod tests {
 
     fn cfg(text: &str) -> Config {
         Config::from_text(text).unwrap()
+    }
+
+    #[test]
+    fn a_review_never_lands_on_the_builders_model() {
+        let built = ("claude".to_string(), "opus".to_string());
+        let c = cfg("tier.light = claude:opus\ntier.deep = claude:opus\n");
+        // light and deep both use the builder's model: standard is next.
+        let (t, _, m) = independent(&c, "light", &built).unwrap();
+        assert_eq!((t.as_str(), m.as_str()), ("standard", "sonnet"));
+        // Unchanged when the asked tier already differs.
+        let (t, _, _) = independent(&cfg(""), "light", &built).unwrap();
+        assert_eq!(t, "light");
+        // A deep build asking deep goes to standard, as before.
+        let (t, _, _) = independent(&cfg(""), "deep", &built).unwrap();
+        assert_eq!(t, "standard");
+        let all =
+            cfg("tier.light = claude:opus\ntier.standard = claude:opus\ntier.deep = claude:opus\n");
+        assert!(independent(&all, "light", &built).is_none());
     }
 
     #[test]

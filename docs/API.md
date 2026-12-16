@@ -69,6 +69,7 @@ listed:
 | `tooling-approval` | `tooling_label`; tooling work is skipped (`tooling work waits for the owner's go ...`) until `aiq approve <ID>`, the `approve` action or a delegation (`owner` `approved` event; a `tooling` `waiting` event when first passed by); the Waits on me kind `Tooling to approve`; planning and retro jobs' `aiq:` lines as points with `kind: "aiq"`, the `point_noted` action and `points.noted` |
 | `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
+| `codex-usage` | a job run by `codex exec --json` records its tokens like a Claude job (`tokens_in`/`tokens_out`, `engine_result.usage` in the same four keys: Codex's cache reads and writes taken out of its input; `engine_result.engine` `codex`, `session_id` its thread id, `stretches` its turns, `result`/`is_error` its last message or failure, `terminal_reason` `prompt_too_long` when it ran out of context) and is priced by `aiq price` for its model; `unpriced_jobs` in the numbers (`aiq stats`, Measures); a running Codex command gets the longer quiet time |
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
 
 Every new optional ability adds a name here and a changelog line.
@@ -261,7 +262,76 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-15, api 1 (latest)**: briefs that cannot fit the engine
+- **2026-12-16, api 1 (latest)**: the planner picks the review tier
+  (feature `planner-review-tier`). A planner's `child:` line may end with
+  `| review: <tier>`; aiq files a known tier as the child's ait `reviewer`
+  (`ait add --reviewer`), and its review runs on that tier.
+- **2026-12-16, api 1**: effort per tier (feature `effort-per-tier`).
+  New keys `effort.<tier>` (`light`, `standard`, `deep`, `frame`, `triage`
+  and any `tier.<name>`): `low`, `medium` (default), `high`, `xhigh`, `max`
+  or `engine`. A bad value is a config error (exit code of a config error,
+  NEXT names the key). Every job's data gains `effort` (the level),
+  `effort_how` (`command`, `env`, `arg`, `unset` or `engine`),
+  `effort_tier` and `effort_sent` (the value the engine got, or null); its
+  started event gains `effort`. `aiq status` warnings name a tier whose
+  engine takes no effort from aiq. The Agents page table gains an Effort
+  column (jobs from before show none), and so does the Builders job table.
+- **2026-12-16, api 1**: Codex usage (feature `codex-usage`). A job whose
+  engine log is `codex exec --json` output records its tokens and
+  `engine_result` as a Claude job does: `usage` in the same four keys
+  (Codex's `input_tokens` less its cached and cache-written tokens as
+  `input_tokens`, `cached_input_tokens` as `cache_read_input_tokens`,
+  `cache_write_input_tokens` as `cache_creation_input_tokens`,
+  `output_tokens` with reasoning), `engine` `codex`, `session_id` the thread
+  id, `stretches` the turns that ended, `complete`, `result` and `is_error`
+  (a `turn.failed` or `error` line's message), and `terminal_reason`
+  `prompt_too_long` when Codex ran out of context. Usage is known only once
+  a turn ends: a run stopped before has none (unknown, not zero). The
+  numbers (`aiq stats`, the Measures page) gain `unpriced_jobs`: jobs that
+  used tokens but have no price and no engine figure.
+- **2026-12-16, api 1**: a review that ends the way an earlier
+  review of the same submission did (the last with that kind of end: no
+  verdict, a verdict aiq cannot use, or no fewer files left unread), when
+  no read round can supply a new file, across an owner's release too, is
+  `blocked` at once with the new reason `review ended the same way twice:
+  <why> wake: owner` (row `blocked`, event `verify` `blocked` with `repeat:
+  true`); triage treats it like `review stopped twice`. Triage whose
+  `tier.triage` model built or reviewed the issue now runs on `tier.deep`'s
+  or `tier.standard`'s model instead of being `skipped`; the skip reason now
+  names all three tiers, and the `triage` `started` event gains `tier`,
+  `engine` and `model`. Feature `same-end-stops`. A scheduling pass
+  answers its plain lists from one `ait list --all` (no longer from one
+  ait call each), and a project with `workers = 0` and no open job is
+  swept once every 30 minutes (its `aiq tick` rows show sweeps only then).
+  Feature `one-list-per-pass`. Gate admission (feature `gate-admission`):
+  a local gate also waits while free commit is under what the last 10
+  local gates used plus 2 GB (reason `N GB of commit free, and gates here
+  have needed M GB ...`); while a local gate runs or waits for headroom no
+  new build starts (worker row `idle`, reason `a gate is running on this
+  PC; ...` or `a gate on this PC waits for memory headroom; ...`), which
+  replaces the build reason `(a gate is running: limit N)`. A local gate's
+  red whose samples show a peak is class `environment` (reason `the gate
+  ran through a memory peak (<reading>): the machine's, not the change's
+  (once per submission)`) whatever its output, once per tip, for a single
+  issue's gate whose failed tests (if any) all pass on main; this replaces
+  the timeouts-only rule (`its only failures were timeouts ...`). The
+  pending retry kept under `envred:<issue>` gains `peak` (true once that
+  tip's free retry is spent).
+  "Where the time went" (the Bridge's `last24.split.parts` and the
+  Builders page's table): each part keeps `name`, `ms` and `pct` and gains
+  `job_ms` (one of the item's own build, review or gate runs was running)
+  and `other_ms` (the rest of `ms`); the table gains the columns "A job of
+  the item ran" and "Other elapsed" and says its totals are item-hours.
+  A ready issue refused back to ready since its last build start now
+  starts before newer ready issues whatever its claim. Check proofs
+  (feature `check-proof`): config keys `check.<name>`; a criterion's
+  evidence may cite `check:<name>`; a submit whose cited check fails is
+  sent back with `it stopped before its criteria were proven: check <name>
+  failed: <last lines>`, and one citing an unknown name with `criterion <n>
+  cites check:<name>, which the config does not name; NEXT: ...`; new
+  events `check` `passed`/`failed`/`error` (`name`, `tip`, `reason`); the
+  "names no proof" refusal now lists `check:`.
+- **2026-12-15, api 1**: briefs that cannot fit the engine
   (feature `brief-fits`). New keys `context_tokens` (default 1000000,
   `context_tokens.<model>` per model) and `context_margin_tokens` (default
   150000). A job whose brief, counted at one token per two bytes, is over

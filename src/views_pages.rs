@@ -95,6 +95,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         json!(j.issue),
                         j.data["engine"].clone(),
                         j.data["model"].clone(),
+                        j.data["effort"].clone(),
                         json!(mins(j.ended.unwrap_or(now) - j.started)),
                         json!(
                             j.code
@@ -115,6 +116,8 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                     vec![
                         x["name"].clone(),
                         json!(mins(x["ms"].as_i64().unwrap_or(0))),
+                        json!(mins(x["job_ms"].as_i64().unwrap_or(0))),
+                        json!(mins(x["other_ms"].as_i64().unwrap_or(0))),
                         json!(format!("{}%", x["pct"])),
                     ]
                 })
@@ -160,13 +163,21 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         crate::controls::running_builds(repo)?,
                     ),
                     table(
-                        "Where the time went (items published in the window)",
-                        &["Phase", "Total", "Share"],
+                        "Where the time went (items published in the window, in item-hours: items that overlap each count)",
+                        &[
+                            "Phase",
+                            "Total",
+                            "A job of the item ran",
+                            "Other elapsed",
+                            "Share",
+                        ],
                         parts,
                     ),
                     table(
                         "Builds",
-                        &["Job", "Issue", "Engine", "Model", "Time", "Ended", "Why"],
+                        &[
+                            "Job", "Issue", "Engine", "Model", "Effort", "Time", "Ended", "Why",
+                        ],
                         rows,
                     ),
                 ],
@@ -319,6 +330,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                     vec![
                         a["engine"].clone(),
                         a["model"].clone(),
+                        a["effort"].clone(),
                         a["kind"].clone(),
                         a["runs"].clone(),
                         json!(format!("{}%", a["pass_rate"])),
@@ -352,9 +364,9 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 ],
                 Value::Null,
                 vec![table(
-                    "Per engine, model and job kind (shown only: aiq does not re-route)",
+                    "Per engine, model, effort and job kind (shown only: aiq does not re-route)",
                     &[
-                        "Engine", "Model", "Kind", "Runs", "Exit 0", "Tokens", "Money",
+                        "Engine", "Model", "Effort", "Kind", "Runs", "Exit 0", "Tokens", "Money",
                     ],
                     rows,
                 )],

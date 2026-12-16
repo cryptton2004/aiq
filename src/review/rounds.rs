@@ -56,6 +56,33 @@ pub(super) fn next_round(data: &Value, unread: &[String], proved: &[String]) -> 
     })
 }
 
+impl Carry {
+    /// What a review restarted after a stop keeps from the job `data`: the
+    /// files every round so far was asked to supply (so the restart's
+    /// rounds still end) and the files passing rounds proved read. Nothing
+    /// is supplied at once, and nothing this run failed on is credited;
+    /// `for_change` drops it all for a new submission.
+    pub(super) fn kept(data: &Value) -> Carry {
+        let mut before = strs(&data["supplied_before"]);
+        let asked = match data.get("supply_asked") {
+            Some(a) => strs(a),
+            None => strs(&data["supplied"]),
+        };
+        for f in asked {
+            if !before.contains(&f) {
+                before.push(f);
+            }
+        }
+        let at = |k: &str| data[k].as_str().unwrap_or("").to_string();
+        Carry {
+            supply: Vec::new(),
+            supplied_before: before,
+            done: strs(&data["read_before"]),
+            change: (at("base"), at("tip")),
+        }
+    }
+}
+
 /// The files of `files` (their diffs `sizes` bytes; `None` when git could
 /// not show one, which never fits) that a brief of `brief` bytes can take
 /// while it stays in `room` tokens, in order; a file that does not fit is
@@ -104,6 +131,20 @@ mod tests {
 
     fn names(n: &[&str]) -> Vec<String> {
         n.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_restart_keeps_what_was_supplied_and_read_but_supplies_nothing() {
+        let data = json!({"supplied_before": ["a"], "supply_asked": ["b", "a"],
+            "supplied": ["b"], "read_before": ["c"], "base": "B", "tip": "T"});
+        let k = Carry::kept(&data);
+        assert!(k.supply.is_empty());
+        assert_eq!(k.supplied_before, ["a", "b"]);
+        assert_eq!(k.done, ["c"]);
+        assert_eq!(k.change, ("B".to_string(), "T".to_string()));
+        // A first run kept nothing to carry.
+        let k = Carry::kept(&json!({"base": "B", "tip": "T"}));
+        assert!(k.supplied_before.is_empty() && k.done.is_empty());
     }
 
     #[test]

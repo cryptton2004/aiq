@@ -155,27 +155,25 @@ pub fn build_hold(ait: &Ait, repo: &Repo, cfg: &Config, record: bool) -> Result<
 /// charged to the work (2026-12-05). Missing, unreadable or old samples
 /// hold nothing, so a sampler that stopped never stops the factory.
 pub fn memory(cfg: &Config) -> Result<Option<String>> {
+    // While a gate runs here or waits for headroom, builds leave it the
+    // room it needs.
+    if let Some(why) = crate::gatemem::gate_busy(cfg)? {
+        return Ok(Some(why));
+    }
     let hold = cfg.num("memory_hold")?;
-    // While a gate runs here, builds leave it the room it needs.
-    let limit = crate::gatemem::build_limit(hold)?;
-    if limit == 0 {
+    if hold == 0 {
         return Ok(None);
     }
     let last = crate::gatemem::last_two()?;
-    Ok(memory_text(&last, limit, hold, now_i64()))
+    Ok(memory_text(&last, hold, now_i64()))
 }
 
 /// [`memory`] over the last samples, newest first. Less than 2 GB of
 /// commit free is full too.
-fn memory_text(last: &[crate::gatemem::Sample], limit: u64, hold: u64, now: i64) -> Option<String> {
-    crate::gatemem::full(last, limit, now).then(|| {
-        let why = if limit == hold {
-            format!("memory_hold = {limit}")
-        } else {
-            format!("a gate is running: limit {limit}")
-        };
+fn memory_text(last: &[crate::gatemem::Sample], hold: u64, now: i64) -> Option<String> {
+    crate::gatemem::full(last, hold, now).then(|| {
         format!(
-            "{} ({why}); no new build starts until it drops",
+            "{} (memory_hold = {hold}); no new build starts until it drops",
             crate::gatemem::reads(&last[0])
         )
     })
@@ -195,7 +193,6 @@ mod tests {
                 (now - 61_000, Some(91.0), None),
             ],
             85,
-            85,
             now,
         );
         assert!(held.is_some_and(|t| t.starts_with("memory in use is 96% (memory_hold = 85)")));
@@ -206,7 +203,6 @@ mod tests {
                     (now - 1_000, Some(96.0), None),
                     (now - 61_000, Some(70.0), None)
                 ],
-                85,
                 85,
                 now
             ),
@@ -220,7 +216,6 @@ mod tests {
                     (now - 260_000, Some(96.0), None)
                 ],
                 85,
-                85,
                 now
             ),
             None
@@ -229,26 +224,14 @@ mod tests {
             memory_text(
                 &[(now - 1_000, None, None), (now - 61_000, Some(96.0), None)],
                 85,
-                85,
                 now
             ),
             None
         );
         assert_eq!(
-            memory_text(&[(now - 1_000, Some(96.0), None)], 85, 85, now),
+            memory_text(&[(now - 1_000, Some(96.0), None)], 85, now),
             None
         );
-        // While a gate runs, the tighter limit holds, and says so.
-        let held = memory_text(
-            &[
-                (now - 1_000, Some(80.0), None),
-                (now - 61_000, Some(78.0), None),
-            ],
-            75,
-            85,
-            now,
-        );
-        assert!(held.is_some_and(|t| t.contains("(a gate is running: limit 75)")));
     }
 
     #[test]

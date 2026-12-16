@@ -33,7 +33,14 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Worktrees aiq makes for a job and removes once it is collected.
-const SCRATCH: [&str; 5] = ["frame-", "verify-", "evidence-", "recheck-", "triage-"];
+const SCRATCH: [&str; 6] = [
+    "frame-",
+    "verify-",
+    "evidence-",
+    "recheck-",
+    "triage-",
+    "check-",
+];
 
 /// How often a kept folder is looked at again.
 const AGAIN_MS: i64 = 3_600_000;
@@ -156,6 +163,12 @@ pub fn sweep(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             continue;
         };
         if live {
+            continue;
+        }
+        // The states are the pass's list (crate::ait_snap): ask ait again
+        // before removing, in case someone claimed the issue since.
+        let now = ait.fresh(&["show", id])?;
+        if now["claim"]["status"] == "live" || now["issue"]["state"] != state.as_str() {
             continue;
         }
         let path = w.path.to_string_lossy().to_string();

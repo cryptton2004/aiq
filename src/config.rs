@@ -212,6 +212,16 @@ impl Config {
         if worktrees.is_empty() {
             return Err(AiqError::config("worktrees must not be empty"));
         }
+        for (k, v) in values.iter().filter(|(k, _)| k.starts_with("effort.")) {
+            let v = v.trim().to_lowercase();
+            if v != "engine" && !crate::effort::LEVELS.contains(&v.as_str()) {
+                return Err(AiqError::config(format!(
+                    "{k} = {v}: the effort must be one of {} or engine",
+                    crate::effort::LEVELS.join(", ")
+                ))
+                .next(format!("set {k} = medium")));
+            }
+        }
         for (k, v) in values.iter().filter(|(k, _)| k.starts_with("skills.")) {
             crate::skills::check(k, v)?;
         }

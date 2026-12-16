@@ -629,9 +629,16 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     let v = t.ready("Advised", "it is done");
     let o = t.tick_until(&fast, |o| state(o, &v) == "resumed");
     let why = worker(&o, &v).unwrap()["reason"].as_str().unwrap();
+    // Both stretches (6,000,000) plus the brief, which the live count adds
+    // at a token per two bytes (a brief of a few kilobytes).
+    let read: i64 = why
+        .strip_prefix("stopped at the token ceiling: ")
+        .and_then(|r| r.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("{why}"));
+    assert!((6_000_000..6_010_000).contains(&read), "{why}");
     assert!(
-        why.starts_with("stopped at the token ceiling: 6000")
-            && why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
+        why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
         "{why}"
     );
     // Killed after one stretch's result and another request, the job
@@ -1329,16 +1336,33 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
     // split too (the two pages showed the same charts).
     let time = srv.json(&format!("/api/{p}/page/time"));
     assert_eq!(time["title"], "Builders", "{time}");
-    assert!(
-        builders["tables"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["title"]
+    // Its phases say how much of each a job of the item ran: one week's
+    // 545 hours of "rework" held 55 hours of jobs (2026-12-15).
+    let split = builders["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| {
+            t["title"]
                 .as_str()
                 .unwrap_or("")
-                .starts_with("Where the time went")),
-        "{builders}"
+                .starts_with("Where the time went")
+        })
+        .unwrap_or_else(|| panic!("{builders}"));
+    assert!(
+        split["title"].as_str().unwrap().contains("item-hours"),
+        "{split}"
+    );
+    assert_eq!(
+        split["columns"],
+        serde_json::json!([
+            "Phase",
+            "Total",
+            "A job of the item ran",
+            "Other elapsed",
+            "Share"
+        ]),
+        "{split}"
     );
     let view = srv.json(&format!("/api/{p}/job/{job}"));
     assert_eq!(view["stoppable"], true, "{view}");
@@ -1457,8 +1481,11 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
 #[test]
 fn the_run_gates_beside_scheduling_and_a_full_review_lane_holds_builds() {
     // One worker, so a gate that held a worker slot would hold the build.
+    // With gate admission on, builds yield to a gate on this PC on
+    // purpose (builds_wait_while_a_gate_waits_for_memory_on_this_pc), so
+    // it is off here: this scene proves the gate does not stop the tick.
     let t = T::tenant("spaced");
-    t.with_engine("workers = 1\n");
+    t.with_engine("workers = 1\ngate_memory_start = 0\n");
 
     // The gate runs beside scheduling in `aiq run`: a ready issue starts
     // building while a slow gate is still running (seen
@@ -1831,6 +1858,211 @@ verify verdict fail tests c.txt:1 nothing runs it
     let reason = t.issue(&c)["issue"]["reason"].as_str().unwrap().to_string();
     assert!(reason.contains("c.txt:1 | nothing runs it"), "{reason}");
     assert!(!reason.contains("wake: owner"), "{reason}");
+}
+
+#[test]
+fn a_review_that_ends_the_same_way_again_waits_for_the_owner_at_once() {
+    // One change's review ran eight times on a strong model, in two rounds
+    // of four after the owner released the first block, each ending the
+    // same way (2026-12-15). A review that ends as the one before it did
+    // waits for the owner, and after a release one more such end is enough.
+    let t = T::tenant("repeat");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write r.txt r\nbuild commit\nbuild check test:R.Works\nverify exit 1\n",
+    )
+    .unwrap();
+    let a = t.ready("Repeat", "it repeats");
+    let o = t.tick_until(&[], |o| {
+        o.json["workers"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|r| r["kind"] == "verify"))
+    });
+    let rev = o.json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "verify")
+        .unwrap()["issue"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.tick_until(&[], |_| t.issue(&rev)["issue"]["state"] == "blocked");
+    let reason = t.issue(&rev)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.starts_with("review ended the same way twice: it wrote no verdict")
+            && reason.ends_with("wake: owner"),
+        "{reason}"
+    );
+    let reviews = || {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={rev} attempt=")))
+            .count()
+    };
+    assert_eq!(reviews(), 2);
+    // The owner releases it unchanged: it ends the same way once more and
+    // is back with the owner, not run four times again.
+    t.ait_ok(&["release", &rev, "--force"]);
+    t.ait_ok(&["state", &rev, "ready", "--reason", "owner retry", "--force"]);
+    t.tick_until(&[], |_| {
+        t.issue(&rev)["issue"]["state"] == "blocked" && reviews() >= 3
+    });
+    for _ in 0..3 {
+        t.aiq(&["tick"]);
+    }
+    assert_eq!(reviews(), 3, "{:?}", t.engine_calls());
+    assert_eq!(t.issue(&rev)["issue"]["state"], "blocked");
+    assert_eq!(t.issue(&a)["issue"]["state"], "in_review");
+}
+
+#[test]
+fn a_review_whose_ends_alternate_still_meets_its_earlier_end() {
+    // The 2026-12-15 review alternated between ends (files unread, no
+    // verdict) so no two in a row matched. Here: no verdict, then an odd
+    // verdict (stopped twice: the owner's); released unchanged, it ends
+    // with no verdict again, which meets the first one: back at once.
+    let t = T::tenant("alternate");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write r.txt r\nbuild commit\nbuild check test:R.Works\n\
+         on 1 verify exit 1\non 2 verify verdict odd\n",
+    )
+    .unwrap();
+    t.ready("Alternate", "its ends alternate");
+    let o = t.tick_until(&[], |o| {
+        o.json["workers"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|r| r["kind"] == "verify"))
+    });
+    let rev = o.json["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "verify")
+        .unwrap()["issue"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let reviews = || {
+        t.engine_calls()
+            .iter()
+            .filter(|c| c.starts_with(&format!("issue={rev} attempt=")))
+            .count()
+    };
+    t.tick_until(&[], |_| t.issue(&rev)["issue"]["state"] == "blocked");
+    assert_eq!(reviews(), 2);
+    t.ait_ok(&["release", &rev, "--force"]);
+    t.ait_ok(&["state", &rev, "ready", "--reason", "owner retry", "--force"]);
+    t.tick_until(&[], |_| {
+        t.issue(&rev)["issue"]["state"] == "blocked" && reviews() >= 3
+    });
+    for _ in 0..3 {
+        t.aiq(&["tick"]);
+    }
+    assert_eq!(reviews(), 3, "{:?}", t.engine_calls());
+    let reason = t.issue(&rev)["issue"]["reason"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.starts_with("review ended the same way twice"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_project_with_no_workers_is_swept_every_half_hour_not_every_tick() {
+    // A project with no workers was swept on every tick: all of aiq's ait
+    // timeouts at memory peaks were its sweeps, and they held the other
+    // project's dispatch (2026-12-14). With `workers = 0` its claims are
+    // swept on the first tick, then not again for 30 minutes.
+    let t = T::tenant("quiet");
+    t.with_engine("workers = 0\nneeds_you_max = 100\n");
+    let orphan = |title: &str| {
+        let k = t.ready(title, "it waits");
+        let ks = format!("aiq-build-{k}");
+        t.ait_as(&ks, &["claim", &k]);
+        t.ait_as(
+            &ks,
+            &["state", &k, "blocked", "--reason", "gone wake: owner"],
+        );
+        k
+    };
+    let first = orphan("First");
+    t.aiq_cfg(&["tick"]);
+    assert!(t.issue(&first)["claim"]["session"].is_null());
+    let second = orphan("Second");
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(
+        t.issue(&second)["claim"]["session"],
+        format!("aiq-build-{second}"),
+        "swept again within 30 minutes"
+    );
+    // 30 minutes later it is swept again.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    db.execute(
+        "UPDATE kv SET value = CAST(value AS INTEGER) - 1860000 WHERE key = 'swept_at'",
+        [],
+    )
+    .unwrap();
+    t.aiq_cfg(&["tick"]);
+    assert!(t.issue(&second)["claim"]["session"].is_null());
+}
+
+#[test]
+fn builds_wait_while_a_gate_waits_for_memory_on_this_pc() {
+    // A gate started at 66% memory with two builds beside it and reached
+    // 95%; its tests crashed (2026-12-15). While a gate on this PC waits
+    // for headroom (or runs), no new build starts. The samples are seeded:
+    // 80% is under the build hold (85) and over the gate's start (75).
+    let t = T::tenant("yield");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let seed = |mem: f64| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        db.execute("DELETE FROM samples WHERE project = '*'", [])
+            .unwrap();
+        for ago in [61_000, 1_000] {
+            db.execute(
+                "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+                rusqlite::params![
+                    now - ago,
+                    format!(r#"{{"mem": {mem}, "commit_free_mb": 9000}}"#)
+                ],
+            )
+            .unwrap();
+        }
+    };
+    seed(80.0);
+    let (g, _) = t.reviewed("Gate me", &[("g.txt", "g\n")], &["test:G.Works"]);
+    let b = t.ready("Build me", "it is built");
+    let o = t.aiq_cfg(&["tick"]);
+    let gated = o.json["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["issue"] == g.as_str() && r["state"] == "waiting");
+    assert!(gated, "{}", o.stdout);
+    let idle = o.json["workers"].as_array().unwrap().iter().any(|r| {
+        r["reason"]
+            .as_str()
+            .is_some_and(|w| w.contains("a gate on this PC waits for memory headroom"))
+    });
+    assert!(idle, "{}", o.stdout);
+    assert!(worker(&o, &b).is_none(), "{}", o.stdout);
+    // Headroom again: the gate runs and lands, then the build starts.
+    seed(50.0);
+    t.tick_until(&[], |o| worker(o, &b).is_some());
+    assert_eq!(t.issue(&g)["issue"]["state"], "done");
 }
 
 #[test]
