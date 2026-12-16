@@ -309,9 +309,12 @@ part of the contract yet.
   PC; ...` or `a gate on this PC waits for memory headroom; ...`), which
   replaces the build reason `(a gate is running: limit N)`. A local gate's
   red whose samples show a peak is class `environment` (reason `the gate
-  ran while <reading>: the machine's, not the change's (once per
-  submission)`) whatever its output, once per tip; this replaces the
-  timeouts-only rule (`its only failures were timeouts ...`).
+  ran through a memory peak (<reading>): the machine's, not the change's
+  (once per submission)`) whatever its output, once per tip, for a single
+  issue's gate whose failed tests (if any) all pass on main; this replaces
+  the timeouts-only rule (`its only failures were timeouts ...`). The
+  pending retry kept under `envred:<issue>` gains `peak` (true once that
+  tip's free retry is spent).
   "Where the time went" (the Bridge's `last24.split.parts` and the
   Builders page's table): each part keeps `name`, `ms` and `pct` and gains
   `job_ms` (one of the item's own build, review or gate runs was running)

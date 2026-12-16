@@ -260,7 +260,10 @@ pub fn not_charged(
         (15 * 60_000) << (n - 1).min(2)
     };
     let until = now_i64() + wait;
-    let mut pending = json!({"tip": tip, "n": n, "until": until, "why": msg});
+    // The one free retry of a peak red on this tip, kept with the retry.
+    let peak = matches!(class, Class::Environment(w) if w.starts_with(crate::gatemem::PEAK_RED))
+        || (was["tip"] == tip && was["peak"] == true);
+    let mut pending = json!({"tip": tip, "n": n, "until": until, "why": msg, "peak": peak});
     // A suspect or a known flake counts as a flake only once its retry, a
     // real run of this same tree, passes those tests
     // ([`crate::flaky::confirm`]); a red retry is the branch's.

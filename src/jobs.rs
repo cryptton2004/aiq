@@ -370,20 +370,17 @@ fn red(
     if matches!(class, crate::redgate::Class::Flake(..)) && named.is_some() {
         class = crate::redgate::Class::Branch;
     }
-    // The gate ran through a memory peak on this PC (the samples say so,
-    // whatever its output says): the machine's, not charged, and gated
-    // again once admitted with headroom. Once per submission: a second red
-    // at a peak on the same tip is charged, so a real failure never loops.
-    // A failure naming a file the change touched stays the change's.
+    // The gate ran through a memory peak on this PC: the machine's, once
+    // per tip (crate::gatemem::machine_red).
     if class == crate::redgate::Class::Branch
         && named.is_none()
+        && t.members.len() == 1
         && local_gate(repo, t.tree)?
-        && let Some(peak) = crate::gatemem::peak_during(&repo.project, t.tree)?
-        && crate::gatemem::first_peak(repo, t.tip)?
+        && let Some(why) = crate::gatemem::machine_red(repo, t.id, t.tip, t.tree, failed, || {
+            passing_on_main(repo, cfg, failed, &changed)
+        })?
     {
-        class = crate::redgate::Class::Environment(format!(
-            "the gate ran while {peak}: the machine's, not the change's (once per submission)"
-        ));
+        class = crate::redgate::Class::Environment(why);
     }
     if class == crate::redgate::Class::Branch {
         if let Some(why) = crate::redgate::others(&diag, t.members) {

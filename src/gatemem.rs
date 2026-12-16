@@ -12,8 +12,8 @@
 //!   of waiting it starts anyway and says so.
 //! - **Builds yield.** While a gate runs on this PC or waits for headroom,
 //!   no new build starts (`gate_memory_start = 0` turns both off).
-//! - **Backstop.** A red from a gate that ran through a peak anyway is the
-//!   machine's, once per tip ([`crate::jobs`]).
+//! - **Backstop.** A solo red from a gate that ran through a peak anyway
+//!   is the machine's, once per tip ([`machine_red`]).
 
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
@@ -74,13 +74,18 @@ pub const HISTORY: usize = 10;
 
 /// The free commit (MB) a gate needs to start: the largest drop in free
 /// commit during the last [`HISTORY`] finished gates on this PC, plus the
-/// floor. `None` with no such gate sampled yet.
+/// floor. A gate counts only when [`drop_in`] can measure it and no other
+/// gate on this PC overlapped it. `None` with no such gate yet.
 pub fn need_mb() -> Result<Option<f64>> {
     let c = db::open()?;
     let mut st = c
         .prepare(
-            "SELECT started, ended FROM jobs WHERE kind = 'gate' AND ended IS NOT NULL
-             AND json_extract(data, '$.machine') IS NULL ORDER BY id DESC LIMIT ?1",
+            "SELECT g.started, g.ended FROM jobs g WHERE g.kind = 'gate' AND g.ended IS NOT NULL
+             AND json_extract(g.data, '$.machine') IS NULL
+             AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.kind = 'gate' AND o.id <> g.id
+                 AND json_extract(o.data, '$.machine') IS NULL
+                 AND o.started < g.ended AND COALESCE(o.ended, g.ended) > g.started)
+             ORDER BY g.id DESC LIMIT ?1",
         )
         .db()?;
     let gates: Vec<(i64, i64)> = st
@@ -92,19 +97,16 @@ pub fn need_mb() -> Result<Option<f64>> {
     for (from, to) in gates {
         let mut st = c
             .prepare(
-                "SELECT json_extract(data, '$.commit_free_mb') FROM samples
+                "SELECT at_ms, json_extract(data, '$.commit_free_mb') FROM samples
                  WHERE project = '*' AND at_ms BETWEEN ?1 AND ?2 ORDER BY at_ms",
             )
             .db()?;
-        let free: Vec<f64> = st
-            .query_map([from - 90_000, to], |r| r.get::<_, Option<f64>>(0))
+        let free: Vec<(i64, Option<f64>)> = st
+            .query_map([from - BASELINE_MS, to], |r| Ok((r.get(0)?, r.get(1)?)))
             .db()?
             .collect::<rusqlite::Result<Vec<_>>>()
-            .db()?
-            .into_iter()
-            .flatten()
-            .collect();
-        drops.extend(drop_of(&free));
+            .db()?;
+        drops.extend(drop_in(&free, from, to));
     }
     Ok(drops
         .into_iter()
@@ -112,11 +114,38 @@ pub fn need_mb() -> Result<Option<f64>> {
         .map(|d| d + COMMIT_FLOOR_MB))
 }
 
-/// How much free commit a gate used: its first sample less its lowest.
-/// `None` with fewer than two samples.
-pub fn drop_of(free: &[f64]) -> Option<f64> {
-    let first = *free.first()?;
-    (free.len() >= 2).then(|| (first - free.iter().copied().fold(first, f64::min)).max(0.0))
+/// How far before a gate's start its baseline sample may be (ms).
+const BASELINE_MS: i64 = 90_000;
+/// The longest gap between samples a measured gate may have (ms).
+const GAP_MS: i64 = 3 * 60_000;
+
+/// How much free commit a gate used, from `samples` (time, free commit
+/// MB) between `from` less [`BASELINE_MS`] and `to`: the last reading at
+/// or before its start less the lowest reading during it. `None` when it
+/// cannot be told: no baseline before the start, no reading during the
+/// run, or a gap longer than [`GAP_MS`] (a stalled sampler).
+pub fn drop_in(samples: &[(i64, Option<f64>)], from: i64, to: i64) -> Option<f64> {
+    let read: Vec<(i64, f64)> = samples
+        .iter()
+        .filter_map(|(at, f)| f.map(|f| (*at, f)))
+        .collect();
+    let base = read.iter().rev().find(|(at, _)| *at <= from)?;
+    let during: Vec<&(i64, f64)> = read
+        .iter()
+        .filter(|(at, _)| *at > from && *at <= to)
+        .collect();
+    let mut at = base.0;
+    for (t, _) in &during {
+        if t - at > GAP_MS {
+            return None;
+        }
+        at = *t;
+    }
+    if during.is_empty() || to - at > GAP_MS {
+        return None;
+    }
+    let low = during.iter().map(|(_, f)| *f).fold(base.1, f64::min);
+    Some((base.1 - low).max(0.0))
 }
 
 /// Whether both samples are fresh and have less free commit than `need`.
@@ -187,14 +216,17 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         db::kv_set(&c, &repo.project, key, "")?;
         return Ok(None);
     }
-    // "<since> <last asked>": a wait nobody asked about for 5 minutes is
-    // over, so an old start never lets a new gate through at once.
+    // "<since> <last asked>": builds yield to a wait asked about in the
+    // last 5 minutes (`gate_busy`); the wait's own clock runs on.
     let kept = db::kv_get(&c, &repo.project, key)?.unwrap_or_default();
     let mut parts = kept
         .split_whitespace()
         .filter_map(|v| v.parse::<i64>().ok());
     let since = match (parts.next(), parts.next()) {
-        (Some(s), Some(asked)) if now - asked < DEMAND_MS => s,
+        // The same wait goes on across gaps between ticks (a long gate
+        // elsewhere, a slow tick): only one nobody asked about for the
+        // whole starve time is over, so a gap never restarts the clock.
+        (Some(s), Some(asked)) if now - asked < STARVE_MS => s,
         _ => now,
     };
     let mut what = reads(&last[0]);
@@ -227,8 +259,9 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
 /// Memory in use (%) at which a gate's timeouts are the machine's.
 pub const PEAK: f64 = 95.0;
 
-/// The worst memory reading on this PC while the gate of `tree` ran (a
-/// minute either side), when it was a peak: memory at or above [`PEAK`]
+/// The worst memory reading on this PC while the gate of `tree` ran (and
+/// the minute before it, what it started on; never one after it ended),
+/// when it was a peak: memory at or above [`PEAK`]
 /// or under 2 GB of commit free. Read from the gate's own record and the
 /// samples, so a cached red replays the same answer.
 pub fn peak_during(project: &str, tree: &str) -> Result<Option<String>> {
@@ -250,7 +283,7 @@ pub fn peak_during(project: &str, tree: &str) -> Result<Option<String>> {
         )
         .db()?;
     let samples: Vec<Sample> = st
-        .query_map(rusqlite::params![from, finished + 60_000], |r| {
+        .query_map(rusqlite::params![from, finished], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .db()?
@@ -259,16 +292,39 @@ pub fn peak_during(project: &str, tree: &str) -> Result<Option<String>> {
     Ok(worst(&samples))
 }
 
-/// Whether a red at a memory peak on `tip` is the first: one free gate
-/// again per submission. Records it, so the next one is not.
-pub fn first_peak(repo: &Repo, tip: &str) -> Result<bool> {
-    let c = db::open()?;
-    let key = format!("peak_red:{tip}");
-    if db::kv_get(&c, &repo.project, &key)?.is_some() {
-        return Ok(false);
+/// How a red that [`machine_red`] gave to the machine starts.
+pub const PEAK_RED: &str = "the gate ran through a memory peak";
+
+/// Why a solo red on this PC is the machine's, if it is: the samples
+/// during the run show a peak (whatever the gate printed), every failed
+/// test passes on main (`passing`, asked only then), and this tip has not
+/// had its one free retry yet. That retry is recorded with the pending
+/// retry itself ([`crate::redgate::not_charged`]), so a restart before it
+/// cannot spend it, and a second peak red on the same tip is charged.
+pub fn machine_red(
+    repo: &Repo,
+    id: &str,
+    tip: &str,
+    tree: &str,
+    failed: &[String],
+    passing: impl FnOnce() -> Result<Vec<String>>,
+) -> Result<Option<String>> {
+    let Some(peak) = peak_during(&repo.project, tree)? else {
+        return Ok(None);
+    };
+    if !failed.is_empty() && passing()?.len() < failed.len() {
+        return Ok(None);
     }
-    db::kv_set(&c, &repo.project, &key, &now_i64().to_string())?;
-    Ok(true)
+    let c = db::open()?;
+    let was: serde_json::Value = db::kv_get(&c, &repo.project, &crate::redgate::env_key(id))?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    if was["tip"] == tip && was["peak"] == true {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{PEAK_RED} ({peak}): the machine's, not the change's (once per submission)"
+    )))
 }
 
 /// The worst peak reading among `samples`, as a reason says it.
@@ -324,13 +380,41 @@ mod tests {
 
     #[test]
     fn a_gate_needs_the_commit_past_gates_used() {
-        // A gate that went from 9 GB free to 1 GB used 8 GB.
+        // A gate from 100 s to 400 s that went from 9 GB free to 1 GB used
+        // 8 GB; readings before its baseline say nothing about it.
+        let m = |at: i64, f: f64| (at * 1000, Some(f));
+        let (from, to) = (100_000, 400_000);
+        let run = [
+            m(10, 2_000.0),
+            m(90, 9_000.0),
+            m(150, 5_000.0),
+            m(210, 1_000.0),
+            m(330, 4_000.0),
+        ];
+        assert_eq!(drop_in(&run, from, to), Some(8_000.0));
         assert_eq!(
-            drop_of(&[9_000.0, 5_000.0, 1_000.0, 4_000.0]),
-            Some(8_000.0)
+            drop_in(&[m(90, 3_000.0), m(150, 3_500.0)], from, 200_000),
+            Some(0.0)
         );
-        assert_eq!(drop_of(&[3_000.0, 3_500.0]), Some(0.0));
-        assert_eq!(drop_of(&[3_000.0]), None, "one sample says nothing");
+        // No baseline at or before the start, or nothing during the run.
+        assert_eq!(drop_in(&run[2..], from, to), None, "no baseline");
+        assert_eq!(drop_in(&run[..2], from, to), None, "no reading during it");
+        // A stalled sampler (a gap over 3 minutes) is not measured.
+        assert_eq!(drop_in(&[m(90, 9_000.0), m(390, 1_000.0)], from, to), None);
+        // A missing reading is skipped, not a zero.
+        assert_eq!(
+            drop_in(
+                &[
+                    m(90, 9_000.0),
+                    (150_000, None),
+                    m(210, 8_000.0),
+                    m(330, 8_500.0)
+                ],
+                from,
+                to
+            ),
+            Some(1_000.0)
+        );
         let now = 10_000_000;
         let s = |ago: i64, free: Option<f64>| (now - ago, Some(60.0), free);
         let low = [s(1_000, Some(6_000.0)), s(61_000, Some(7_000.0))];

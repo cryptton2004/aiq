@@ -896,7 +896,7 @@ fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
     assert_eq!(r["cause"], "gate-environment", "{}", o.stdout);
     let why = r["reason"].as_str().unwrap();
     assert!(
-        why.contains("the gate ran while memory in use is 97%")
+        why.contains("the gate ran through a memory peak (memory in use is 97%)")
             && why.contains("once per submission"),
         "{why}"
     );
@@ -917,6 +917,16 @@ fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
     assert_eq!(r["cause"], "gate-red", "{}", o.stdout);
     assert_eq!(r["to"], "ready", "{}", o.stdout);
     t.ait_ok(&["state", &q, "dropped", "--reason", "test", "--force"]);
+    // A named test that never passed on main fails at a peak: that is the
+    // change's own test, charged at once, peak or not.
+    peak();
+    ctl(&t, "exit 1\nfail Report.Totals\n");
+    let (n, _) = t.reviewed("Named", &[("n.txt", "n\n")], &["test:Report.Totals"]);
+    let o = t.aiq_env(&["tick"], &fast);
+    let r = row(&o, &n);
+    assert_eq!(r["cause"], "gate-red", "{}", o.stdout);
+    assert_eq!(r["to"], "ready", "{}", o.stdout);
+    t.ait_ok(&["state", &n, "dropped", "--reason", "test", "--force"]);
     db.execute("DELETE FROM samples WHERE project = '*'", [])
         .unwrap();
 
