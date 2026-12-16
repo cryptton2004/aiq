@@ -17,7 +17,8 @@
 //! <text>`, `verdict new <lens> <where> <text>` (a fail that clears every earlier finding the
 //! brief lists and raises a new one) or `verdict followup <where> <text>` (a pass with a point
 //! for later), written to `AIQ_VERDICT`. With `exec` as the first argument it prints
-//! Codex's `codex exec --json` lines instead of stream-json.
+//! Codex's `codex exec --json` lines instead of stream-json, and with `CODEX_HOME` set
+//! writes Codex's session file naming the model (`--model`'s, else `gpt-session`).
 
 #![forbid(unsafe_code)]
 
@@ -104,6 +105,24 @@ fn main() {
     if codex {
         println!("{{\"type\":\"thread.started\",\"thread_id\":\"t-{attempt}\"}}");
         println!("{{\"type\":\"turn.started\"}}");
+        // Like Codex, the session file under CODEX_HOME names the model:
+        // `--model`'s, else the one Codex's own config picks.
+        if let Ok(home) = std::env::var("CODEX_HOME") {
+            let model = args
+                .iter()
+                .position(|a| a == "--model")
+                .and_then(|i| args.get(i + 1))
+                .map_or("gpt-session", |m| m.as_str());
+            let day = std::path::Path::new(&home).join("sessions/2026/01/02");
+            let _ = std::fs::create_dir_all(&day);
+            let _ = std::fs::write(
+                day.join(format!("rollout-2026-01-02T00-00-00-t-{attempt}.jsonl")),
+                format!(
+                    "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"t-{attempt}\"}}}}\n\
+                     {{\"type\":\"turn_context\",\"payload\":{{\"model\":\"{model}\"}}}}\n"
+                ),
+            );
+        }
     } else {
         println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
     }

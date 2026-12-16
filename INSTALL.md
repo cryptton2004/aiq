@@ -384,9 +384,12 @@ money by your own prices, set them once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
 Without prices, aiq shows the cost the engine itself reports (US
 dollars). Codex reports none: to count reviews run on Codex, put `--json`
-and `--model {model}` in its command, name the model in the tier (for
-example `tier.deep = codex:gpt-5.5`) and set its price
-(`aiq price gpt-5.5 <in> <out> <cache read>`).
+in its command and set a price for the model Codex runs
+(`aiq price gpt-5.5 <in> <out> <cache read>`). aiq reads that model from
+Codex's own session files (in `.codex` in your home folder, or
+`CODEX_HOME`), so this works with `--model {model}` and a model named in
+the tier (`tier.deep = codex:gpt-5.5`), and also without `--model`, when
+Codex runs its own default model.
 To compare with how things went before aiq, type the old weeks into the
 Measures page ("Weeks before aiq"), and add a marker on switch day
 (`aiq marker add "switch to aiq"`).

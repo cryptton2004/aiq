@@ -69,6 +69,7 @@ listed:
 | `tooling-approval` | `tooling_label`; tooling work is skipped (`tooling work waits for the owner's go ...`) until `aiq approve <ID>`, the `approve` action or a delegation (`owner` `approved` event; a `tooling` `waiting` event when first passed by); the Waits on me kind `Tooling to approve`; planning and retro jobs' `aiq:` lines as points with `kind: "aiq"`, the `point_noted` action and `points.noted` |
 | `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
+| `codex-session-model` | a Codex job's `engine_result.model` is the model Codex's session file names; money, the job page's `model` and the Agents page group by it, falling back to the job's `model` when unknown |
 | `codex-usage` | a job run by `codex exec --json` records its tokens like a Claude job (`tokens_in`/`tokens_out`, `engine_result.usage` in the same four keys: Codex's cache reads and writes taken out of its input; `engine_result.engine` `codex`, `session_id` its thread id, `stretches` its turns, `result`/`is_error` its last message or failure, `terminal_reason` `prompt_too_long` when it ran out of context) and is priced by `aiq price` for its model; `unpriced_jobs` in the numbers (`aiq stats`, Measures); a running Codex command gets the longer quiet time |
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
 
@@ -262,7 +263,17 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-16, api 1 (latest)**: the planner picks the review tier
+- **2026-12-16, api 1 (latest)**: Codex's real model (feature
+  `codex-session-model`). A Codex job's `engine_result.model` is the model
+  Codex's own session file names for its thread (the last `turn_context`
+  in `<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*-<thread id>.jsonl`;
+  `CODEX_HOME` defaults to `.codex` in the user's home folder), absent
+  when that file is not found. Money is priced by that model first, and by
+  the job's own `model` only when it is absent: a price for a tier's word
+  such as `default` no longer prices a job whose model is known, which is
+  then counted in `unpriced_jobs` until its model has a price. The job
+  page's `model` and the Agents page's `model` show it too.
+- **2026-12-16, api 1**: the planner picks the review tier
   (feature `planner-review-tier`). A planner's `child:` line may end with
   `| review: <tier>`; aiq files a known tier as the child's ait `reviewer`
   (`ait add --reviewer`), and its review runs on that tier.

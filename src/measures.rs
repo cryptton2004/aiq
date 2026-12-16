@@ -378,7 +378,10 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
     for j in jobs(project, from)? {
         let key = (
             j.data["engine"].as_str().unwrap_or("-").to_string(),
-            j.data["model"].as_str().unwrap_or("-").to_string(),
+            crate::costs::model_of(&j)
+                .as_str()
+                .unwrap_or("-")
+                .to_string(),
             j.data["effort"].as_str().unwrap_or("-").to_string(),
             j.kind.clone(),
         );

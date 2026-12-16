@@ -2034,7 +2034,15 @@ count. Give it a model to price, for example `tier.deep = codex:gpt-5.5`,
 stdin; the extra folder lets it write its verdict) and `aiq price gpt-5.5
 <in> <out> <cache read>`. Codex reports no cost of its own, so without a
 price its money is unknown; `unpriced_jobs` in the numbers says how many
-jobs that leaves out.
+jobs that leaves out. Codex's output never names its model, so aiq reads
+it from Codex's own session file for the job's thread (under
+`CODEX_HOME`, by default `.codex` in your home folder): a command without
+`--model`, which runs Codex's own default model, is priced by the model
+that really ran, for example `aiq price gpt-5.5 ...`. Only when that file
+is not found is the job priced by the tier's word (`tier.deep =
+codex:default` takes `aiq price default ...`); a job whose model is known
+but has no price stays unpriced, so a price for `default` never keeps
+charging an old rate after Codex changes its default.
 
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists

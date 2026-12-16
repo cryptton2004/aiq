@@ -27,6 +27,7 @@ mod checks;
 mod claims;
 mod client;
 mod codex_log;
+mod codex_session;
 mod config;
 mod context;
 mod controls;
