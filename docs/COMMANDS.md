@@ -87,6 +87,8 @@ own config.
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
+| `broken_test_window` | `10`; how many of the project's latest real gate runs decide whether a test is broken |
+| `broken_test_fails` | `5`; a test that failed at least this many of them, on two runs that share no issue, is broken: a red of only broken tests is not charged and waits, and Waits on me asks once to fix it (`0` turns it off; above `broken_test_window` is a config error) |
 | `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
 | `flaky_issues` / `flaky_notice_days` | no longer used (confirmed flaky tests show on the Gate page); still accepted so existing configs load |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
@@ -705,6 +707,18 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      issue closed by hand): not charged, handled like the machine's
      (`gate-environment`, gated again after 15, 30, then 60 minutes; from
      the second in a row a `gate` item asks the owner to fix those issues);
+   - **a broken test** (every failing test failed at least
+     `broken_test_fails` (5) of the project's last `broken_test_window` (10)
+     real gate runs, this one included, on at least two runs that share no
+     issue, and the failure names no file the change touched): the gate's,
+     not the change's. Not charged, handled like the machine's
+     (`gate-environment`, gated again after 15, 30, then 60 minutes), with no
+     machine alarm, and an issue's pending flake retry is left as it was. Each
+     broken test is one `Broken test` item on Waits on me (event `gate`
+     `broken-test`), until fewer than `broken_test_fails` of the window
+     failed it (event `gate` `broken-test-cleared`, checked after each green
+     gate). Cached replays, runs with no issue and a holdout failure that
+     names no test do not count. `broken_test_fails = 0` turns it off;
    - **a suspect test** (every failing test passed on one of main's last
      `flaky_main_gates` (10) green gates, and the change touches no file the test names, by the
      same rule as "no progress" below): gated once more at once, not

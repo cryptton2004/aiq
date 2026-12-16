@@ -74,6 +74,7 @@ pub const FEATURES: &[&str] = &[
     "codex-session-model",
     "ait-backoff",
     "bundled-ait",
+    "broken-tests",
     "effort-per-tier",
     "planner-review-tier",
     "check-proof",

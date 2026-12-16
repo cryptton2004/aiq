@@ -134,6 +134,11 @@ running it starts at once; it starts anyway after 30 minutes), and while it runs
 lower limit. Commit is what Windows may still promise to programs: a small
 fixed paging file leaves little of it even with memory free.
 
+A test that fails most of your recent gates (`broken_test_fails` of the
+last `broken_test_window` runs, on two issues or more) is treated as the
+gate's: changes are not charged for it and wait, and Waits on me asks you
+once to fix the test.
+
 So that a red gate tells the builder what to fix, have the gate print a
 line `FAIL <step> (...)` for its failing step, followed by a block
 `=== <step>: FAIL ...` with that step's output (or write the step's name to

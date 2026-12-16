@@ -23,6 +23,7 @@ mod batch;
 mod batch_finish;
 mod breaker;
 mod brief;
+mod broken;
 mod canary;
 mod chart;
 mod checks;

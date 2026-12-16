@@ -7,6 +7,7 @@ mod common;
 
 mod approve;
 mod batch;
+mod broken;
 mod codex;
 mod dashboard;
 mod effort;

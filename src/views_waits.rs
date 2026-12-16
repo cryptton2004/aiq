@@ -243,6 +243,16 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "why": "Which ait reads a project's tracker is yours to choose.",
             "options": [], "cmd": "aiq project list"}));
     }
+    for (test, how) in crate::broken::listed(repo, cfg)? {
+        let ask = format!("Test {test} fails most of this project's gates ({how}).");
+        items.push(json!({"kind": "Broken test", "tone": "bad", "id": "", "title": test,
+            "since": "", "ask": ask, "headline": format!("Test {test} fails most gates"),
+            "facts": [fact("What happened", &ask), fact("Next step",
+                "Fix the test in the project, or quarantine it in the gate.")],
+            "change": "Changes are not charged for it and wait; the item clears once it fails fewer gates.",
+            "why": "The test, not the changes, is broken, and the gate is yours.",
+            "options": [], "cmd": "aiq status"}));
+    }
     if let Some(a) = crate::stalls::idle_state(repo, cfg)?.and_then(|i| i.alarm) {
         items.push(json!({"kind": "Idle with ready work", "tone": "bad", "id": "", "title": "",
             "since": "", "ask": a,

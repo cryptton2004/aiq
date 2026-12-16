@@ -322,7 +322,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ev["slowest"] = slowest;
     }
     let out = if green {
-        crate::redgate::env_clear(repo)?;
+        crate::redgate::env_clear(repo, cfg)?;
         Outcome::Green { passed: ran.passed }
     } else {
         let o = red(repo, cfg, t, ran.code, ran.hung, &ran.failed, &ran.log)?;
@@ -374,6 +374,9 @@ fn red(
     let named = crate::redgate::names_changed(&diag.evidence, &changed);
     if matches!(class, crate::redgate::Class::Flake(..)) && named.is_some() {
         class = crate::redgate::Class::Branch;
+    }
+    if let Some(b) = crate::broken::class(repo, cfg, t, failed, named.is_some(), &class)? {
+        class = b;
     }
     // The gate ran through a memory peak on this PC: the machine's, once
     // per tip (crate::gatemem::machine_red).

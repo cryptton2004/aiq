@@ -582,6 +582,11 @@ fn a_test_that_passed_on_main_and_fails_on_a_branch() {
          say === Test (Web): FAIL; the last lines ===\n\
          say error: C.Works: the door did not open within 5 s (took 7 s)\n";
     let t = T::tenant("red");
+    // Its door test fails five of these gates on five issues, which the
+    // broken-test rule would call the gate's (tests/scenarios/broken.rs);
+    // this scenario is about suspects and flakes, so that rule is off here.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(t.cfg(), format!("{cfg}broken_test_fails = 0\n")).unwrap();
     // A green gate on main first, as the scenes above leave it.
     let (ok, _) = t.reviewed("Green", &[("ok.txt", "ok\n")], &["test:C.Works"]);
     let o = t.aiq_cfg(&["tick"]);

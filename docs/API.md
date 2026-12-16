@@ -70,6 +70,7 @@ listed:
 | `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
 | `codex-session-model` | a Codex job's `engine_result.model` is the model Codex's session file names; money, the job page's `model` and the Agents page group by it, falling back to the job's `model` when unknown |
+| `broken-tests` | a red whose every failed test fails most recent gates is class `broken`: not charged (`gate-environment`), Waits on me item `Broken test`, events `gate` `broken-test` / `broken-test-cleared`; keys `broken_test_window`, `broken_test_fails` |
 | `bundled-ait` | `aiq version --json` answers `ait` (the ait release aiq ships); a project with no ait of its own uses it (`ait_from: bundled`), after a backup (events `ait` `switched` / `switch-refused`); `project add --ait bundled`; an older project ait is a `status` warning and a Waits on me item `Old ait` |
 | `ait-backoff` | a project whose ait timed out is not asked again for 10 minutes, doubling up to 2 hours (`AIT_BACKOFF`), and shows on Waits on me |
 | `codex-usage` | a job run by `codex exec --json` records its tokens like a Claude job (`tokens_in`/`tokens_out`, `engine_result.usage` in the same four keys: Codex's cache reads and writes taken out of its input; `engine_result.engine` `codex`, `session_id` its thread id, `stretches` its turns, `result`/`is_error` its last message or failure, `terminal_reason` `prompt_too_long` when it ran out of context) and is priced by `aiq price` for its model; `unpriced_jobs` in the numbers (`aiq stats`, Measures); a running Codex command gets the longer quiet time |
@@ -276,6 +277,16 @@ part of the contract yet.
   such as `default` no longer prices a job whose model is known, which is
   then counted in `unpriced_jobs` until its model has a price. The job
   page's `model` and the Agents page's `model` show it too.
+- **2026-12-16, api 1**: broken tests (feature `broken-tests`). New config
+  keys `broken_test_window` (10) and `broken_test_fails` (5, 0 is off). A
+  red whose every failed test failed at least `broken_test_fails` of the
+  project's last `broken_test_window` real gate runs, on two runs that
+  share no issue, gets gate event `class` `broken`: its issue row is
+  `waiting`, cause `gate-environment`, reason `<tests> fails most of this
+  project's gates: the gate's to fix, not <id>'s (Waits on me); not
+  charged; ...`. New events `gate` `broken-test` (`test`, `fails`, `runs`)
+  and `gate` `broken-test-cleared` (`test`), and a Waits on me item, kind
+  `Broken test`, `title` the test.
 - **2026-12-16, api 1**: the ait aiq ships (feature `bundled-ait`).
   `aiq version --json` gains `ait` (a release tag). `ait_from` may be
   `bundled`: a project with no registry pin, config `ait` or `AIT_EXE` uses
