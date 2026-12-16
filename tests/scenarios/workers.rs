@@ -1481,8 +1481,11 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
 #[test]
 fn the_run_gates_beside_scheduling_and_a_full_review_lane_holds_builds() {
     // One worker, so a gate that held a worker slot would hold the build.
+    // With gate admission on, builds yield to a gate on this PC on
+    // purpose (builds_wait_while_a_gate_waits_for_memory_on_this_pc), so
+    // it is off here: this scene proves the gate does not stop the tick.
     let t = T::tenant("spaced");
-    t.with_engine("workers = 1\n");
+    t.with_engine("workers = 1\ngate_memory_start = 0\n");
 
     // The gate runs beside scheduling in `aiq run`: a ready issue starts
     // building while a slow gate is still running (seen
