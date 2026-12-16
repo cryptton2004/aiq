@@ -89,7 +89,9 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     if crate::migrate::holding()?.is_none() && crate::isolate::sweep_due(repo, cfg)? {
         // Claims and worktrees swept, older jobs counted again: each step
         // on its own, so one error never stops the tick.
-        rows.extend(crate::isolate::sweeps(&ait, repo, cfg)?);
+        let swept = crate::isolate::sweeps(&ait, repo, cfg)?;
+        crate::isolate::swept(repo, &swept)?;
+        rows.extend(swept);
     }
     crate::trials::markers(repo, cfg)?;
     let workers = crate::dispatch::pass(repo, cfg)?;

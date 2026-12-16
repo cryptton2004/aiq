@@ -41,7 +41,15 @@ pub fn sweep(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             let state = i["state"].as_str().unwrap_or("");
             // One claim's error is that claim's: the sweep goes on.
             rows.extend(crate::isolate::one(repo, "claims", id, || {
-                release(ait, repo, id, session, state).map(Some)
+                // The list is the pass's (crate::ait_snap): only a claim
+                // still held on a still-closed issue is released.
+                let Some(g) = still(ait, id, session, |s| {
+                    CLOSED.split(',').any(|c| s["issue"]["state"] == c)
+                })?
+                else {
+                    return Ok(None);
+                };
+                release(ait, repo, id, session, state, &g).map(Some)
             })?);
         }
     }
@@ -62,6 +70,7 @@ pub fn release_dropped(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result
             id,
             session,
             show["issue"]["state"].as_str().unwrap_or(""),
+            &show["claim"]["generation"].to_string(),
         )?;
     }
     Ok(())
@@ -94,7 +103,15 @@ pub fn sweep_orphans(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>>
     let mut rows = Vec::new();
     for (id, session, state) in orphans(ait, repo, cfg)? {
         rows.extend(crate::isolate::one(repo, "orphan-claims", &id, || {
-            orphan(ait, repo, &id, &session, &state).map(Some)
+            // Fenced as in `sweep`: the owner may have answered since.
+            let Some(g) = still(ait, &id, &session, |s| {
+                s["claim"]["status"] == "live"
+                    && OWNERS.split(',').any(|o| s["issue"]["state"] == o)
+            })?
+            else {
+                return Ok(None);
+            };
+            orphan(ait, repo, &id, &session, &state, Some(&g)).map(Some)
         })?);
     }
     Ok(rows)
@@ -115,13 +132,23 @@ pub fn free_for_owner(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<
         && crate::guard::is_agent(cfg, session)
         && !open_sessions(repo)?.iter().any(|s| s == session)
     {
-        orphan(ait, repo, id, session, state)?;
+        orphan(ait, repo, id, session, state, None)?;
     }
     Ok(())
 }
 
-fn orphan(ait: &Ait, repo: &Repo, id: &str, session: &str, state: &str) -> Result<Value> {
-    ait.as_session(session).call(&["release", id])?;
+fn orphan(
+    ait: &Ait,
+    repo: &Repo,
+    id: &str,
+    session: &str,
+    state: &str,
+    generation: Option<&str>,
+) -> Result<Value> {
+    match generation {
+        Some(g) => ait.as_session(session).call(&["release", id, "--gen", g])?,
+        None => ait.as_session(session).call(&["release", id])?,
+    };
     events::append(
         repo,
         Some(id),
@@ -230,8 +257,31 @@ fn open_sessions(repo: &Repo) -> Result<Vec<String>> {
     Ok(rows)
 }
 
-fn release(ait: &Ait, repo: &Repo, id: &str, session: &str, state: &str) -> Result<Value> {
-    ait.as_session(session).call(&["release", id])?;
+/// The claim's generation when `session` still holds `id` and `ok` holds
+/// for ait's answer now (not a list from earlier in the pass).
+fn still(
+    ait: &Ait,
+    id: &str,
+    session: &str,
+    ok: impl Fn(&Value) -> bool,
+) -> Result<Option<String>> {
+    let now = ait.fresh(&["show", id])?;
+    if now["claim"]["session"] != session || !ok(&now) {
+        return Ok(None);
+    }
+    Ok(Some(now["claim"]["generation"].to_string()))
+}
+
+fn release(
+    ait: &Ait,
+    repo: &Repo,
+    id: &str,
+    session: &str,
+    state: &str,
+    generation: &str,
+) -> Result<Value> {
+    ait.as_session(session)
+        .call(&["release", id, "--gen", generation])?;
     events::append(
         repo,
         Some(id),

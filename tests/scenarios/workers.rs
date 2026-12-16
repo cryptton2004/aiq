@@ -1945,6 +1945,15 @@ fn a_project_with_no_workers_is_swept_every_half_hour_not_every_tick() {
         format!("aiq-build-{second}"),
         "swept again within 30 minutes"
     );
+    // 30 minutes later it is swept again.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    db.execute(
+        "UPDATE kv SET value = CAST(value AS INTEGER) - 1860000 WHERE key = 'swept_at'",
+        [],
+    )
+    .unwrap();
+    t.aiq_cfg(&["tick"]);
+    assert!(t.issue(&second)["claim"]["session"].is_null());
 }
 
 #[test]

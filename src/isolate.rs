@@ -116,12 +116,26 @@ pub fn sweep_due(repo: &Repo, cfg: &Config) -> Result<bool> {
     let last = db::kv_get(&c, &repo.project, "swept_at")?
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
-    if open == 0 && now - last < IDLE_SWEEP_MS {
-        return Ok(false);
-    }
-    db::kv_set(&c, &repo.project, "swept_at", &now.to_string())?;
-    Ok(true)
+    Ok(open > 0 || now - last >= IDLE_SWEEP_MS)
 }
+
+/// After an idle project's sweep: the next one is due in
+/// [`IDLE_SWEEP_MS`], or in [`RETRY_SWEEP_MS`] when a step failed (`rows`
+/// holds an error row), so a failed tracker call is retried soon.
+pub fn swept(repo: &Repo, rows: &[Value]) -> Result<()> {
+    let failed = rows.iter().any(|r| r["state"] == "error");
+    let now = events::now_i64();
+    let at = if failed {
+        now - IDLE_SWEEP_MS + RETRY_SWEEP_MS
+    } else {
+        now
+    };
+    let c = db::open()?;
+    db::kv_set(&c, &repo.project, "swept_at", &at.to_string())
+}
+
+/// How soon an idle project's failed sweep is tried again.
+const RETRY_SWEEP_MS: i64 = 5 * 60 * 1000;
 
 /// Runs one step of a tick (a sweep, a start): its rows, or on an error
 /// that error's row, logged, so the tick goes on.

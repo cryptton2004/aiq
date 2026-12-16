@@ -227,6 +227,12 @@ fn launch_one(
     model: &str,
 ) -> Result<Value> {
     let show = ait.show(id)?;
+    // The blocked list is the pass's (crate::ait_snap): the owner may have
+    // answered since, so triage only what ait still shows blocked for it.
+    if show["issue"]["state"] != "blocked" || show["issue"]["reason"].as_str() != Some(stop) {
+        return Ok(json!({"issue": id, "kind": "triage", "state": "skipped",
+            "reason": "no longer blocked for that reason"}));
+    }
     let clean = launch::clean_room(repo)?;
     let template = launch::template(cfg, engine, "triage", clean, false)?.0;
     let session = format!("{}triage-{id}", cfg.get("session_prefix", "aiq-"));

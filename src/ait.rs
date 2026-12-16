@@ -75,7 +75,8 @@ impl Ait {
         // During a scheduling pass, a plain list comes from the pass's one
         // `ait list --all` (crate::ait_snap); a write drops that list.
         if let Some(v) = crate::ait_snap::answer(&self.tracker(), args, || {
-            self.run_for(&["list", "--all", "--limit", "100000"], Some(ROUTINE))
+            let most = crate::ait_snap::MOST.to_string();
+            self.run_for(&["list", "--all", "--limit", &most], Some(ROUTINE))
         }) {
             return v;
         }

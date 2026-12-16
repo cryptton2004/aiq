@@ -165,6 +165,12 @@ pub fn sweep(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         if live {
             continue;
         }
+        // The states are the pass's list (crate::ait_snap): ask ait again
+        // before removing, in case someone claimed the issue since.
+        let now = ait.fresh(&["show", id])?;
+        if now["claim"]["status"] == "live" || now["issue"]["state"] != state.as_str() {
+            continue;
+        }
         let path = w.path.to_string_lossy().to_string();
         let clean = clean_but_eol(&w.path);
         let (removed, branch) = match plan(&name, Some(&state)) {

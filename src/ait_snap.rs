@@ -21,7 +21,13 @@ struct Snap {
     tracker: String,
     /// Every issue, in ait's list order, once asked for.
     all: Option<Vec<Value>>,
+    /// The one list came back full: ait may hold more issues than it
+    /// returned, so filtering it could leave some out. Lists go to ait.
+    full: bool,
 }
+
+/// The most issues one `ait list` returns (ait's own clamp).
+pub const MOST: usize = 100_000;
 
 thread_local! {
     static SNAP: RefCell<Option<Snap>> = const { RefCell::new(None) };
@@ -38,7 +44,13 @@ impl Drop for Guard {
 
 /// Starts a pass whose lists of `tracker` share one `ait list --all`.
 pub fn begin(tracker: String) -> Guard {
-    SNAP.with(|s| *s.borrow_mut() = Some(Snap { tracker, all: None }));
+    SNAP.with(|s| {
+        *s.borrow_mut() = Some(Snap {
+            tracker,
+            all: None,
+            full: false,
+        })
+    });
     Guard
 }
 
@@ -63,7 +75,7 @@ pub fn answer(
     let on = SNAP.with(|s| {
         s.borrow()
             .as_ref()
-            .is_some_and(|snap| snap.tracker == tracker)
+            .is_some_and(|snap| snap.tracker == tracker && !snap.full)
     });
     if !on {
         return None;
@@ -77,11 +89,20 @@ pub fn answer(
                 Err(e) => return Some(Err(e)),
             };
             let a = v["issues"].as_array().cloned().unwrap_or_default();
+            // ait limits after it filters: a full list may leave out an
+            // issue a filtered list would show, so this pass asks ait.
+            let full = a.len() >= MOST;
             SNAP.with(|s| {
                 if let Some(snap) = s.borrow_mut().as_mut() {
-                    snap.all = Some(a.clone());
+                    snap.full = full;
+                    if !full {
+                        snap.all = Some(a.clone());
+                    }
                 }
             });
+            if full {
+                return None;
+            }
             a
         }
     };
@@ -222,6 +243,26 @@ mod tests {
         );
         assert_eq!(ids(&ask(&["list", "--all"])).len(), 5);
         assert_eq!(fetched, 1, "one ait call for the whole pass");
+    }
+
+    #[test]
+    fn a_full_list_sends_this_pass_back_to_ait() {
+        let many: Vec<Value> = (0..MOST)
+            .map(|n| issue(&format!("A-{n}"), "done", "task", ""))
+            .collect();
+        let _g = begin("t".into());
+        let mut fetched = 0;
+        let full = answer("t", &["list", "--state", "ready"], || {
+            fetched += 1;
+            Ok(json!({"issues": many}))
+        });
+        assert!(
+            full.is_none(),
+            "a ready issue may sit past the first 100000"
+        );
+        let none = || -> Result<Value> { panic!("not fetched again") };
+        assert!(answer("t", &["list", "--all"], none).is_none());
+        assert_eq!(fetched, 1);
     }
 
     #[test]
