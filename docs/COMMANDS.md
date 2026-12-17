@@ -73,6 +73,7 @@ own config.
 | `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, the ait aiq ships, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
+| `environment_words` | none; comma-separated words that, in a red gate's failing step or first errors, mean the machine failed, not the change (not charged, gated again). Added to aiq's own list |
 | `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung (looked at every quarter of it, at most every 2 minutes). A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
 | `check.<name>` | none; a check of the project's own (a script that fails when, say, a label is left in comments). A criterion cites it as `check:<name>` (names: letters, digits, `-`, `_`, at most 40). When the builder stops, aiq runs each cited check on the committed tip in a fresh checkout (`<worktrees>/check-<ID>`), with `AIQ_ISSUE`, `AIQ_TIP` and `AIQ_BASE` (where the branch left main) set, under `gate_timeout_minutes`: a failing one sends the work back before a review is spent; one that cannot run is recorded (event `check` `error`) and left to the reviewer, never charged. The review brief says which checks passed on the change it reads, under "Proved by the project's checks". The build and plan briefs list the checks |
@@ -645,7 +646,9 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    writes `passed-tests.txt`, optionally `failed-tests.txt`,
    `test-times.txt` and `flaky-tests.txt`: one test key per line, tests
    that failed and passed on the gate's own retry, kept on the `gate`
-   event as `gate_flaky` and listed on the Gate page, reporting only),
+   event as `gate_flaky` and listed on the Gate page, reporting only; and
+   `environment.txt`, whose first line says the machine failed, not the
+   change: such a red is class environment, not charged),
    `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
    `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the project's ait, from
    `--ait` or the config's `ait`, when it names one program file, so a gate

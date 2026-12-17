@@ -13,7 +13,8 @@
 //! at `i.5` seconds each, plus lines a reader must skip), `sleep N`
 //! (seconds, at most 30, before it ends), `waitfile <path>` (wait, at most
 //! 30 s, until that file exists), `say <text>` (a line of the
-//! gate's output, as a real gate names its failing step). By default every cited test is
+//! gate's output, as a real gate names its failing step), `machine <why>`
+//! (environment.txt: the machine failed, not the change). By default every cited test is
 //! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
 //! was given.
 //!
@@ -67,6 +68,11 @@ fn main() {
     for l in script.lines() {
         if let Some(text) = l.strip_prefix("say ") {
             println!("{text}");
+            continue;
+        }
+        if let Some(why) = l.strip_prefix("machine ") {
+            let _ = std::fs::create_dir_all(&results);
+            let _ = std::fs::write(results.join("environment.txt"), format!("{why}\n"));
             continue;
         }
         let mut w = l.split_whitespace();

@@ -21,6 +21,16 @@ pub const ENVIRONMENT: [&str; 11] = [
     "econnreset",
 ];
 
+/// The project's `environment_words`: comma-separated, trimmed, lower
+/// case; empty entries dropped (an empty word would match every red).
+pub fn configured(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(|w| w.trim().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
 /// What the runtime or the OS prints when the machine ran out of memory
 /// (lower case). A busy PC failed gates at whatever step was running with
 /// these (2026-12-05); the same steps passed later with no change.
@@ -98,5 +108,38 @@ mod tests {
         );
         assert_eq!(oom("expected the paging file is too small warning"), None);
         assert_eq!(oom("error CS1503: cannot convert from 'int'"), None);
+    }
+
+    #[test]
+    fn a_projects_words_and_the_gates_own_report_mark_a_machine_red() {
+        use crate::diagnose::Diagnosis;
+        use crate::redgate::{Class, classify_with};
+        assert_eq!(
+            configured(" Lock Held , ,timeout dialing"),
+            vec!["lock held", "timeout dialing"]
+        );
+        assert!(configured(" , ").is_empty());
+        let d = Diagnosis {
+            step: Some("Tests".into()),
+            errors: vec!["Cache: LOCK HELD by another run".into()],
+            machine: None,
+            evidence: Vec::new(),
+        };
+        let words = configured("lock held");
+        let class = |w: &[String], r: Option<&str>| classify_with(&d, &[], &[], false, w, r);
+        assert_eq!(class(&[], None), Class::Branch);
+        assert!(matches!(class(&words, None), Class::Environment(w) if w.contains("lock held")));
+        // The built-in list still counts with no words set.
+        let mut built_in = d.clone();
+        built_in.errors = vec!["could not connect to the database".into()];
+        assert!(matches!(
+            classify_with(&built_in, &[], &[], false, &[], None),
+            Class::Environment(_)
+        ));
+        // The gate's own report comes first.
+        assert!(matches!(
+            class(&[], Some("the build agent lost its disk")),
+            Class::Environment(w) if w.starts_with("the gate reported a machine fault: ")
+        ));
     }
 }

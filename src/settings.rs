@@ -111,6 +111,7 @@ pub const ALL: &[Setting] = &[
     s("ait", GATE, Command, "", Identity, "The ait command when `aiq project add --ait` gave none. Unset: AIT_EXE, else ait on PATH."),
     s("gate", GATE, Command, "", Local, "The command that must pass before a change lands."),
     s("gate_timeout_minutes", GATE, POS_MIN, "45", Live, "A gate running longer than this is stopped. With nothing named as failing it is gated once more, alone; a second time on the same commit counts as red."),
+    s("environment_words", GATE, Text, "", Live, "Comma-separated words that, in a red gate's failing step or first errors, mean the machine failed, not the change: not charged, gated again. Added to aiq's own list."),
     s("gate_hang_minutes", GATE, MIN, "10", Live, "A gate whose processes use no CPU this long is stopped and gated again (0: off). An agent PC uses its own value."),
     s("evidence_check", GATE, Command, "", Local, "Checks each issue's proof before its gate. Unset: none."),
     s("holdout", GATE, Command, "", Local, "Checks run after a green gate that workers never see. Unset: none."),

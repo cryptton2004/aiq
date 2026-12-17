@@ -70,14 +70,33 @@ pub enum Class {
 
 /// Whose fault the red was. `flaky` lists tests known to fail and then
 /// pass on the same tree.
+#[cfg(test)]
 pub fn classify(d: &Diagnosis, failed: &[String], flaky: &[String], timed_out: bool) -> Class {
+    classify_with(d, failed, flaky, timed_out, &[], None)
+}
+
+/// [`classify`] with the project's `environment_words` and the machine
+/// fault the gate itself reported (`environment.txt`), which comes first.
+pub fn classify_with(
+    d: &Diagnosis,
+    failed: &[String],
+    flaky: &[String],
+    timed_out: bool,
+    words: &[String],
+    reported: Option<&str>,
+) -> Class {
+    if let Some(why) = reported {
+        return Class::Environment(format!("the gate reported a machine fault: {why}"));
+    }
     if let Some(what) = d.machine {
         return Class::Environment(format!("the machine ran {what} during the gate"));
     }
     let text = format!("{} {}", d.step.as_deref().unwrap_or(""), d.errors.join(" ")).to_lowercase();
     if let Some(p) = crate::redwords::ENVIRONMENT
         .iter()
-        .find(|p| text.contains(*p))
+        .map(|w| w.to_string())
+        .chain(words.iter().cloned())
+        .find(|p| text.contains(p.as_str()))
     {
         return Class::Environment(format!("the gate's output mentions \"{p}\""));
     }

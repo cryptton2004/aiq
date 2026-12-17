@@ -73,6 +73,7 @@ listed:
 | `tick-steps` | a tick half of `aiq run` that took 10 s or more writes its row to `run.log` with `ms` and `took_ms` (its steps and `spawn:<program>` waits: the 15 longest); each sample has `tick_steps` (`project`, `half`, `ms`, `took_ms`) for the slowest half since the last sample |
 | `local-host-check` | the 127.0.0.1 dashboard answers `421` unless the request has exactly one Host header, `127.0.0.1`, `localhost` or `[::1]` (with no port or its own) |
 | `test-keys-once` | aiq.db schema 4: each test key is stored once per project (`test_keys`); a gate keeps ids into it; `aiq run` converts older gate rows 10 a minute |
+| `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
 | `reproduced-red` | a suspect or memory-peak red that fails the same tests an earlier real run failed on the same issue and commit is charged at once (`gate-red`, reason starts `the same tests failed again on the same commit`) |
 | `broken-tests` | a red whose every failed test fails most recent gates is class `broken`: not charged (`gate-environment`), Waits on me item `Broken test`, events `gate` `broken-test` / `broken-test-cleared`; keys `broken_test_window`, `broken_test_fails` |
 | `bundled-ait` | `aiq version --json` answers `ait` (the ait release aiq ships); a project with no ait of its own uses it (`ait_from: bundled`), after a backup (events `ait` `switched` / `switch-refused`); `project add --ait bundled`; an older project ait is a `status` warning and a Waits on me item `Old ait` |
@@ -281,6 +282,14 @@ part of the contract yet.
   such as `default` no longer prices a job whose model is known, which is
   then counted in `unpriced_jobs` until its model has a price. The job
   page's `model` and the Agents page's `model` show it too.
+- **2026-12-17, api 1**: a project says when a red is its machine's
+  (feature `machine-red-report`). A gate may write `environment.txt` in
+  `GATE_RESULTS_DIR`; its first non-empty line (control characters taken
+  out, at most 200 characters) makes the red class `environment`, before
+  any other class but a hang: not charged, gated again; reason `the gate
+  reported a machine fault: <why>`. New config key `environment_words`:
+  comma-separated words matched, in lower case, in the failing step and
+  its first errors, next to aiq's own list, which is unchanged.
 - **2026-12-17, api 1**: aiq.db schema 4 (feature `test-keys-once`). The
   tests a gate passed are stored as ids into a new `test_keys` table
   instead of the whole list per gate (one project's 8,100 test names per

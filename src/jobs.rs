@@ -366,7 +366,16 @@ fn red(
     let mut class = if hung {
         crate::redgate::Class::Hung
     } else {
-        crate::redgate::classify(&diag, failed, &flaky, code.is_none())
+        let words = crate::redwords::configured(&cfg.get("environment_words", ""));
+        let reported = crate::diagnose::reported(results.as_deref());
+        crate::redgate::classify_with(
+            &diag,
+            failed,
+            &flaky,
+            code.is_none(),
+            &words,
+            reported.as_deref(),
+        )
     };
     let changed = changed_paths(repo, t);
     // The failure names a file this change touched (a test whose input is
