@@ -134,6 +134,10 @@ running it starts at once; it starts anyway after 30 minutes), and while it runs
 lower limit. Commit is what Windows may still promise to programs: a small
 fixed paging file leaves little of it even with memory free.
 
+A red that fails the same tests again on the same commit of a change is
+charged to that change at once, even when the change edited data the test
+reads rather than the test itself.
+
 A test that fails most of your recent gates (`broken_test_fails` of the
 last `broken_test_window` runs, on two issues or more) is treated as the
 gate's: changes are not charged for it and wait, and Waits on me asks you

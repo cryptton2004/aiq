@@ -707,6 +707,13 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      issue closed by hand): not charged, handled like the machine's
      (`gate-environment`, gated again after 15, 30, then 60 minutes; from
      the second in a row a `gate` item asks the owner to fix those issues);
+   - **a repeat on the same change**: a red that would be a suspect or a
+     memory-peak red (below) and fails exactly the set of tests an earlier
+     real run failed on the same issue at the same commit (alone or in a
+     batch; a red read again from the cache is not another run) is the
+     branch's at once, with the reason `the same tests failed again on the
+     same commit of <id> (<tests>)`. Only branch, suspect and peak reds are
+     that evidence; a known flake keeps its own rule;
    - **a broken test** (every failing test failed at least
      `broken_test_fails` (5) of the project's last `broken_test_window` (10)
      real gate runs, this one included, on at least two runs that share no

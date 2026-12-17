@@ -15,6 +15,7 @@ mod install;
 mod integrate;
 mod pinned_ait;
 mod publish;
+mod repro;
 mod restart;
 mod review_tier;
 mod rework;

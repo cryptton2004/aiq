@@ -7,6 +7,7 @@
 //! failed-tests.txt), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
 //! and fail `<path>` when that file is in the tree it runs on), `redunless
 //! <path> <key>` (exit 1 and fail `<key>` unless that file is in the tree),
+//! `redwith <path> <key>` (exit 1 and fail `<key>` when that file is in the tree),
 //! `nocite <key>` (exit 1 as a gate that finds no such test, when the
 //! criteria cite that key), `times N` (test-times.txt with `Times.T1`..`Times.TN`
 //! at `i.5` seconds each, plus lines a reader must skip), `sleep N`
@@ -111,6 +112,10 @@ fn main() {
                 code = 1;
                 pass = false;
                 println!("FAIL Cited tests (exit 1)\n=== Cited tests: FAIL\nno such test: {k}");
+            }
+            (Some("redwith"), Some(p)) if std::path::Path::new(p).exists() => {
+                code = 1;
+                failed.push(w.next().unwrap_or(p).to_string());
             }
             (Some("redunless"), Some(p)) if !std::path::Path::new(p).exists() => {
                 code = 1;
