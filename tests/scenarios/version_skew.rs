@@ -1,12 +1,14 @@
-//! An update never leaves an older aiq working on a newer aiq.db
-//! (2026-12-17: a dashboard on the new version moved aiq.db on while the
-//! old `aiq run` was mid-tick; the run stopped for its restart, read aiq.db
-//! once more, and exited instead of restarting, for six hours).
-//! `AIQ_TEST_SCHEMA_FILE` lets this one build play "a newer aiq": each
+//! An older aiq never keeps working on a newer aiq.db (2026-12-17: a
+//! dashboard on the new version moved aiq.db on while the old `aiq run` was
+//! mid-tick; the run stopped for its restart, read aiq.db once more, and
+//! exited instead of restarting, for six hours).
+//! `AIQ_TEST_SCHEMA_FILE` lets this one debug build play "a newer aiq": each
 //! process adds the no-op migrations the file counts when it starts.
 
 use crate::common::{self, T};
 use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 fn wait_for(what: &str, f: impl Fn() -> bool) {
@@ -20,151 +22,19 @@ fn wait_for(what: &str, f: impl Fn() -> bool) {
     }
 }
 
-fn user_version(db: &std::path::Path) -> i64 {
+fn user_version(db: &Path) -> i64 {
     let c = rusqlite::Connection::open(db).unwrap();
     c.busy_timeout(Duration::from_secs(5)).unwrap();
     c.query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap()
 }
 
-fn set_user_version(db: &std::path::Path, v: i64) {
+/// Moves aiq.db on as a newer aiq would, behind the running ones' backs.
+fn set_user_version(db: &Path, v: i64) {
     let c = rusqlite::Connection::open(db).unwrap();
     c.busy_timeout(Duration::from_secs(5)).unwrap();
     c.execute_batch(&format!("PRAGMA user_version = {v}"))
         .unwrap();
-}
-
-#[test]
-fn a_newer_aiq_waits_for_the_older_run_to_restart_before_it_moves_aiq_db_on() {
-    let t = T::new("skew");
-    let home = t.dir.join("aiqhome");
-    let db = home.join("aiq.db");
-    let extra = t.dir.join("schema-extra");
-    std::fs::write(&extra, "0").unwrap();
-    let x = extra.to_string_lossy().to_string();
-    let env = [("AIQ_TEST_SCHEMA_FILE", x.as_str())];
-    let base = t.aiq_env(&["version"], &env).json["schema"]
-        .as_i64()
-        .unwrap();
-    let run_json = || -> Value {
-        serde_json::from_str(&std::fs::read_to_string(home.join("run.json")).unwrap_or_default())
-            .unwrap_or_default()
-    };
-    let beat = home.join("heartbeat");
-    // Its output is not read: hundreds of ticks would fill a pipe.
-    let mut run = Runs(
-        &home,
-        t.aiq_cmd(&t.repo, &["run", "--interval", "1", "--ticks", "300"], &env)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let aiq = |args: &[&str]| common::wait(t.aiq_cmd(&t.repo, args, &env).spawn().unwrap());
-    wait_for("the run's first tick", || {
-        beat.exists() && db.exists() && !run_json()["pid"].is_null()
-    });
-    let first = run_json()["pid"].clone();
-    assert_eq!(user_version(&db), base);
-
-    // A newer aiq is installed. Anything it runs while the older run still
-    // works on aiq.db leaves aiq.db as it is, says why, and asks the run to
-    // restart on the new version.
-    std::fs::write(&extra, "1").unwrap();
-    let o = aiq(&["status"]);
-    assert_eq!(o.code, 5, "{} {}", o.stdout, o.stderr);
-    assert_eq!(o.json["error"]["code"], "BUSY", "{}", o.stdout);
-    assert_eq!(o.json["error"]["retryable"], true);
-    assert!(
-        o.json["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("aiq run")),
-        "{}",
-        o.stdout
-    );
-    assert_eq!(user_version(&db), base, "not moved under the old run");
-
-    // The old run ends its tick and restarts on the new version, which
-    // moves aiq.db on; the newer aiq then works.
-    wait_for("the run to restart on the newer aiq", || {
-        let p = run_json()["pid"].clone();
-        !p.is_null() && p != first
-    });
-    wait_for("aiq.db moved on", || user_version(&db) == base + 1);
-    let s = aiq(&["status"]);
-    assert_eq!(s.code, 0, "{}", s.stdout);
-    let live = s.json["run"]["aiq"]["live"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert!(
-        live.iter()
-            .any(|v| v["role"] == "run" && v["schema"].as_i64() == Some(base + 1)),
-        "the restarted run is listed on the new schema: {}",
-        s.stdout
-    );
-
-    // aiq.db moved on some other way: the run restarts on the installed
-    // aiq, which knows it, instead of failing every pass.
-    let second = run_json()["pid"].clone();
-    std::fs::write(&extra, "2").unwrap();
-    set_user_version(&db, base + 2);
-    wait_for("the run to restart on meeting a newer aiq.db", || {
-        let p = run_json()["pid"].clone();
-        !p.is_null() && p != second
-    });
-    let _ = std::fs::remove_file(&beat);
-    wait_for("the restarted run's tick", || beat.exists());
-
-    // Nothing newer to restart on: the run stops once and says why.
-    set_user_version(&db, base + 9);
-    let start = Instant::now();
-    let code = loop {
-        if let Some(s) = run.1.try_wait().unwrap() {
-            break s.code();
-        }
-        if start.elapsed() > Duration::from_secs(25) {
-            panic!("the run did not stop on an aiq.db newer than every aiq here");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    assert_ne!(code, Some(0));
-    let log = std::fs::read_to_string(home.join("logs").join("run.log")).unwrap_or_default();
-    assert!(
-        log.lines()
-            .any(|l| l.contains("aiq run stopped") && l.contains("newer than this aiq")),
-        "{log}"
-    );
-}
-
-/// A run and the runs it restarted, stopped when the test ends (a failed
-/// assertion must not leave them ticking).
-struct Runs<'a>(&'a std::path::Path, std::process::Child);
-
-impl Drop for Runs<'_> {
-    fn drop(&mut self) {
-        let _ = self.1.kill();
-        let _ = self.1.wait();
-        for v in live(self.0, "run") {
-            kill(v["pid"].as_u64().unwrap_or(0));
-        }
-    }
-}
-
-/// The live entries of `role` in `home`.
-fn live(home: &std::path::Path, role: &str) -> Vec<Value> {
-    std::fs::read_dir(home.join("live"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with(&format!("{role}-"))
-        })
-        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
-        .collect()
 }
 
 fn kill(pid: u64) {
@@ -184,57 +54,202 @@ fn kill(pid: u64) {
     };
 }
 
-#[test]
-fn an_older_aiq_that_never_restarts_holds_aiq_db_back_only_for_a_while() {
-    let t = T::new("skewwait");
-    let home = t.dir.join("aiqhome");
-    let db = home.join("aiq.db");
-    let extra = t.dir.join("schema-extra");
-    std::fs::write(&extra, "0").unwrap();
-    let x = extra.to_string_lossy().to_string();
-    // A minute is 25 ms here: the hold lasts 1.5 s.
-    let env = [
-        ("AIQ_TEST_SCHEMA_FILE", x.as_str()),
-        ("AIQ_TEST_MINUTE_MS", "25"),
-    ];
-    let aiq = |args: &[&str]| common::wait(t.aiq_cmd(&t.repo, args, &env).spawn().unwrap());
-    assert_eq!(aiq(&["status"]).code, 0);
-    let base = user_version(&db);
+fn read_json(p: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(p).unwrap_or_default()).unwrap_or_default()
+}
 
-    // A dashboard that does not follow the restart marker (only `aiq run`
-    // does) stays on the older schema.
-    std::fs::write(t.cfg(), "").unwrap();
-    let s = t.serve_env(&[], &env);
-    wait_for("the dashboard's live entry", || {
-        live(&home, "serve").len() == 1
-    });
-    std::fs::write(&extra, "1").unwrap();
-    let o = aiq(&["status"]);
-    assert_eq!(o.json["error"]["code"], "BUSY", "{}", o.stdout);
-    assert!(
-        o.json["error"]["message"]
-            .as_str()
-            .is_some_and(|m| m.contains("aiq serve")),
-        "{}",
-        o.stdout
-    );
-    assert_eq!(user_version(&db), base);
+/// `GET path` on the dashboard's port; `None` while nothing answers there
+/// (the dashboard is restarting).
+fn get(port: u16, path: &str) -> Option<Value> {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+    write!(
+        s,
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut text = String::new();
+    s.read_to_string(&mut text).ok()?;
+    serde_json::from_str(text.split_once("\r\n\r\n")?.1).ok()
+}
 
-    // After the hold, the newer aiq moves aiq.db on anyway; the dashboard
-    // meets the newer schema on its next request and restarts on the
-    // installed aiq, which knows it.
-    std::thread::sleep(Duration::from_millis(1600));
-    let o = aiq(&["status"]);
-    assert_eq!(o.code, 0, "{}", o.stdout);
-    assert_eq!(user_version(&db), base + 1);
-    let _ = s.http("GET", "/api/machines", "", "");
-    wait_for("the dashboard to restart on the newer aiq", || {
-        live(&home, "serve")
-            .iter()
-            .any(|v| v["schema"].as_i64() == Some(base + 1))
-    });
-    for v in live(&home, "serve") {
-        kill(v["pid"].as_u64().unwrap_or(0));
+/// A test home: the schema file and its environment.
+struct Skew {
+    home: PathBuf,
+    extra: PathBuf,
+    x: String,
+}
+
+impl Skew {
+    fn new(t: &T) -> Skew {
+        let extra = t.dir.join("schema-extra");
+        std::fs::write(&extra, "0").unwrap();
+        let x = extra.to_string_lossy().to_string();
+        Skew {
+            home: t.dir.join("aiqhome"),
+            extra,
+            x,
+        }
     }
-    drop(s);
+    fn env(&self) -> [(&str, &str); 1] {
+        [("AIQ_TEST_SCHEMA_FILE", self.x.as_str())]
+    }
+    fn db(&self) -> PathBuf {
+        self.home.join("aiq.db")
+    }
+    fn run_pid(&self) -> Value {
+        read_json(&self.home.join("run.json"))["pid"].clone()
+    }
+    /// A newer aiq is installed: processes started from now on know `n`
+    /// more migrations.
+    fn install(&self, n: i64) {
+        std::fs::write(&self.extra, n.to_string()).unwrap();
+    }
+    /// `aiq run` with its output unread (hundreds of ticks would fill a
+    /// pipe), stopped with every run it restarted when the test ends.
+    fn run(&self, t: &T) -> Runs {
+        let c = t
+            .aiq_cmd(
+                &t.repo,
+                &["run", "--interval", "1", "--ticks", "300"],
+                &self.env(),
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let r = Runs(self.home.clone(), c);
+        wait_for("the run's first tick", || {
+            self.home.join("heartbeat").exists() && self.db().exists() && !self.run_pid().is_null()
+        });
+        r
+    }
+}
+
+struct Runs(PathBuf, Child);
+
+impl Runs {
+    /// The exit code once the run ends by itself.
+    fn ends(&mut self) -> Option<i32> {
+        let start = Instant::now();
+        loop {
+            if let Some(s) = self.1.try_wait().unwrap() {
+                return s.code();
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(25),
+                "the run did not stop"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        let _ = self.1.kill();
+        let _ = self.1.wait();
+        kill(
+            read_json(&self.0.join("run.json"))["pid"]
+                .as_u64()
+                .unwrap_or(0),
+        );
+    }
+}
+
+fn restarted(s: &Skew, before: &Value) {
+    wait_for("the run to restart on the installed aiq", || {
+        let p = s.run_pid();
+        !p.is_null() && &p != before
+    });
+    let beat = s.home.join("heartbeat");
+    let _ = std::fs::remove_file(&beat);
+    wait_for("the restarted run's tick", || beat.exists());
+}
+
+#[test]
+fn a_run_that_meets_a_newer_aiq_db_restarts_on_the_installed_aiq() {
+    let t = T::new("skew");
+    let s = Skew::new(&t);
+    let _run = s.run(&t);
+    let base = user_version(&s.db());
+
+    // The incident: a newer aiq is installed and moves aiq.db on while the
+    // old run is going. The run restarts on the installed aiq and ticks.
+    let first = s.run_pid();
+    s.install(1);
+    set_user_version(&s.db(), base + 1);
+    restarted(&s, &first);
+
+    // A second update restarts the restarted run the same way, from the
+    // same waiting parent.
+    let second = s.run_pid();
+    s.install(2);
+    set_user_version(&s.db(), base + 2);
+    restarted(&s, &second);
+    assert_eq!(user_version(&s.db()), base + 2);
+}
+
+#[test]
+fn a_run_with_nothing_newer_to_restart_on_stops_once_and_says_why() {
+    let t = T::new("skewstop");
+    let s = Skew::new(&t);
+    let mut run = s.run(&t);
+    let base = user_version(&s.db());
+    let log = s.home.join("logs").join("run.log");
+    let stops = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.contains("aiq run stopped") && l.contains("newer than this aiq"))
+            .count()
+    };
+
+    // aiq.db is moved on by an aiq that is not installed: the run stops
+    // once, with one record in run.log, rather than fail every pass.
+    set_user_version(&s.db(), base + 9);
+    assert_ne!(run.ends(), Some(0));
+    assert_eq!(stops(), 1);
+
+    // Started again, it stops at once and says so the same way.
+    let o = common::wait(
+        t.aiq_cmd(&t.repo, &["run", "--ticks", "1"], &s.env())
+            .spawn()
+            .unwrap(),
+    );
+    assert_eq!(o.json["error"]["code"], "CONFIG", "{}", o.stdout);
+    assert_eq!(stops(), 2);
+}
+
+#[test]
+fn a_dashboard_that_meets_a_newer_aiq_db_restarts_on_the_same_port() {
+    let t = T::new("skewserve");
+    let s = Skew::new(&t);
+    std::fs::write(t.cfg(), "").unwrap();
+    let st = common::wait(t.aiq_cmd(&t.repo, &["status"], &s.env()).spawn().unwrap());
+    assert_eq!(st.code, 0, "{}", st.stdout);
+    let base = user_version(&s.db());
+    let srv = t.serve_env(&[], &s.env());
+    let v = srv.json("/api/version");
+    assert_eq!(v["schema"].as_i64(), Some(base));
+
+    s.install(1);
+    set_user_version(&s.db(), base + 1);
+    // The next request that reads aiq.db meets the newer schema.
+    let _ = get(srv.port, "/api/machines");
+    let mut now = Value::Null;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(25) {
+        if let Some(n) = get(srv.port, "/api/version")
+            && n["pid"] != v["pid"]
+        {
+            now = n;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    kill(now["pid"].as_u64().unwrap_or(0));
+    drop(srv);
+    assert_eq!(now["schema"].as_i64(), Some(base + 1), "{now}");
 }

@@ -182,11 +182,10 @@ was replaced. A PC has one aiq: a second copy (for example one inside a
 project) is refused for `run`, `serve` and `update` and told which file to
 use, so the dashboard and the run never sit on different versions. The
 Bridge's Machines tile shows the run's version, and says so when an update
-waits for the run to restart. aiq.db upgrades itself on first use, but
-never under an older aiq that still runs: the new version waits for the
-run to restart onto it (at most an hour), and an old run or dashboard that
-meets a newer aiq.db restarts onto the installed aiq. A rollback to an aiq
-that does not know the upgraded aiq.db is refused.
+waits for the run to restart. aiq.db upgrades itself on first use; an old
+run or dashboard that then meets the upgraded aiq.db restarts onto the
+installed aiq by itself. A rollback to an aiq that does not know the
+upgraded aiq.db is refused.
 
 Config changes need no restart: `aiq run` reads the config again before
 each tick. After a crash, a reboot or a stopped `aiq run`, the first tick

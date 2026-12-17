@@ -385,7 +385,6 @@ pub fn run(host: &Host, slots: u64, lan_port: u16, ok: &[String]) -> Result<Outp
 /// The old host's way back in: after handing its role over, its `aiq run`
 /// joins the new host as an agent.
 pub fn join(host: &Host, slots: u64, lan_port: u16) -> Result<Output> {
-    let _live = crate::live::announce("agent");
     let mut tries = 0;
     let (list, ok) = loop {
         match checks(host, slots, lan_port) {

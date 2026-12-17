@@ -185,7 +185,6 @@ pub fn cmd_serve(
     // and a slow part does not hold up the others. At most 16 at a time.
     let busy = std::sync::atomic::AtomicUsize::new(0);
     let file = crate::installed::Exe::now()?;
-    let _live = crate::live::announce("serve");
     std::thread::scope(|sc| {
         if let Some(lan) = &lan {
             let h = &h;

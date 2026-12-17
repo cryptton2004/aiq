@@ -326,9 +326,6 @@ pub fn cmd_run(
     let restart = crate::update::restart_file()?;
     let _ = std::fs::remove_file(&restart);
     let file = &crate::installed::start_run()?;
-    // Dropped before a restart, so a waiting parent never counts as a
-    // running aiq (crate::live::fence).
-    let live = crate::live::announce("run");
     let stop = std::sync::atomic::AtomicBool::new(false);
     // Each project ticks on its own thread (design §12), so one project's
     // 45-minute gate never holds up another's publishes or dispatch. Gates
@@ -454,28 +451,17 @@ pub fn cmd_run(
     };
     if let Some((addr, token, fp)) = moved {
         // The host role went to another PC: this one becomes its agent.
-        drop(live);
         drop(run);
         eprintln!("aiq run: the host role moved to {addr}; this PC joins it as an agent");
         let host = crate::client::Host::new(&addr, &token, &fp)?;
         return crate::agent::join(&host, 2, 7421);
     }
     if stopping {
-        drop(live);
         drop(run);
         if crate::db::newer_seen() && !crate::installed::knows_newer(&exe) {
             // Nothing newer to restart on: stop once and say so, rather
             // than fail every pass.
-            let msg = format!(
-                "aiq.db is newer than this aiq ({}) and the installed one; aiq run stopped",
-                env!("CARGO_PKG_VERSION")
-            );
-            crate::runlog::write(
-                "*",
-                "run",
-                &json!({"error": {"code": "CONFIG", "message": msg}}),
-            );
-            return Err(AiqError::config(msg).next("aiq update, then start aiq run again"));
+            return Err(crate::installed::newer_db_stop());
         }
         let _ = std::fs::remove_file(&restart);
         if std::env::var_os(RUN_CHILD).is_some() {

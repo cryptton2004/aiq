@@ -318,19 +318,14 @@ dashboard restarts on the same port. `aiq run` writes `<AIQ_HOME>/run.json`
 `AIQ VERSION: ...` while an update waits for the run or the run is on
 another version than this aiq. The Bridge's Machines tile shows the run's
 version, or that alarm.
-Every long-lived aiq (`run`, `serve`, `agent`) also writes
-`<AIQ_HOME>/live/<role>-<pid>.json` (`role`, `pid`, `version`, `schema`,
-`exe`, `started_ms`) and holds a lock beside it while it runs; `run.aiq.live`
-lists the ones alive, and `alarm` names any on another version.
-A newer aiq never upgrades aiq.db while an older aiq still runs on it: it
-asks `aiq run` to restart (the same `restart` file an update writes) and
-answers `BUSY` (exit 5, retryable) with `next` saying to wait. The old run
-ends its tick on the schema it knows, restarts on the new exe, and that run
-upgrades aiq.db. After 60 minutes the installed aiq upgrades anyway; a copy
-other than the installed one never does. An `aiq run` or `aiq serve` that
-meets an aiq.db newer than it knows restarts on its own exe file when that
-file knows it; when nothing newer is installed, `aiq run` writes one line
-to `logs/run.log` and exits with `CONFIG` instead of failing every pass.
+An `aiq run` or `aiq serve` that meets an aiq.db newer than it knows (a
+newer aiq upgraded it) restarts on its own exe file when that file knows
+the newer schema: the run after its current tick, the dashboard on the same
+port. Restarting never reads aiq.db again. With nothing newer installed,
+`aiq run` writes one line to `logs/run.log` and exits with `CONFIG` instead
+of failing every pass; started again, it does the same at once. A worker
+waiting on an agent's job ends without a verdict when aiq.db moves on under
+it, so the job counts as lost to aiq, not against the issue.
 A download that cannot be made answers `UNAVAILABLE` (exit 1, retryable).
 While a gate runs in any project, nothing is swapped (an update or a
 rollback answers `BUSY`, exit 5, retryable, and changes nothing): update

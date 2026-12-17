@@ -66,6 +66,12 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     // Start-up is measured on fresh sessions only: a resumed one replays
     // its earlier conversation in its first request.
     let fresh = d["resumed_session"] != true;
+    // A newer aiq moved aiq.db on while this job waited on an agent: end
+    // without a verdict, so the job counts as lost to aiq, never charged.
+    let ended = match ended {
+        Err(e) if crate::db::newer_seen() => return Err(e),
+        other => other,
+    };
     let (code, why, boot) = match &ended {
         Ok((code, why, boot)) => (*code, why.clone(), boot.filter(|_| fresh)),
         Err(e) => (
