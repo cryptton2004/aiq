@@ -173,6 +173,10 @@ pub fn complete(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> 
 /// the work is on main, what the build left in the folder (its output, a
 /// large project's assets) is not worth keeping it for.
 pub fn merged(repo: &Repo, cfg: &Config, id: &str) -> bool {
+    crate::memo::fresh(|| merged_now(repo, cfg, id))
+}
+
+fn merged_now(repo: &Repo, cfg: &Config, id: &str) -> bool {
     let full = format!("refs/heads/{}", task_branch(cfg, id));
     match git::commit(&repo.root, &full) {
         Ok(Some(tip)) => git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg)).unwrap_or(false),
@@ -186,6 +190,12 @@ pub fn merged(repo: &Repo, cfg: &Config, id: &str) -> bool {
 /// nothing in it differs but line endings (`core.autocrlf` makes files
 /// look modified, and a plain remove refuses: issue #50).
 pub fn cleanup(repo: &Repo, cfg: &Config, id: &str, landed: bool) -> Vec<String> {
+    // It deletes worktrees and branches: what is there now, never a
+    // remembered answer (crate::memo).
+    crate::memo::fresh(|| cleanup_now(repo, cfg, id, landed))
+}
+
+fn cleanup_now(repo: &Repo, cfg: &Config, id: &str, landed: bool) -> Vec<String> {
     let branch = task_branch(cfg, id);
     let full = format!("refs/heads/{branch}");
     let mut kept = Vec::new();

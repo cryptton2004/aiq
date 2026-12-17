@@ -13,6 +13,7 @@ mod dashboard;
 mod effort;
 mod install;
 mod integrate;
+mod memo;
 mod pinned_ait;
 mod publish;
 mod repro;

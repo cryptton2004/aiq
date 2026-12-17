@@ -39,8 +39,8 @@ fn not_handed_over() -> Result<()> {
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
     // Integration failing never skips scheduling: its error is a row.
     let mut out =
-        integration(repo, cfg).or_else(|e| crate::isolate::integration_error(repo, &e))?;
-    let s = scheduling(repo, cfg)?;
+        half(|| integration(repo, cfg)).or_else(|e| crate::isolate::integration_error(repo, &e))?;
+    let s = half(|| scheduling(repo, cfg))?;
     if let (Some(a), Some(b)) = (out["issues"].as_array_mut(), s["issues"].as_array()) {
         a.extend(b.iter().cloned());
     }
@@ -48,6 +48,12 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
         out["workers"] = s["workers"].clone();
     }
     Ok(out)
+}
+
+/// Each half of a tick reads git and ait once per question (crate::memo);
+/// nothing read in one half answers the other.
+fn half(f: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    crate::memo::scope(f)
 }
 
 /// The integration half of a pass: `{main, results, issues, canary?}`.
@@ -198,9 +204,9 @@ pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) 
     }
     let now = crate::events::now_i64().to_string();
     let ran = if gate_half {
-        integration(repo, cfg)
+        half(|| integration(repo, cfg))
     } else {
-        scheduling(repo, cfg)
+        half(|| scheduling(repo, cfg))
     };
     if !gate_half
         && ran

@@ -100,8 +100,15 @@ fn raw_words(line: &str) -> Vec<String> {
     words
 }
 
-/// A command ready to run in `dir`.
+/// A command ready to run in `dir`. What it may change is read anew:
+/// it forgets the memo's answers (crate::memo).
 pub fn command(words: &[String], dir: &Path) -> Result<Command> {
+    crate::memo::forget();
+    program(words, dir)
+}
+
+/// [`command`] for ait, whose reads the memo keeps.
+pub fn program(words: &[String], dir: &Path) -> Result<Command> {
     let (prog, args) = words
         .split_first()
         .ok_or_else(|| AiqError::config("empty command"))?;

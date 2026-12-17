@@ -83,13 +83,26 @@ impl Ait {
         }) {
             return v;
         }
-        if !cache::is_read(args) {
+        let read = cache::is_read(args);
+        if !read {
             crate::ait_snap::written();
+            if args.first() != Some(&"version") {
+                crate::memo::forget_ait();
+            }
         }
         if !cache::on() {
-            return self.run(args);
+            // Inside a tick's memo scope a read asked again is answered
+            // from memory (crate::memo).
+            let key = cache::key(self, args);
+            if read && let Some(v) = crate::memo::ait_get(&key) {
+                return Ok(v);
+            }
+            let v = self.run(args);
+            if read && let Ok(v) = &v {
+                crate::memo::ait_put(key, v);
+            }
+            return v;
         }
-        let read = cache::is_read(args);
         let key = cache::key(self, args);
         if read && let Some(v) = cache::get(self, &key) {
             return Ok(v);
@@ -138,7 +151,8 @@ impl Ait {
     }
 
     fn run_once(&self, args: &[&str], limit: Option<Duration>) -> Result<Value> {
-        let mut c = proc::command(&self.words, &self.dir)?;
+        // ait is not "another program" for the memo: its reads are kept.
+        let mut c = proc::program(&self.words, &self.dir)?;
         // Texts over ait's limits are fitted, never refused on every tick.
         let fitted = crate::ait_limits::fit_args(args);
         // The session goes in AIT_SESSION, not --as: an ait in remote mode

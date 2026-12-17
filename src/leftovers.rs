@@ -125,6 +125,11 @@ fn busy(project: &str) -> Result<Vec<String>> {
 /// kept is an event (`cleanup` `kept`, or `branch-kept`) and shows in `aiq
 /// status`.
 pub fn sweep(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
+    // It deletes folders: what is there now, never a remembered answer.
+    crate::memo::fresh(|| sweep_now(ait, repo, cfg))
+}
+
+fn sweep_now(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let Ok(base) = std::fs::canonicalize(repo.worktrees_dir(cfg)) else {
         return Ok(Vec::new());
     };

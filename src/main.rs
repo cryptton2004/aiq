@@ -74,6 +74,7 @@ mod listkeys;
 mod machines;
 mod mainred;
 mod measures;
+mod memo;
 mod meter;
 mod migrate;
 mod offer;
