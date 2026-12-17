@@ -54,6 +54,9 @@ fn a_peak_red_that_repeats_on_the_same_change_is_charged_at_once() {
     // The same, when the solo red ran through a memory peak, which alone
     // would get one free retry.
     let t = data_driven("repropeak");
+    // The peak is read in the minute before a gate starts too, so a sample
+    // just behind the clock covers the solo gate however fast it runs (one
+    // a second ahead missed it on a fast Linux runner).
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -61,7 +64,7 @@ fn a_peak_red_that_repeats_on_the_same_change_is_charged_at_once() {
         .as_millis() as i64;
     db.execute(
         "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
-        rusqlite::params![now + 1_000, r#"{"mem": 97, "commit_free_mb": 9000}"#],
+        rusqlite::params![now - 1_000, r#"{"mem": 97, "commit_free_mb": 9000}"#],
     )
     .unwrap();
     let (b, _) = t.reviewed("Story", &[("story.json", "{}\n")], &["test:S.Works"]);

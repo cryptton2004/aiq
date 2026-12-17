@@ -1,0 +1,22 @@
+# Times the quality gate in a box sized like CI's ubuntu-latest runner
+# (4 CPUs, 16 GB). Run from the repository root:
+#   docker compose -f tools/bench/compose.yml run --rm bench
+services:
+  bench:
+    build: .
+    cpus: 4
+    mem_limit: 16g
+    volumes:
+      - ../..:/work
+      - bench-target:/target
+      - bench-cargo:/root/.cargo/registry
+    environment:
+      CARGO_TARGET_DIR: /target
+      AIQ_SCENARIO_BUDGET: "1"
+      AIT_EXE: /work/tmp/ait-linux/ait
+    command: ["bash", "tools/bench/run.sh"]
+volumes:
+  bench-target:
+  bench-cargo:
+# It needs the pinned ait's Linux build at tmp/ait-linux/ait (the release
+# named in tools/aiq/ait-version, linux-x64 zip). Results: tmp/bench/.
