@@ -168,7 +168,7 @@ pub fn run_watched(
         .spawn()
         .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
     on_spawn(child.id())?;
-    let (code, hung) = wait_idle(child, timeout, idle, log)?;
+    let (code, hung) = wait_idle(child, timeout, idle)?;
     Ok(Ended {
         code,
         seconds: start.elapsed().as_secs(),
@@ -252,7 +252,7 @@ pub fn output_within(
 }
 
 fn wait(child: Child, timeout: Duration) -> Result<Option<i32>> {
-    Ok(wait_idle(child, timeout, None, Path::new(""))?.0)
+    Ok(wait_idle(child, timeout, None)?.0)
 }
 
 /// Waits for `child`: its exit code (`None` when stopped), and whether it
@@ -262,11 +262,10 @@ fn wait_idle(
     mut child: Child,
     timeout: Duration,
     idle: Option<Duration>,
-    log: &Path,
 ) -> Result<(Option<i32>, bool)> {
     let start = Instant::now();
-    // Each look starts a process list; every 2 minutes is enough to find a
-    // gate that has been still for `idle` (minutes).
+    // A look reads every process; every 2 minutes is enough to find a gate
+    // that has been still for `idle` (minutes).
     let every = idle.map(|d| (d / 4).clamp(Duration::from_millis(200), Duration::from_secs(120)));
     let mut next = start;
     let mut last: Option<u64> = None;
@@ -283,7 +282,7 @@ fn wait_idle(
             && Instant::now() >= next
         {
             next = Instant::now() + e;
-            match tree_cpu(child.id(), log) {
+            match tree_cpu(child.id()) {
                 Some(t) if last == Some(t) => {
                     if still.elapsed() >= d {
                         kill_tree(&mut child);
@@ -303,28 +302,12 @@ fn wait_idle(
 
 /// The CPU time used so far by `root` and the processes below it, in the
 /// OS's own units, or `None` when it cannot be read.
-fn tree_cpu(root: u32, log: &Path) -> Option<u64> {
-    let rows = if cfg!(windows) {
-        let out = log.with_extension("cpu.txt");
-        let mut c = Command::new("powershell");
-        c.args([
-            "-NoProfile",
-            "-Command",
-            "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.KernelModeTime + $_.UserModeTime)\" }",
-        ])
-        .stdin(Stdio::null());
-        if run_stdout(c, &out, Duration::from_secs(20)).ok()? != Some(0) {
-            return None;
-        }
-        std::fs::read_to_string(&out)
-            .ok()?
-            .lines()
-            .filter_map(|l| {
-                let mut w = l.split_whitespace().map(|n| n.parse::<u64>().ok());
-                Some((w.next()?? as u32, w.next()?? as u32, w.next()??))
-            })
-            .collect::<Vec<_>>()
-    } else {
+fn tree_cpu(root: u32) -> Option<u64> {
+    if cfg!(windows) {
+        let procs = crate::probe::processes(crate::probe::Need::Cpu)?;
+        return crate::probe::tree_cpu(&procs, root);
+    }
+    let rows = {
         std::fs::read_dir("/proc")
             .ok()?
             .filter_map(|e| {

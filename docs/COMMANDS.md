@@ -74,7 +74,7 @@ own config.
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
 | `environment_words` | none; comma-separated words that, in a red gate's failing step or first errors, mean the machine failed, not the change (not charged, gated again). Added to aiq's own list |
-| `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung (looked at every quarter of it, at most every 2 minutes). A hung gate is gated again at once and charged to nobody; `0` turns the check off |
+| `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung (looked at every quarter of it, at most every 2 minutes; on Windows aiq reads the process tree itself, and a tree with a process it cannot read is never called still). A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
 | `check.<name>` | none; a check of the project's own (a script that fails when, say, a label is left in comments). A criterion cites it as `check:<name>` (names: letters, digits, `-`, `_`, at most 40). When the builder stops, aiq runs each cited check on the committed tip in a fresh checkout (`<worktrees>/check-<ID>`), with `AIQ_ISSUE`, `AIQ_TIP` and `AIQ_BASE` (where the branch left main) set, under `gate_timeout_minutes`: a failing one sends the work back before a review is spent; one that cannot run is recorded (event `check` `error`) and left to the reviewer, never charged. The review brief says which checks passed on the change it reads, under "Proved by the project's checks". The build and plan briefs list the checks |
 | `task_branch` | `task/{id}` |
@@ -963,7 +963,7 @@ workers; nobody needs to be at the PC.
   on the same engine and model: any other build starts a new session.
 - **A worker that vanished** (a crash, a reboot, an aiq update) is aiq's
   fault, not the work's. One look that does not find its process is not
-  proof (on Windows `tasklist` can fail and a pid can be reused): the job
+  proof (the process list can fail to read and a pid can be reused): the job
   stays `building` and is looked at again on a later tick, at least half a
   minute later; a second miss makes it gone. If the job still holds the
   issue's claim, it is marked `aiq_error` (event `build`/`aiq-error`, or

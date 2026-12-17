@@ -1,5 +1,5 @@
 //! Whether a worker's process still runs, the one way every collector
-//! asks it. On Windows one bounded process list per moment answers every
+//! asks it. On Windows one process list per moment (read inside aiq) answers every
 //! job; a list that cannot be read answers "unknown", never "gone".
 
 use crate::error::Result;
@@ -10,8 +10,6 @@ use std::time::{Duration, Instant};
 
 /// How long one process list answers every job's question.
 const FRESH: Duration = Duration::from_secs(2);
-/// The longest a process list may take.
-const LIMIT: Duration = Duration::from_secs(15);
 
 /// `(when read, (pid, image name in lower case))`.
 type Snapshot = (Instant, Vec<(u32, String)>);
@@ -61,9 +59,8 @@ pub fn image_matches(procs: &[(u32, String)], pid: u32, program: &str) -> bool {
             .any(|(p, name)| *p == pid && name.trim_end_matches(".exe") == image)
 }
 
-/// Every process now (Windows `tasklist`), or `None` when it could not be
-/// read within [`LIMIT`]. `cached`: a list under [`FRESH`] old will do.
-/// No lock is held while the list is read.
+/// Every process now as `(pid, image name in lower case)`, or `None`
+/// when it could not be read. `cached`: a list under [`FRESH`] old will do.
 pub fn list(cached: bool) -> Option<Vec<(u32, String)>> {
     if cached
         && let Ok(l) = LAST.lock()
@@ -72,36 +69,14 @@ pub fn list(cached: bool) -> Option<Vec<(u32, String)>> {
     {
         return Some(procs.clone());
     }
-    let mut c = std::process::Command::new("tasklist");
-    c.args(["/FO", "CSV", "/NH"]);
-    let scratch = crate::home::dir().ok()?.join("tmp");
-    let t = Instant::now();
-    let out = crate::proc::output_within(c, Some(LIMIT), &scratch);
-    crate::steps::spawned("tasklist", t);
-    let out = out.ok().flatten()?;
-    if !out.status.success() {
-        return None;
-    }
-    let procs = parse(&String::from_utf8_lossy(&out.stdout));
-    if procs.is_empty() {
-        return None;
-    }
+    let procs: Vec<(u32, String)> = crate::probe::processes(crate::probe::Need::Names)?
+        .into_iter()
+        .map(|p| (p.pid, p.name.to_lowercase()))
+        .collect();
     if let Ok(mut l) = LAST.lock() {
         *l = Some((Instant::now(), procs.clone()));
     }
     Some(procs)
-}
-
-/// `"image.exe","1234",...` lines as `(pid, image in lower case)`.
-pub fn parse(text: &str) -> Vec<(u32, String)> {
-    text.lines()
-        .filter_map(|l| {
-            let mut f = l.trim().split("\",\"");
-            let image = f.next()?.trim_start_matches('"').to_lowercase();
-            let pid = f.next()?.trim_end_matches('"').parse::<u32>().ok()?;
-            Some((pid, image))
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -110,11 +85,10 @@ mod tests {
 
     #[test]
     fn a_process_list_names_each_pid_and_image() {
-        let text = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\
-                    \"claude.exe\",\"4242\",\"Console\",\"1\",\"212,004 K\"\r\n\
-                    garbage\r\n";
-        let procs = parse(text);
-        assert_eq!(procs.len(), 2);
+        let procs = vec![
+            (0, "system idle process".to_string()),
+            (4242, "claude.exe".to_string()),
+        ];
         assert!(image_matches(&procs, 4242, r"C:\bin\Claude.EXE"));
         assert!(image_matches(&procs, 4242, "claude"));
         assert!(!image_matches(&procs, 4242, "codex.exe"));

@@ -184,7 +184,7 @@ pub fn sample(
         .unwrap_or(0);
     if peak && now - top_last >= crate::topmem::EVERY_MS && left() {
         let t = std::time::Instant::now();
-        let top = crate::topmem::snapshot(&home, BUDGET.saturating_sub(start.elapsed()));
+        let top = crate::topmem::snapshot();
         if !top.is_empty() {
             m["top"] = json!(top);
             db::kv_set(&c, "*", "top_last", &now.to_string())?;
