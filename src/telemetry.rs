@@ -22,70 +22,43 @@ const MINUTE: i64 = 60_000;
 fn machine(dir: &Path) -> Value {
     #[cfg(windows)]
     {
-        let mem = crate::machine_win::memory().ok();
-        let disk = crate::machine_win::mounts()
+        use crate::probe::bounded;
+        static CPU: std::sync::Mutex<Option<(u64, u64, u64)>> = std::sync::Mutex::new(None);
+        let limit = Duration::from_secs(10);
+        let perf = bounded(limit, || crate::win::performance().ok());
+        let times = bounded(limit, || crate::win::system_times().ok());
+        let cpu = CPU
+            .lock()
             .ok()
-            .and_then(|m| free_on(dir, &m));
-        windows_fields(mem, crate::probe::cpu(), disk)
+            .and_then(|mut last| crate::probe::cpu_step(&mut last, times));
+        let home = dir.to_path_buf();
+        let disk = bounded(limit, move || crate::win::disk_free(&home).ok());
+        let (phys, commit) = perf.unwrap_or((None, None));
+        windows_fields(phys, commit, cpu, disk)
     }
     #[cfg(not(windows))]
     linux_machine(dir)
 }
 
-/// The Windows sample from `(physical total, free, commit limit, commit
-/// free)` bytes, CPU % and free disk bytes: unknown parts are `null`.
+/// The Windows sample from machine-wide `(physical total, physical free)`
+/// and `(commit limit, commit in use)` bytes, CPU % and free disk bytes.
+/// An unread or impossible part is `null`; a genuine zero stays zero.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn windows_fields(
-    mem: Option<(u64, u64, u64, u64)>,
+    phys: Option<(u64, u64)>,
+    commit: Option<(u64, u64)>,
     cpu: Option<f64>,
     disk: Option<u64>,
 ) -> Value {
-    let pct = |free: u64, total: u64| ((1.0 - free as f64 / total as f64) * 100.0).round();
     let mb = |b: u64| (b as f64 / 1_048_576.0).round();
-    let (mut m, mut c, mut cf) = (Value::Null, Value::Null, Value::Null);
-    if let Some((pt, pf, ct, cfree)) = mem {
-        if pt > 0 && pf <= pt {
-            m = json!(pct(pf, pt));
-        }
-        if ct > 0 && cfree <= ct {
-            c = json!(pct(cfree, ct));
-            cf = json!(mb(cfree));
-        }
-    }
-    json!({"cpu": cpu.map(f64::round), "mem": m, "commit": c, "commit_free_mb": cf,
+    let mem = phys
+        .filter(|(total, free)| *total > 0 && free <= total)
+        .map(|(total, free)| ((1.0 - free as f64 / total as f64) * 100.0).round());
+    let commit = commit.filter(|(limit, used)| *limit > 0 && used <= limit);
+    json!({"cpu": cpu, "mem": mem,
+        "commit": commit.map(|(l, u)| (u as f64 / l as f64 * 100.0).round()),
+        "commit_free_mb": commit.map(|(l, u)| mb(l - u)),
         "disk_free_mb": disk.map(mb)})
-}
-
-/// Bytes free on the volume holding `dir`: the mount point that is the
-/// longest prefix of it, by path components, ignoring case.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn free_on(dir: &Path, mounts: &[(String, u64)]) -> Option<u64> {
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let words = |p: &Path| -> Vec<String> {
-        p.to_string_lossy()
-            .trim_start_matches(r"\\?\")
-            .split(['/', '\\'])
-            .filter(|w| !w.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    };
-    let d = words(&dir);
-    mounts
-        .iter()
-        .filter_map(|(at, free)| {
-            let m = words(Path::new(at));
-            (!m.is_empty() && d.starts_with(&m)).then_some((m.len(), *free))
-        })
-        .max_by_key(|(n, _)| *n)
-        .map(|(_, f)| f)
-}
-
-/// `+HH:MM` for an offset in seconds east of UTC.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn offset_text(secs: i32) -> String {
-    let sign = if secs < 0 { '-' } else { '+' };
-    let m = secs.unsigned_abs() / 60;
-    format!("{sign}{:02}:{:02}", m / 60, m % 60)
 }
 
 #[cfg(not(windows))]
@@ -580,13 +553,9 @@ mod tests {
         // Commit 41.8 of 42.7 GB in use, physical memory 85% in use.
         const KB: u64 = 1024;
         let v = windows_fields(
-            Some((
-                33_340_000 * KB,
-                4_878_000 * KB,
-                44_774_195 * KB,
-                943_718 * KB,
-            )),
-            Some(12.4),
+            Some((33_340_000 * KB, 4_878_000 * KB)),
+            Some((44_774_195 * KB, (44_774_195 - 943_718) * KB)),
+            Some(12.0),
             Some(134_217_728_000),
         );
         assert_eq!(v["mem"], 85.0);
@@ -594,23 +563,20 @@ mod tests {
         assert_eq!(v["commit_free_mb"], 922.0);
         assert_eq!(v["cpu"], 12.0);
         assert_eq!(v["disk_free_mb"], 128_000.0);
-        // Unread or impossible parts are unknown, never zero.
-        let v = windows_fields(Some((0, 0, 10, 20)), None, None);
+        // A genuine zero stays zero; unread or impossible parts are unknown.
+        let v = windows_fields(Some((100, 0)), Some((100, 100)), Some(0.0), Some(0));
+        assert_eq!(
+            (
+                v["mem"].clone(),
+                v["commit_free_mb"].clone(),
+                v["disk_free_mb"].clone()
+            ),
+            (json!(100.0), json!(0.0), json!(0.0))
+        );
+        let v = windows_fields(Some((0, 0)), Some((10, 20)), None, None);
         for k in ["mem", "commit", "commit_free_mb", "cpu", "disk_free_mb"] {
             assert!(v[k].is_null(), "{k}");
         }
-        assert!(windows_fields(None, None, None)["mem"].is_null());
-        let mounts = vec![
-            (r"C:\".to_string(), 10),
-            (r"D:\".to_string(), 20),
-            (r"C:\mnt\vol".to_string(), 30),
-        ];
-        assert_eq!(free_on(Path::new(r"c:\Users\me\aiq"), &mounts), Some(10));
-        assert_eq!(free_on(Path::new(r"C:\mnt\vol\x"), &mounts), Some(30));
-        assert_eq!(free_on(Path::new(r"C:\mnt\volume"), &mounts), Some(10));
-        assert_eq!(free_on(Path::new(r"E:\x"), &mounts), None);
-        assert_eq!(offset_text(7200), "+02:00");
-        assert_eq!(offset_text(-12_600), "-03:30");
         let m = "MemTotal: 16000000 kB\nMemAvailable: 4000000 kB\n\
                  CommitLimit: 10000000 kB\nCommitted_AS: 9000000 kB\n";
         let v = meminfo(m, true);

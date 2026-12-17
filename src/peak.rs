@@ -106,7 +106,10 @@ fn offset(repo: &Repo) -> Result<i64> {
         let (at, off) = v.split_once(' ')?;
         Some((at.parse::<i64>().ok()?, parse_offset(off)?))
     });
+    // Windows reads the offset in-process, so it is read every time;
+    // elsewhere `date` is a process launch, kept for an hour.
     if let Some((at, off)) = kept
+        && !cfg!(windows)
         && now_i64() - at < 3_600_000
     {
         return Ok(off);
@@ -136,8 +139,8 @@ fn offset(repo: &Repo) -> Result<i64> {
 fn local_offset() -> (String, String) {
     #[cfg(windows)]
     {
-        match crate::machine_win::utc_offset() {
-            Ok(t) => (t, String::new()),
+        match crate::win::utc_offset_minutes() {
+            Ok(m) => (m.to_string(), String::new()),
             Err(e) => (String::new(), e),
         }
     }

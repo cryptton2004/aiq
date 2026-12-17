@@ -289,10 +289,13 @@ part of the contract yet.
   memory users at a peak no longer start `tasklist` or PowerShell. A gate
   whose process tree holds a process aiq cannot read is never called hung.
   Top memory names stay without `.exe`. The machine sample (memory,
-  commit, CPU, free disk) and the hourly UTC-offset lookup for peak hours
-  are read inside aiq too, with the same fields and units; Windows `cpu`
-  is now the average since the last sample (the first one after a start
-  is `null`), not an instant reading.
+  commit, CPU, free disk) and the UTC offset for peak hours are read
+  inside aiq too, with the same fields and units; a reading Windows
+  refuses is `null`, never 0. Windows `cpu` is now the average since the
+  last sample (the first one after a start is `null`), not an instant
+  reading, and the UTC offset is read at every check instead of hourly.
+  A wait or report whose memory reading is missing says "memory in use is
+  unknown" instead of 0%.
 - **2026-12-17, api 1**: config key `gate_commit_floor_mb` (feature
   `gate-commit-floor`, default 2048): the free commit (MB) under which
   memory counts as full, which was fixed at 2 GB.

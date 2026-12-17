@@ -68,7 +68,10 @@ pub fn full(last: &[Sample], limit: u64, floor: f64, now: i64) -> bool {
 /// How a sample reads, for a reason: `memory in use is 91%` and, when
 /// commit is short, `, 1.2 GB of commit free`.
 pub fn reads(s: &Sample, floor: f64) -> String {
-    let mut t = format!("memory in use is {:.0}%", s.1.unwrap_or(0.0));
+    let mut t = match s.1 {
+        Some(m) => format!("memory in use is {m:.0}%"),
+        None => "memory in use is unknown".to_string(),
+    };
     if let Some(f) = s.2.filter(|f| *f < floor) {
         t.push_str(&format!(", {:.1} GB of commit free", f / 1024.0));
     }
@@ -462,6 +465,15 @@ pub fn worst(samples: &[Sample], floor: f64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unread_memory_reading_says_unknown_never_zero() {
+        assert_eq!(reads(&(0, None, None), 2048.0), "memory in use is unknown");
+        assert_eq!(
+            reads(&(0, Some(91.4), Some(900.0)), 2048.0),
+            "memory in use is 91%, 0.9 GB of commit free"
+        );
+    }
 
     #[test]
     fn a_gate_waits_only_on_two_fresh_full_samples() {

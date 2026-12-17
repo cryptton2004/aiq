@@ -72,8 +72,6 @@ mod lean;
 mod leftovers;
 mod lenses;
 mod listkeys;
-#[cfg(windows)]
-mod machine_win;
 mod machines;
 mod mainred;
 mod measures;
@@ -155,6 +153,8 @@ mod views_work;
 mod waits;
 mod waits_text;
 mod weekly;
+#[cfg(windows)]
+mod win;
 mod worker;
 
 use args::Args;
