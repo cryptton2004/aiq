@@ -265,7 +265,9 @@ fn wait_idle(
     log: &Path,
 ) -> Result<(Option<i32>, bool)> {
     let start = Instant::now();
-    let every = idle.map(|d| (d / 4).clamp(Duration::from_millis(200), Duration::from_secs(30)));
+    // Each look starts a process list; every 2 minutes is enough to find a
+    // gate that has been still for `idle` (minutes).
+    let every = idle.map(|d| (d / 4).clamp(Duration::from_millis(200), Duration::from_secs(120)));
     let mut next = start;
     let mut last: Option<u64> = None;
     let mut still = start;

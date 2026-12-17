@@ -17,6 +17,7 @@ mod ait_backoff;
 mod ait_limits;
 mod ait_pin;
 mod ait_snap;
+mod alive;
 mod args;
 mod backpressure;
 mod batch;

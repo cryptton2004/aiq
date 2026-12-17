@@ -531,18 +531,10 @@ pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
 /// reused pid is never taken for the job.
 pub fn is_ours(pid: u32, token: &str, program: &str) -> bool {
     if cfg!(windows) {
-        let image = std::path::Path::new(program)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        let listed = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .stdin(Stdio::null())
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
-            .unwrap_or_default();
-        let image = image.trim_end_matches(".exe");
-        return !image.is_empty() && listed.contains(&format!("\"{image}"));
+        // A fresh, bounded list: an unreadable one is "not ours", so it
+        // never leads to a kill (crate::alive).
+        return crate::alive::list(false)
+            .is_some_and(|procs| crate::alive::image_matches(&procs, pid, program));
     }
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let want = format!("AIQ_JOB_TOKEN={token}");
@@ -556,12 +548,8 @@ pub fn may_be_ours(pid: u32, token: &str, program: &str) -> bool {
     if !cfg!(windows) {
         return is_ours(pid, token, program);
     }
-    Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .stdin(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
-        .unwrap_or(false)
+    // Bounded; an unreadable list counts as running, so an update waits.
+    crate::alive::list(true).is_none_or(|procs| procs.iter().any(|(p, _)| *p == pid))
 }
 
 /// Stops `pid` and its children if it is still the job's process

@@ -73,7 +73,7 @@ own config.
 | `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, the ait aiq ships, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
-| `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
+| `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung (looked at every quarter of it, at most every 2 minutes). A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
 | `check.<name>` | none; a check of the project's own (a script that fails when, say, a label is left in comments). A criterion cites it as `check:<name>` (names: letters, digits, `-`, `_`, at most 40). When the builder stops, aiq runs each cited check on the committed tip in a fresh checkout (`<worktrees>/check-<ID>`), with `AIQ_ISSUE`, `AIQ_TIP` and `AIQ_BASE` (where the branch left main) set, under `gate_timeout_minutes`: a failing one sends the work back before a review is spent; one that cannot run is recorded (event `check` `error`) and left to the reviewer, never charged. The review brief says which checks passed on the change it reads, under "Proved by the project's checks". The build and plan briefs list the checks |
 | `task_branch` | `task/{id}` |
@@ -180,7 +180,9 @@ event log, jobs, the gate cache with each test name stored once, kv;
 SQLite in WAL mode, numbered migrations), `run.lock` and `heartbeat`. `logs/run.log` holds one JSON
 line for every tick of `aiq run` that did something or failed (the same
 rows the console shows), so they are kept when `aiq run` runs with no
-console (Task Scheduler). A half of a tick that took 10 s or more is
+console (Task Scheduler). On Windows, whether each worker still runs is
+read from one process list per tick (bounded at 15 s); a list that cannot
+be read never counts a worker as gone. A half of a tick that took 10 s or more is
 always written, with `ms` and `took_ms` (how long each step and each
 program aiq waited on took), and each sample keeps the slowest half as
 `tick_steps`. It rolls over at 5 MB to `run.1.log` and
