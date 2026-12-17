@@ -230,6 +230,15 @@ pub struct Req {
 }
 
 impl Req {
+    /// Every value of the header `name`, in order.
+    pub fn all(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -306,12 +315,11 @@ pub fn send<S: Write>(s: &mut S, code: u16, kind: &str, extra: &str, body: &[u8]
     let _ = s.write_all(body);
 }
 
-/// Whether `host` (the Host header) names this PC's own dashboard:
-/// `127.0.0.1`, `localhost` or `[::1]`, with no port or `port`. A request
-/// without one (not a browser) is let through.
-fn local_host(host: Option<&str>, port: u16) -> bool {
-    let Some(host) = host else {
-        return true;
+/// Whether the Host headers name this PC's own dashboard: exactly one,
+/// `127.0.0.1`, `localhost` or `[::1]`, with no port or `port`.
+fn local_host(hosts: &[&str], port: u16) -> bool {
+    let [host] = hosts else {
+        return false;
     };
     let host = host.trim().to_ascii_lowercase();
     let (name, p) = match host.rsplit_once(':') {
@@ -329,7 +337,7 @@ fn handle(h: &Here, mut s: TcpStream) -> Option<()> {
     let port = h.port;
     // A page on another site that points its own name at 127.0.0.1 (DNS
     // rebinding) sends its name as Host: it gets nothing.
-    if !local_host(req.header("host"), port) {
+    if !local_host(&req.all("host"), port) {
         send(
             &mut s,
             421,
@@ -498,24 +506,27 @@ mod tests {
 
     #[test]
     fn only_this_pcs_own_names_reach_the_dashboard() {
-        for ok in [
-            None,
-            Some("127.0.0.1"),
-            Some("127.0.0.1:7420"),
-            Some("LOCALHOST:7420"),
-            Some("[::1]"),
-            Some("[::1]:7420"),
+        let ok = |h: &[&str]| local_host(h, 7420);
+        for h in [
+            "127.0.0.1",
+            "127.0.0.1:7420",
+            "LOCALHOST:7420",
+            "[::1]",
+            "[::1]:7420",
         ] {
-            assert!(local_host(ok, 7420), "{ok:?}");
+            assert!(ok(&[h]), "{h}");
         }
-        for bad in [
-            Some("evil.test"),
-            Some("evil.test:7420"),
-            Some("127.0.0.1:7421"),
-            Some("127.0.0.1.evil.test"),
-            Some(""),
+        for h in [
+            "evil.test",
+            "evil.test:7420",
+            "127.0.0.1:7421",
+            "127.0.0.1.evil.test",
+            "127.0.0.1:7420, evil.test",
+            "",
         ] {
-            assert!(!local_host(bad, 7420), "{bad:?}");
+            assert!(!ok(&[h]), "{h}");
         }
+        assert!(!ok(&[]), "no Host");
+        assert!(!ok(&["127.0.0.1", "evil.test"]), "two Hosts");
     }
 }
