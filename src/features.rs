@@ -76,6 +76,7 @@ pub const FEATURES: &[&str] = &[
     "bundled-ait",
     "broken-tests",
     "reproduced-red",
+    "tick-steps",
     "effort-per-tier",
     "planner-review-tier",
     "check-proof",

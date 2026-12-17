@@ -180,7 +180,10 @@ event log, jobs, the gate cache, kv; SQLite in WAL mode, numbered
 migrations), `run.lock` and `heartbeat`. `logs/run.log` holds one JSON
 line for every tick of `aiq run` that did something or failed (the same
 rows the console shows), so they are kept when `aiq run` runs with no
-console (Task Scheduler); it rolls over at 5 MB to `run.1.log` and
+console (Task Scheduler). A half of a tick that took 10 s or more is
+always written, with `ms` and `took_ms` (how long each step and each
+program aiq waited on took), and each sample keeps the slowest half as
+`tick_steps`. It rolls over at 5 MB to `run.1.log` and
 `run.2.log`.
 
 ### `aiq install`

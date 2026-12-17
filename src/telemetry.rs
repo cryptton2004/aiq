@@ -164,6 +164,10 @@ pub fn sample(
         .db()?;
     let mut m = json!({"children": children, "tick_ms": tick_ms, "host": host(),
         "aiq": env!("CARGO_PKG_VERSION")});
+    // The slowest tick half since the last sample, step by step.
+    if let Some(s) = crate::steps::take_slowest() {
+        m["tick_steps"] = s;
+    }
     let mut took = serde_json::Map::new();
     let mut skipped: Vec<&str> = Vec::new();
     // The machine first: one OS call, bounded on its own.

@@ -63,6 +63,13 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<Run> {
 }
 
 fn start(dir: &Path, args: &[&str]) -> Result<Run> {
+    let t = std::time::Instant::now();
+    let r = start_now(dir, args);
+    crate::steps::spawned("git", t);
+    r
+}
+
+fn start_now(dir: &Path, args: &[&str]) -> Result<Run> {
     let out = Command::new("git")
         .arg("-c")
         .arg("core.quotepath=off")

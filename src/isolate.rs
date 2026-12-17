@@ -53,7 +53,7 @@ pub fn collect_all(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, 
     let mut rows = Vec::new();
     let mut running = 0;
     for (kind, run) in steps {
-        match run(ait, repo, cfg) {
+        match crate::steps::time(kind, || run(ait, repo, cfg)) {
             Ok((r, n)) => {
                 rows.extend(r);
                 running += n;
@@ -144,7 +144,7 @@ pub fn step(
     name: &str,
     run: impl FnOnce() -> Result<Vec<Value>>,
 ) -> Result<Vec<Value>> {
-    match run() {
+    match crate::steps::time(name, run) {
         Ok(rows) => Ok(rows),
         Err(e) => Ok(vec![logged(repo, name, &e)?]),
     }

@@ -64,19 +64,19 @@ fn integration(repo: &Repo, cfg: &Config) -> Result<Value> {
     }
     // Dashboard values set for a while whose time is up: removed, each
     // with one event (the loaded config already ignores them).
-    crate::controls::expire(repo, cfg)?;
-    let q = queue::tick(repo, cfg)?;
+    crate::steps::time("expire", || crate::controls::expire(repo, cfg))?;
+    let q = crate::steps::time("queue", || queue::tick(repo, cfg))?;
     // While the host role is being handed over, no gate starts.
     let draining = crate::migrate::holding()?.is_some();
     let issues = if has_tracker(repo, cfg) && !draining {
-        let rows = integrate::pass(repo, cfg)?;
-        crate::outcome::watchdog(repo, cfg)?;
+        let rows = crate::steps::time("integrate", || integrate::pass(repo, cfg))?;
+        crate::steps::time("watchdog", || crate::outcome::watchdog(repo, cfg))?;
         rows
     } else {
         Vec::new()
     };
-    let canary = crate::canary::maybe(repo, cfg)?;
-    let main = crate::publish::main_sha(repo, cfg)?;
+    let canary = crate::steps::time("canary", || crate::canary::maybe(repo, cfg))?;
+    let main = crate::steps::time("main_sha", || crate::publish::main_sha(repo, cfg))?;
     let mut out = json!({"main": main, "results": q["results"], "issues": issues});
     if let Some(c) = canary {
         out["canary"] = c;
@@ -98,7 +98,7 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     if !has_tracker(repo, cfg) || off.is_some() || idle()? {
         return Ok(json!({"issues": [], "workers": [], "tracker": off}));
     }
-    let _one = crate::share::dispatch_lock()?;
+    let _one = crate::steps::time("dispatch_lock", crate::share::dispatch_lock)?;
     let ait = crate::ait::Ait::new(repo, cfg)?;
     // One `ait list` for the whole pass (crate::ait_snap).
     let _snap = crate::ait_snap::begin(ait.tracker());
@@ -110,8 +110,8 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
         crate::isolate::swept(repo, &swept)?;
         rows.extend(swept);
     }
-    crate::trials::markers(repo, cfg)?;
-    let workers = crate::dispatch::pass(repo, cfg)?;
+    crate::steps::time("markers", || crate::trials::markers(repo, cfg))?;
+    let workers = crate::steps::time("dispatch", || crate::dispatch::pass(repo, cfg))?;
     let out = json!({"issues": rows, "workers": workers});
     if let Ok(c) = crate::db::open() {
         let _ = crate::db::kv_set(&c, &repo.project, START_REASONS, &reasons(&out));
@@ -203,12 +203,24 @@ pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) 
         return;
     }
     let now = crate::events::now_i64().to_string();
+    let began = std::time::Instant::now();
+    let _ = crate::steps::take();
     let ran = if gate_half {
         half(|| integration(repo, cfg))
     } else {
         half(|| scheduling(repo, cfg))
     };
+    let half_name = if gate_half {
+        "integration"
+    } else {
+        "scheduling"
+    };
+    let ms = began.elapsed().as_millis() as i64;
+    let took = crate::steps::take();
+    crate::steps::offer(&repo.project, half_name, ms, &took);
+    let slow = ms >= crate::steps::slow_ms();
     if !gate_half
+        && !slow
         && ran
             .as_ref()
             .is_ok_and(|p| p["workers"] == json!([]) && p["issues"] == json!([]))
@@ -235,13 +247,14 @@ pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) 
     if !gate_half && let Ok(c) = crate::db::open() {
         let _ = crate::db::kv_set(&c, &repo.project, "last_tick", &now);
     }
-    if row.get("error").is_some() || !empty(&row) {
-        let half = if gate_half {
-            "integration"
-        } else {
-            "scheduling"
-        };
-        crate::runlog::write(&repo.project, half, &row);
+    if slow {
+        // A slow half says which steps took the time (crate::steps).
+        let mut logged = row.clone();
+        logged["took_ms"] = took;
+        logged["ms"] = json!(ms);
+        crate::runlog::write(&repo.project, half_name, &logged);
+    } else if row.get("error").is_some() || !empty(&row) {
+        crate::runlog::write(&repo.project, half_name, &row);
     }
     let mut out = std::io::stdout().lock();
     if json_mode {

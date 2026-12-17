@@ -122,6 +122,7 @@ mod skills;
 mod slots;
 mod stalls;
 mod status;
+mod steps;
 mod stops;
 mod sync;
 mod telemetry;

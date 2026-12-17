@@ -162,7 +162,10 @@ impl Ait {
             .env("AIT_SESSION", &self.session);
         let scratch = crate::home::dir()?.join("tmp");
         let what = args.first().copied().unwrap_or("");
-        let out = proc::output_within(c, limit, &scratch).map_err(|e| {
+        let t = std::time::Instant::now();
+        let out = proc::output_within(c, limit, &scratch);
+        crate::steps::spawned("ait", t);
+        let out = out.map_err(|e| {
             AiqError::config(format!("could not run ait ({}): {}", self.words.join(" "), e.message))
                 .next("aiq project add <repo> --ait <path to ait>, or set `ait = <command>` in tools/aiq/default.cfg")
         })?;

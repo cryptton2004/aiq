@@ -70,6 +70,7 @@ listed:
 | `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
 | `codex-session-model` | a Codex job's `engine_result.model` is the model Codex's session file names; money, the job page's `model` and the Agents page group by it, falling back to the job's `model` when unknown |
+| `tick-steps` | a tick half of `aiq run` that took 10 s or more writes its row to `run.log` with `ms` and `took_ms` (its steps and `spawn:<program>` waits: the 15 longest); each sample has `tick_steps` (`project`, `half`, `ms`, `took_ms`) for the slowest half since the last sample |
 | `reproduced-red` | a suspect or memory-peak red that fails the same tests an earlier real run failed on the same issue and commit is charged at once (`gate-red`, reason starts `the same tests failed again on the same commit`) |
 | `broken-tests` | a red whose every failed test fails most recent gates is class `broken`: not charged (`gate-environment`), Waits on me item `Broken test`, events `gate` `broken-test` / `broken-test-cleared`; keys `broken_test_window`, `broken_test_fails` |
 | `bundled-ait` | `aiq version --json` answers `ait` (the ait release aiq ships); a project with no ait of its own uses it (`ait_from: bundled`), after a backup (events `ait` `switched` / `switch-refused`); `project add --ait bundled`; an older project ait is a `status` warning and a Waits on me item `Old ait` |
@@ -278,6 +279,13 @@ part of the contract yet.
   such as `default` no longer prices a job whose model is known, which is
   then counted in `unpriced_jobs` until its model has a price. The job
   page's `model` and the Agents page's `model` show it too.
+- **2026-12-17, api 1**: a slow tick says where its time went (feature
+  `tick-steps`). A half of an `aiq run` tick that took 10 s or more is
+  written to `run.log` even when it did nothing, with `ms` and `took_ms`:
+  milliseconds per step (`queue`, `integrate`, `dispatch`, each job kind,
+  each sweep, ...) and per program aiq waited on (`spawn:git`,
+  `spawn:ait`), the 15 longest. Samples gain `tick_steps`, the slowest
+  half since the last sample.
 - **2026-12-17, api 1**: a red that repeats on the same change is the
   change's (feature `reproduced-red`). A red that would be a suspect or a
   memory-peak red, and fails exactly the set of tests an earlier real run
