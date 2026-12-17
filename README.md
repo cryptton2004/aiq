@@ -241,6 +241,18 @@ AI agents under the rules in [AGENTS.md](AGENTS.md): no `unsafe`, no panics
 in normal code, tests for every behaviour, and no new dependencies without
 approval. Each change goes through its own pull request with green CI.
 
+With Docker, `tools/bench/compose.yml` replays CI's Linux job in a box
+sized like its runner (4 CPUs, 16 GB): format, clippy and the tests with
+the scenario time budget enforced, then the slowest scenarios. Put the
+pinned ait's Linux build at `tmp/ait-linux/ait` first. Then run
+`docker compose -f tools/bench/compose.yml run --rm ci`. A dry run of the
+Release workflow
+(`docker compose -f tools/bench/compose.yml run --rm release`, `BUMP=minor`
+for another bump) bumps the version on a copy of the last commit, builds
+with `--locked` and packages the zip, and pushes or publishes nothing. It
+builds the Linux binary, so it proves the steps, not the Windows file users
+download. Results land in `tmp/bench/`.
+
 To publish a release, open the Actions tab, pick **Release**, click
 **Run workflow** on `main` and choose the bump: `patch` (the default,
 0.1.0 → 0.1.1), `minor` (→ 0.2.0), `major` (→ 1.0.0) or `none` (release the
