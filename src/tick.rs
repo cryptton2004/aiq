@@ -326,6 +326,9 @@ pub fn cmd_run(
     let restart = crate::update::restart_file()?;
     let _ = std::fs::remove_file(&restart);
     let file = &crate::installed::start_run()?;
+    // Dropped before a restart, so a waiting parent never counts as a
+    // running aiq (crate::live::fence).
+    let live = crate::live::announce("run");
     let stop = std::sync::atomic::AtomicBool::new(false);
     // Each project ticks on its own thread (design §12), so one project's
     // 45-minute gate never holds up another's publishes or dispatch. Gates
@@ -425,7 +428,8 @@ pub fn cmd_run(
                 let _ = std::fs::write(home.join("heartbeat"), &now);
                 next_beat = std::time::Instant::now() + Duration::from_secs(secs.clamp(1, 60));
             }
-            if restart.exists() {
+            // A newer aiq.db than this aiq knows: restart like an update.
+            if restart.exists() || crate::db::newer_seen() {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             if !sh.any_alive() {
@@ -435,16 +439,45 @@ pub fn cmd_run(
             std::thread::sleep(Duration::from_millis(100));
         }
     });
-    if let Some((addr, token, fp)) = crate::migrate::moved()? {
+    let stopping = stop.load(std::sync::atomic::Ordering::Relaxed);
+    // Restarting must never need aiq.db: a newer aiq may have moved it on.
+    let moved = match crate::migrate::moved() {
+        Ok(m) => m,
+        Err(e) if stopping => {
+            eprintln!(
+                "aiq run: restarting without the host-role check: {}",
+                e.message
+            );
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some((addr, token, fp)) = moved {
         // The host role went to another PC: this one becomes its agent.
+        drop(live);
         drop(run);
         eprintln!("aiq run: the host role moved to {addr}; this PC joins it as an agent");
         let host = crate::client::Host::new(&addr, &token, &fp)?;
         return crate::agent::join(&host, 2, 7421);
     }
-    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&restart);
+    if stopping {
+        drop(live);
         drop(run);
+        if crate::db::newer_seen() && !crate::installed::knows_newer(&exe) {
+            // Nothing newer to restart on: stop once and say so, rather
+            // than fail every pass.
+            let msg = format!(
+                "aiq.db is newer than this aiq ({}) and the installed one; aiq run stopped",
+                env!("CARGO_PKG_VERSION")
+            );
+            crate::runlog::write(
+                "*",
+                "run",
+                &json!({"error": {"code": "CONFIG", "message": msg}}),
+            );
+            return Err(AiqError::config(msg).next("aiq update, then start aiq run again"));
+        }
+        let _ = std::fs::remove_file(&restart);
         if std::env::var_os(RUN_CHILD).is_some() {
             // A run an earlier update started: its parent starts the new
             // exe, so updates never pile up a chain of waiting runs.

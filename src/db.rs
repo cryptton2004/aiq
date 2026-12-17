@@ -239,22 +239,59 @@ fn version(c: &Connection) -> Result<usize> {
 }
 
 /// aiq.db's schema: how many migrations this aiq applies.
-pub const SCHEMA: usize = MIGRATIONS.len();
+pub fn schema() -> usize {
+    MIGRATIONS.len() + test_extra()
+}
+
+/// Scenarios play "a newer aiq" with one build: `AIQ_TEST_SCHEMA_FILE`
+/// names a file holding a count of no-op migrations to add. Read once per
+/// process, so a process keeps the schema it started with.
+fn test_extra() -> usize {
+    static EXTRA: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *EXTRA.get_or_init(|| {
+        std::env::var_os("AIQ_TEST_SCHEMA_FILE")
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+static NEWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True once this process met an aiq.db newer than it knows: a long-lived
+/// aiq then restarts on the installed exe instead of failing every pass.
+pub fn newer_seen() -> bool {
+    NEWER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn newer(v: usize, want: usize) -> AiqError {
+    NEWER.store(true, std::sync::atomic::Ordering::Relaxed);
+    AiqError::config(format!(
+        "aiq.db schema {v} is newer than this aiq ({want}); update aiq"
+    ))
+}
 
 fn migrate(conn: &Connection) -> Result<()> {
-    if version(conn)? == MIGRATIONS.len() {
+    let want = schema();
+    let at = version(conn)?;
+    if at == want {
         return Ok(());
+    }
+    if at > want {
+        return Err(newer(at, want));
+    }
+    // A db in use: no migration under an aiq that still runs on it.
+    if at > 0 {
+        crate::live::fence(at, want)?;
     }
     write(conn, |c| {
         let v = version(c)?;
-        if v > MIGRATIONS.len() {
-            return Err(AiqError::config(format!(
-                "aiq.db schema {v} is newer than this aiq ({}); update aiq",
-                MIGRATIONS.len()
-            )));
+        if v > want {
+            return Err(newer(v, want));
         }
-        for (i, sql) in MIGRATIONS.iter().enumerate().skip(v) {
-            c.execute_batch(sql).db()?;
+        for i in v..want {
+            c.execute_batch(MIGRATIONS.get(i).copied().unwrap_or("SELECT 1;"))
+                .db()?;
             c.execute_batch(&format!("PRAGMA user_version = {}", i + 1))
                 .db()?;
         }

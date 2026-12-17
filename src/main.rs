@@ -72,6 +72,7 @@ mod lean;
 mod leftovers;
 mod lenses;
 mod listkeys;
+mod live;
 mod machines;
 mod mainred;
 mod measures;
@@ -266,7 +267,7 @@ fn run(raw: &[String]) -> Result<Output> {
         a.allow(&[])?;
         let v = env!("CARGO_PKG_VERSION");
         return Ok(Output::new(
-            json!({"version": v, "schema": db::SCHEMA, "api": features::API, "features": features::FEATURES,
+            json!({"version": v, "schema": db::schema(), "api": features::API, "features": features::FEATURES,
                 "ait": ait_pin::tag()}),
             format!("aiq {v}"),
         ));

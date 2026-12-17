@@ -29,21 +29,30 @@ impl T {
 
     /// `aiq serve --port 0` with more options (`--lan`).
     pub fn serve_with(&self, more: &[&str]) -> Server {
+        self.serve_env(more, &[])
+    }
+
+    /// [`T::serve_with`] with extra environment.
+    pub fn serve_env(&self, more: &[&str], env: &[(&str, &str)]) -> Server {
         use std::io::BufRead;
         let c = self.cfg().to_string_lossy().to_string();
         let mut args = vec!["serve", "--port", "0", "--config", &c];
         args.extend(more);
         let mut child = self
-            .aiq_cmd(&self.repo, &args, &[])
+            .aiq_cmd(&self.repo, &args, env)
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
         let out = child.stdout.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let mut r = std::io::BufReader::new(out);
             let mut l = String::new();
-            let _ = std::io::BufReader::new(out).read_line(&mut l);
+            let _ = r.read_line(&mut l);
             let _ = tx.send(l);
+            // Read on: a dashboard that restarts itself prints its first
+            // line again, into this same pipe.
+            let _ = std::io::copy(&mut r, &mut std::io::sink());
         });
         let first = rx.recv_timeout(TIMEOUT).unwrap_or_default();
         let v: Value = serde_json::from_str(first.trim()).unwrap_or(Value::Null);

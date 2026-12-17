@@ -274,7 +274,19 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-16, api 1 (latest)**: Codex's real model (feature
+- **2026-12-17, api 1 (latest)**: no aiq.db upgrade under an older aiq
+  (feature `migration-fence`). `run`, `serve` and `agent` each write
+  `AIQ_HOME/live/<role>-<pid>.json` (`role`, `pid`, `version`, `schema`,
+  `exe`, `started_ms`) beside a lock held while they run. A command that
+  would upgrade aiq.db while a live aiq is on an older schema answers
+  `BUSY` (exit 5, retryable) naming it, and writes `AIQ_HOME/restart`;
+  after 60 minutes the installed aiq upgrades anyway. `aiq run` and
+  `aiq serve` that meet a newer aiq.db restart on their exe file when it
+  knows that schema; with nothing newer, `aiq run` exits `CONFIG` after one
+  `logs/run.log` record. `run.aiq` in `aiq status --json` and the Bridge
+  gains `live` (the live entries), and `alarm` names a live aiq on another
+  version.
+- **2026-12-16, api 1**: Codex's real model (feature
   `codex-session-model`). A Codex job's `engine_result.model` is the model
   Codex's own session file names for its thread (the last `turn_context`
   in `<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*-<thread id>.jsonl`;

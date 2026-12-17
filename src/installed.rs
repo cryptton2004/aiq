@@ -98,6 +98,29 @@ impl Drop for Swap {
     }
 }
 
+/// True once this process met a newer aiq.db and the exe at its own path
+/// knows a newer schema than it does: time to restart on that exe.
+pub fn newer_db_and_exe() -> bool {
+    crate::db::newer_seen() && crate::update::current().is_ok_and(|p| knows_newer(&p))
+}
+
+/// True when the aiq at `exe` knows a newer aiq.db schema than this one.
+pub fn knows_newer(exe: &Path) -> bool {
+    crate::update::probe(exe)
+        .ok()
+        .and_then(|v| v["schema"].as_u64())
+        .is_some_and(|s| s > crate::db::schema() as u64)
+}
+
+/// True when this exe is the PC's aiq, or no aiq is recorded yet.
+pub fn is_this() -> bool {
+    match (recorded(), crate::update::current()) {
+        (Some(r), Ok(me)) => same(&r, &me),
+        (None, _) => true,
+        (Some(_), Err(_)) => false,
+    }
+}
+
 /// Checks that this exe is the PC's aiq before `command` runs; records it
 /// when no aiq is recorded yet (or the recorded file is gone).
 pub fn check(command: &str) -> Result<()> {
@@ -266,11 +289,26 @@ pub fn versions() -> Value {
         )),
         _ => None,
     };
+    // Any other long-lived aiq on another version (a dashboard, an agent).
+    let live = crate::live::list(true);
+    let alarm = alarm.or_else(|| {
+        live.iter()
+            .find(|v| v["version"].as_str().is_some_and(|x| x != this))
+            .map(|v| {
+                format!(
+                    "aiq {} (pid {}) is on {} but this aiq is {this}: restart it",
+                    v["role"].as_str().unwrap_or("?"),
+                    v["pid"],
+                    v["version"].as_str().unwrap_or("?")
+                )
+            })
+    });
     json!({
         "this": this,
         "run": run_version,
         "installed": recorded().map(|p| p.to_string_lossy().to_string()),
         "update_waiting": waiting,
+        "live": live,
         "alarm": alarm,
     })
 }
