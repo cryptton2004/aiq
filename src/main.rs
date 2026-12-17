@@ -82,6 +82,7 @@ mod outcome;
 mod output;
 mod overtime;
 mod overview;
+mod passed;
 mod peak;
 mod points;
 mod policy;

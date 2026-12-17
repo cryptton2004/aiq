@@ -176,8 +176,8 @@ A few more keys (`log_days`, ...) are accepted but not used yet.
 Shared by every project on the machine: `AIQ_HOME` if set, else
 `%LOCALAPPDATA%\aiq` (Windows), else `$XDG_DATA_HOME/aiq` or
 `~/.local/share/aiq`. It holds `projects.cfg` (the registry), `aiq.db` (the
-event log, jobs, the gate cache, kv; SQLite in WAL mode, numbered
-migrations), `run.lock` and `heartbeat`. `logs/run.log` holds one JSON
+event log, jobs, the gate cache with each test name stored once, kv;
+SQLite in WAL mode, numbered migrations), `run.lock` and `heartbeat`. `logs/run.log` holds one JSON
 line for every tick of `aiq run` that did something or failed (the same
 rows the console shows), so they are kept when `aiq run` runs with no
 console (Task Scheduler). A half of a tick that took 10 s or more is

@@ -78,6 +78,7 @@ pub const FEATURES: &[&str] = &[
     "reproduced-red",
     "tick-steps",
     "local-host-check",
+    "test-keys-once",
     "effort-per-tier",
     "planner-review-tier",
     "check-proof",

@@ -291,7 +291,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                 t.main,
                 db::json_list(t.members),
                 if green { "green" } else { "red" },
-                db::json_list(&ran.passed),
+                crate::passed::encode(c, &repo.project, &ran.passed)?,
                 db::json_list(&ran.failed),
                 ran.code,
                 i64::try_from(ran.seconds).unwrap_or(0),
@@ -467,7 +467,10 @@ fn passing_on_main(
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?
         .iter()
-        .flat_map(|p| serde_json::from_str::<Vec<String>>(p).unwrap_or_default())
+        .map(|p| crate::passed::decode(&c, &repo.project, p))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
         .collect();
     Ok(failed
         .iter()

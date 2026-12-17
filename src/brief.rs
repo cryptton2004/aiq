@@ -231,16 +231,23 @@ pub fn key_line(repo: &Repo, cfg: &Config) -> Result<String> {
 fn last_green_key(repo: &Repo) -> Result<Option<String>> {
     use crate::db::{self, Db};
     let c = db::open()?;
-    let keys: Option<String> = rusqlite::OptionalExtension::optional(c.query_row(
-        "SELECT passed_keys FROM gates WHERE project = ?1 AND result = 'green'
-         AND passed_keys NOT IN ('', '[]') ORDER BY finished DESC LIMIT 1",
-        rusqlite::params![repo.project],
-        |r| r.get(0),
-    ))
-    .db()?;
-    Ok(keys
-        .and_then(|k| serde_json::from_str::<Vec<String>>(&k).ok())
-        .and_then(|v| v.into_iter().find(|k| !k.trim().is_empty())))
+    let mut st = c
+        .prepare(
+            "SELECT passed_keys FROM gates WHERE project = ?1 AND result = 'green'
+             ORDER BY finished DESC LIMIT 20",
+        )
+        .db()?;
+    let rows: Vec<String> = st
+        .query_map(rusqlite::params![repo.project], |r| r.get(0))
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    let Some(keys) = rows.iter().find(|k| !crate::passed::is_empty(k)) else {
+        return Ok(None);
+    };
+    Ok(crate::passed::decode(&c, &repo.project, keys)?
+        .into_iter()
+        .find(|k| !k.trim().is_empty()))
 }
 
 /// The findings of the last failed review of `id`, in full (the refusal

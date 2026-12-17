@@ -383,6 +383,11 @@ pub fn cmd_run(
                 let owned = sh.now_cfg();
                 let now_cfg: Vec<(&Repo, Config)> =
                     owned.iter().map(|(r, c)| (r, c.clone())).collect();
+                // Older gate rows move to stored-once test keys, a few
+                // at a time (crate::passed).
+                if let Ok(c) = crate::db::open() {
+                    let _ = crate::passed::convert_some(&c);
+                }
                 let ms = sh.longest.load(relaxed);
                 match crate::telemetry::sample(&now_cfg, ms, sh.stop) {
                     Ok(true) => {
