@@ -25,6 +25,22 @@ fn age(iso: &Value) -> Value {
 /// The decisions that are the owner's, each with what is asked, what
 /// changes, why it is theirs, the buttons that answer it and the command.
 pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
+    // A tracker that is not answering is said from aiq's own record,
+    // before (and instead of) asking it anything.
+    if let Some(why) = crate::ait_backoff::active(&repo.project) {
+        let item = json!({"kind": "Tracker not answering", "tone": "bad", "id": "", "title": "",
+            "since": "", "ask": why, "headline": "This project's tracker is not answering",
+            "facts": [fact("What happened", &why), fact("Next step",
+                "Check which ait it runs (aiq project list) and that it answers; aiq asks it again by itself.")],
+            "change": "Its passes are skipped until the wait is over; the item clears when the tracker answers.",
+            "why": "aiq cannot tell why ait hangs: a wrong or old ait, or a locked tracker, is yours to fix.",
+            "options": [{"label": "Open the Bridge", "link": "#bridge"}], "cmd": "aiq project list"});
+        return Ok(
+            json!({"project": repo.project, "items": [item], "answered": [],
+            "decided": [], "suggest": [], "points": crate::points::view(repo)?,
+            "triage": crate::triage::enabled(cfg), "pause_at": cfg.num("needs_you_max")?}),
+        );
+    }
     let ait = Ait::new(repo, cfg)?;
     let ov = crate::overview::get(&ait)?;
     let mut items = Vec::new();
@@ -216,6 +232,26 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "why": "aiq stopped new builds because the factory is spending without shipping; only you decide it is safe to go on.",
             "options": [opt("Close the breaker", "resume", false)],
             "cmd": "aiq resume"}));
+    }
+    if let Some(old) =
+        crate::ait_pin::older_warning(repo, ait.words(), crate::ait::resolve(repo, cfg)?.1)
+    {
+        items.push(json!({"kind": "Old ait", "tone": "warn", "id": "", "title": "",
+            "since": "", "ask": old, "headline": "This project runs an older ait than aiq ships",
+            "facts": [fact("What happened", &old)],
+            "change": "Nothing changes until you move it; aiq backs its tracker up before its first call by the new ait.",
+            "why": "Which ait reads a project's tracker is yours to choose.",
+            "options": [], "cmd": "aiq project list"}));
+    }
+    for (test, how) in crate::broken::listed(repo, cfg)? {
+        let ask = format!("Test {test} fails most of this project's gates ({how}).");
+        items.push(json!({"kind": "Broken test", "tone": "bad", "id": "", "title": test,
+            "since": "", "ask": ask, "headline": format!("Test {test} fails most gates"),
+            "facts": [fact("What happened", &ask), fact("Next step",
+                "Fix the test in the project, or quarantine it in the gate.")],
+            "change": "Changes are not charged for it and wait; the item clears once it fails fewer gates.",
+            "why": "The test, not the changes, is broken, and the gate is yours.",
+            "options": [], "cmd": "aiq status"}));
     }
     if let Some(a) = crate::stalls::idle_state(repo, cfg)?.and_then(|i| i.alarm) {
         items.push(json!({"kind": "Idle with ready work", "tone": "bad", "id": "", "title": "",

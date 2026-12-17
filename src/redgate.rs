@@ -58,6 +58,9 @@ pub enum Class {
     /// Tests that pass on main and that the change does not touch, and the
     /// red's failure text folded ([`signature`]).
     Suspect(Vec<String>, String),
+    /// Every failing test fails most of the project's gates
+    /// ([`crate::broken`]): the gate's to fix, not the change's.
+    Broken(Vec<String>),
     /// The gate used no CPU for `gate_hang_minutes` and was stopped.
     Hung,
     /// Stopped at its time limit (minutes) with no failing step or test
@@ -91,6 +94,7 @@ pub fn class_name(c: &Class) -> &'static str {
         Class::Flake(..) => "flake",
         Class::Others(_) => "others",
         Class::Suspect(..) => "suspect",
+        Class::Broken(_) => "broken",
         Class::Hung => "hung",
         Class::TimedOut(_) => "timeout",
     }
@@ -267,6 +271,11 @@ pub fn not_charged(
     // A suspect or a known flake counts as a flake only once its retry, a
     // real run of this same tree, passes those tests
     // ([`crate::flaky::confirm`]); a red retry is the branch's.
+    if let Class::Broken(_) = class {
+        // A broken test's red leaves the issue's pending flake retry as it was.
+        pending["suspect"] = was["suspect"].clone();
+        pending["replaced"] = was["replaced"].clone();
+    }
     if let Some(mut s) = suspect {
         s["tree"] = json!(tree);
         s["red_job"] = json!(crate::flaky::last_gate_job(&c, &repo.project)?);
@@ -289,13 +298,17 @@ pub fn not_charged(
         Class::Environment(w) => format!("the gate's environment failed, not {id} ({w})"),
         Class::Others(w) => format!("{w}, so it is not {id}'s fault"),
         Class::Hung => format!("the gate hung, not {id}'s fault"),
+        Class::Broken(t) => format!(
+            "{} fails most of this project's gates: the gate's to fix, not {id}'s (Waits on me)",
+            t.join(", ")
+        ),
         Class::Suspect(t, _) => format!(
             "{} failed, but passes on main and {id} does not touch it: gated once more before it is charged",
             t.join(", ")
         ),
         _ => "only known flaky tests failed".to_string(),
     };
-    if !flake && n >= 2 {
+    if !flake && n >= 2 && !matches!(class, Class::Broken(_)) {
         let text = match class {
             Class::Others(w) => format!(
                 "{w}, {n} times in a row on {id}: {msg}. \
@@ -340,8 +353,10 @@ pub fn env_wait(repo: &Repo, id: &str, tip: &str) -> Result<Option<String>> {
     }))
 }
 
-/// A green gate: the environment works again.
-pub fn env_clear(repo: &Repo) -> Result<()> {
+/// A green gate: the environment works again, and a broken test that
+/// fails fewer gates now is not broken any more ([`crate::broken`]).
+pub fn env_clear(repo: &Repo, cfg: &crate::config::Config) -> Result<()> {
+    crate::broken::refresh(repo, cfg)?;
     let c = db::open()?;
     if db::kv_get(&c, &repo.project, ALARM)?.is_some_and(|m| !m.is_empty()) {
         crate::canary::raise(&c, &repo.project, ALARM, "", &Value::Null)?;

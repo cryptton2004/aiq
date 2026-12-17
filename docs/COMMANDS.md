@@ -70,7 +70,7 @@ own config.
 |---|---|
 | `main_branch` | `main` |
 | `worktrees` | `../{repo}.worktrees` (relative to the main worktree; `{repo}` is its folder name) |
-| `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
+| `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, the ait aiq ships, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
 | `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
@@ -87,6 +87,8 @@ own config.
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
+| `broken_test_window` | `10`; how many of the project's latest real gate runs decide whether a test is broken |
+| `broken_test_fails` | `5`; a test that failed at least this many of them, on two runs that share no issue, is broken: a red of only broken tests is not charged and waits, and Waits on me asks once to fix it (`0` turns it off; above `broken_test_window` is a config error) |
 | `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
 | `flaky_issues` / `flaky_notice_days` | no longer used (confirmed flaky tests show on the Gate page); still accepted so existing configs load |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
@@ -105,7 +107,7 @@ own config.
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
 | `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, or less than 2 GB of commit free, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). While a gate runs on this PC, the lower of this and `gate_memory_start` applies. Missing or old samples hold nothing. `0` turns it off |
-| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less than 2 GB of commit free, or less free commit than past gates here used (the largest drop in free commit during the last 10 gates on this PC, plus 2 GB): its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. After 30 minutes of waiting it starts anyway (event `gate` `memory-start`). The gate canary waits the same way. While a gate runs on this PC or waits for headroom, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or under 2 GB of commit free) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A batch's red at a peak is split as any red and spends no member's free retry. `0` turns admission and the build wait off |
+| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less than 2 GB of commit free, or less free commit than past gates here used (the largest drop in free commit during the last 10 gates on this PC, plus 2 GB), but only while aiq's own jobs (of any project, not on an agent) run on this PC, since only they can free memory aiq controls: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom while K of aiq's jobs run on this PC ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. With nothing of aiq's running it starts at once, and after 30 minutes of waiting it starts anyway; either start is an event `gate` `memory-start` saying why. The gate canary waits the same way. While a gate runs on this PC, is starting, waits for headroom, or the gate canary runs, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or under 2 GB of commit free) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A batch's red at a peak is split as any red and spends no member's free retry. `0` turns admission and the build wait off |
 | `stop_advice` | none; the advice a builder stopped twice gets when aiq starts it once more in a fresh session instead of asking you (unset: a second stop waits on you) |
 | `stop_retries` | `1` (fresh sessions with `stop_advice` per issue before a stop waits on you; your answer on the issue starts the count again) |
 | `goal` | none; one line put at the top of every brief |
@@ -194,7 +196,7 @@ limit).
 JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
 "scheduled_task"}`.
 
-### `aiq project add <path> [--name <n>] [--weight <w>] [--ait <program>|off]`, `aiq project list`
+### `aiq project add <path> [--name <n>] [--weight <w>] [--ait <program>|bundled|off]`, `aiq project list`
 
 Registers a repository (its config must load) under a name (default: its
 folder name). The same folder under two names is refused (4). `--project
@@ -211,10 +213,28 @@ each PC can keep ait wherever it likes.
 
 Adding a registered folder again changes it: a new `--weight` or `--ait`
 replaces the old one, and what you leave out is kept. `--ait off` removes
-the link, so the config's `ait` (or `AIT_EXE`, or PATH) applies again.
+the link, so the config's `ait` (or `AIT_EXE`, or the ait aiq ships, or
+PATH) applies again.
+
+The ait aiq ships: each aiq names one ait release (`aiq version --json`
+answers it as `ait`, such as `v0.3.5`). A project with no ait of its own
+(no `--ait`, no config `ait`, no `AIT_EXE`) uses that one instead of
+`ait` on PATH: aiq fetches it from ait's public releases into
+`<AIQ_HOME>\ait\<tag>\` the first time it is needed (checked against the
+release's sha256; a failed download is tried again after an hour, and
+meanwhile PATH applies), and a newer aiq brings a newer ait. Before that
+ait first reads a project's tracker, aiq runs `ait backup` with the ait the
+project used before (or with the new one, when there was none), with a
+10-minute limit; if the backup fails the project stays on its old ait
+(event `ait` `switch-refused`), else event `ait` `switched` with the
+backup. `--ait bundled` pins a project to the ait aiq ships, over its
+config's `ait` and `AIT_EXE`. A project whose own ait is older than the one
+aiq ships is named in `aiq status` warnings and on Waits on me (`Old ait`),
+with the command that moves it; nothing moves it by itself.
+
 
 Both answer the ait each project uses and where it came from (`ait`,
-`ait_from`: `registry`, `config`, `AIT_EXE` or `PATH`). `project list` reads
+`ait_from`: `registry`, `config`, `AIT_EXE`, `bundled` or `PATH`). `project list` reads
 each project's default config for that, and says whether it is paused
 (`paused`: the reason, or null).
 
@@ -687,6 +707,18 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      issue closed by hand): not charged, handled like the machine's
      (`gate-environment`, gated again after 15, 30, then 60 minutes; from
      the second in a row a `gate` item asks the owner to fix those issues);
+   - **a broken test** (every failing test failed at least
+     `broken_test_fails` (5) of the project's last `broken_test_window` (10)
+     real gate runs, this one included, on at least two runs that share no
+     issue, and the failure names no file the change touched): the gate's,
+     not the change's. Not charged, handled like the machine's
+     (`gate-environment`, gated again after 15, 30, then 60 minutes), with no
+     machine alarm, and an issue's pending flake retry is left as it was. Each
+     broken test is one `Broken test` item on Waits on me (event `gate`
+     `broken-test`), until fewer than `broken_test_fails` of the window
+     failed it (event `gate` `broken-test-cleared`, checked after each green
+     gate). Cached replays, runs with no issue and a holdout failure that
+     names no test do not count. `broken_test_fails = 0` turns it off;
    - **a suspect test** (every failing test passed on one of main's last
      `flaky_main_gates` (10) green gates, and the change touches no file the test names, by the
      same rule as "no progress" below): gated once more at once, not
@@ -2034,7 +2066,15 @@ count. Give it a model to price, for example `tier.deep = codex:gpt-5.5`,
 stdin; the extra folder lets it write its verdict) and `aiq price gpt-5.5
 <in> <out> <cache read>`. Codex reports no cost of its own, so without a
 price its money is unknown; `unpriced_jobs` in the numbers says how many
-jobs that leaves out.
+jobs that leaves out. Codex's output never names its model, so aiq reads
+it from Codex's own session file for the job's thread (under
+`CODEX_HOME`, by default `.codex` in your home folder): a command without
+`--model`, which runs Codex's own default model, is priced by the model
+that really ran, for example `aiq price gpt-5.5 ...`. Only when that file
+is not found is the job priced by the tier's word (`tier.deep =
+codex:default` takes `aiq price default ...`); a job whose model is known
+but has no price stays unpriced, so a price for `default` never keeps
+charging an old rate after Codex changes its default.
 
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists
@@ -2089,6 +2129,18 @@ Every ait call aiq makes has a time limit: 120 seconds for routine calls
 call that runs past its limit is stopped and fails with `AIT_TIMEOUT`
 (retryable); what it was asked may or may not have happened.
 
+**A tracker that does not answer is backed off.** After a routine ait
+call of a project times out, aiq does not ask that project's ait again
+for 10 minutes, then 20, 40 and so on up to 2 hours while it keeps timing
+out (calls that time out together count once). Meanwhile both halves of
+the project's pass are skipped at once, any ait call aiq would make for
+it fails with `AIT_BACKOFF` without starting ait, `aiq tick` answers
+`AIT_BACKOFF` (`<project>'s tracker is not answering (N ait timeout(s) in
+a row); aiq asks it again in M min`), and Waits on me shows only a
+`Tracker not answering` item, read from aiq's own record. The first
+routine call that answers after the wait clears it. Other projects go on
+as usual.
+
 **One list per scheduling pass.** Within one scheduling pass of a
 project, every plain `ait list` (by state, type, prefix, claimed, stale,
 `--all`, `--limit`) is answered from one `ait list --all` made for that
@@ -2096,8 +2148,9 @@ pass (a 120-second limit), filtered the way ait filters it. Nothing is
 kept after the pass, and any write aiq makes during it makes the next list
 ask ait again. `next`, `show` and every write still go to ait each time.
 A project with `workers = 0` and no job of aiq's open is swept (claims,
-stale claims, leftover folders) once every 30 minutes instead of on every
-tick. Each ait launch at a memory peak could stall up to its limit; a
+stale claims, leftover folders) once every 30 minutes instead of on
+every tick, and, when no agent PC serves it either, scheduled only then;
+its other scheduling passes ask ait nothing. Each ait launch at a memory peak could stall up to its limit; a
 tick that made a dozen of them took up to 9 minutes and held the other
 project on the dispatch lock (`BUSY`).
 

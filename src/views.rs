@@ -586,7 +586,7 @@ pub fn job(repo: &Repo, id: i64) -> Result<Value> {
     Ok(
         json!({"job": id, "kind": kind, "issue": issue, "state": state, "attempt": attempt,
         "code": code, "tokens_in": tin, "tokens_out": tout, "session": session,
-        "engine": d["engine"], "model": d["model"], "elapsed": mins(end - started),
+        "engine": d["engine"], "model": crate::costs::ran_model(&d), "elapsed": mins(end - started),
         "engine_session": d["engine_session"], "reason": d["why"], "log": d["log"],
         "boot_tokens": d["boot_tokens"], "digest": digest, "dir": d["dir"],
         "cost_usd": digest["result"]["cost_usd"], "run_cost_usd": crate::costs::run_cost(repo, id, started)?, "subagent_tokens_in": d["engine_result"]["subagent_tokens"]["in"],

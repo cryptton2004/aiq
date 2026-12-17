@@ -13,7 +13,9 @@ mod agent_host;
 mod agent_run;
 mod aiq_errors;
 mod ait;
+mod ait_backoff;
 mod ait_limits;
+mod ait_pin;
 mod ait_snap;
 mod args;
 mod backpressure;
@@ -21,12 +23,14 @@ mod batch;
 mod batch_finish;
 mod breaker;
 mod brief;
+mod broken;
 mod canary;
 mod chart;
 mod checks;
 mod claims;
 mod client;
 mod codex_log;
+mod codex_session;
 mod config;
 mod context;
 mod controls;
@@ -121,6 +125,7 @@ mod sync;
 mod telemetry;
 mod testkeys;
 mod tick;
+mod tick_text;
 mod tiers;
 mod timeout;
 mod timesplit;
@@ -253,7 +258,8 @@ fn run(raw: &[String]) -> Result<Output> {
         a.allow(&[])?;
         let v = env!("CARGO_PKG_VERSION");
         return Ok(Output::new(
-            json!({"version": v, "schema": db::SCHEMA, "api": features::API, "features": features::FEATURES}),
+            json!({"version": v, "schema": db::SCHEMA, "api": features::API, "features": features::FEATURES,
+                "ait": ait_pin::tag()}),
             format!("aiq {v}"),
         ));
     }

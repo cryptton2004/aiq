@@ -128,10 +128,16 @@ itself: it cannot tell a gate's leftover from a process that only looks
 like one. While memory in use stays at or above `memory_hold` (85%), aiq
 starts no new build, and a red whose output says memory ran out is
 charged to nobody. A gate on this PC waits while memory in use stays at
-or above `gate_memory_start` (75%) or under 2 GB of commit is free (it
-starts anyway after 30 minutes), and while it runs, new builds use that
+or above `gate_memory_start` (75%) or under 2 GB of commit is free, but
+only while aiq's own jobs run on this PC and could free it (with none
+running it starts at once; it starts anyway after 30 minutes), and while it runs, new builds use that
 lower limit. Commit is what Windows may still promise to programs: a small
 fixed paging file leaves little of it even with memory free.
+
+A test that fails most of your recent gates (`broken_test_fails` of the
+last `broken_test_window` runs, on two issues or more) is treated as the
+gate's: changes are not charged for it and wait, and Waits on me asks you
+once to fix the test.
 
 So that a red gate tells the builder what to fix, have the gate print a
 line `FAIL <step> (...)` for its failing step, followed by a block
@@ -169,7 +175,11 @@ aiq project list
 
 `--ait` is the `ait.exe` this project's tracker uses; aiq, its workers and
 the gate then all use that one, whatever `AIT_EXE` or PATH say. Leave it
-out to use the config's `ait`, else `AIT_EXE`, else `ait` on PATH.
+out to use the config's `ait`, else `AIT_EXE`, else the ait aiq ships
+(fetched by aiq into its own folder the first time, after a backup of the
+project's tracker; `--ait bundled` picks it over the config too), else
+`ait` on PATH. aiq tells you when a project's own ait is older than the one
+it ships.
 `project list` shows which ait each project uses and where that came from.
 `--weight <n>` gives a project a bigger share of the PC's worker slots. To
 change either later, run `aiq project add` on the same folder again;
@@ -384,9 +394,12 @@ money by your own prices, set them once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
 Without prices, aiq shows the cost the engine itself reports (US
 dollars). Codex reports none: to count reviews run on Codex, put `--json`
-and `--model {model}` in its command, name the model in the tier (for
-example `tier.deep = codex:gpt-5.5`) and set its price
-(`aiq price gpt-5.5 <in> <out> <cache read>`).
+in its command and set a price for the model Codex runs
+(`aiq price gpt-5.5 <in> <out> <cache read>`). aiq reads that model from
+Codex's own session files (in `.codex` in your home folder, or
+`CODEX_HOME`), so this works with `--model {model}` and a model named in
+the tier (`tier.deep = codex:gpt-5.5`), and also without `--model`, when
+Codex runs its own default model.
 To compare with how things went before aiq, type the old weeks into the
 Measures page ("Weeks before aiq"), and add a marker on switch day
 (`aiq marker add "switch to aiq"`).

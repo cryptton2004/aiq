@@ -7,14 +7,17 @@ mod common;
 
 mod approve;
 mod batch;
+mod broken;
 mod codex;
 mod dashboard;
 mod effort;
 mod install;
 mod integrate;
+mod pinned_ait;
 mod publish;
 mod restart;
 mod review_tier;
 mod rework;
 mod tooling;
+mod tracker;
 mod workers;

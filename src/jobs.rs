@@ -143,10 +143,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // A gate on this PC waits for memory headroom, before any lock is
     // taken, so publishing and other projects go on meanwhile. A gate on
     // an agent PC is not held by this PC's memory.
-    if place.is_none()
-        && let Some(why) = crate::gatemem::hold(repo, cfg)?
-    {
-        return Ok(Outcome::Waiting(why));
+    let mut starting = None;
+    if place.is_none() {
+        match crate::gatemem::hold(repo, cfg)? {
+            crate::gatemem::Room::Wait(why) => return Ok(Outcome::Waiting(why)),
+            crate::gatemem::Room::Go(s) => starting = Some(s),
+        }
     }
     {
         let c = db::open()?;
@@ -221,6 +223,9 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         .db()?;
         Ok(c.last_insert_rowid())
     })?;
+    if let Some(s) = starting.as_mut() {
+        s.started(repo, true)?;
+    }
     let mut record = |pid: u32| -> Result<()> {
         c.execute("UPDATE jobs SET pid = ?1 WHERE id = ?2", params![pid, job])
             .db()?;
@@ -317,7 +322,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ev["slowest"] = slowest;
     }
     let out = if green {
-        crate::redgate::env_clear(repo)?;
+        crate::redgate::env_clear(repo, cfg)?;
         Outcome::Green { passed: ran.passed }
     } else {
         let o = red(repo, cfg, t, ran.code, ran.hung, &ran.failed, &ran.log)?;
@@ -369,6 +374,9 @@ fn red(
     let named = crate::redgate::names_changed(&diag.evidence, &changed);
     if matches!(class, crate::redgate::Class::Flake(..)) && named.is_some() {
         class = crate::redgate::Class::Branch;
+    }
+    if let Some(b) = crate::broken::class(repo, cfg, t, failed, named.is_some(), &class)? {
+        class = b;
     }
     // The gate ran through a memory peak on this PC: the machine's, once
     // per tip (crate::gatemem::machine_red).

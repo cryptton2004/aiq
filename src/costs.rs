@@ -111,9 +111,10 @@ fn own_costs_now(project: &str) -> Result<HashMap<i64, f64>> {
 /// The money a job cost: by the owner's price for its model when one
 /// matches (the subagents' requests priced too, when their split is
 /// known), else the engine's own figure for this run; `None` when neither
-/// is known. Subagents are priced at the job's model.
+/// is known. Subagents are priced at the job's model (see [`model_of`]).
 pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
-    let model = j.data["model"].as_str().unwrap_or("");
+    let model = model_of(j);
+    let model = model.as_str().unwrap_or("");
     let er = &j.data["engine_result"];
     let Some(main) = crate::telemetry::job_cost(prices, model, &er["usage"]) else {
         // Stopped after its last result: the engine's figure misses the
@@ -133,6 +134,23 @@ pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
         return Some(main + crate::telemetry::job_cost(prices, model, &usage).unwrap_or(0.0));
     }
     j.own_cost.or(Some(main))
+}
+
+/// The model a job ran: the one its engine reported (Codex names it only
+/// in its session file, crate::codex_session), else the job's own, which
+/// can be a tier's word such as `default` that only the engine resolves.
+/// A known model with no price leaves the job unpriced: a price for
+/// `default` must not keep charging an old rate once the engine moved on.
+pub fn model_of(j: &Job) -> Value {
+    ran_model(&j.data)
+}
+
+/// [`model_of`] from a job's data.
+pub fn ran_model(d: &Value) -> Value {
+    match &d["engine_result"]["model"] {
+        Value::String(m) if !m.trim().is_empty() => json!(m),
+        _ => d["model"].clone(),
+    }
 }
 
 /// What one job cost, the same way every page counts it (see
@@ -272,7 +290,7 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
         d.1 += m.unwrap_or(0.0);
         top.push(
             json!({"job": j.id, "kind": j.kind, "issue": j.issue, "tokens": j.tokens,
-            "new_tokens": j.new_tokens(), "money": m, "boot": j.data["boot_tokens"], "model": j.data["model"]}),
+            "new_tokens": j.new_tokens(), "money": m, "boot": j.data["boot_tokens"], "model": model_of(&j)}),
         );
     }
     top.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));

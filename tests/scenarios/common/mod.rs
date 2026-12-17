@@ -80,6 +80,7 @@ fn git_env(c: &mut Command, home: &Path) {
         .env_remove("GIT_WORK_TREE")
         .env("AIQ_HOME", home.join("aiqhome"))
         .env("CLAUDE_CONFIG_DIR", home.join("claude"))
+        .env("CODEX_HOME", home.join("codex"))
         .env_remove("AIQ_FAULT")
         .env_remove("AIQ_FAULT_ERR")
         .env_remove("AIQ_CONFIG")

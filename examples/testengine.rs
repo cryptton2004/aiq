@@ -10,14 +10,16 @@
 //! `on <n> <step>` runs only on attempt n, `for <ISSUE> <step>` only for that issue, and a step after `build` or
 //! `verify` only in that kind of job (`AIQ_KIND`). Steps: `write <path> <text>`,
 //! `commit`, `check <evidence>` (checks every criterion, through ait), `checkone <n> <evidence>` (checks criterion n),
-//! `question` (a question note and a release), `sleep <seconds>`,
+//! `question` (a question note and a release), `sleep <seconds>`, `waitfile <path>`
+//! (wait, at most 120 s, until that file exists; a scenario writes it),
 //! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
 //! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `stretch <tokens>` (such a request and the result of a stretch: a session that pauses and wakes), `tool <name> <command>` (a tool call; a `git` command also runs, its output the call's result),
 //! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (a line added to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass`, `verdict fail <lens> <where>
 //! <text>`, `verdict new <lens> <where> <text>` (a fail that clears every earlier finding the
 //! brief lists and raises a new one) or `verdict followup <where> <text>` (a pass with a point
 //! for later), written to `AIQ_VERDICT`. With `exec` as the first argument it prints
-//! Codex's `codex exec --json` lines instead of stream-json.
+//! Codex's `codex exec --json` lines instead of stream-json, and with `CODEX_HOME` set
+//! writes Codex's session file naming the model (`--model`'s, else `gpt-session`).
 
 #![forbid(unsafe_code)]
 
@@ -104,6 +106,24 @@ fn main() {
     if codex {
         println!("{{\"type\":\"thread.started\",\"thread_id\":\"t-{attempt}\"}}");
         println!("{{\"type\":\"turn.started\"}}");
+        // Like Codex, the session file under CODEX_HOME names the model:
+        // `--model`'s, else the one Codex's own config picks.
+        if let Ok(home) = std::env::var("CODEX_HOME") {
+            let model = args
+                .iter()
+                .position(|a| a == "--model")
+                .and_then(|i| args.get(i + 1))
+                .map_or("gpt-session", |m| m.as_str());
+            let day = std::path::Path::new(&home).join("sessions/2026/01/02");
+            let _ = std::fs::create_dir_all(&day);
+            let _ = std::fs::write(
+                day.join(format!("rollout-2026-01-02T00-00-00-t-{attempt}.jsonl")),
+                format!(
+                    "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"t-{attempt}\"}}}}\n\
+                     {{\"type\":\"turn_context\",\"payload\":{{\"model\":\"{model}\"}}}}\n"
+                ),
+            );
+        }
     } else {
         println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
     }
@@ -202,6 +222,14 @@ fn main() {
             ["sleep", s] => {
                 let s: u64 = s.parse().unwrap_or(1);
                 std::thread::sleep(std::time::Duration::from_secs(s));
+            }
+            ["waitfile", p] => {
+                let start = std::time::Instant::now();
+                while !std::path::Path::new(p).exists()
+                    && start.elapsed() < std::time::Duration::from_secs(120)
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
             ["subagent", what @ ..] => {

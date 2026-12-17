@@ -582,6 +582,11 @@ fn a_test_that_passed_on_main_and_fails_on_a_branch() {
          say === Test (Web): FAIL; the last lines ===\n\
          say error: C.Works: the door did not open within 5 s (took 7 s)\n";
     let t = T::tenant("red");
+    // Its door test fails five of these gates on five issues, which the
+    // broken-test rule would call the gate's (tests/scenarios/broken.rs);
+    // this scenario is about suspects and flakes, so that rule is off here.
+    let cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    std::fs::write(t.cfg(), format!("{cfg}broken_test_fails = 0\n")).unwrap();
     // A green gate on main first, as the scenes above leave it.
     let (ok, _) = t.reviewed("Green", &[("ok.txt", "ok\n")], &["test:C.Works"]);
     let o = t.aiq_cfg(&["tick"]);
@@ -822,9 +827,11 @@ fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
     );
     t.ait_ok(&["state", &m, "dropped", "--reason", "test", "--force"]);
 
-    // No memory headroom on this PC (2026-12-14: a gate took it from 77% to
-    // 98% and its tests timed out): the gate waits, uncharged, and runs
-    // once two fresh samples have room again. The samples are seeded.
+    // No memory headroom on this PC, and nothing else of aiq's runs here:
+    // waiting could not free memory, so the gate starts at once and says
+    // why (every gate waited 30 minutes for headroom no job held,
+    // 2026-12-16). Waiting while aiq's own jobs run has its scenarios in
+    // workers.rs. The samples are seeded.
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
     let seed = |mem: f64| {
         let now = std::time::SystemTime::now()
@@ -849,21 +856,23 @@ fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
     let (h, _) = t.reviewed("Headroom", &[("h.txt", "h\n")], &["test:H.Works"]);
     let gates = t.gate_calls().len();
     let o = t.aiq_env(&["tick"], &fast);
-    let r = row(&o, &h);
-    assert_eq!(r["state"], "waiting", "{}", o.stdout);
-    assert!(
-        r["reason"]
-            .as_str()
-            .unwrap()
-            .starts_with("memory in use is 90% (gate_memory_start = 75); the gate waits"),
-        "{}",
-        o.stdout
-    );
-    assert_eq!(t.gate_calls().len(), gates, "no gate ran");
-    assert_eq!(t.issue(&h)["issue"]["state"], "in_review");
-    seed(50.0);
-    let o = t.aiq_env(&["tick"], &fast);
     assert_eq!(row(&o, &h)["state"], "published", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), gates + 1, "the gate ran at once");
+    let started: Vec<String> = db
+        .prepare("SELECT data FROM events WHERE kind = 'gate' AND to_state = 'memory-start'")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(started.len(), 1, "{started:?}");
+    assert!(
+        started[0].contains(
+            "the gate started at memory in use is 90%: nothing else of aiq's runs on this PC"
+        ),
+        "{started:?}"
+    );
+    seed(50.0);
 
     // The gate started with room, then the PC hit a peak: its tests timed
     // out (2026-12-14) or crashed (2026-12-15) beside other errors. The
@@ -963,6 +972,61 @@ fn a_hung_gate_or_a_machine_out_of_memory_is_not_charged() {
             .starts_with("the gate ran out of time twice on the same commit"),
         "{}",
         o.stdout
+    );
+}
+
+#[test]
+fn a_gate_short_of_commit_starts_at_once_when_nothing_of_aiqs_runs() {
+    // A gate alone took free commit from 9 GB to 1 GB, so gates here need
+    // about 10 GB free; the PC never had it, nothing else of aiq's ran, and
+    // every gate waited the full 30 minutes (2026-12-16). Waiting cannot
+    // free memory aiq does not hold: the gate starts at once and says why.
+    let t = T::tenant("commitneed");
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let (from, to) = (now - 900_000, now - 600_000);
+    db.execute(
+        "INSERT INTO jobs(project, kind, state, token, started, ended, data)
+         VALUES ('other', 'gate', 'done', '', ?1, ?2, '{}')",
+        rusqlite::params![from, to],
+    )
+    .unwrap();
+    let sample = |at: i64, free: f64| {
+        db.execute(
+            "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+            rusqlite::params![at, format!(r#"{{"mem": 60, "commit_free_mb": {free}}}"#)],
+        )
+        .unwrap();
+    };
+    for (at, free) in [
+        (from - 30_000, 9_000.0),
+        (from + 60_000, 1_000.0),
+        (from + 180_000, 2_000.0),
+        (to - 10_000, 5_000.0),
+        (now - 61_000, 8_000.0),
+        (now - 1_000, 8_000.0),
+    ] {
+        sample(at, free);
+    }
+    let (h, _) = t.reviewed("Short", &[("s.txt", "s\n")], &["test:S.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &h)["state"], "published", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), 1);
+    let why: String = db
+        .query_row(
+            "SELECT json_extract(data, '$.reason') FROM events
+             WHERE kind = 'gate' AND to_state = 'memory-start'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        why,
+        "the gate started at 7.8 GB of commit free, and gates here have needed 9.8 GB: \
+         nothing else of aiq's runs on this PC, so waiting would not free memory"
     );
 }
 

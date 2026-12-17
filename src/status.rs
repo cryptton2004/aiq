@@ -204,6 +204,9 @@ fn warnings(repo: &Repo, cfg: &Config, checkout: Option<&std::path::Path>) -> Ve
         ));
     }
     out.extend(crate::effort::unset(cfg));
+    if let Ok((words, from)) = crate::ait::resolve(repo, cfg) {
+        out.extend(crate::ait_pin::older_warning(repo, &words, from));
+    }
     let Some(dir) = checkout else { return out };
     let missing: Vec<String> = git::run(dir, &["ls-files", "--deleted", "-z"])
         .map(|r| git::split_z(&r.stdout))

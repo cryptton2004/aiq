@@ -8,10 +8,13 @@
 //!   two fresh samples read memory at or above `gate_memory_start`
 //!   percent, or less free commit (what Windows may still promise to
 //!   programs) than past gates here used: the largest drop in free commit
-//!   during the last [`HISTORY`] local gates, plus 2 GB. After 30 minutes
-//!   of waiting it starts anyway and says so.
-//! - **Builds yield.** While a gate runs on this PC or waits for headroom,
-//!   no new build starts (`gate_memory_start = 0` turns both off).
+//!   during the last [`HISTORY`] local gates, plus 2 GB. It waits only
+//!   while aiq's own jobs run on this PC, since only they can free memory
+//!   aiq controls: with none running it starts at once (every gate waited
+//!   30 minutes for 10 GB that a PC never had free, 2026-12-16). After 30
+//!   minutes of waiting it starts anyway. Either start is an event.
+//! - **Builds yield.** While a gate runs on this PC, starts, or waits for
+//!   headroom, no new build starts (`gate_memory_start = 0` turns both off).
 //! - **Backstop.** A solo red from a gate that ran through a peak anyway
 //!   is the machine's, once per tip ([`machine_red`]).
 
@@ -19,7 +22,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Less free commit than this (MB) is full, whatever the percentage says.
 pub const COMMIT_FLOOR_MB: f64 = 2048.0;
@@ -164,18 +167,11 @@ pub fn gate_busy(cfg: &Config) -> Result<Option<String>> {
         return Ok(None);
     }
     let c = db::open()?;
-    let running: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM jobs WHERE kind = 'gate' AND state = 'running'
-             AND json_extract(data, '$.machine') IS NULL",
-            [],
-            |r| r.get(0),
-        )
-        .db()?;
-    if running > 0 {
-        return Ok(Some(
-            "a gate is running on this PC; no new build starts until it ends".to_string(),
-        ));
+    let running = "a gate is running on this PC; no new build starts until it ends";
+    // Read before the jobs: a gate's starting mark is cleared only after
+    // its job row is written, so one of the two reads always sees it.
+    if !starting(&c, None)?.is_empty() {
+        return Ok(Some(running.to_string()));
     }
     let now = now_i64();
     let mut st = c
@@ -186,6 +182,17 @@ pub fn gate_busy(cfg: &Config) -> Result<Option<String>> {
         .db()?
         .collect::<rusqlite::Result<_>>()
         .db()?;
+    let gates: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE kind = 'gate' AND state = 'running'
+             AND json_extract(data, '$.machine') IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .db()?;
+    if gates > 0 {
+        return Ok(Some(running.to_string()));
+    }
     // "<since> <last asked>": a wait asked about in the last 5 minutes.
     let waiting = waits.iter().any(|w| {
         w.split_whitespace()
@@ -199,22 +206,136 @@ pub fn gate_busy(cfg: &Config) -> Result<Option<String>> {
     }))
 }
 
-/// Why a gate that would run on this PC must wait now, if it must. Also
-/// keeps the wait's start, so after [`STARVE_MS`] the gate starts anyway.
-pub fn hold(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
+/// What [`hold`] says about a gate that would run on this PC.
+pub enum Room {
+    /// It must wait, for this reason.
+    Wait(String),
+    /// It may start: keep this while it starts and runs.
+    Go(Starting),
+}
+
+/// kv key: a gate of this project starting or running on this PC outside a
+/// job row (before its row is written, or the canary): the aiq process's id.
+const STARTING: &str = "gate_starting";
+/// kv key: why a gate admitted on full samples starts, said once it does.
+const ADMIT: &str = "gate_memory_admit";
+
+/// A local gate between its admission and its job row (or the canary's
+/// whole run): builds and other gates see it through [`STARTING`] while
+/// it lives. Dropped, it clears the mark, so a gate that returns before it
+/// starts holds nothing.
+pub struct Starting {
+    project: Option<String>,
+}
+
+impl Starting {
+    /// The gate started (its job row is written when `row` is true): says
+    /// why it started on full samples, if it did, as event `gate`
+    /// `memory-start`, and, with a row, drops the mark the row replaces.
+    pub fn started(&mut self, repo: &Repo, row: bool) -> Result<()> {
+        let Some(project) = self.project.clone() else {
+            return Ok(());
+        };
+        let c = db::open()?;
+        if let Some(why) = db::kv_get(&c, &project, ADMIT)?.filter(|v| !v.is_empty()) {
+            db::kv_set(&c, &project, ADMIT, "")?;
+            let data = serde_json::from_str(&why).unwrap_or_else(|_| json!({"reason": why}));
+            events::append(repo, None, "gate", "memory-start", data)?;
+        }
+        if row {
+            db::kv_set(&c, &project, STARTING, "")?;
+            self.project = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Some(p) = self.project.take()
+            && let Ok(c) = db::open()
+        {
+            let _ = db::kv_set(&c, &p, STARTING, "");
+            let _ = db::kv_set(&c, &p, ADMIT, "");
+        }
+    }
+}
+
+/// The projects (other than `but`) whose gate is starting on this PC, by
+/// a live aiq process. A mark left by a process that died holds nothing.
+fn starting(c: &rusqlite::Connection, but: Option<&str>) -> Result<Vec<String>> {
+    let mut st = c
+        .prepare("SELECT project, value FROM kv WHERE key = ?1 AND value <> ''")
+        .db()?;
+    let marks: Vec<(String, String)> = st
+        .query_map([STARTING], |r| Ok((r.get(0)?, r.get(1)?)))
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    Ok(marks
+        .into_iter()
+        .filter(|(p, pid)| {
+            Some(p.as_str()) != but
+                && pid
+                    .parse::<u32>()
+                    .is_ok_and(|pid| pid == std::process::id() || alive(pid))
+        })
+        .map(|(p, _)| p)
+        .collect())
+}
+
+/// Whether a process with this id runs.
+fn alive(pid: u32) -> bool {
+    if cfg!(windows) {
+        return crate::jobs::may_be_ours(pid, "", "");
+    }
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+/// How many of aiq's own jobs and gates run on this PC now, of any
+/// project, besides `project`'s own gate: only they can free memory aiq
+/// controls. Jobs placed on an agent do not count.
+pub fn aiq_running(project: &str) -> Result<usize> {
+    let c = db::open()?;
+    let jobs: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM jobs WHERE state IN ('starting', 'running')
+             AND json_extract(data, '$.machine') IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .db()?;
+    Ok(usize::try_from(jobs).unwrap_or(0) + starting(&c, Some(project))?.len())
+}
+
+/// Why a gate that would run on this PC must wait now, if it must. It
+/// waits on full or short samples only while aiq's own work runs here
+/// ([`aiq_running`]) and for at most [`STARVE_MS`]; the wait's start is
+/// kept across ticks. An admitted gate gets a [`Starting`] to keep.
+pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
     let limit = cfg.num("gate_memory_start")?;
+    if limit == 0 {
+        return Ok(Room::Go(Starting { project: None }));
+    }
     let c = db::open()?;
     let key = "gate_memory_waiting";
-    if limit == 0 {
-        return Ok(None);
-    }
     let last = last_two()?;
     let now = now_i64();
     let need = need_mb()?;
     let low = need.filter(|n| short(&last, *n, now));
-    if !full(&last, limit, now) && low.is_none() {
+    let go = |why: Option<Value>| -> Result<Room> {
+        // The starting mark goes in before the wait ends, so builds never
+        // see neither.
+        db::kv_set(&c, &repo.project, STARTING, &std::process::id().to_string())?;
+        let why = why.map(|w| w.to_string()).unwrap_or_default();
+        db::kv_set(&c, &repo.project, ADMIT, &why)?;
         db::kv_set(&c, &repo.project, key, "")?;
-        return Ok(None);
+        Ok(Room::Go(Starting {
+            project: Some(repo.project.clone()),
+        }))
+    };
+    if !full(&last, limit, now) && low.is_none() {
+        return go(None);
     }
     // "<since> <last asked>": builds yield to a wait asked about in the
     // last 5 minutes (`gate_busy`); the wait's own clock runs on.
@@ -237,22 +358,21 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
             n / 1024.0
         );
     }
+    let waited_min = (now - since) / 60_000;
+    let others = aiq_running(&repo.project)?;
+    if others == 0 {
+        return go(Some(json!({"waited_min": waited_min, "reason": format!(
+            "the gate started at {what}: nothing else of aiq's runs on this PC, \
+             so waiting would not free memory")})));
+    }
     if now - since >= STARVE_MS {
-        db::kv_set(&c, &repo.project, key, "")?;
-        events::append(
-            repo,
-            None,
-            "gate",
-            "memory-start",
-            json!({"waited_min": (now - since) / 60_000, "reason":
-                format!("the gate started at {what} after waiting 30 min")}),
-        )?;
-        return Ok(None);
+        return go(Some(json!({"waited_min": waited_min, "reason":
+            format!("the gate started at {what} after waiting 30 min")})));
     }
     db::kv_set(&c, &repo.project, key, &format!("{since} {now}"))?;
-    Ok(Some(format!(
-        "{what} (gate_memory_start = {limit}); the gate waits for headroom \
-         (it starts anyway after 30 minutes)"
+    Ok(Room::Wait(format!(
+        "{what} (gate_memory_start = {limit}); the gate waits for headroom while \
+         {others} of aiq's jobs run on this PC (it starts once they end, or after 30 minutes)"
     )))
 }
 

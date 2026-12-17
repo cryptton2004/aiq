@@ -162,6 +162,8 @@ pub fn cmd_add(
     let change = match ait {
         None => home::AitChange::Keep,
         Some("off") => home::AitChange::Clear,
+        // The ait aiq ships, whatever the config or AIT_EXE say.
+        Some("bundled") => home::AitChange::Set(std::path::PathBuf::from("bundled")),
         Some(a) => home::AitChange::Set(ait_program(a)?),
     };
     home::register(&name, &repo.root, weight, change)?;

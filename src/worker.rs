@@ -389,7 +389,17 @@ pub fn last_context(log: &std::path::Path) -> Option<i64> {
 
 fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     let text = std::fs::read_to_string(log).unwrap_or_default();
-    usage_of(&text)
+    let mut u = usage_of(&text);
+    // Codex's output never names its model: its own session file does
+    // (crate::codex_session), so a job is priced by what really ran.
+    if u.2["engine"] == "codex"
+        && let Some(m) = u.2["session_id"]
+            .as_str()
+            .and_then(crate::codex_session::model)
+    {
+        u.2["model"] = json!(m);
+    }
+    u
 }
 
 /// A job's whole token use from its stream-json log. A session that

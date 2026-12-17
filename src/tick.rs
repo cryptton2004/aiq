@@ -12,6 +12,7 @@
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
 use crate::output::{Output, line};
+use crate::tick_text::{empty, text};
 use crate::{integrate, queue};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -52,6 +53,9 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
 /// The integration half of a pass: `{main, results, issues, canary?}`.
 fn integration(repo: &Repo, cfg: &Config) -> Result<Value> {
     not_handed_over()?;
+    if let Some(why) = crate::ait_backoff::active(&repo.project) {
+        return Ok(json!({"main": null, "results": [], "issues": [], "tracker": why}));
+    }
     // Dashboard values set for a while whose time is up: removed, each
     // with one event (the loaded config already ignores them).
     crate::controls::expire(repo, cfg)?;
@@ -78,8 +82,15 @@ fn integration(repo: &Repo, cfg: &Config) -> Result<Value> {
 /// worktrees it swept and the workers' rows.
 fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     not_handed_over()?;
-    if !has_tracker(repo, cfg) {
-        return Ok(json!({"issues": [], "workers": []}));
+    // An idle project (no workers here or on an agent, no open job) is
+    // scheduled only when its sweep is due; a backed-off tracker, never.
+    let off = crate::ait_backoff::active(&repo.project);
+    let idle = || -> Result<bool> {
+        Ok(!crate::isolate::sweep_due(repo, cfg)?
+            && crate::machines::serving(&repo.project)?.is_empty())
+    };
+    if !has_tracker(repo, cfg) || off.is_some() || idle()? {
+        return Ok(json!({"issues": [], "workers": [], "tracker": off}));
     }
     let _one = crate::share::dispatch_lock()?;
     let ait = crate::ait::Ait::new(repo, cfg)?;
@@ -102,84 +113,11 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     Ok(out)
 }
 
-fn text(p: &Value) -> String {
-    let mut t = String::new();
-    for r in p["results"].as_array().into_iter().flatten() {
-        t.push_str(&format!(
-            "{} {} {}",
-            r["state"].as_str().unwrap_or(""),
-            r["sha"]
-                .as_str()
-                .unwrap_or("")
-                .chars()
-                .take(10)
-                .collect::<String>(),
-            line(r["subject"].as_str().unwrap_or(""), 60)
-        ));
-        if let Some(reason) = r["reason"].as_str() {
-            t.push_str(&format!(": {reason}"));
-        }
-        t.push('\n');
-        for p in r["paths"].as_array().into_iter().flatten() {
-            t.push_str(&format!(
-                "  path: {}\n",
-                line(p.as_str().unwrap_or(""), 200)
-            ));
-        }
-    }
-    for r in p["issues"].as_array().into_iter().flatten() {
-        t.push_str(&format!(
-            "{} {}",
-            r["state"].as_str().unwrap_or(""),
-            line(r["issue"].as_str().unwrap_or(""), 40)
-        ));
-        if let Some(reason) = r["reason"].as_str() {
-            t.push_str(&format!(": {}", line(reason, 400)));
-        }
-        if let Some(m) = r["merge"].as_str() {
-            t.push_str(&format!(
-                " (merge {})",
-                m.chars().take(10).collect::<String>()
-            ));
-        }
-        t.push('\n');
-        for c in r["cleanup"].as_array().into_iter().flatten() {
-            t.push_str(&format!("  {}\n", line(c.as_str().unwrap_or(""), 300)));
-        }
-    }
-    for w in p["workers"].as_array().into_iter().flatten() {
-        t.push_str(&format!(
-            "worker {} {}",
-            w["state"].as_str().unwrap_or(""),
-            line(w["issue"].as_str().unwrap_or(""), 40)
-        ));
-        if let Some(r) = w["reason"].as_str() {
-            t.push_str(&format!(": {}", line(r, 300)));
-        }
-        t.push('\n');
-    }
-    if let Some(c) = p["canary"].as_object() {
-        match c.get("reason").and_then(Value::as_str) {
-            Some(r) => t.push_str(&format!("CANARY ALARM: {}\n", line(r, 300))),
-            None => t.push_str("canary: the gate failed the known-bad commit, as it should\n"),
-        }
-    }
-    t
-}
-
-fn empty(p: &Value) -> bool {
-    let n = |k: &str| p[k].as_array().map(Vec::len).unwrap_or(0);
-    let working = p["workers"].as_array().into_iter().flatten().any(|w| {
-        !matches!(
-            w["state"].as_str(),
-            Some("idle" | "skipped" | "dropped" | "note")
-        )
-    });
-    n("results") == 0 && n("issues") == 0 && p["canary"].is_null() && !working
-}
-
 pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
     let p = pass(repo, cfg)?;
+    if let Some(why) = p["tracker"].as_str() {
+        return Err(crate::ait_backoff::refused(why.to_string()));
+    }
     if empty(&p) {
         let idle = p["workers"]
             .as_array()
