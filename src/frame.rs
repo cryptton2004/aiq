@@ -30,7 +30,7 @@ use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::frame_plan::{Plan, parse};
-use crate::{git, jobs, launch, review};
+use crate::{git, launch, review};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -289,11 +289,12 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             let seen = if state == "exited" {
                 crate::faults::Seen::Gone
             } else {
-                crate::faults::look(
+                crate::alive::look(
                     job,
-                    pid.is_some_and(|p| {
-                        jobs::is_ours(p, &token, &program.clone().unwrap_or_default())
-                    }) || (pid.is_none() && now_i64() - started < 60_000),
+                    pid,
+                    &token,
+                    program.as_deref().unwrap_or(""),
+                    started,
                     &d,
                 )?
             };

@@ -69,12 +69,24 @@ impl T {
 impl Server {
     /// One request; the status code and the body.
     pub fn http(&self, method: &str, path: &str, headers: &str, body: &str) -> (u16, String) {
+        self.http_as("127.0.0.1", method, path, headers, body)
+    }
+
+    /// [`Server::http`] with `host` as the Host header.
+    pub fn http_as(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        headers: &str,
+        body: &str,
+    ) -> (u16, String) {
         use std::io::Write;
         let mut s = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.set_read_timeout(Some(TIMEOUT)).unwrap();
         write!(
             s,
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();

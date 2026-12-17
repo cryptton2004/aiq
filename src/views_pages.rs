@@ -320,7 +320,11 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         json!({"name": "tick ms", "label": "tick (longest)", "unit": "ms", "values": pick("tick_ms")}),
                     ],
                 ),
-                peak_users(&s),
+                {
+                    let mut tables = peak_users(&s);
+                    tables.push(crate::steps::slow_table(&s));
+                    tables
+                },
             )
         }
         "agents" => {

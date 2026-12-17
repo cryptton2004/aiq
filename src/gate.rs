@@ -157,6 +157,9 @@ pub type Results = (Vec<String>, Vec<String>, Vec<(String, f64)>, Vec<String>);
 
 /// The optional file of tests the gate retried itself and that passed.
 pub const RETRIED: &str = "flaky-tests.txt";
+/// Optional: the gate's word that the machine failed, not the change
+/// (first line: why). A red with it is not charged.
+pub const ENVIRONMENT: &str = "environment.txt";
 
 /// The results a finished gate step left in `results`: passed, failed and
 /// timed tests, and those the gate's own retry passed. Read the same way
@@ -235,6 +238,7 @@ pub fn run(
     // The evidence check shares this folder: only this step's times count.
     let _ = std::fs::remove_file(results.join(TIMES));
     let _ = std::fs::remove_file(results.join(RETRIED));
+    let _ = std::fs::remove_file(results.join(ENVIRONMENT));
     let mut c = proc::command(&words, gate)?;
     c.env("GATE_RESULTS_DIR", &results);
     if let Some(ait) = crate::ait::program(repo, cfg) {

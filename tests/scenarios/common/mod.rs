@@ -394,6 +394,25 @@ impl T {
             .collect()
     }
 
+    /// The scripted engine's calls once there are at least `n`: a tick
+    /// can report a build started before the engine has written its call.
+    /// Panics after 20 s.
+    pub fn engine_calls_at_least(&self, n: usize) -> Vec<String> {
+        let start = Instant::now();
+        loop {
+            let calls = self.engine_calls();
+            if calls.len() >= n {
+                return calls;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "the engine had {} of {n} calls: {calls:?}",
+                calls.len()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     /// Ticks (with `env`) until `done` holds for a tick's output; panics
     /// after 30 s.
     pub fn tick_until(&self, env: &[(&str, &str)], done: impl Fn(&Out) -> bool) -> Out {

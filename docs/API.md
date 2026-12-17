@@ -70,6 +70,13 @@ listed:
 | `approve-starts` | `aiq approve <ID>` alone lets an issue the approvals file does not cover be built or planned; `then`, `waits_for` and `text` in its answer and the `approve` action's |
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
 | `codex-session-model` | a Codex job's `engine_result.model` is the model Codex's session file names; money, the job page's `model` and the Agents page group by it, falling back to the job's `model` when unknown |
+| `tick-steps` | a tick half of `aiq run` that took 10 s or more writes its row to `run.log` with `ms` and `took_ms` (its steps and `spawn:<program>` waits: the 15 longest); each sample has `tick_steps` (`project`, `half`, `ms`, `took_ms`) for the slowest half since the last sample |
+| `local-host-check` | the 127.0.0.1 dashboard answers `421` unless the request has exactly one Host header, `127.0.0.1`, `localhost` or `[::1]` (with no port or its own) |
+| `test-keys-once` | aiq.db schema 4: each test key is stored once per project (`test_keys`); a gate keeps ids into it; `aiq run` converts older gate rows 10 a minute |
+| `gate-commit-floor` | config key `gate_commit_floor_mb` (default 2048) replaces the fixed 2 GB of free commit in gate admission, the build hold and peak reds |
+| `machine-probe` | on Windows aiq reads the machine itself: the process list, memory, commit, CPU, free disk and the UTC offset (no `tasklist`, no PowerShell) |
+| `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
+| `reproduced-red` | a suspect or memory-peak red that fails the same tests an earlier real run failed on the same issue and commit is charged at once (`gate-red`, reason starts `the same tests failed again on the same commit`) |
 | `broken-tests` | a red whose every failed test fails most recent gates is class `broken`: not charged (`gate-environment`), Waits on me item `Broken test`, events `gate` `broken-test` / `broken-test-cleared`; keys `broken_test_window`, `broken_test_fails` |
 | `bundled-ait` | `aiq version --json` answers `ait` (the ait release aiq ships); a project with no ait of its own uses it (`ait_from: bundled`), after a backup (events `ait` `switched` / `switch-refused`); `project add --ait bundled`; an older project ait is a `status` warning and a Waits on me item `Old ait` |
 | `ait-backoff` | a project whose ait timed out is not asked again for 10 minutes, doubling up to 2 hours (`AIT_BACKOFF`), and shows on Waits on me |
@@ -277,6 +284,57 @@ part of the contract yet.
   such as `default` no longer prices a job whose model is known, which is
   then counted in `unpriced_jobs` until its model has a price. The job
   page's `model` and the Agents page's `model` show it too.
+- **2026-12-17, api 1**: on Windows aiq reads the process list itself
+  (feature `machine-probe`): job liveness, the gate hang check and the top
+  memory users at a peak no longer start `tasklist` or PowerShell. A gate
+  whose process tree holds a process aiq cannot read is never called hung.
+  Top memory names stay without `.exe`. The machine sample (memory,
+  commit, CPU, free disk) and the UTC offset for peak hours are read
+  inside aiq too, with the same fields and units; a reading Windows
+  refuses is `null`, never 0. Windows `cpu` is now the average since the
+  last sample (the first one after a start is `null`), not an instant
+  reading (`null` on a machine with 64 or more logical processors in a
+  group, where Windows may count only part of the machine), and the UTC
+  offset is read at every check instead of hourly.
+  A wait or report whose memory reading is missing says "memory in use is
+  unknown" instead of 0%.
+- **2026-12-17, api 1**: config key `gate_commit_floor_mb` (feature
+  `gate-commit-floor`, default 2048): the free commit (MB) under which
+  memory counts as full, which was fixed at 2 GB.
+- **2026-12-17, api 1**: a project says when a red is its machine's
+  (feature `machine-red-report`). A gate may write `environment.txt` in
+  `GATE_RESULTS_DIR`; its first non-empty line (control characters taken
+  out, at most 200 characters) makes the red class `environment`, before
+  any other class but a hang: not charged, gated again; reason `the gate
+  reported a machine fault: <why>`. New config key `environment_words`:
+  comma-separated words matched, in lower case, in the failing step and
+  its first errors, next to aiq's own list, which is unchanged.
+- **2026-12-17, api 1**: aiq.db schema 4 (feature `test-keys-once`). The
+  tests a gate passed are stored as ids into a new `test_keys` table
+  instead of the whole list per gate (one project's 8,100 test names per
+  gate made aiq.db 245 MB). `aiq run` converts older rows 10 a minute,
+  each in its own short write; rows of either form read the same. The
+  file does not shrink by itself: SQLite reuses the freed room. An older
+  aiq refuses to install over schema 4.
+- **2026-12-17, api 1**: the local dashboard checks the Host header
+  (feature `local-host-check`). A request to the 127.0.0.1 listener whose
+  Host is not `127.0.0.1`, `localhost` or `[::1]` (with no port or the
+  dashboard's own), or that has no Host or more than one, gets `421
+  Misdirected Request` and nothing else. The LAN listener is unchanged.
+- **2026-12-17, api 1**: a slow tick says where its time went (feature
+  `tick-steps`). A half of an `aiq run` tick that took 10 s or more is
+  written to `run.log` even when it did nothing, with `ms` and `took_ms`:
+  milliseconds per step (`queue`, `integrate`, `dispatch`, each job kind,
+  each sweep, ...) and per program aiq waited on (`spawn:git`,
+  `spawn:ait`), the 15 longest. Samples gain `tick_steps`, the slowest
+  half since the last sample. The Machines page lists the slowest of
+  those (10 s or more, up to 20) with their five longest steps.
+- **2026-12-17, api 1**: a red that repeats on the same change is the
+  change's (feature `reproduced-red`). A red that would be a suspect or a
+  memory-peak red, and fails exactly the set of tests an earlier real run
+  (alone or in a batch) failed on the same issue at the same commit, is
+  charged at once: cause `gate-red`, reason `the same tests failed again on
+  the same commit of <id> (<tests>): ...`.
 - **2026-12-16, api 1**: broken tests (feature `broken-tests`). New config
   keys `broken_test_window` (10) and `broken_test_fails` (5, 0 is off). A
   red whose every failed test failed at least `broken_test_fails` of the

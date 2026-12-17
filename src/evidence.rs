@@ -73,7 +73,10 @@ pub(crate) fn passed(repo: &Repo, id: &str) -> Result<(Vec<String>, Vec<String>)
         })
         .db()?;
     let list = |k: &str| serde_json::from_str::<Vec<String>>(k).unwrap_or_default();
-    Ok(keys.map(|(p, f)| (list(&p), list(&f))).unwrap_or_default())
+    match keys {
+        Some((p, f)) => Ok((crate::passed::decode(&c, &repo.project, &p)?, list(&f))),
+        None => Ok(Default::default()),
+    }
 }
 
 /// The keys of the criteria that do not hold against `passed`.

@@ -29,6 +29,9 @@ pub fn finish(
 ) -> Result<Option<Vec<Value>>> {
     let mut rows = Vec::new();
     let mut stopped: Vec<String> = Vec::new();
+    // What the gate's run changed (a new submission, a review) is read
+    // anew, never from before it (crate::memo).
+    crate::memo::forget();
     for l in links {
         let id = &l.m.id;
         let now = match integrate::authority(ait, repo, cfg, id)? {

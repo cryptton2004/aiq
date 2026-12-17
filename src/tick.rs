@@ -39,8 +39,8 @@ fn not_handed_over() -> Result<()> {
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
     // Integration failing never skips scheduling: its error is a row.
     let mut out =
-        integration(repo, cfg).or_else(|e| crate::isolate::integration_error(repo, &e))?;
-    let s = scheduling(repo, cfg)?;
+        half(|| integration(repo, cfg)).or_else(|e| crate::isolate::integration_error(repo, &e))?;
+    let s = half(|| scheduling(repo, cfg))?;
     if let (Some(a), Some(b)) = (out["issues"].as_array_mut(), s["issues"].as_array()) {
         a.extend(b.iter().cloned());
     }
@@ -48,6 +48,12 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Value> {
         out["workers"] = s["workers"].clone();
     }
     Ok(out)
+}
+
+/// Each half of a tick reads git and ait once per question (crate::memo);
+/// nothing read in one half answers the other.
+fn half(f: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    crate::memo::scope(f)
 }
 
 /// The integration half of a pass: `{main, results, issues, canary?}`.
@@ -58,19 +64,19 @@ fn integration(repo: &Repo, cfg: &Config) -> Result<Value> {
     }
     // Dashboard values set for a while whose time is up: removed, each
     // with one event (the loaded config already ignores them).
-    crate::controls::expire(repo, cfg)?;
-    let q = queue::tick(repo, cfg)?;
+    crate::steps::time("expire", || crate::controls::expire(repo, cfg))?;
+    let q = crate::steps::time("queue", || queue::tick(repo, cfg))?;
     // While the host role is being handed over, no gate starts.
     let draining = crate::migrate::holding()?.is_some();
     let issues = if has_tracker(repo, cfg) && !draining {
-        let rows = integrate::pass(repo, cfg)?;
-        crate::outcome::watchdog(repo, cfg)?;
+        let rows = crate::steps::time("integrate", || integrate::pass(repo, cfg))?;
+        crate::steps::time("watchdog", || crate::outcome::watchdog(repo, cfg))?;
         rows
     } else {
         Vec::new()
     };
-    let canary = crate::canary::maybe(repo, cfg)?;
-    let main = crate::publish::main_sha(repo, cfg)?;
+    let canary = crate::steps::time("canary", || crate::canary::maybe(repo, cfg))?;
+    let main = crate::steps::time("main_sha", || crate::publish::main_sha(repo, cfg))?;
     let mut out = json!({"main": main, "results": q["results"], "issues": issues});
     if let Some(c) = canary {
         out["canary"] = c;
@@ -92,7 +98,7 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     if !has_tracker(repo, cfg) || off.is_some() || idle()? {
         return Ok(json!({"issues": [], "workers": [], "tracker": off}));
     }
-    let _one = crate::share::dispatch_lock()?;
+    let _one = crate::steps::time("dispatch_lock", crate::share::dispatch_lock)?;
     let ait = crate::ait::Ait::new(repo, cfg)?;
     // One `ait list` for the whole pass (crate::ait_snap).
     let _snap = crate::ait_snap::begin(ait.tracker());
@@ -104,8 +110,8 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
         crate::isolate::swept(repo, &swept)?;
         rows.extend(swept);
     }
-    crate::trials::markers(repo, cfg)?;
-    let workers = crate::dispatch::pass(repo, cfg)?;
+    crate::steps::time("markers", || crate::trials::markers(repo, cfg))?;
+    let workers = crate::steps::time("dispatch", || crate::dispatch::pass(repo, cfg))?;
     let out = json!({"issues": rows, "workers": workers});
     if let Ok(c) = crate::db::open() {
         let _ = crate::db::kv_set(&c, &repo.project, START_REASONS, &reasons(&out));
@@ -197,12 +203,24 @@ pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) 
         return;
     }
     let now = crate::events::now_i64().to_string();
+    let began = std::time::Instant::now();
+    let _ = crate::steps::take();
     let ran = if gate_half {
-        integration(repo, cfg)
+        half(|| integration(repo, cfg))
     } else {
-        scheduling(repo, cfg)
+        half(|| scheduling(repo, cfg))
     };
+    let half_name = if gate_half {
+        "integration"
+    } else {
+        "scheduling"
+    };
+    let ms = began.elapsed().as_millis() as i64;
+    let took = crate::steps::take();
+    crate::steps::offer(&repo.project, half_name, ms, &took);
+    let slow = ms >= crate::steps::slow_ms();
     if !gate_half
+        && !slow
         && ran
             .as_ref()
             .is_ok_and(|p| p["workers"] == json!([]) && p["issues"] == json!([]))
@@ -229,13 +247,14 @@ pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) 
     if !gate_half && let Ok(c) = crate::db::open() {
         let _ = crate::db::kv_set(&c, &repo.project, "last_tick", &now);
     }
-    if row.get("error").is_some() || !empty(&row) {
-        let half = if gate_half {
-            "integration"
-        } else {
-            "scheduling"
-        };
-        crate::runlog::write(&repo.project, half, &row);
+    if slow {
+        // A slow half says which steps took the time (crate::steps).
+        let mut logged = row.clone();
+        logged["took_ms"] = took;
+        logged["ms"] = json!(ms);
+        crate::runlog::write(&repo.project, half_name, &logged);
+    } else if row.get("error").is_some() || !empty(&row) {
+        crate::runlog::write(&repo.project, half_name, &row);
     }
     let mut out = std::io::stdout().lock();
     if json_mode {
@@ -357,6 +376,8 @@ pub fn cmd_run(
             // A failed sample is said on stderr (aiq run's log), at most
             // once per 15 minutes: an event would need the same aiq.db.
             let mut said: Option<std::time::Instant> = None;
+            // The CPU baseline belongs to this sampler alone.
+            let mut cpu: crate::probe::CpuBase = None;
             loop {
                 if crate::migrate::moved().ok().flatten().is_some() {
                     sh.stop.store(true, relaxed);
@@ -364,8 +385,13 @@ pub fn cmd_run(
                 let owned = sh.now_cfg();
                 let now_cfg: Vec<(&Repo, Config)> =
                     owned.iter().map(|(r, c)| (r, c.clone())).collect();
+                // Older gate rows move to stored-once test keys, a few
+                // at a time (crate::passed).
+                if let Ok(c) = crate::db::open() {
+                    let _ = crate::passed::convert_some(&c);
+                }
                 let ms = sh.longest.load(relaxed);
-                match crate::telemetry::sample(&now_cfg, ms, sh.stop) {
+                match crate::telemetry::sample(&now_cfg, ms, sh.stop, &mut cpu) {
                     Ok(true) => {
                         // Only a written sample starts a new longest tick
                         // (unless a longer one ended meanwhile).

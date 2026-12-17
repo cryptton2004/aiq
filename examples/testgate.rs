@@ -7,12 +7,14 @@
 //! failed-tests.txt), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
 //! and fail `<path>` when that file is in the tree it runs on), `redunless
 //! <path> <key>` (exit 1 and fail `<key>` unless that file is in the tree),
+//! `redwith <path> <key>` (exit 1 and fail `<key>` when that file is in the tree),
 //! `nocite <key>` (exit 1 as a gate that finds no such test, when the
 //! criteria cite that key), `times N` (test-times.txt with `Times.T1`..`Times.TN`
 //! at `i.5` seconds each, plus lines a reader must skip), `sleep N`
 //! (seconds, at most 30, before it ends), `waitfile <path>` (wait, at most
 //! 30 s, until that file exists), `say <text>` (a line of the
-//! gate's output, as a real gate names its failing step). By default every cited test is
+//! gate's output, as a real gate names its failing step), `machine <why>`
+//! (environment.txt: the machine failed, not the change). By default every cited test is
 //! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
 //! was given.
 //!
@@ -68,6 +70,11 @@ fn main() {
             println!("{text}");
             continue;
         }
+        if let Some(why) = l.strip_prefix("machine ") {
+            let _ = std::fs::create_dir_all(&results);
+            let _ = std::fs::write(results.join("environment.txt"), format!("{why}\n"));
+            continue;
+        }
         let mut w = l.split_whitespace();
         match (w.next(), w.next()) {
             (Some("exit"), Some(n)) => code = n.parse().unwrap_or(1),
@@ -111,6 +118,10 @@ fn main() {
                 code = 1;
                 pass = false;
                 println!("FAIL Cited tests (exit 1)\n=== Cited tests: FAIL\nno such test: {k}");
+            }
+            (Some("redwith"), Some(p)) if std::path::Path::new(p).exists() => {
+                code = 1;
+                failed.push(w.next().unwrap_or(p).to_string());
             }
             (Some("redunless"), Some(p)) if !std::path::Path::new(p).exists() => {
                 code = 1;

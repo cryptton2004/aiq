@@ -8,7 +8,7 @@
 //!   two fresh samples read memory at or above `gate_memory_start`
 //!   percent, or less free commit (what Windows may still promise to
 //!   programs) than past gates here used: the largest drop in free commit
-//!   during the last [`HISTORY`] local gates, plus 2 GB. It waits only
+//!   during the last [`HISTORY`] local gates, plus the commit floor. It waits only
 //!   while aiq's own jobs run on this PC, since only they can free memory
 //!   aiq controls: with none running it starts at once (every gate waited
 //!   30 minutes for 10 GB that a PC never had free, 2026-12-16). After 30
@@ -24,8 +24,11 @@ use crate::error::Result;
 use crate::events::{self, now_i64};
 use serde_json::{Value, json};
 
-/// Less free commit than this (MB) is full, whatever the percentage says.
-pub const COMMIT_FLOOR_MB: f64 = 2048.0;
+/// Less free commit than this (MB) is full, whatever the percentage says:
+/// `gate_commit_floor_mb` (0 turns the floor off).
+pub fn floor_mb(cfg: &Config) -> Result<f64> {
+    Ok(cfg.num("gate_commit_floor_mb")? as f64)
+}
 /// How old a sample may be and still hold anything (ms).
 pub const FRESH_MS: i64 = 3 * 60_000;
 /// How long a gate waits for headroom before it starts anyway (ms).
@@ -54,19 +57,22 @@ pub fn last_two() -> Result<Vec<Sample>> {
 /// Whether both samples are fresh and full: memory at or above `limit`
 /// percent, or free commit under the floor. Missing or old samples are
 /// never full, so a stopped sampler holds nothing.
-pub fn full(last: &[Sample], limit: u64, now: i64) -> bool {
+pub fn full(last: &[Sample], limit: u64, floor: f64, now: i64) -> bool {
     let one = |(at, mem, free): &Sample| {
         now - at < FRESH_MS
-            && (mem.is_some_and(|m| m >= limit as f64) || free.is_some_and(|f| f < COMMIT_FLOOR_MB))
+            && (mem.is_some_and(|m| m >= limit as f64) || free.is_some_and(|f| f < floor))
     };
     last.len() == 2 && last.iter().all(one)
 }
 
 /// How a sample reads, for a reason: `memory in use is 91%` and, when
 /// commit is short, `, 1.2 GB of commit free`.
-pub fn reads(s: &Sample) -> String {
-    let mut t = format!("memory in use is {:.0}%", s.1.unwrap_or(0.0));
-    if let Some(f) = s.2.filter(|f| *f < COMMIT_FLOOR_MB) {
+pub fn reads(s: &Sample, floor: f64) -> String {
+    let mut t = match s.1 {
+        Some(m) => format!("memory in use is {m:.0}%"),
+        None => "memory in use is unknown".to_string(),
+    };
+    if let Some(f) = s.2.filter(|f| *f < floor) {
         t.push_str(&format!(", {:.1} GB of commit free", f / 1024.0));
     }
     t
@@ -79,7 +85,7 @@ pub const HISTORY: usize = 10;
 /// commit during the last [`HISTORY`] finished gates on this PC, plus the
 /// floor. A gate counts only when [`drop_in`] can measure it and no other
 /// gate on this PC overlapped it. `None` with no such gate yet.
-pub fn need_mb() -> Result<Option<f64>> {
+pub fn need_mb(floor: f64) -> Result<Option<f64>> {
     let c = db::open()?;
     let mut st = c
         .prepare(
@@ -111,10 +117,7 @@ pub fn need_mb() -> Result<Option<f64>> {
             .db()?;
         drops.extend(drop_in(&free, from, to));
     }
-    Ok(drops
-        .into_iter()
-        .reduce(f64::max)
-        .map(|d| d + COMMIT_FLOOR_MB))
+    Ok(drops.into_iter().reduce(f64::max).map(|d| d + floor))
 }
 
 /// How far before a gate's start its baseline sample may be (ms).
@@ -321,7 +324,8 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
     let key = "gate_memory_waiting";
     let last = last_two()?;
     let now = now_i64();
-    let need = need_mb()?;
+    let floor = floor_mb(cfg)?;
+    let need = need_mb(floor)?;
     let low = need.filter(|n| short(&last, *n, now));
     let go = |why: Option<Value>| -> Result<Room> {
         // The starting mark goes in before the wait ends, so builds never
@@ -334,7 +338,7 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
             project: Some(repo.project.clone()),
         }))
     };
-    if !full(&last, limit, now) && low.is_none() {
+    if !full(&last, limit, floor, now) && low.is_none() {
         return go(None);
     }
     // "<since> <last asked>": builds yield to a wait asked about in the
@@ -350,7 +354,7 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
         (Some(s), Some(asked)) if now - asked < STARVE_MS => s,
         _ => now,
     };
-    let mut what = reads(&last[0]);
+    let mut what = reads(&last[0], floor);
     if let Some(n) = low {
         what = format!(
             "{:.1} GB of commit free, and gates here have needed {:.1} GB",
@@ -382,9 +386,9 @@ pub const PEAK: f64 = 95.0;
 /// The worst memory reading on this PC while the gate of `tree` ran (and
 /// the minute before it, what it started on; never one after it ended),
 /// when it was a peak: memory at or above [`PEAK`]
-/// or under 2 GB of commit free. Read from the gate's own record and the
+/// or free commit under the floor. Read from the gate's own record and the
 /// samples, so a cached red replays the same answer.
-pub fn peak_during(project: &str, tree: &str) -> Result<Option<String>> {
+pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<String>> {
     let c = db::open()?;
     let row: Option<(i64, i64)> = rusqlite::OptionalExtension::optional(c.query_row(
         "SELECT seconds, finished FROM gates WHERE project = ?1 AND tree = ?2",
@@ -409,7 +413,7 @@ pub fn peak_during(project: &str, tree: &str) -> Result<Option<String>> {
         .db()?
         .collect::<rusqlite::Result<_>>()
         .db()?;
-    Ok(worst(&samples))
+    Ok(worst(&samples, floor))
 }
 
 /// How a red that [`machine_red`] gave to the machine starts.
@@ -427,9 +431,10 @@ pub fn machine_red(
     tip: &str,
     tree: &str,
     failed: &[String],
+    floor: f64,
     passing: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<Option<String>> {
-    let Some(peak) = peak_during(&repo.project, tree)? else {
+    let Some(peak) = peak_during(&repo.project, tree, floor)? else {
         return Ok(None);
     };
     if !failed.is_empty() && passing()?.len() < failed.len() {
@@ -448,19 +453,27 @@ pub fn machine_red(
 }
 
 /// The worst peak reading among `samples`, as a reason says it.
-pub fn worst(samples: &[Sample]) -> Option<String> {
-    let peak =
-        |s: &&Sample| s.1.is_some_and(|m| m >= PEAK) || s.2.is_some_and(|f| f < COMMIT_FLOOR_MB);
+pub fn worst(samples: &[Sample], floor: f64) -> Option<String> {
+    let peak = |s: &&Sample| s.1.is_some_and(|m| m >= PEAK) || s.2.is_some_and(|f| f < floor);
     samples
         .iter()
         .filter(peak)
         .max_by(|a, b| a.1.unwrap_or(0.0).total_cmp(&b.1.unwrap_or(0.0)))
-        .map(reads)
+        .map(|s| reads(s, floor))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unread_memory_reading_says_unknown_never_zero() {
+        assert_eq!(reads(&(0, None, None), 2048.0), "memory in use is unknown");
+        assert_eq!(
+            reads(&(0, Some(91.4), Some(900.0)), 2048.0),
+            "memory in use is 91%, 0.9 GB of commit free"
+        );
+    }
 
     #[test]
     fn a_gate_waits_only_on_two_fresh_full_samples() {
@@ -469,33 +482,44 @@ mod tests {
         assert!(full(
             &[s(1_000, 80.0, None), s(61_000, 76.0, None)],
             75,
+            2048.0,
             now
         ));
         // One sample under the limit, or an old one: no wait.
         assert!(!full(
             &[s(1_000, 80.0, None), s(61_000, 70.0, None)],
             75,
+            2048.0,
             now
         ));
         assert!(!full(
             &[s(1_000, 80.0, None), s(400_000, 80.0, None)],
             75,
+            2048.0,
             now
         ));
-        assert!(!full(&[s(1_000, 80.0, None)], 75, now));
+        assert!(!full(&[s(1_000, 80.0, None)], 75, 2048.0, now));
         // Commit short with memory under the limit: full.
         let short = [s(1_000, 60.0, Some(900.0)), s(61_000, 61.0, Some(1_500.0))];
-        assert!(full(&short, 75, now));
+        assert!(full(&short, 75, 2048.0, now));
         assert_eq!(
-            reads(&short[0]),
+            reads(&short[0], 2048.0),
             "memory in use is 60%, 0.9 GB of commit free"
         );
+        // A lower floor: 1.5 GB free is no longer short.
+        assert!(!full(&short, 75, 1024.0, now));
+        assert!(!full(&short, 75, 0.0, now));
         // The worst peak while a gate ran, if there was one.
         let run = [s(0, 88.0, None), s(0, 98.0, None), s(0, 96.0, None)];
-        assert_eq!(worst(&run).as_deref(), Some("memory in use is 98%"));
-        assert_eq!(worst(&run[..1]), None);
+        assert_eq!(worst(&run, 2048.0).as_deref(), Some("memory in use is 98%"));
+        assert_eq!(worst(&run[..1], 2048.0), None);
         // Unknown readings hold nothing.
-        assert!(!full(&[(now, None, None), (now - 1, None, None)], 75, now));
+        assert!(!full(
+            &[(now, None, None), (now - 1, None, None)],
+            75,
+            2048.0,
+            now
+        ));
     }
 
     #[test]

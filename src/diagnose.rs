@@ -94,6 +94,15 @@ pub fn diagnose(log: &Path, results: Option<&Path>, strip: &str) -> Diagnosis {
     diagnose_text(&text, listed, strip)
 }
 
+/// The gate's own word that the machine, not the change, failed: the first
+/// non-empty line of `environment.txt` beside its results, cut to 200
+/// characters with control characters taken out.
+pub fn reported(results: Option<&Path>) -> Option<String> {
+    let text = std::fs::read_to_string(results?.join(crate::gate::ENVIRONMENT)).ok()?;
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(line.chars().filter(|c| !c.is_control()).take(200).collect())
+}
+
 pub fn diagnose_text(text: &str, listed: Option<String>, strip: &str) -> Diagnosis {
     let lines: Vec<&str> = text.lines().collect();
     let step = listed

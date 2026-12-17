@@ -11,7 +11,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{git, integrate, jobs};
+use crate::{git, integrate};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -105,13 +105,8 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     let rid = j.issue.as_str();
     let parent = j.data["parent"].as_str().unwrap_or("");
     let alive = j.state != "exited"
-        && crate::faults::look(
-            j.id,
-            j.pid
-                .is_some_and(|p| jobs::is_ours(p, &j.token, &j.program))
-                || (j.pid.is_none() && now_i64() - j.started < 60_000),
-            &j.data,
-        )? != crate::faults::Seen::Gone;
+        && crate::alive::look(j.id, j.pid, &j.token, &j.program, j.started, &j.data)?
+            != crate::faults::Seen::Gone;
     if alive {
         return Ok(
             json!({"issue": rid, "kind": "verify", "parent": parent, "job": j.id,

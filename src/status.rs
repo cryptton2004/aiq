@@ -10,7 +10,7 @@ use crate::queue;
 use serde_json::{Value, json};
 
 pub fn cmd_status(repo: &Repo, cfg: &Config) -> Result<Output> {
-    status(repo, cfg, true)
+    crate::memo::scope(|| status(repo, cfg, true))
 }
 
 /// The publish queue, each entry with its verdict (`held`, `behind`, ...);

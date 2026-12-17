@@ -14,7 +14,6 @@ use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
 use crate::output::Output;
 use serde_json::json;
-use std::time::Duration;
 
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
@@ -107,38 +106,19 @@ fn offset(repo: &Repo) -> Result<i64> {
         let (at, off) = v.split_once(' ')?;
         Some((at.parse::<i64>().ok()?, parse_offset(off)?))
     });
+    // Windows reads the offset in-process, so it is read every time;
+    // elsewhere `date` is a process launch, kept for an hour.
     if let Some((at, off)) = kept
+        && !cfg!(windows)
         && now_i64() - at < 3_600_000
     {
         return Ok(off);
     }
-    let (prog, args): (&str, &[&str]) = if cfg!(windows) {
-        (
-            "powershell",
-            &["-NoProfile", "-Command", "(Get-Date).ToString('zzz')"],
-        )
-    } else {
-        ("date", &["+%z"])
-    };
-    // Bounded: a stuck shell must not stall a tick or a sample. A failed
-    // lookup keeps the last offset read.
-    let mut cmd = std::process::Command::new(prog);
-    cmd.args(args);
-    let scratch = crate::home::dir()?.join("tmp");
-    let out = crate::proc::output_within(cmd, Some(Duration::from_secs(10)), &scratch);
-    let text = match &out {
-        Ok(Some(o)) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
-        _ => String::new(),
-    };
+    let (text, why) = local_offset();
     let Some(off) = parse_offset(&text) else {
         if let Some((_, off)) = kept {
             return Ok(off);
         }
-        let why = match out {
-            Err(e) => e.message,
-            Ok(None) => "it took more than 10 seconds".to_string(),
-            Ok(Some(_)) => format!("it said '{text}'"),
-        };
         return Err(
             AiqError::config(format!("could not read the local time zone: {why}"))
                 .next("set AIQ_UTC_OFFSET (for example +01:00) for aiq run"),
@@ -151,6 +131,42 @@ fn offset(repo: &Repo) -> Result<i64> {
         &format!("{} {text}", now_i64()),
     )?;
     Ok(off)
+}
+
+/// The OS's UTC offset now as `+HH:MM` (or `+HHMM`), and why when it
+/// could not be read. Windows asks the OS inside aiq; elsewhere `date`,
+/// bounded, because `time`'s own lookup is restricted on Unix.
+pub(crate) fn local_offset() -> (String, String) {
+    #[cfg(windows)]
+    {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        match crate::probe::bounded(crate::probe::Kind::Offset, deadline, || {
+            crate::win::utc_offset_minutes().ok()
+        }) {
+            Some(m) => (m.to_string(), String::new()),
+            None => (
+                String::new(),
+                "Windows refused it or took more than 5 seconds".into(),
+            ),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new("date");
+        cmd.arg("+%z");
+        let Ok(scratch) = crate::home::dir().map(|h| h.join("tmp")) else {
+            return (String::new(), "aiq's home cannot be found".into());
+        };
+        match crate::proc::output_within(cmd, Some(std::time::Duration::from_secs(10)), &scratch) {
+            Ok(Some(o)) => {
+                let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                let why = format!("it said '{t}'");
+                (t, why)
+            }
+            Ok(None) => (String::new(), "it took more than 10 seconds".into()),
+            Err(e) => (String::new(), e.message),
+        }
+    }
 }
 
 fn parse_offset(s: &str) -> Option<i64> {

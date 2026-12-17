@@ -185,6 +185,15 @@ fn rounds(
             break;
         }
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
+            // A batch red is evidence for each member at its own tip
+            // (crate::repro): the same red on one of them later is a repeat.
+            if let jobs::Outcome::Red { failed, class, .. } = &outcome {
+                let tips: Vec<(String, String)> = links
+                    .iter()
+                    .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))
+                    .collect();
+                crate::repro::seen(repo, &tips, failed, class)?;
+            }
             // Split: the oldest alone, then the rest.
             let why = match &outcome {
                 jobs::Outcome::Red { msg, .. } | jobs::Outcome::EvidenceFailed(msg) => msg.clone(),
@@ -221,11 +230,11 @@ fn rounds(
                 rows.push(integrate::hold(ait, repo, &last.m.id, &msg, true)?);
             }
             jobs::Outcome::Red {
-                msg,
-                class,
+                mut msg,
+                mut class,
                 failed,
                 explained,
-                ..
+                diag,
             } => {
                 let m = last.m;
                 if let Some(why) = crate::mainred::after_red(
@@ -243,6 +252,23 @@ fn rounds(
                     rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
                     break;
                 }
+                // The same tests failed on an earlier real run of this same
+                // change: no second free retry (crate::repro).
+                let one = [m.id.clone()];
+                if class != crate::redgate::Class::Branch
+                    && crate::repro::eligible(&class)
+                    && crate::redgate::others(&diag, &one).is_none()
+                    && crate::repro::again(repo, &m.id, &m.auth.tip, &failed)?
+                {
+                    msg = format!(
+                        "the same tests failed again on the same commit of {} ({}): {msg}",
+                        m.id,
+                        failed.join(", ")
+                    );
+                    class = crate::redgate::Class::Branch;
+                }
+                let tip = [(m.id.clone(), m.auth.tip.clone())];
+                crate::repro::seen(repo, &tip, &failed, &class)?;
                 if class != crate::redgate::Class::Branch
                     && let Some(row) = crate::redgate::not_charged(
                         repo,

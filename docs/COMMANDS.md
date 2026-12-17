@@ -73,7 +73,8 @@ own config.
 | `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, the ait aiq ships, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
-| `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung. A hung gate is gated again at once and charged to nobody; `0` turns the check off |
+| `environment_words` | none; comma-separated words that, in a red gate's failing step or first errors, mean the machine failed, not the change (not charged, gated again). Added to aiq's own list |
+| `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung (looked at every quarter of it, at most every 2 minutes; on Windows aiq reads the process tree itself, and a tree with a process it cannot read is never called still). A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
 | `check.<name>` | none; a check of the project's own (a script that fails when, say, a label is left in comments). A criterion cites it as `check:<name>` (names: letters, digits, `-`, `_`, at most 40). When the builder stops, aiq runs each cited check on the committed tip in a fresh checkout (`<worktrees>/check-<ID>`), with `AIQ_ISSUE`, `AIQ_TIP` and `AIQ_BASE` (where the branch left main) set, under `gate_timeout_minutes`: a failing one sends the work back before a review is spent; one that cannot run is recorded (event `check` `error`) and left to the reviewer, never charged. The review brief says which checks passed on the change it reads, under "Proved by the project's checks". The build and plan briefs list the checks |
 | `task_branch` | `task/{id}` |
@@ -106,8 +107,9 @@ own config.
 | `fault_retries` | `2`; how many times aiq restarts an issue's build, review or planning worker lost to its own fault or the machine's (a vanished worker, an engine aiq could not start) before it parks the issue as an aiq fault |
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
-| `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, or less than 2 GB of commit free, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). While a gate runs on this PC, the lower of this and `gate_memory_start` applies. Missing or old samples hold nothing. `0` turns it off |
-| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less than 2 GB of commit free, or less free commit than past gates here used (the largest drop in free commit during the last 10 gates on this PC, plus 2 GB), but only while aiq's own jobs (of any project, not on an agent) run on this PC, since only they can free memory aiq controls: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom while K of aiq's jobs run on this PC ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. With nothing of aiq's running it starts at once, and after 30 minutes of waiting it starts anyway; either start is an event `gate` `memory-start` saying why. The gate canary waits the same way. While a gate runs on this PC, is starting, waits for headroom, or the gate canary runs, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or under 2 GB of commit free) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A batch's red at a peak is split as any red and spends no member's free retry. `0` turns admission and the build wait off |
+| `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, or less free commit than `gate_commit_floor_mb`, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). While a gate runs on this PC, the lower of this and `gate_memory_start` applies. Missing or old samples hold nothing. `0` turns it off |
+| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less free commit than `gate_commit_floor_mb`, or less free commit than past gates here used (the largest drop in free commit during the last 10 gates on this PC, plus `gate_commit_floor_mb`), but only while aiq's own jobs (of any project, not on an agent) run on this PC, since only they can free memory aiq controls: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom while K of aiq's jobs run on this PC ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. With nothing of aiq's running it starts at once, and after 30 minutes of waiting it starts anyway; either start is an event `gate` `memory-start` saying why. The gate canary waits the same way. While a gate runs on this PC, is starting, waits for headroom, or the gate canary runs, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or free commit under `gate_commit_floor_mb`) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A batch's red at a peak is split as any red and spends no member's free retry. `0` turns admission and the build wait off |
+| `gate_commit_floor_mb` | `2048`; free commit (MB) under which this PC's memory counts as full, whatever the percentage says: gates wait (`gate_memory_start`), builds hold (`memory_hold`) and a single issue's red at such a reading is the machine's. Commit belongs to the PC, so set the same value in every project on it. `0` turns the floor off; the need learned from past gates still applies. Gates on an agent PC are not held by memory |
 | `stop_advice` | none; the advice a builder stopped twice gets when aiq starts it once more in a fresh session instead of asking you (unset: a second stop waits on you) |
 | `stop_retries` | `1` (fresh sessions with `stop_advice` per issue before a stop waits on you; your answer on the issue starts the count again) |
 | `goal` | none; one line put at the top of every brief |
@@ -176,11 +178,16 @@ A few more keys (`log_days`, ...) are accepted but not used yet.
 Shared by every project on the machine: `AIQ_HOME` if set, else
 `%LOCALAPPDATA%\aiq` (Windows), else `$XDG_DATA_HOME/aiq` or
 `~/.local/share/aiq`. It holds `projects.cfg` (the registry), `aiq.db` (the
-event log, jobs, the gate cache, kv; SQLite in WAL mode, numbered
-migrations), `run.lock` and `heartbeat`. `logs/run.log` holds one JSON
+event log, jobs, the gate cache with each test name stored once, kv;
+SQLite in WAL mode, numbered migrations), `run.lock` and `heartbeat`. `logs/run.log` holds one JSON
 line for every tick of `aiq run` that did something or failed (the same
 rows the console shows), so they are kept when `aiq run` runs with no
-console (Task Scheduler); it rolls over at 5 MB to `run.1.log` and
+console (Task Scheduler). On Windows, whether each worker still runs is
+read from one process list per tick (bounded at 15 s); a list that cannot
+be read never counts a worker as gone. A half of a tick that took 10 s or more is
+always written, with `ms` and `took_ms` (how long each step and each
+program aiq waited on took), and each sample keeps the slowest half as
+`tick_steps`. It rolls over at 5 MB to `run.1.log` and
 `run.2.log`.
 
 ### `aiq install`
@@ -640,7 +647,9 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    writes `passed-tests.txt`, optionally `failed-tests.txt`,
    `test-times.txt` and `flaky-tests.txt`: one test key per line, tests
    that failed and passed on the gate's own retry, kept on the `gate`
-   event as `gate_flaky` and listed on the Gate page, reporting only),
+   event as `gate_flaky` and listed on the Gate page, reporting only; and
+   `environment.txt`, whose first line says the machine failed, not the
+   change: such a red is class environment, not charged),
    `GATE_CITED_TESTS` (the cited tests, space-separated), `AIQ_ISSUE`,
    `AIQ_BASE`, `AIQ_TIP`, and `AIT_EXE` (the project's ait, from
    `--ait` or the config's `ait`, when it names one program file, so a gate
@@ -686,7 +695,7 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      clears it. A red on this PC whose failing step's only failures are
      timeouts (`Timeout expired`, `The wait operation timed out`, ...; no
      other exception, no assertion quoting one) while memory reached 95% or
-     commit free fell under 2 GB during the gate is suspected the
+     commit free fell under `gate_commit_floor_mb` during the gate is suspected the
      machine's too and handled the same way; a real slow query fails again
      with headroom and is then charged;
    - **a known flake** (every failing test failed before on a tree that
@@ -707,6 +716,13 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      issue closed by hand): not charged, handled like the machine's
      (`gate-environment`, gated again after 15, 30, then 60 minutes; from
      the second in a row a `gate` item asks the owner to fix those issues);
+   - **a repeat on the same change**: a red that would be a suspect or a
+     memory-peak red (below) and fails exactly the set of tests an earlier
+     real run failed on the same issue at the same commit (alone or in a
+     batch; a red read again from the cache is not another run) is the
+     branch's at once, with the reason `the same tests failed again on the
+     same commit of <id> (<tests>)`. Only branch, suspect and peak reds are
+     that evidence; a known flake keeps its own rule;
    - **a broken test** (every failing test failed at least
      `broken_test_fails` (5) of the project's last `broken_test_window` (10)
      real gate runs, this one included, on at least two runs that share no
@@ -948,7 +964,7 @@ workers; nobody needs to be at the PC.
   on the same engine and model: any other build starts a new session.
 - **A worker that vanished** (a crash, a reboot, an aiq update) is aiq's
   fault, not the work's. One look that does not find its process is not
-  proof (on Windows `tasklist` can fail and a pid can be reused): the job
+  proof (the process list can fail to read and a pid can be reused): the job
   stays `building` and is looked at again on a later tick, at least half a
   minute later; a second miss makes it gone. If the job still holds the
   issue's claim, it is marked `aiq_error` (event `build`/`aiq-error`, or
@@ -1780,7 +1796,9 @@ again. No model is called; main is never touched.
 
 The dashboard, on `http://127.0.0.1:<port>/` (default 7420; `--port 0`
 picks a free one). The first line it prints is `{"url": ...}`; it runs until
-stopped.
+stopped. It answers only requests addressed to `127.0.0.1`, `localhost` or
+`[::1]` (the Host header); any other name gets `421`, so a web page cannot
+reach it by pointing its own name at this PC.
 
 **From other devices (`--lan`).** The plain dashboard stays on 127.0.0.1;
 `--lan` also serves the same page and buttons over HTTPS (TLS 1.3) on
@@ -2113,7 +2131,8 @@ A marker on the dashboard's charts (a new prompt, a model change), with an
 optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
 paused, breaker) once a minute for the charts and the Machines page, on a
-thread of its own. A sample takes at most about 30 seconds: the machine
+thread of its own. The Machines page also lists slow ticks (10 s or more,
+slowest first) with the five steps that took most of their time. A sample takes at most about 30 seconds: the machine
 first (CPU, memory, commit and free disk, from one OS call of at most
 20 s; when memory in use is 90% or more, at most once per 10 minutes, also
 the 15 process names using the most memory, grouped by name, with no

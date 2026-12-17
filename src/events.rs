@@ -14,6 +14,24 @@ pub fn now_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
+        .saturating_add(test_clock_ms())
+}
+
+/// How far a scenario has moved aiq's clock ahead, in milliseconds:
+/// `AIQ_TEST_CLOCK_MS`, so a scene that needs time to pass (a usage
+/// limit's reset) jumps over it instead of racing a real window. Debug
+/// builds only, like a test hook should be; a release build ignores it.
+fn test_clock_ms() -> u128 {
+    if !cfg!(debug_assertions) {
+        return 0;
+    }
+    static OFFSET: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *OFFSET.get_or_init(|| {
+        std::env::var("AIQ_TEST_CLOCK_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
 }
 
 pub fn now_i64() -> i64 {

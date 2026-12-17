@@ -706,25 +706,22 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
 }
 
 #[test]
-fn a_limit_or_an_early_exit_pauses_or_stops_a_build_without_charging_it() {
-    let t = T::tenant("resume");
-    // A minute lasts 300 ms here, so "no output for 2 minutes" is 0.6 s.
+fn a_build_stopped_by_the_usage_limit_waits_for_the_reset_and_carries_on() {
+    let t = T::tenant("usage");
     let fast = [("AIQ_TEST_MINUTE_MS", "300")];
-    // boot_budget is above the fresh session's start-up (175) and below
-    // the resume's first request, which replays the history (90,175).
-    // Items this scene leaves waiting on the owner must not hold its later
-    // builds: the needs-you hold has its own scenario.
     t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
 
     // The plan usage limit (the 2026-12-02 overnight stall): a build that
     // dies on it is paused until the reset, not counted as a stop and not
     // sent to the owner; while the limit holds nothing is launched and
-    // status says why; after the reset it carries on.
+    // status says why; after the reset it carries on. The reset is an
+    // hour away and the scene moves aiq's clock past it, so no step races
+    // a real window (a 5 s one lapsed before status ran on a slow PC).
     let resets = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs()
-        + 5;
+        + 3600;
     std::fs::write(
         t.dir.join("engine.ctl"),
         format!("on 1 build usage 200000\non 1 build limit {resets}\n"),
@@ -734,14 +731,19 @@ fn a_limit_or_an_early_exit_pauses_or_stops_a_build_without_charging_it() {
     let o = t.tick_until(&fast, |o| state(o, &u) == "paused");
     let why = worker(&o, &u).unwrap()["reason"].as_str().unwrap();
     assert!(why.contains("usage limit"), "{why}");
-    let calls = t.engine_calls().len();
+    let calls = t.engine_calls_at_least(1).len();
     let o = t.aiq_cfg(&["status"]);
     let idle = o.json["idle"].as_str().unwrap_or("");
     assert!(idle.contains("usage limit is reached"), "{}", o.stdout);
     let o = t.aiq_env(&["tick"], &fast);
     assert_eq!(t.engine_calls().len(), calls, "{}", o.stdout);
-    t.tick_until(&fast, |o| state(o, &u) == "resumed");
-    let calls = t.engine_calls();
+
+    let later = [
+        ("AIQ_TEST_MINUTE_MS", "300"),
+        ("AIQ_TEST_CLOCK_MS", "3700000"),
+    ];
+    t.tick_until(&later, |o| state(o, &u) == "resumed");
+    let calls = t.engine_calls_at_least(calls + 1);
     let last = calls.last().unwrap();
     assert!(
         last.starts_with(&format!("issue={u} attempt=2 session=aiq-build-{u} ")),
@@ -755,7 +757,18 @@ fn a_limit_or_an_early_exit_pauses_or_stops_a_build_without_charging_it() {
     assert!(brief.contains("This is a new session"), "{brief}");
     assert!(brief.contains("usage limit stopped it"), "{brief}");
     assert_ne!(t.issue(&u)["issue"]["state"], "blocked");
-    t.ait_ok(&["state", &u, "dropped", "--reason", "test", "--force"]);
+}
+
+#[test]
+fn a_time_limit_or_an_early_exit_pauses_or_stops_a_build_without_charging_it() {
+    let t = T::tenant("resume");
+    // A minute lasts 300 ms here, so "no output for 2 minutes" is 0.6 s.
+    let fast = [("AIQ_TEST_MINUTE_MS", "300")];
+    // boot_budget is above the fresh session's start-up (175) and below
+    // the resume's first request, which replays the history (90,175).
+    // Items this scene leaves waiting on the owner must not hold its later
+    // builds: the needs-you hold has its own scenario.
+    t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
 
     // A build stopped at its time limit (2026-12-14: one ran 150 minutes
     // with no commit, then 150 more). One that committed in that run gets

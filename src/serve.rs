@@ -230,6 +230,15 @@ pub struct Req {
 }
 
 impl Req {
+    /// Every value of the header `name`, in order.
+    pub fn all(&self, name: &str) -> Vec<&str> {
+        self.headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+            .collect()
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -294,6 +303,7 @@ pub fn send<S: Write>(s: &mut S, code: u16, kind: &str, extra: &str, body: &[u8]
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        421 => "Misdirected Request",
         _ => "Error",
     };
     let head = format!(
@@ -305,11 +315,38 @@ pub fn send<S: Write>(s: &mut S, code: u16, kind: &str, extra: &str, body: &[u8]
     let _ = s.write_all(body);
 }
 
+/// Whether the Host headers name this PC's own dashboard: exactly one,
+/// `127.0.0.1`, `localhost` or `[::1]`, with no port or `port`.
+fn local_host(hosts: &[&str], port: u16) -> bool {
+    let [host] = hosts else {
+        return false;
+    };
+    let host = host.trim().to_ascii_lowercase();
+    let (name, p) = match host.rsplit_once(':') {
+        Some((n, p)) if !n.is_empty() && !p.contains(']') => (n, Some(p)),
+        _ => (host.as_str(), None),
+    };
+    matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+        && p.is_none_or(|p| p.parse::<u16>().ok() == Some(port))
+}
+
 fn handle(h: &Here, mut s: TcpStream) -> Option<()> {
     s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
     s.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
     let req = read(&mut s, false)?;
     let port = h.port;
+    // A page on another site that points its own name at 127.0.0.1 (DNS
+    // rebinding) sends its name as Host: it gets nothing.
+    if !local_host(&req.all("host"), port) {
+        send(
+            &mut s,
+            421,
+            "text/plain",
+            "",
+            b"this dashboard answers only as 127.0.0.1 or localhost",
+        );
+        return Some(());
+    }
     let origin_ok = req.header("origin").is_none_or(|o| {
         o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}")
     });
@@ -460,5 +497,36 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
             crate::views_work::act(&repo, &cfg, &body, req.lan)
         }
         _ => Err(AiqError::new("NOT_FOUND", "no such route")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_host;
+
+    #[test]
+    fn only_this_pcs_own_names_reach_the_dashboard() {
+        let ok = |h: &[&str]| local_host(h, 7420);
+        for h in [
+            "127.0.0.1",
+            "127.0.0.1:7420",
+            "LOCALHOST:7420",
+            "[::1]",
+            "[::1]:7420",
+        ] {
+            assert!(ok(&[h]), "{h}");
+        }
+        for h in [
+            "evil.test",
+            "evil.test:7420",
+            "127.0.0.1:7421",
+            "127.0.0.1.evil.test",
+            "127.0.0.1:7420, evil.test",
+            "",
+        ] {
+            assert!(!ok(&[h]), "{h}");
+        }
+        assert!(!ok(&[]), "no Host");
+        assert!(!ok(&["127.0.0.1", "evil.test"]), "two Hosts");
     }
 }

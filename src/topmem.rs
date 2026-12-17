@@ -8,8 +8,6 @@
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::Path;
-use std::time::Duration;
 
 /// Memory in use (%) from which a sample names the biggest users.
 pub const PEAK: f64 = 90.0;
@@ -19,38 +17,24 @@ pub const EVERY_MS: i64 = 10 * 60_000;
 const KEEP: usize = 15;
 
 /// The biggest memory users now, by name: `[{name, count, mb}]`, biggest
-/// first; empty when they cannot be read within `limit`.
-pub fn snapshot(dir: &Path, limit: Duration) -> Vec<Value> {
+/// first; empty when they cannot be read by `deadline`.
+pub fn snapshot(deadline: std::time::Instant) -> Vec<Value> {
     let pairs = if cfg!(windows) {
-        windows(dir, limit)
+        windows(deadline)
     } else {
         linux()
     };
     group(pairs)
 }
 
-fn windows(dir: &Path, limit: Duration) -> Vec<(String, f64)> {
-    let log = dir.join("top.log");
-    let words: Vec<String> = vec![
-        "powershell".into(),
-        "-NoProfile".into(),
-        "-Command".into(),
-        "Get-Process | ForEach-Object { \"$($_.ProcessName)`t$($_.PrivateMemorySize64)\" }".into(),
-    ];
-    let ran = crate::proc::command(&words, dir)
-        .and_then(|c| crate::proc::run_logged(c, &log, limit, &mut |_| Ok(())));
-    match ran {
-        Ok(e) if e.code == Some(0) => lines(&std::fs::read_to_string(&log).unwrap_or_default()),
-        _ => Vec::new(),
-    }
-}
-
-/// `name<TAB>bytes` lines.
-pub fn lines(text: &str) -> Vec<(String, f64)> {
-    text.lines()
-        .filter_map(|l| {
-            let (n, b) = l.trim().split_once('\t')?;
-            Some((n.to_string(), b.trim().parse::<f64>().ok()? / 1_048_576.0))
+/// By image name without `.exe`, as the names were always shown.
+fn windows(deadline: std::time::Instant) -> Vec<(String, f64)> {
+    crate::probe::processes_by(crate::probe::Need::Memory, deadline)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| {
+            let name = p.name.strip_suffix(".exe").unwrap_or(&p.name).to_string();
+            Some((name, p.mb?))
         })
         .collect()
 }
@@ -98,9 +82,13 @@ mod tests {
 
     #[test]
     fn a_peak_names_its_biggest_users_by_name() {
-        let text = "MSBuild\t52428800\nMSBuild\t52428800\nchrome\t209715200\nbroken line\n\
-                    Idle\t0\n";
-        let top = group(lines(text));
+        let pairs = [
+            ("MSBuild", 50.0),
+            ("MSBuild", 50.0),
+            ("chrome", 200.0),
+            ("Idle", 0.0),
+        ];
+        let top = group(pairs.iter().map(|(n, m)| (n.to_string(), *m)).collect());
         assert_eq!(top[0], json!({"name": "chrome", "count": 1, "mb": 200.0}));
         assert_eq!(top[1], json!({"name": "MSBuild", "count": 2, "mb": 100.0}));
         assert_eq!(top.len(), 3);

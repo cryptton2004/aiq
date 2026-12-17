@@ -31,7 +31,7 @@ use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::launch::{Resume, launch};
-use crate::{jobs, worker};
+use crate::worker;
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -189,11 +189,8 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     let why = if j.state == "exited" {
         None
     } else {
-        let alive = j
-            .pid
-            .is_some_and(|p| jobs::is_ours(p, &j.token, &j.program))
-            || (j.pid.is_none() && now_i64() - j.started < 60_000);
-        if crate::faults::look(j.id, alive, &j.data)? != crate::faults::Seen::Gone {
+        let seen = crate::alive::look(j.id, j.pid, &j.token, &j.program, j.started, &j.data)?;
+        if seen != crate::faults::Seen::Gone {
             let minutes = (now_i64() - j.started) / 60_000;
             return Ok(json!({"issue": id, "job": j.id, "state": "building",
                 "attempt": j.attempt, "minutes": minutes, "engine": j.data["engine"], "model": j.data["model"]}));

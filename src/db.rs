@@ -99,6 +99,16 @@ const MIGRATIONS: &[&str] = &[
         until_ms INTEGER
     );
     ",
+    // 4: each test key once per project; a gate's passed_keys becomes
+    // `{"ids":[...]}` ids into it (crate::passed)
+    "
+    CREATE TABLE test_keys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project TEXT NOT NULL,
+        key TEXT NOT NULL,
+        UNIQUE(project, key)
+    );
+    ",
 ];
 
 fn dberr(e: rusqlite::Error) -> AiqError {
@@ -306,23 +316,32 @@ fn list(v: &str) -> Vec<String> {
 }
 
 pub fn gate_get(c: &Connection, project: &str, tree: &str) -> Result<Option<GateRow>> {
-    c.query_row(
-        "SELECT result, passed_keys, failed_tests, code, log, charged FROM gates
+    let row = c
+        .query_row(
+            "SELECT result, passed_keys, failed_tests, code, log, charged FROM gates
          WHERE project = ?1 AND tree = ?2",
-        params![project, tree],
-        |r| {
-            Ok(GateRow {
-                result: r.get(0)?,
-                passed: list(&r.get::<_, String>(1)?),
-                failed: list(&r.get::<_, String>(2)?),
-                code: r.get(3)?,
-                log: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
-                charged: r.get::<_, i64>(5)? != 0,
-            })
-        },
-    )
-    .optional()
-    .db()
+            params![project, tree],
+            |r| {
+                Ok(GateRow {
+                    result: r.get(0)?,
+                    passed: Vec::new(),
+                    failed: list(&r.get::<_, String>(2)?),
+                    code: r.get(3)?,
+                    log: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    charged: r.get::<_, i64>(5)? != 0,
+                })
+                .map(|g| (g, r.get::<_, String>(1)))
+            },
+        )
+        .optional()
+        .db()?;
+    match row {
+        Some((mut g, stored)) => {
+            g.passed = crate::passed::decode(c, project, &stored.db()?)?;
+            Ok(Some(g))
+        }
+        None => Ok(None),
+    }
 }
 
 pub fn json_list(v: &[String]) -> String {

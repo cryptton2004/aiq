@@ -1,0 +1,32 @@
+# Replays CI's Linux job and a dry run of the Release workflow in a box
+# sized like CI's ubuntu-latest runner (4 CPUs, 16 GB). From the
+# repository root:
+#   docker compose -f tools/bench/compose.yml run --rm ci
+#   docker compose -f tools/bench/compose.yml run --rm release
+#   (BUMP=minor ... run --rm -e BUMP release for another bump)
+# It needs the pinned ait's Linux build at tmp/ait-linux/ait (the release
+# named in tools/aiq/ait-version, its linux-x64 zip). Results go to
+# tmp/bench/. The Windows CI job and the real release run only on GitHub.
+x-box: &box
+  build: .
+  cpus: 4
+  mem_limit: 16g
+  volumes:
+    - ../..:/work
+    - bench-target:/target
+    - bench-cargo:/root/.cargo/registry
+  environment:
+    CARGO_TARGET_DIR: /target
+    AIQ_SCENARIO_BUDGET: "1"
+    AIT_EXE: /work/tmp/ait-linux/ait
+    BUMP: ${BUMP:-patch}
+services:
+  ci:
+    <<: *box
+    command: ["bash", "tools/bench/ci.sh"]
+  release:
+    <<: *box
+    command: ["bash", "tools/bench/release.sh"]
+volumes:
+  bench-target:
+  bench-cargo:

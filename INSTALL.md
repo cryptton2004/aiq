@@ -128,11 +128,15 @@ itself: it cannot tell a gate's leftover from a process that only looks
 like one. While memory in use stays at or above `memory_hold` (85%), aiq
 starts no new build, and a red whose output says memory ran out is
 charged to nobody. A gate on this PC waits while memory in use stays at
-or above `gate_memory_start` (75%) or under 2 GB of commit is free, but
+or above `gate_memory_start` (75%) or free commit is under `gate_commit_floor_mb` (2048 MB), but
 only while aiq's own jobs run on this PC and could free it (with none
 running it starts at once; it starts anyway after 30 minutes), and while it runs, new builds use that
 lower limit. Commit is what Windows may still promise to programs: a small
 fixed paging file leaves little of it even with memory free.
+
+A red that fails the same tests again on the same commit of a change is
+charged to that change at once, even when the change edited data the test
+reads rather than the test itself.
 
 A test that fails most of your recent gates (`broken_test_fails` of the
 last `broken_test_window` runs, on two issues or more) is treated as the
@@ -146,8 +150,12 @@ line `FAIL <step> (...)` for its failing step, followed by a block
 error in the refusal: a line of the step's output with `error` or `FAIL:`
 in it, else the step's last line that is not a success line, so print the
 failure itself with `error:` (or as the step's last line) rather than only
-a count. aiq and does not charge a red whose output names the
-machine (a database that did not start, a full disk). Optionally set
+a count. aiq does not charge a red whose output names the
+machine (a database that did not start, a full disk). Add your own such
+words with `environment_words` (comma-separated), or have the gate itself
+write the reason to `environment.txt` in `GATE_RESULTS_DIR` when it knows
+the machine failed: that red is not charged and is gated again. Write that
+file only from the gate's own script, never from code a change can edit. Optionally set
 `pregate` to a quick check (a build and a size check) for builders to run
 before they stop, and `test_keys` to a command that prints the test keys
 (as your gate's `passed-tests.txt` writes them) for builders to cite. aiq

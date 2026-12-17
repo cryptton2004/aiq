@@ -291,7 +291,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                 t.main,
                 db::json_list(t.members),
                 if green { "green" } else { "red" },
-                db::json_list(&ran.passed),
+                crate::passed::encode(c, &repo.project, &ran.passed)?,
                 db::json_list(&ran.failed),
                 ran.code,
                 i64::try_from(ran.seconds).unwrap_or(0),
@@ -366,7 +366,16 @@ fn red(
     let mut class = if hung {
         crate::redgate::Class::Hung
     } else {
-        crate::redgate::classify(&diag, failed, &flaky, code.is_none())
+        let words = crate::redwords::configured(&cfg.get("environment_words", ""));
+        let reported = crate::diagnose::reported(results.as_deref());
+        crate::redgate::classify_with(
+            &diag,
+            failed,
+            &flaky,
+            code.is_none(),
+            &words,
+            reported.as_deref(),
+        )
     };
     let changed = changed_paths(repo, t);
     // The failure names a file this change touched (a test whose input is
@@ -384,9 +393,15 @@ fn red(
         && named.is_none()
         && t.members.len() == 1
         && local_gate(repo, t.tree)?
-        && let Some(why) = crate::gatemem::machine_red(repo, t.id, t.tip, t.tree, failed, || {
-            passing_on_main(repo, cfg, failed, &changed)
-        })?
+        && let Some(why) = crate::gatemem::machine_red(
+            repo,
+            t.id,
+            t.tip,
+            t.tree,
+            failed,
+            crate::gatemem::floor_mb(cfg)?,
+            || passing_on_main(repo, cfg, failed, &changed),
+        )?
     {
         class = crate::redgate::Class::Environment(why);
     }
@@ -467,7 +482,10 @@ fn passing_on_main(
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?
         .iter()
-        .flat_map(|p| serde_json::from_str::<Vec<String>>(p).unwrap_or_default())
+        .map(|p| crate::passed::decode(&c, &repo.project, p))
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .flatten()
         .collect();
     Ok(failed
         .iter()
@@ -528,18 +546,10 @@ pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
 /// reused pid is never taken for the job.
 pub fn is_ours(pid: u32, token: &str, program: &str) -> bool {
     if cfg!(windows) {
-        let image = std::path::Path::new(program)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        let listed = Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .stdin(Stdio::null())
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
-            .unwrap_or_default();
-        let image = image.trim_end_matches(".exe");
-        return !image.is_empty() && listed.contains(&format!("\"{image}"));
+        // A fresh, bounded list: an unreadable one is "not ours", so it
+        // never leads to a kill (crate::alive).
+        return crate::alive::list(false)
+            .is_some_and(|procs| crate::alive::image_matches(&procs, pid, program));
     }
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let want = format!("AIQ_JOB_TOKEN={token}");
@@ -553,12 +563,8 @@ pub fn may_be_ours(pid: u32, token: &str, program: &str) -> bool {
     if !cfg!(windows) {
         return is_ours(pid, token, program);
     }
-    Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-        .stdin(Stdio::null())
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&format!("\"{pid}\"")))
-        .unwrap_or(false)
+    // Bounded; an unreadable list counts as running, so an update waits.
+    crate::alive::list(true).is_none_or(|procs| procs.iter().any(|(p, _)| *p == pid))
 }
 
 /// Stops `pid` and its children if it is still the job's process

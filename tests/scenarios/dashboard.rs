@@ -82,3 +82,36 @@ fn every_over_time_chart_says_when_and_in_what_unit() {
         "{per}"
     );
 }
+
+/// 2026-12-17 audit: a web page that points its own name at 127.0.0.1
+/// (DNS rebinding) could read the dashboard's API. Only this PC's own
+/// names are answered.
+#[test]
+fn the_dashboard_answers_only_under_this_pcs_own_name() {
+    let t = T::tenant("hostcheck");
+    let root = t.repo.to_string_lossy().to_string();
+    assert_eq!(t.aiq(&["project", "add", &root, "--name", "demo"]).code, 0);
+    let s = t.serve();
+    let (code, body) = s.http_as("evil.test", "GET", "/api/demo/bridge_core", "", "");
+    assert_eq!(code, 421, "{body}");
+    assert!(!body.contains("\"project\""), "{body}");
+    // A write under another name is refused before it does anything.
+    let (code, _) = s.http_as(
+        "evil.test",
+        "POST",
+        "/api/demo/action",
+        "X-Aiq: 1\r\nContent-Type: application/json\r\n",
+        r#"{"do": "set", "key": "batch_max", "value": "7"}"#,
+    );
+    assert_eq!(code, 421);
+    let all = s.json("/api/demo/settings");
+    assert!(!all.to_string().contains("\"7\""), "{all}");
+    let (code, _) = s.http_as(
+        &format!("localhost:{}", s.port),
+        "GET",
+        "/api/demo/bridge_core",
+        "",
+        "",
+    );
+    assert_eq!(code, 200);
+}

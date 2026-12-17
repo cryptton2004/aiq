@@ -1,8 +1,6 @@
 //! Git through its command line (never a git library).
 
 use crate::error::{AiqError, Result};
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -20,67 +18,58 @@ impl Run {
     }
 }
 
-type Memo = HashMap<(PathBuf, Vec<String>), Run>;
-
-thread_local! {
-    /// Inside [`remembered`]: the answers of read-only git calls so far.
-    static MEMO: RefCell<Option<Memo>> = const { RefCell::new(None) };
-}
-
-/// Runs `f` with this thread's read-only git calls answered once each:
-/// one dashboard read asks the same things in several places, and each
-/// git start costs tens of ms on Windows. Any other git call forgets them.
+/// Runs `f` with this thread's read-only git calls answered once each
+/// (crate::memo): one dashboard read asks the same things in several
+/// places, and each git start costs tens of ms on Windows.
 pub fn remembered<T>(f: impl FnOnce() -> T) -> T {
-    if MEMO.with(|m| m.borrow().is_some()) {
-        return f();
-    }
-    struct Forget;
-    impl Drop for Forget {
-        fn drop(&mut self) {
-            MEMO.with(|m| *m.borrow_mut() = None);
-        }
-    }
-    MEMO.with(|m| *m.borrow_mut() = Some(HashMap::new()));
-    let _forget = Forget;
-    f()
+    crate::memo::git_scope(f)
 }
 
-/// Calls that only read the repository.
+/// Calls that only read the repository. `status` is left out: it is how
+/// aiq asks what the owner has changed in a checkout, which a person can
+/// change at any moment.
 fn reads(args: &[&str]) -> bool {
     match args.first() {
-        Some(&("rev-parse" | "for-each-ref" | "show" | "log" | "ls-files")) => true,
+        Some(
+            &("rev-parse" | "for-each-ref" | "show" | "log" | "ls-files" | "ls-tree" | "cat-file"
+            | "rev-list" | "merge-base"),
+        ) => true,
+        Some(&"diff") => !args.iter().any(|a| a.starts_with("--output")),
         Some(&"worktree") => args.get(1) == Some(&"list"),
+        // `symbolic-ref [-q] [--short] <name>` reads; with a target it writes.
+        Some(&"symbolic-ref") => {
+            !args.iter().any(|a| matches!(*a, "-d" | "--delete"))
+                && args[1..].iter().filter(|a| !a.starts_with('-')).count() == 1
+        }
         _ => false,
     }
 }
 
 /// Runs `git <args>` in `dir`. A git that cannot start is an error; a git
-/// that exits non-zero is returned with `ok = false`.
+/// that exits non-zero is returned with `ok = false`. Inside a memo scope
+/// a read asked again is answered from memory, and any other call forgets
+/// what was read (crate::memo).
 pub fn run(dir: &Path, args: &[&str]) -> Result<Run> {
-    if MEMO.with(|m| m.borrow().is_none()) {
-        return start(dir, args);
-    }
-    let key = (
-        dir.to_path_buf(),
-        args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
-    );
     if !reads(args) {
-        MEMO.with(|m| m.borrow_mut().as_mut().map(HashMap::clear));
+        crate::memo::forget_git();
         return start(dir, args);
     }
-    if let Some(r) = MEMO.with(|m| m.borrow().as_ref().and_then(|m| m.get(&key).cloned())) {
+    if let Some(r) = crate::memo::git_get(dir, args) {
         return Ok(r);
     }
     let r = start(dir, args)?;
-    MEMO.with(|m| {
-        if let Some(m) = m.borrow_mut().as_mut() {
-            m.insert(key, r.clone());
-        }
-    });
+    crate::memo::git_put(dir, args, &r);
     Ok(r)
 }
 
 fn start(dir: &Path, args: &[&str]) -> Result<Run> {
+    let t = std::time::Instant::now();
+    let r = start_now(dir, args);
+    crate::steps::spawned("git", t);
+    r
+}
+
+fn start_now(dir: &Path, args: &[&str]) -> Result<Run> {
     let out = Command::new("git")
         .arg("-c")
         .arg("core.quotepath=off")
@@ -278,27 +267,29 @@ mod tests {
 mod memo_tests {
     use super::*;
 
-    fn kept() -> usize {
-        MEMO.with(|m| m.borrow().as_ref().map_or(0, HashMap::len))
-    }
-
     #[test]
     fn reads_are_kept_within_a_read_and_forgotten_after_a_write() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let args = ["rev-parse", "--is-bare-repository"];
+        let kept = || crate::memo::git_get(dir, &args).is_some();
         run(dir, &args).unwrap();
-        assert_eq!(kept(), 0, "nothing is kept outside a scope");
+        assert!(!kept(), "nothing is kept outside a scope");
         remembered(|| {
             let a = run(dir, &args).unwrap();
+            assert!(kept(), "the next answer comes from memory");
             let b = run(dir, &args).unwrap();
             assert_eq!(a.stdout, b.stdout);
-            assert_eq!(kept(), 1, "the second answer came from memory");
             // `git var` is not a read the memo knows: it forgets them all.
             run(dir, &["var", "GIT_EDITOR"]).unwrap();
-            assert_eq!(kept(), 0);
+            assert!(!kept());
+            run(dir, &args).unwrap();
         });
-        assert!(MEMO.with(|m| m.borrow().is_none()), "the scope ends with f");
+        remembered(|| assert!(!kept(), "the scope ends with f"));
         assert!(reads(&["worktree", "list"]) && !reads(&["worktree", "add"]));
+        assert!(reads(&["merge-base", "--is-ancestor"]) && reads(&["diff", "--quiet"]));
+        assert!(!reads(&["diff", "--output=x"]) && reads(&["symbolic-ref", "-q", "HEAD"]));
+        assert!(!reads(&["symbolic-ref", "HEAD", "refs/heads/x"]));
+        assert!(!reads(&["symbolic-ref", "--delete", "HEAD"]));
         assert!(!reads(&["status"]) && !reads(&["fetch"]));
     }
 }
