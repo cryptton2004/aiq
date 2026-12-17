@@ -67,7 +67,7 @@ CI runs the same gate on `windows-latest`, the platform aiq runs on.
 - Stable toolchain, edition 2024. `#![forbid(unsafe_code)]` in every crate.
 - No `unwrap()`, `expect()` or `panic!` in non-test code: return errors. Errors surface as `{"error":{"code","message","retryable"}}` with ait's exit codes (docs/COMMANDS.md); a refusal says what to run next (`NEXT: ...`).
 - Keep it simple and synchronous. No async runtime unless the owner approves one.
-- **Dependencies: only ait's approved crates** — `serde_json` today; `rusqlite` (feature `bundled`) when aiq.db arrives (S3). Adding, upgrading or changing features of any crate needs the owner's explicit approval. Versions are pinned by `Cargo.lock`, which stays committed. A local `vendor/` folder with `.cargo/config.toml` (offline builds) is allowed as a cache but is never committed. A Dependabot pull request counts as such a request: the owner merges it, or tells an agent to.
+- **Dependencies: only the owner-approved crates** — `serde_json`, `rusqlite` (feature `bundled`) and `rustls` (ring backend, for `aiq serve --lan` and agents). Adding, upgrading or changing features of any crate needs the owner's explicit approval. Versions are pinned by `Cargo.lock`, which stays committed. A local `vendor/` folder with `.cargo/config.toml` (offline builds) is allowed as a cache but is never committed. A Dependabot pull request counts as such a request: the owner merges it, or tells an agent to.
 - Git is driven through the `git` command line, not a git library. ait is driven only through its CLI with `--json`; aiq never opens ait's database.
 - Each source file stays under 600 lines.
 

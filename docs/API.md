@@ -71,6 +71,7 @@ listed:
 | `gate-flaky-file` | the gate's optional `flaky-tests.txt`; the `gate` event's `gate_flaky`; the Gate page's "Passed on the gate's own retry" table (reporting only) |
 | `codex-session-model` | a Codex job's `engine_result.model` is the model Codex's session file names; money, the job page's `model` and the Agents page group by it, falling back to the job's `model` when unknown |
 | `tick-steps` | a tick half of `aiq run` that took 10 s or more writes its row to `run.log` with `ms` and `took_ms` (its steps and `spawn:<program>` waits: the 15 longest); each sample has `tick_steps` (`project`, `half`, `ms`, `took_ms`) for the slowest half since the last sample |
+| `local-host-check` | the 127.0.0.1 dashboard answers `421` to a request whose Host header is not `127.0.0.1`, `localhost` or `[::1]` (with no port or its own) |
 | `reproduced-red` | a suspect or memory-peak red that fails the same tests an earlier real run failed on the same issue and commit is charged at once (`gate-red`, reason starts `the same tests failed again on the same commit`) |
 | `broken-tests` | a red whose every failed test fails most recent gates is class `broken`: not charged (`gate-environment`), Waits on me item `Broken test`, events `gate` `broken-test` / `broken-test-cleared`; keys `broken_test_window`, `broken_test_fails` |
 | `bundled-ait` | `aiq version --json` answers `ait` (the ait release aiq ships); a project with no ait of its own uses it (`ait_from: bundled`), after a backup (events `ait` `switched` / `switch-refused`); `project add --ait bundled`; an older project ait is a `status` warning and a Waits on me item `Old ait` |
@@ -279,6 +280,12 @@ part of the contract yet.
   such as `default` no longer prices a job whose model is known, which is
   then counted in `unpriced_jobs` until its model has a price. The job
   page's `model` and the Agents page's `model` show it too.
+- **2026-12-17, api 1**: the local dashboard checks the Host header
+  (feature `local-host-check`). A request to the 127.0.0.1 listener whose
+  Host is not `127.0.0.1`, `localhost` or `[::1]` (with no port or the
+  dashboard's own) gets `421 Misdirected Request` and nothing else. A
+  request with no Host header is still answered. The LAN listener is
+  unchanged.
 - **2026-12-17, api 1**: a slow tick says where its time went (feature
   `tick-steps`). A half of an `aiq run` tick that took 10 s or more is
   written to `run.log` even when it did nothing, with `ms` and `took_ms`:

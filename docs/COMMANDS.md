@@ -1790,7 +1790,9 @@ again. No model is called; main is never touched.
 
 The dashboard, on `http://127.0.0.1:<port>/` (default 7420; `--port 0`
 picks a free one). The first line it prints is `{"url": ...}`; it runs until
-stopped.
+stopped. It answers only requests addressed to `127.0.0.1`, `localhost` or
+`[::1]` (the Host header); any other name gets `421`, so a web page cannot
+reach it by pointing its own name at this PC.
 
 **From other devices (`--lan`).** The plain dashboard stays on 127.0.0.1;
 `--lan` also serves the same page and buttons over HTTPS (TLS 1.3) on

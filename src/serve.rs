@@ -294,6 +294,7 @@ pub fn send<S: Write>(s: &mut S, code: u16, kind: &str, extra: &str, body: &[u8]
         401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
+        421 => "Misdirected Request",
         _ => "Error",
     };
     let head = format!(
@@ -305,11 +306,39 @@ pub fn send<S: Write>(s: &mut S, code: u16, kind: &str, extra: &str, body: &[u8]
     let _ = s.write_all(body);
 }
 
+/// Whether `host` (the Host header) names this PC's own dashboard:
+/// `127.0.0.1`, `localhost` or `[::1]`, with no port or `port`. A request
+/// without one (not a browser) is let through.
+fn local_host(host: Option<&str>, port: u16) -> bool {
+    let Some(host) = host else {
+        return true;
+    };
+    let host = host.trim().to_ascii_lowercase();
+    let (name, p) = match host.rsplit_once(':') {
+        Some((n, p)) if !n.is_empty() && !p.contains(']') => (n, Some(p)),
+        _ => (host.as_str(), None),
+    };
+    matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+        && p.is_none_or(|p| p.parse::<u16>().ok() == Some(port))
+}
+
 fn handle(h: &Here, mut s: TcpStream) -> Option<()> {
     s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
     s.set_write_timeout(Some(Duration::from_secs(10))).ok()?;
     let req = read(&mut s, false)?;
     let port = h.port;
+    // A page on another site that points its own name at 127.0.0.1 (DNS
+    // rebinding) sends its name as Host: it gets nothing.
+    if !local_host(req.header("host"), port) {
+        send(
+            &mut s,
+            421,
+            "text/plain",
+            "",
+            b"this dashboard answers only as 127.0.0.1 or localhost",
+        );
+        return Some(());
+    }
     let origin_ok = req.header("origin").is_none_or(|o| {
         o == format!("http://127.0.0.1:{port}") || o == format!("http://localhost:{port}")
     });
@@ -460,5 +489,33 @@ fn route(h: &Here, req: &Req, parts: &[&str], range: &str) -> Result<Value> {
             crate::views_work::act(&repo, &cfg, &body, req.lan)
         }
         _ => Err(AiqError::new("NOT_FOUND", "no such route")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_host;
+
+    #[test]
+    fn only_this_pcs_own_names_reach_the_dashboard() {
+        for ok in [
+            None,
+            Some("127.0.0.1"),
+            Some("127.0.0.1:7420"),
+            Some("LOCALHOST:7420"),
+            Some("[::1]"),
+            Some("[::1]:7420"),
+        ] {
+            assert!(local_host(ok, 7420), "{ok:?}");
+        }
+        for bad in [
+            Some("evil.test"),
+            Some("evil.test:7420"),
+            Some("127.0.0.1:7421"),
+            Some("127.0.0.1.evil.test"),
+            Some(""),
+        ] {
+            assert!(!local_host(bad, 7420), "{bad:?}");
+        }
     }
 }
