@@ -80,6 +80,52 @@ pub fn take_slowest() -> Option<Value> {
         .map(|(_, v)| v)
 }
 
+/// The Machines page's table of the window's slowest tick halves (10 s
+/// or more), slowest first, each with its five longest steps.
+pub fn slow_table(samples: &[(i64, Value)]) -> Value {
+    let mut slow: Vec<(i64, &Value)> = samples
+        .iter()
+        .filter(|(_, d)| {
+            d["tick_steps"]["ms"]
+                .as_i64()
+                .is_some_and(|ms| ms >= SLOW_MS)
+        })
+        .map(|(at, d)| (*at, &d["tick_steps"]))
+        .collect();
+    slow.sort_by_key(|(at, s)| (std::cmp::Reverse(s["ms"].as_i64()), *at));
+    let rows: Vec<Value> = slow
+        .iter()
+        .take(20)
+        .map(|(at, s)| {
+            let mut steps: Vec<(&String, i64)> = s["took_ms"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter_map(|(k, v)| Some((k, v.as_i64()?)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            steps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+            let named = steps
+                .iter()
+                .take(5)
+                .map(|(k, ms)| format!("{k} {:.1} s", *ms as f64 / 1000.0))
+                .collect::<Vec<_>>()
+                .join(", ");
+            json!([
+                crate::holds::clock(*at),
+                s["project"],
+                s["half"],
+                format!("{:.1}", s["ms"].as_i64().unwrap_or(0) as f64 / 1000.0),
+                named
+            ])
+        })
+        .collect();
+    json!({"title": "Slow ticks (10 s or more) and where their time went",
+        "columns": ["Time", "Project", "Half", "Seconds", "Longest steps"],
+        "rows": rows})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +158,27 @@ mod tests {
         assert_eq!(s["ms"], 30);
         assert_eq!(s["half"], "integration");
         assert!(take_slowest().is_none());
+    }
+
+    #[test]
+    fn the_slow_ticks_table_lists_slow_halves_slowest_first() {
+        let sample = |ms: i64, took: Value| {
+            json!({"tick_steps": {"project": "demo",
+            "half": "scheduling", "ms": ms, "took_ms": took}})
+        };
+        let s = vec![
+            (
+                1,
+                sample(12_000, json!({"spawn:ait": 9_000, "dispatch": 11_000})),
+            ),
+            (2, sample(3_000, json!({"queue": 2_000}))),
+            (3, sample(40_000, json!({"integrate": 39_000}))),
+            (4, json!({"tick_ms": 5})),
+        ];
+        let t = slow_table(&s);
+        let rows = t["rows"].as_array().cloned().unwrap_or_default();
+        assert_eq!(rows.len(), 2, "{t}");
+        assert_eq!(rows[0][3], "40.0");
+        assert_eq!(rows[1][4], "dispatch 11.0 s, spawn:ait 9.0 s");
     }
 }

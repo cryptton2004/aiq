@@ -308,7 +308,8 @@ part of the contract yet.
   milliseconds per step (`queue`, `integrate`, `dispatch`, each job kind,
   each sweep, ...) and per program aiq waited on (`spawn:git`,
   `spawn:ait`), the 15 longest. Samples gain `tick_steps`, the slowest
-  half since the last sample.
+  half since the last sample. The Machines page lists the slowest of
+  those (10 s or more, up to 20) with their five longest steps.
 - **2026-12-17, api 1**: a red that repeats on the same change is the
   change's (feature `reproduced-red`). A red that would be a suspect or a
   memory-peak red, and fails exactly the set of tests an earlier real run

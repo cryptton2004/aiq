@@ -2130,7 +2130,8 @@ A marker on the dashboard's charts (a new prompt, a model change), with an
 optional span. `aiq run` also samples the machine (CPU, memory, free disk,
 worker processes, tick time) and each project (builds, waiting, ready,
 paused, breaker) once a minute for the charts and the Machines page, on a
-thread of its own. A sample takes at most about 30 seconds: the machine
+thread of its own. The Machines page also lists slow ticks (10 s or more,
+slowest first) with the five steps that took most of their time. A sample takes at most about 30 seconds: the machine
 first (CPU, memory, commit and free disk, from one OS call of at most
 20 s; when memory in use is 90% or more, at most once per 10 minutes, also
 the 15 process names using the most memory, grouped by name, with no
