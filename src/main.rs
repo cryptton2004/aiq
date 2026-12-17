@@ -72,6 +72,8 @@ mod lean;
 mod leftovers;
 mod lenses;
 mod listkeys;
+#[cfg(windows)]
+mod machine_win;
 mod machines;
 mod mainred;
 mod measures;

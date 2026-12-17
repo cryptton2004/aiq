@@ -73,7 +73,8 @@ listed:
 | `tick-steps` | a tick half of `aiq run` that took 10 s or more writes its row to `run.log` with `ms` and `took_ms` (its steps and `spawn:<program>` waits: the 15 longest); each sample has `tick_steps` (`project`, `half`, `ms`, `took_ms`) for the slowest half since the last sample |
 | `local-host-check` | the 127.0.0.1 dashboard answers `421` unless the request has exactly one Host header, `127.0.0.1`, `localhost` or `[::1]` (with no port or its own) |
 | `test-keys-once` | aiq.db schema 4: each test key is stored once per project (`test_keys`); a gate keeps ids into it; `aiq run` converts older gate rows 10 a minute |
-| `machine-probe` | on Windows aiq reads the process list itself (no `tasklist`, no PowerShell for the gate hang check or the top memory users) |
+| `gate-commit-floor` | config key `gate_commit_floor_mb` (default 2048) replaces the fixed 2 GB of free commit in gate admission, the build hold and peak reds |
+| `machine-probe` | on Windows aiq reads the machine itself: the process list, memory, commit, CPU, free disk and the UTC offset (no `tasklist`, no PowerShell) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
 | `reproduced-red` | a suspect or memory-peak red that fails the same tests an earlier real run failed on the same issue and commit is charged at once (`gate-red`, reason starts `the same tests failed again on the same commit`) |
 | `broken-tests` | a red whose every failed test fails most recent gates is class `broken`: not charged (`gate-environment`), Waits on me item `Broken test`, events `gate` `broken-test` / `broken-test-cleared`; keys `broken_test_window`, `broken_test_fails` |
@@ -287,7 +288,14 @@ part of the contract yet.
   (feature `machine-probe`): job liveness, the gate hang check and the top
   memory users at a peak no longer start `tasklist` or PowerShell. A gate
   whose process tree holds a process aiq cannot read is never called hung.
-  Top memory names stay without `.exe`. The machine sample is unchanged.
+  Top memory names stay without `.exe`. The machine sample (memory,
+  commit, CPU, free disk) and the hourly UTC-offset lookup for peak hours
+  are read inside aiq too, with the same fields and units; Windows `cpu`
+  is now the average since the last sample (the first one after a start
+  is `null`), not an instant reading.
+- **2026-12-17, api 1**: config key `gate_commit_floor_mb` (feature
+  `gate-commit-floor`, default 2048): the free commit (MB) under which
+  memory counts as full, which was fixed at 2 GB.
 - **2026-12-17, api 1**: a project says when a red is its machine's
   (feature `machine-red-report`). A gate may write `environment.txt` in
   `GATE_RESULTS_DIR`; its first non-empty line (control characters taken

@@ -16,34 +16,88 @@ use std::time::Duration;
 
 const MINUTE: i64 = 60_000;
 
-/// CPU load (%), memory in use (%) and free disk (MB) where `dir` lives,
-/// from the OS's own tools; any of them `null` when it cannot be read.
+/// CPU, memory in use (%), commit and free disk (MB) where `dir` lives;
+/// any of them `null` when it cannot be read. Windows reads them inside
+/// aiq; Linux reads `/proc` and runs `df`.
 fn machine(dir: &Path) -> Value {
-    let log = dir.join("sample.log");
-    let words: Vec<String> = if cfg!(windows) {
-        vec![
-            "powershell".into(),
-            "-NoProfile".into(),
-            "-Command".into(),
-            "$o=Get-CimInstance Win32_OperatingSystem; \
-             $c=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; \
-             $d=(Get-Item -LiteralPath '.').PSDrive.Free; \
-             Write-Output \"$c $($o.FreePhysicalMemory) $($o.TotalVisibleMemorySize) $d \
-             $($o.FreeVirtualMemory) $($o.TotalVirtualMemorySize)\""
-                .into(),
-        ]
-    } else {
-        vec!["df".into(), "-Pk".into(), ".".into()]
+    #[cfg(windows)]
+    {
+        let mem = crate::machine_win::memory().ok();
+        let disk = crate::machine_win::mounts()
+            .ok()
+            .and_then(|m| free_on(dir, &m));
+        windows_fields(mem, crate::probe::cpu(), disk)
+    }
+    #[cfg(not(windows))]
+    linux_machine(dir)
+}
+
+/// The Windows sample from `(physical total, free, commit limit, commit
+/// free)` bytes, CPU % and free disk bytes: unknown parts are `null`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_fields(
+    mem: Option<(u64, u64, u64, u64)>,
+    cpu: Option<f64>,
+    disk: Option<u64>,
+) -> Value {
+    let pct = |free: u64, total: u64| ((1.0 - free as f64 / total as f64) * 100.0).round();
+    let mb = |b: u64| (b as f64 / 1_048_576.0).round();
+    let (mut m, mut c, mut cf) = (Value::Null, Value::Null, Value::Null);
+    if let Some((pt, pf, ct, cfree)) = mem {
+        if pt > 0 && pf <= pt {
+            m = json!(pct(pf, pt));
+        }
+        if ct > 0 && cfree <= ct {
+            c = json!(pct(cfree, ct));
+            cf = json!(mb(cfree));
+        }
+    }
+    json!({"cpu": cpu.map(f64::round), "mem": m, "commit": c, "commit_free_mb": cf,
+        "disk_free_mb": disk.map(mb)})
+}
+
+/// Bytes free on the volume holding `dir`: the mount point that is the
+/// longest prefix of it, by path components, ignoring case.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn free_on(dir: &Path, mounts: &[(String, u64)]) -> Option<u64> {
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let words = |p: &Path| -> Vec<String> {
+        p.to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .split(['/', '\\'])
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
     };
+    let d = words(&dir);
+    mounts
+        .iter()
+        .filter_map(|(at, free)| {
+            let m = words(Path::new(at));
+            (!m.is_empty() && d.starts_with(&m)).then_some((m.len(), *free))
+        })
+        .max_by_key(|(n, _)| *n)
+        .map(|(_, f)| f)
+}
+
+/// `+HH:MM` for an offset in seconds east of UTC.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn offset_text(secs: i32) -> String {
+    let sign = if secs < 0 { '-' } else { '+' };
+    let m = secs.unsigned_abs() / 60;
+    format!("{sign}{:02}:{:02}", m / 60, m % 60)
+}
+
+#[cfg(not(windows))]
+fn linux_machine(dir: &Path) -> Value {
+    let log = dir.join("sample.log");
+    let words: Vec<String> = vec!["df".into(), "-Pk".into(), ".".into()];
     let ran = crate::proc::command(&words, dir)
         .and_then(|c| crate::proc::run_logged(c, &log, Duration::from_secs(20), &mut |_| Ok(())));
     let text = match ran {
         Ok(e) if e.code == Some(0) => std::fs::read_to_string(&log).unwrap_or_default(),
         _ => String::new(),
     };
-    if cfg!(windows) {
-        return windows_line(text.lines().last().unwrap_or(""));
-    }
     // df -Pk: the second line's fourth number is the free space in KB.
     let free = text
         .lines()
@@ -65,39 +119,17 @@ fn machine(dir: &Path) -> Value {
     v
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn nums(s: &str) -> Vec<f64> {
     s.split_whitespace()
         .filter_map(|w| w.trim_end_matches('%').parse().ok())
         .collect()
 }
 
-/// The Windows sampler's line: CPU %, free and total physical memory (KB),
-/// free disk (bytes), then free and total commit (KB): the memory Windows
-/// may still promise to programs. Commit, not physical memory, is the limit
-/// that fails process starts and grows the paging file (2026-12-14: 98%
-/// commit, 0.9 GB free, at 85% physical). An older line without commit
-/// leaves the commit fields unknown.
-pub fn windows_line(line: &str) -> Value {
-    let n = nums(line);
-    if n.len() < 4 || n[2] <= 0.0 {
-        return json!({"cpu": null, "mem": null, "disk_free_mb": null,
-            "commit": null, "commit_free_mb": null});
-    }
-    let (commit, commit_free) = match n.get(4..6) {
-        Some([free, total]) if *total > 0.0 => (
-            json!(((1.0 - free / total) * 100.0).round()),
-            json!((free / 1024.0).round()),
-        ),
-        _ => (Value::Null, Value::Null),
-    };
-    json!({"cpu": n[0], "mem": ((1.0 - n[1] / n[2]) * 100.0).round(),
-        "disk_free_mb": (n[3] / 1_048_576.0).round(),
-        "commit": commit, "commit_free_mb": commit_free})
-}
-
 /// Memory and commit from `/proc/meminfo`. Commit is only a limit under
 /// strict overcommit (`vm.overcommit_memory = 2`); otherwise its free part
 /// is left unknown, so no hold reads it.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn meminfo(m: &str, strict: bool) -> Value {
     let get = |k: &str| {
         m.lines()
@@ -545,16 +577,40 @@ mod tests {
 
     #[test]
     fn samples_read_commit_where_it_is_a_limit() {
-        // 2026-12-14 on the owner's PC: commit 41.8 of 42.7 GB in use.
-        let v = windows_line("12 4878000 33340000 134217728000 943718 44774195");
+        // Commit 41.8 of 42.7 GB in use, physical memory 85% in use.
+        const KB: u64 = 1024;
+        let v = windows_fields(
+            Some((
+                33_340_000 * KB,
+                4_878_000 * KB,
+                44_774_195 * KB,
+                943_718 * KB,
+            )),
+            Some(12.4),
+            Some(134_217_728_000),
+        );
         assert_eq!(v["mem"], 85.0);
         assert_eq!(v["commit"], 98.0);
         assert_eq!(v["commit_free_mb"], 922.0);
-        // An older line without commit: unknown, not zero.
-        let v = windows_line("12 4878000 33340000 134217728000");
-        assert_eq!(v["mem"], 85.0);
-        assert!(v["commit_free_mb"].is_null());
-        assert!(windows_line("").get("mem").is_some_and(Value::is_null));
+        assert_eq!(v["cpu"], 12.0);
+        assert_eq!(v["disk_free_mb"], 128_000.0);
+        // Unread or impossible parts are unknown, never zero.
+        let v = windows_fields(Some((0, 0, 10, 20)), None, None);
+        for k in ["mem", "commit", "commit_free_mb", "cpu", "disk_free_mb"] {
+            assert!(v[k].is_null(), "{k}");
+        }
+        assert!(windows_fields(None, None, None)["mem"].is_null());
+        let mounts = vec![
+            (r"C:\".to_string(), 10),
+            (r"D:\".to_string(), 20),
+            (r"C:\mnt\vol".to_string(), 30),
+        ];
+        assert_eq!(free_on(Path::new(r"c:\Users\me\aiq"), &mounts), Some(10));
+        assert_eq!(free_on(Path::new(r"C:\mnt\vol\x"), &mounts), Some(30));
+        assert_eq!(free_on(Path::new(r"C:\mnt\volume"), &mounts), Some(10));
+        assert_eq!(free_on(Path::new(r"E:\x"), &mounts), None);
+        assert_eq!(offset_text(7200), "+02:00");
+        assert_eq!(offset_text(-12_600), "-03:30");
         let m = "MemTotal: 16000000 kB\nMemAvailable: 4000000 kB\n\
                  CommitLimit: 10000000 kB\nCommitted_AS: 9000000 kB\n";
         let v = meminfo(m, true);

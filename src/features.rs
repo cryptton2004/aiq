@@ -81,6 +81,7 @@ pub const FEATURES: &[&str] = &[
     "test-keys-once",
     "machine-red-report",
     "machine-probe",
+    "gate-commit-floor",
     "effort-per-tier",
     "planner-review-tier",
     "check-proof",

@@ -393,9 +393,15 @@ fn red(
         && named.is_none()
         && t.members.len() == 1
         && local_gate(repo, t.tree)?
-        && let Some(why) = crate::gatemem::machine_red(repo, t.id, t.tip, t.tree, failed, || {
-            passing_on_main(repo, cfg, failed, &changed)
-        })?
+        && let Some(why) = crate::gatemem::machine_red(
+            repo,
+            t.id,
+            t.tip,
+            t.tree,
+            failed,
+            crate::gatemem::floor_mb(cfg)?,
+            || passing_on_main(repo, cfg, failed, &changed),
+        )?
     {
         class = crate::redgate::Class::Environment(why);
     }

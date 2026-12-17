@@ -5,7 +5,7 @@
 //! show aiq itself is `None`: callers treat that as unknown.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -96,6 +96,27 @@ fn read(need: Need) -> Option<Vec<Proc>> {
     list.iter().any(|p| p.pid == me).then_some(list)
 }
 
+/// The machine's CPU use (%) since the last call; `None` on the first
+/// call, which only starts the count, so an unprimed reading never shows
+/// as an idle machine. Only the sampler calls it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn cpu() -> Option<f64> {
+    static CPU: Mutex<Option<System>> = Mutex::new(None);
+    let mut g = CPU.lock().ok()?;
+    match g.as_mut() {
+        Some(s) => {
+            s.refresh_cpu_usage();
+            Some(f64::from(s.global_cpu_usage()))
+        }
+        None => {
+            let mut s = System::new().ok()?;
+            s.refresh_cpu_usage();
+            *g = Some(s);
+            None
+        }
+    }
+}
+
 /// The CPU time (ms) of `root` and every process below it; `None` when
 /// `root` is not listed or any of them could not be read, so an unreadable
 /// process never makes a busy tree look still.
@@ -128,6 +149,13 @@ mod tests {
             cpu_ms: cpu,
             mb: None,
         }
+    }
+
+    #[test]
+    fn the_first_cpu_reading_only_starts_the_count() {
+        assert_eq!(cpu(), None);
+        std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        assert!(cpu().is_some_and(|c| (0.0..=100.0).contains(&c)));
     }
 
     #[test]
