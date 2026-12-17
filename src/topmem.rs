@@ -17,15 +17,19 @@ pub const EVERY_MS: i64 = 10 * 60_000;
 const KEEP: usize = 15;
 
 /// The biggest memory users now, by name: `[{name, count, mb}]`, biggest
-/// first; empty when they cannot be read.
-pub fn snapshot() -> Vec<Value> {
-    let pairs = if cfg!(windows) { windows() } else { linux() };
+/// first; empty when they cannot be read by `deadline`.
+pub fn snapshot(deadline: std::time::Instant) -> Vec<Value> {
+    let pairs = if cfg!(windows) {
+        windows(deadline)
+    } else {
+        linux()
+    };
     group(pairs)
 }
 
 /// By image name without `.exe`, as the names were always shown.
-fn windows() -> Vec<(String, f64)> {
-    crate::probe::processes(crate::probe::Need::Memory)
+fn windows(deadline: std::time::Instant) -> Vec<(String, f64)> {
+    crate::probe::processes_by(crate::probe::Need::Memory, deadline)
         .unwrap_or_default()
         .into_iter()
         .filter_map(|p| {

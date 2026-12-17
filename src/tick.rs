@@ -376,6 +376,8 @@ pub fn cmd_run(
             // A failed sample is said on stderr (aiq run's log), at most
             // once per 15 minutes: an event would need the same aiq.db.
             let mut said: Option<std::time::Instant> = None;
+            // The CPU baseline belongs to this sampler alone.
+            let mut cpu: crate::probe::CpuBase = None;
             loop {
                 if crate::migrate::moved().ok().flatten().is_some() {
                     sh.stop.store(true, relaxed);
@@ -389,7 +391,7 @@ pub fn cmd_run(
                     let _ = crate::passed::convert_some(&c);
                 }
                 let ms = sh.longest.load(relaxed);
-                match crate::telemetry::sample(&now_cfg, ms, sh.stop) {
+                match crate::telemetry::sample(&now_cfg, ms, sh.stop, &mut cpu) {
                     Ok(true) => {
                         // Only a written sample starts a new longest tick
                         // (unless a longer one ended meanwhile).

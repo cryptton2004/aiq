@@ -293,7 +293,9 @@ part of the contract yet.
   inside aiq too, with the same fields and units; a reading Windows
   refuses is `null`, never 0. Windows `cpu` is now the average since the
   last sample (the first one after a start is `null`), not an instant
-  reading, and the UTC offset is read at every check instead of hourly.
+  reading (`null` on a machine with 64 or more logical processors in a
+  group, where Windows may count only part of the machine), and the UTC
+  offset is read at every check instead of hourly.
   A wait or report whose memory reading is missing says "memory in use is
   unknown" instead of 0%.
 - **2026-12-17, api 1**: config key `gate_commit_floor_mb` (feature

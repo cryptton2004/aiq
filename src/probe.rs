@@ -1,42 +1,77 @@
 //! Machine readings taken inside aiq, never by starting a helper program
 //! (Windows: `crate::win`). Each read runs on its own thread with a
-//! deadline, at most [`MAX_READS`] at once, so a call stuck in the OS
+//! deadline and a capacity per kind, so a call stuck in the OS
 //! never stalls a tick, a sample or a gate's timeout. A read that fails,
 //! times out or is implausible is unknown (`None`), never a zero.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-/// Reads running now: stuck ones never pile up threads.
+/// What a read asks the OS for. Each kind has its own capacity, so reads
+/// stuck in one kind never refuse another kind.
+#[derive(Clone, Copy)]
 #[cfg_attr(not(windows), allow(dead_code))]
-static READS: AtomicUsize = AtomicUsize::new(0);
-#[cfg_attr(not(windows), allow(dead_code))]
-const MAX_READS: usize = 3;
+pub enum Kind {
+    Memory = 0,
+    Cpu = 1,
+    Disk = 2,
+    Processes = 3,
+    Offset = 4,
+    #[cfg(test)]
+    TestA = 5,
+    #[cfg(test)]
+    TestB = 6,
+    #[cfg(test)]
+    TestC = 7,
+}
 
-/// Runs `f` on its own thread and waits at most `limit` for it.
+/// Reads of each kind running now, and how many may run at once: one
+/// each, except process lists, which gates and jobs ask for side by side.
+static BUSY: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
+const CAP: [usize; 8] = [1, 1, 1, 3, 1, 1, 1, 1];
+
+/// Frees a kind's place when the read ends, unwinding included.
+struct Slot(usize);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        BUSY[self.0].fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Runs `f` on its own thread and waits for it until `deadline` at most;
+/// `None` when the deadline has passed, the kind is full, or `f` fails.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn bounded<T: Send + 'static>(
-    limit: Duration,
+    kind: Kind,
+    deadline: Instant,
     f: impl FnOnce() -> Option<T> + Send + 'static,
 ) -> Option<T> {
-    if READS.fetch_add(1, Ordering::AcqRel) >= MAX_READS {
-        READS.fetch_sub(1, Ordering::AcqRel);
+    let left = deadline.checked_duration_since(Instant::now())?;
+    if left.is_zero() {
         return None;
     }
+    let i = kind as usize;
+    if BUSY[i].fetch_add(1, Ordering::AcqRel) >= CAP[i] {
+        BUSY[i].fetch_sub(1, Ordering::AcqRel);
+        return None;
+    }
+    let slot = Slot(i);
     let (tx, rx) = mpsc::channel();
-    let started = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("aiq-probe".into())
         .spawn(move || {
-            let out = f();
-            READS.fetch_sub(1, Ordering::AcqRel);
-            let _ = tx.send(out);
-        });
-    if started.is_err() {
-        READS.fetch_sub(1, Ordering::AcqRel);
-        return None;
-    }
-    rx.recv_timeout(limit).ok().flatten()
+            let _slot = slot;
+            let _ = tx.send(f());
+        })
+        .ok()?;
+    rx.recv_timeout(left).ok().flatten()
+}
+
+/// `(a, b)` pages in bytes; `None` when either overflows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn pages(page: u64, a: u64, b: u64) -> Option<(u64, u64)> {
+    Some((a.checked_mul(page)?, b.checked_mul(page)?))
 }
 
 /// What a process read fills in besides pid, parent and name.
@@ -68,10 +103,15 @@ pub struct Proc {
 /// Every process now (Windows), or `None` when the list cannot be read
 /// in time or does not show aiq itself.
 pub fn processes(need: Need) -> Option<Vec<Proc>> {
+    processes_by(need, Instant::now() + Duration::from_secs(15))
+}
+
+/// [`processes`] with the caller's deadline.
+pub fn processes_by(need: Need, deadline: Instant) -> Option<Vec<Proc>> {
     #[cfg(windows)]
     {
         let me = std::process::id();
-        bounded(Duration::from_secs(15), move || {
+        bounded(Kind::Processes, deadline, move || {
             crate::win::processes(need)
                 .ok()
                 .filter(|l| l.iter().any(|p| p.pid == me))
@@ -79,7 +119,7 @@ pub fn processes(need: Need) -> Option<Vec<Proc>> {
     }
     #[cfg(not(windows))]
     {
-        let _ = need;
+        let _ = (need, deadline);
         None
     }
 }
@@ -111,13 +151,17 @@ pub fn tree_cpu(procs: &[Proc], root: u32) -> Option<u64> {
     Some(sum)
 }
 
+/// The sampler's last `(idle, kernel, user)` reading, owned by the sampler.
+pub type CpuBase = Option<(u64, u64, u64)>;
+
 /// CPU in use (%) between two `(idle, kernel, user)` readings, where
-/// kernel time includes idle time; `None` when no time passed or the
-/// counters went backwards.
+/// kernel time includes idle time; `None` when no time passed, the
+/// counters went backwards, or idle outgrew kernel time.
 pub fn cpu_between(a: (u64, u64, u64), b: (u64, u64, u64)) -> Option<f64> {
     let idle = b.0.checked_sub(a.0)?;
-    let total = b.1.checked_sub(a.1)?.checked_add(b.2.checked_sub(a.2)?)?;
-    if total == 0 || idle > total {
+    let kernel = b.1.checked_sub(a.1)?;
+    let total = kernel.checked_add(b.2.checked_sub(a.2)?)?;
+    if total == 0 || idle > kernel {
         return None;
     }
     Some(((1.0 - idle as f64 / total as f64) * 100.0).round())
@@ -127,7 +171,7 @@ pub fn cpu_between(a: (u64, u64, u64), b: (u64, u64, u64)) -> Option<f64> {
 /// read, only set a baseline (`None`), so an unprimed or failed reading
 /// never shows as a number. `last` is the sampler's own state.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn cpu_step(last: &mut Option<(u64, u64, u64)>, now: Option<(u64, u64, u64)>) -> Option<f64> {
+pub fn cpu_step(last: &mut CpuBase, now: Option<(u64, u64, u64)>) -> Option<f64> {
     let Some(now) = now else {
         *last = None;
         return None;
@@ -186,6 +230,8 @@ mod tests {
         assert_eq!(cpu_between((0, 0, 0), (0, 100, 100)), Some(100.0));
         assert_eq!(cpu_between((5, 5, 5), (5, 5, 5)), None);
         assert_eq!(cpu_between((9, 9, 9), (1, 1, 1)), None);
+        // Idle beyond kernel time is impossible: unknown, never 0%.
+        assert_eq!(cpu_between((0, 0, 0), (100, 40, 60)), None);
         let mut last = None;
         assert_eq!(cpu_step(&mut last, Some((0, 0, 0))), None);
         assert_eq!(cpu_step(&mut last, Some((50, 100, 100))), Some(75.0));
@@ -206,15 +252,42 @@ mod tests {
     }
 
     #[test]
-    fn a_stuck_read_is_unknown_in_time() {
-        let t = std::time::Instant::now();
-        let r: Option<u8> = bounded(Duration::from_millis(100), || {
-            std::thread::sleep(Duration::from_millis(400));
+    fn a_stuck_read_is_unknown_in_time_and_blocks_only_its_kind() {
+        let soon = |ms| Instant::now() + Duration::from_millis(ms);
+        let t = Instant::now();
+        let r: Option<u8> = bounded(Kind::TestA, soon(100), || {
+            std::thread::sleep(Duration::from_millis(600));
             Some(1)
         });
         assert_eq!(r, None);
-        assert!(t.elapsed() < Duration::from_millis(350));
-        assert_eq!(bounded(Duration::from_secs(5), || Some(2)), Some(2));
+        assert!(t.elapsed() < Duration::from_millis(450));
+        // The stuck read still runs: another of its kind is refused at
+        // once, other kinds still read.
+        let t = Instant::now();
+        assert_eq!(bounded(Kind::TestA, soon(5_000), || Some(2)), None);
+        assert!(t.elapsed() < Duration::from_millis(100));
+        assert_eq!(bounded(Kind::TestB, soon(5_000), || Some(3)), Some(3));
+        // A passed deadline reads nothing.
+        assert_eq!(bounded(Kind::TestB, Instant::now(), || Some(4)), None);
+        // Once the stuck read ends, its kind reads again.
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(bounded(Kind::TestA, soon(5_000), || Some(5)), Some(5));
+    }
+
+    #[test]
+    fn a_read_that_panics_frees_its_kind() {
+        let soon = Instant::now() + Duration::from_secs(5);
+        let r: Option<u8> = bounded(Kind::TestC, soon, || panic!("boom"));
+        assert_eq!(r, None);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(bounded(Kind::TestC, soon, || Some(1)), Some(1));
+    }
+
+    #[test]
+    fn pages_become_bytes_or_unknown_on_overflow() {
+        assert_eq!(pages(4096, 2, 1), Some((8192, 4096)));
+        assert_eq!(pages(4096, u64::MAX, 1), None);
+        assert_eq!(pages(0, 5, 5), Some((0, 0)));
     }
 
     #[cfg(windows)]
@@ -234,7 +307,12 @@ mod tests {
         assert!(mine.mb.is_some_and(|m| m > 0.0));
         let off = crate::win::utc_offset_minutes().unwrap_or(9_999);
         assert!(off.abs() <= 14 * 60, "{off}");
-        assert!(crate::win::disk_free(std::path::Path::new(".")).is_ok());
-        assert!(crate::win::performance().is_ok_and(|(m, c)| m.is_some() && c.is_some()));
+        let here = std::env::current_dir().unwrap_or_default();
+        assert!(crate::win::disk_free(&here).is_ok_and(|b| b > 0));
+        let Ok((Some((total, free)), Some((limit, used)))) = crate::win::performance() else {
+            panic!("no memory or commit reading");
+        };
+        assert!(total > 0 && free > 0 && free <= total);
+        assert!(limit > 0 && used > 0 && used <= limit);
     }
 }

@@ -19,25 +19,25 @@ const MINUTE: i64 = 60_000;
 /// CPU, memory in use (%), commit and free disk (MB) where `dir` lives;
 /// any of them `null` when it cannot be read. Windows reads them inside
 /// aiq; Linux reads `/proc` and runs `df`.
-fn machine(dir: &Path) -> Value {
+fn machine(dir: &Path, deadline: std::time::Instant, cpu: &mut crate::probe::CpuBase) -> Value {
     #[cfg(windows)]
     {
-        use crate::probe::bounded;
-        static CPU: std::sync::Mutex<Option<(u64, u64, u64)>> = std::sync::Mutex::new(None);
-        let limit = Duration::from_secs(10);
-        let perf = bounded(limit, || crate::win::performance().ok());
-        let times = bounded(limit, || crate::win::system_times().ok());
-        let cpu = CPU
-            .lock()
-            .ok()
-            .and_then(|mut last| crate::probe::cpu_step(&mut last, times));
+        use crate::probe::{Kind, bounded};
+        let perf = bounded(Kind::Memory, deadline, || crate::win::performance().ok());
+        let times = bounded(Kind::Cpu, deadline, || crate::win::system_times().ok());
+        let cpu = crate::probe::cpu_step(cpu, times);
         let home = dir.to_path_buf();
-        let disk = bounded(limit, move || crate::win::disk_free(&home).ok());
+        let disk = bounded(Kind::Disk, deadline, move || {
+            crate::win::disk_free(&home).ok()
+        });
         let (phys, commit) = perf.unwrap_or((None, None));
         windows_fields(phys, commit, cpu, disk)
     }
     #[cfg(not(windows))]
-    linux_machine(dir)
+    {
+        let _ = (deadline, cpu);
+        linux_machine(dir)
+    }
 }
 
 /// The Windows sample from machine-wide `(physical total, physical free)`
@@ -147,6 +147,7 @@ pub fn sample(
     projects: &[(&Repo, Config)],
     tick_ms: i64,
     stop: &std::sync::atomic::AtomicBool,
+    cpu: &mut crate::probe::CpuBase,
 ) -> Result<bool> {
     let c = db::open()?;
     let now = now_i64();
@@ -175,9 +176,9 @@ pub fn sample(
     }
     let mut took = serde_json::Map::new();
     let mut skipped: Vec<&str> = Vec::new();
-    // The machine first: one OS call, bounded on its own.
+    // The machine first; its reads share half the sample's budget.
     let t = std::time::Instant::now();
-    let mm = machine(&home);
+    let mm = machine(&home, start + BUDGET / 2, cpu);
     for k in ["cpu", "mem", "disk_free_mb", "commit", "commit_free_mb"] {
         m[k] = mm[k].clone();
     }
@@ -189,7 +190,7 @@ pub fn sample(
         .unwrap_or(0);
     if peak && now - top_last >= crate::topmem::EVERY_MS && left() {
         let t = std::time::Instant::now();
-        let top = crate::topmem::snapshot();
+        let top = crate::topmem::snapshot(start + BUDGET);
         if !top.is_empty() {
             m["top"] = json!(top);
             db::kv_set(&c, "*", "top_last", &now.to_string())?;
@@ -547,6 +548,29 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_sample_reads_every_field_and_cpu_from_the_second() {
+        let here = std::env::current_dir().unwrap_or_default();
+        let mut cpu = None;
+        let soon = || std::time::Instant::now() + Duration::from_secs(10);
+        let first = machine(&here, soon(), &mut cpu);
+        assert!(first["cpu"].is_null(), "{first}");
+        std::thread::sleep(Duration::from_millis(300));
+        let second = machine(&here, soon(), &mut cpu);
+        for k in ["mem", "commit", "commit_free_mb", "disk_free_mb"] {
+            assert!(second[k].as_f64().is_some_and(|v| v > 0.0), "{k}: {second}");
+        }
+        if cpu.is_some() {
+            assert!(second["cpu"].as_f64().is_some(), "{second}");
+        }
+        let (text, why) = crate::peak::local_offset();
+        assert!(
+            text.parse::<i64>().is_ok_and(|m| m.abs() <= 14 * 60),
+            "{text} {why}"
+        );
+    }
 
     #[test]
     fn samples_read_commit_where_it_is_a_limit() {

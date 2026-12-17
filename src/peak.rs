@@ -136,12 +136,18 @@ fn offset(repo: &Repo) -> Result<i64> {
 /// The OS's UTC offset now as `+HH:MM` (or `+HHMM`), and why when it
 /// could not be read. Windows asks the OS inside aiq; elsewhere `date`,
 /// bounded, because `time`'s own lookup is restricted on Unix.
-fn local_offset() -> (String, String) {
+pub(crate) fn local_offset() -> (String, String) {
     #[cfg(windows)]
     {
-        match crate::win::utc_offset_minutes() {
-            Ok(m) => (m.to_string(), String::new()),
-            Err(e) => (String::new(), e),
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        match crate::probe::bounded(crate::probe::Kind::Offset, deadline, || {
+            crate::win::utc_offset_minutes().ok()
+        }) {
+            Some(m) => (m.to_string(), String::new()),
+            None => (
+                String::new(),
+                "Windows refused it or took more than 5 seconds".into(),
+            ),
         }
     }
     #[cfg(not(windows))]
