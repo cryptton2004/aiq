@@ -69,6 +69,7 @@ CI runs the same gate on `windows-latest`, the platform aiq runs on.
 - Keep it simple and synchronous. No async runtime unless the owner approves one.
 - **Dependencies: only the owner-approved crates** — `serde_json`, `rusqlite` (feature `bundled`) and `rustls` (ring backend, for `aiq serve --lan` and agents). Adding, upgrading or changing features of any crate needs the owner's explicit approval. Versions are pinned by `Cargo.lock`, which stays committed. A local `vendor/` folder with `.cargo/config.toml` (offline builds) is allowed as a cache but is never committed. A Dependabot pull request counts as such a request: the owner merges it, or tells an agent to.
 - Git is driven through the `git` command line, not a git library. ait is driven only through its CLI with `--json`; aiq never opens ait's database.
+- **Comments** say the contract and the reason for a rule, nothing the code already says. No incident stories or dates in code: they go in the commit body. A module header is at most 6 lines. Applies to new and changed code; no sweeps.
 - Each source file stays under 600 lines.
 
 ## 7. Untrusted text
