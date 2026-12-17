@@ -2027,7 +2027,13 @@ pub fn tick_starting_a_build(t: &T) {
         .status()
         .unwrap();
     assert!(status.success(), "{status}");
-    assert_eq!(t.engine_calls().len(), 1, "the build started");
+    // The engine starts on its own: it writes its call a moment later.
+    let start = std::time::Instant::now();
+    while t.engine_calls().is_empty() {
+        assert!(start.elapsed().as_secs() < 20, "the build never started");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(t.engine_calls().len(), 1, "one build started");
 }
 
 /// Seeds this PC's last two machine samples at `mem` percent.
