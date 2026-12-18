@@ -486,6 +486,8 @@ directly are not counted there.
    going and restarts on the new exe after its current tick, and
    `aiq serve` restarts itself on the same port, however the file was
    replaced. `aiq status` says `AIQ VERSION: ...` until the run is on it.
+   Nothing needs restarting by hand, also when the new version upgrades
+   aiq.db: an old run or dashboard that meets it restarts onto the new exe.
 2. Re-paste the block from step 6 into AGENTS.md if it changed.
 
 `aiq update --rollback` puts the previous exe back. Neither runs while a

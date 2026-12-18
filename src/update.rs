@@ -72,7 +72,7 @@ pub fn status() -> Result<Value> {
     let prev = previous(&cur);
     let before = prev.exists().then(|| probe(&prev).ok()).flatten();
     Ok(json!({
-        "version": env!("CARGO_PKG_VERSION"), "api": crate::features::API, "schema": crate::db::SCHEMA,
+        "version": env!("CARGO_PKG_VERSION"), "api": crate::features::API, "schema": crate::db::schema(),
         "exe": cur.to_string_lossy(), "pid": std::process::id(),
         "previous": before.map(|v| v["version"].clone()),
     }))
@@ -367,13 +367,13 @@ fn install(cand: &Path) -> Result<Value> {
         ));
     }
     let schema = v["schema"].as_u64().unwrap_or(0);
-    if schema < crate::db::SCHEMA as u64 {
+    if schema < crate::db::schema() as u64 {
         return Err(AiqError::new(
             "REFUSED",
             format!(
                 "aiq {} knows aiq.db schema {schema}, but it is at {} already: not installed",
                 v["version"],
-                crate::db::SCHEMA
+                crate::db::schema()
             ),
         ));
     }
@@ -429,13 +429,13 @@ pub fn rollback() -> Result<Value> {
     }
     let v = probe(&prev).map_err(AiqError::usage)?;
     no_gate_running()?;
-    if v["schema"].as_u64().unwrap_or(0) < crate::db::SCHEMA as u64 {
+    if v["schema"].as_u64().unwrap_or(0) < crate::db::schema() as u64 {
         return Err(AiqError::new(
             "REFUSED",
             format!(
                 "aiq {} does not know aiq.db's schema ({}): rolling back would stop aiq",
                 v["version"],
-                crate::db::SCHEMA
+                crate::db::schema()
             ),
         ));
     }

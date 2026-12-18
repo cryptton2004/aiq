@@ -197,7 +197,7 @@ pub fn cmd_serve(
             sc.spawn(move || {
                 loop {
                     std::thread::sleep(Duration::from_secs(5));
-                    if file.replaced() {
+                    if file.replaced() || crate::installed::newer_db_and_exe() {
                         respawn(h);
                     }
                 }

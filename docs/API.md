@@ -274,7 +274,14 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-16, api 1 (latest)**: Codex's real model (feature
+- **2026-12-17, api 1 (latest)**: an older aiq restarts on a newer
+  aiq.db (feature `newer-db-restart`). `aiq run` and `aiq serve` that meet
+  an aiq.db newer than they know restart on their exe file when it knows
+  that schema. With nothing newer, `aiq run` exits `CONFIG` (exit 2) after
+  one `logs/run.log` record (`project` `*`, `half` `run`, `pass.error`),
+  also when it meets it at start. A worker relaying a job to an agent
+  exits without recording a verdict when aiq.db moves on under it.
+- **2026-12-16, api 1**: Codex's real model (feature
   `codex-session-model`). A Codex job's `engine_result.model` is the model
   Codex's own session file names for its thread (the last `turn_context`
   in `<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*-<thread id>.jsonl`;

@@ -243,7 +243,17 @@ fn main() {
     update::remember_exe();
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
-    let code = match run(&raw) {
+    let mut r = run(&raw);
+    // A run that meets a newer aiq.db before its loop (its config reads
+    // aiq.db) says so where the owner looks, as one in the loop does.
+    let is_run = raw
+        .iter()
+        .find(|a| !a.starts_with('-'))
+        .is_some_and(|c| c == "run");
+    if is_run && db::newer_seen() && r.as_ref().is_err_and(|e| e.code == "CONFIG") {
+        r = Err(installed::newer_db_stop());
+    }
+    let code = match r {
         Ok(out) => {
             out.print(json_mode);
             out.exit
@@ -266,7 +276,7 @@ fn run(raw: &[String]) -> Result<Output> {
         a.allow(&[])?;
         let v = env!("CARGO_PKG_VERSION");
         return Ok(Output::new(
-            json!({"version": v, "schema": db::SCHEMA, "api": features::API, "features": features::FEATURES,
+            json!({"version": v, "schema": db::schema(), "api": features::API, "features": features::FEATURES,
                 "ait": ait_pin::tag()}),
             format!("aiq {v}"),
         ));
