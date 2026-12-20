@@ -75,6 +75,18 @@ listed:
 | `test-keys-once` | aiq.db schema 4: each test key is stored once per project (`test_keys`); a gate keeps ids into it; `aiq run` converts older gate rows 10 a minute |
 | `gate-commit-floor` | config key `gate_commit_floor_mb` (default 2048) replaces the fixed 2 GB of free commit in gate admission, the build hold and peak reds |
 | `machine-probe` | on Windows aiq reads the machine itself: the process list, memory, commit, CPU, free disk and the UTC offset (no `tasklist`, no PowerShell) |
+| `environment-hold` | a red that fails the same way as a recent red of a different issue (the same test, or with no failed test the same step and error text on the same main) gates main afresh (event `gate` `green`/`red` on main's tree, never `cached`); main red on a tree that passed before holds every gate (rows `waiting`, reason starts `the gate's environment is broken`), events `integrate` `env-broken` / `env-ok`, one standing `gate` alarm; a red with no failed test whose output says tests did not run (`NotExecuted`, `not executed`, `were not run`) is class `environment` |
+| `proof-rules-first` | an issue whose criterion only a failing test could prove is blocked before its first build (reason starts `cannot be proven as written`, event `build` `unprovable`); a planner's plan with such a child is not filed (`the plan cannot be proven`); a triage proposal advising non-test proof for a criterion that must keep a test goes to the owner (row `owner`, reason starts `triage advised proof the gate refuses`) |
+| `landed-on-main` | waits settle, and wakes fire, only once the issue waited on is on main by git (its merge, or its task branch contained in main), not when ait merely says done; each published issue gets a `landed on main: yes (<sha>)` note |
+| `wakes-rechecked` | a blocked issue whose reason ends `wake: <ID> done` is made ready on the first scheduling pass after `<ID>` landed (row `woken`, event `wake`/`woken`); one on a dropped or missing issue becomes `wake: owner` |
+| `progress-counts-notes` | after a refusal, a new commit, a builder's own note, or an answer to resubmit unchanged answers it; only a rework that did none of these is `no progress` |
+| `submit-key-check` | without `test_keys`, a cited test no green gate passed and whose name the submitted tree never writes is refused at submit (setting `submit_key_check`) |
+| `failure-causes` | each failed build's job keeps `fail_cause` (`timeout`, `stalled`, `repeat-call`, `no-commit`, `unproven`, `no-progress`, `budget`, `limit`, `machine`, `owner-stop`, `other`) and `fail_why`; `aiq stats` has `failures` |
+| `red-main-slot` | while main is red and its fix is ready but not running, the next free slot is kept for it (row `idle`, "main is red: the next free slot goes to its fix <ID>") |
+| `gate-wait-recorded` | a local gate gets `AIQ_GATE_WAITED_MS` and `AIQ_GATE_NEED_MB`, its run folder's `memory-wait.txt` says how long aiq waited for memory, its `gate` event keeps `waited_ms` and `memory_mb`; `aiq stats` has `gates` |
+| `comment-only-round` | a failed review whose findings are all comments or docs goes back once more, past `review_rounds`, once per issue (setting `review_comment_round`) |
+| `frame-inherits-needs` | a framed issue's children are filed with their parent's `needs` links (and `--until` states) |
+| `worker-prepares` | `aiq worker` makes its job's worktree (and a review's brief) before its engine starts, and removes a scratch worktree after it; a job it could not prepare keeps `prepare_error` and ends as lost to aiq (`aiq_error`), never charged; `logs/run.log` slow halves carry `over_budget` (steps of 30 s or more) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
 | `reproduced-red` | a suspect or memory-peak red that fails the same tests an earlier real run failed on the same issue and commit is charged at once (`gate-red`, reason starts `the same tests failed again on the same commit`) |
 | `broken-tests` | a red whose every failed test fails most recent gates is class `broken`: not charged (`gate-environment`), Waits on me item `Broken test`, events `gate` `broken-test` / `broken-test-cleared`; keys `broken_test_window`, `broken_test_fails` |
@@ -185,7 +197,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
 | `lint-prompts` | `{"prompts": [{"prohibitions": [...]}]}`, `CHECK_FAILED` when one breaks a rule |
-| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`), `cache_read_pct`, `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone` and `redo_rate`; its other fields are not part of the contract yet |
+| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`), `cache_read_pct`, `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone`, `redo_rate`, `failures` (`{"builds": {cause: n}, "refusals": {cause: {prefix: n}}}`) and `gates` (`{"runs": [{"at_ms", "result", "seconds", "waited_ms", "memory_mb"}], "memory_mb_max", "tests": [{"test", "runs", "last5_min", "last5_max"}]}`); its other fields are not part of the contract yet |
 | `agent --check` | `{"host", "checks": [{"name", "ok", "detail", "fix"}], "projects_ok": [names], "ready": bool}`; `CHECK_FAILED` (exit 7) when no project can run here. Without `--check` it prints the checks, then runs until stopped |
 | `machines` | `{"machines": [{"name", "role": "host"\|"agent", "online": bool, "busy", "slots", "version", "seen", "missing": [checks]}], "migrate": null or {"to", "state"}}`; `machines forget <name>`: `{"forgotten"}` |
 | `migrate` | `--to <agent>`: `{"to", "state": "draining", "started", "from"}`; `--cancel`: `{"migrate": null}`; alone: `{"migrate": null or {"to", "state": "draining"\|"ready"\|"done"\|"failed", ...}}` |
@@ -274,7 +286,47 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-17, api 1 (latest)**: an older aiq restarts on a newer
+- **2026-12-20, api 1 (latest)**: the gate's environment is told apart
+  from the changes (feature `environment-hold`). When a red fails the same
+  way as a recent red of another issue, main is gated afresh; if main's
+  tree passed before and now fails, every gate waits (`waiting`, reason
+  `the gate's environment is broken ...`), nobody is charged, one standing
+  `gate` alarm is raised, and main is gated again every 15 minutes
+  (doubling to 60) until it passes (`integrate env-ok`). A red with no
+  failed test whose output says tests did not run is class
+  `environment`. A green gate's record is dropped once main moves on or
+  the issue is gated again, so it never counts as stalled. Proof rules
+  come first (feature `proof-rules-first`): an issue whose criterion only
+  a failing test could prove is blocked before its first build (event
+  `build` `unprovable`), a plan with such a child is not filed, and
+  triage advice that trades a test a criterion must keep for other proof
+  goes to the owner. The tick no longer checks out worktrees (feature
+  `worker-prepares`): each job's worker does, before its engine starts,
+  and removes a scratch worktree after it; a job it could not prepare
+  keeps `prepare_error` and is lost to aiq, never charged. A slow half in
+  `logs/run.log` names its steps of 30 s or more in `over_budget`.
+  A framed issue's children need what their parent needs (feature
+  `frame-inherits-needs`). "Landed on main" is git's answer (feature
+  `landed-on-main`): waits settle only then, and each published issue
+  gets a `landed on main: yes (<sha>)` note. A blocked issue's `wake: <ID>
+  done` is checked on every scheduling pass (feature `wakes-rechecked`,
+  row `woken`, event `wake`); a stall line names a protected-path hold.
+  A rework is "no progress" only when it made no new commit, wrote no
+  note of its own and was not told to resubmit unchanged (feature
+  `progress-counts-notes`). Without `test_keys`, a cited test no green
+  gate passed and whose name the tree never writes goes back at submit
+  (feature `submit-key-check`, setting `submit_key_check`, default `on`).
+  Each failed build keeps one cause (`fail_cause`, `fail_why` in its job
+  data) and `aiq stats` gains `failures`, by cause and, for refusals, by
+  issue prefix (feature `failure-causes`). While main is red, the next
+  free slot is kept for its fix (feature `red-main-slot`). A local gate
+  is told how long aiq waited for memory (`AIQ_GATE_WAITED_MS`,
+  `AIQ_GATE_NEED_MB`), its run folder says so (`memory-wait.txt`), and its `gate`
+  event keeps `waited_ms` and `memory_mb`; `aiq stats` gains `gates`
+  (feature `gate-wait-recorded`). A failed review whose findings are all
+  comments or docs gets one more automatic round, once per issue (feature
+  `comment-only-round`, setting `review_comment_round`).
+- **2026-12-17, api 1**: an older aiq restarts on a newer
   aiq.db (feature `newer-db-restart`). `aiq run` and `aiq serve` that meet
   an aiq.db newer than they know restart on their exe file when it knows
   that schema. With nothing newer, `aiq run` exits `CONFIG` (exit 2) after

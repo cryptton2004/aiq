@@ -247,7 +247,7 @@ pub fn prospect(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<(Strin
                     waits.push(b["message"].as_str().unwrap_or(code).to_string());
                 }
             }
-            if let Some(w) = crate::waits::waiting(ait, repo, id)? {
+            if let Some(w) = crate::waits::waiting(ait, repo, cfg, id)? {
                 waits.push(w);
             }
             Ok(verdict("build", waits))

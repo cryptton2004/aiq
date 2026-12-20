@@ -10,7 +10,10 @@
 //! the review still never runs on the builder's own model, and a
 //! high-risk issue still gets its second pass.
 
-use crate::config::Config;
+use crate::config::{Config, Repo};
+use crate::error::{AiqError, Result};
+use serde_json::Value;
+use std::path::Path;
 
 /// One planned issue.
 #[derive(Debug, Default, PartialEq)]
@@ -102,6 +105,81 @@ pub fn reviewer(cfg: &Config, child: &Child) -> Option<String> {
     crate::tiers::is_tier(cfg, t).then(|| t.to_string())
 }
 
+/// The frame brief (S6): answer a worker's question, or split an issue into
+/// ready child issues with no outcome beyond its own.
+pub fn brief(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) -> Result<String> {
+    let issue = &show["issue"];
+    let id = issue["id"].as_str().unwrap_or("");
+    let title = issue["title"].as_str().unwrap_or("");
+    let body = issue["body"].as_str().unwrap_or("").trim();
+    let mut t = format!("# Plan {id}: {title}\n\n");
+    if let Some(goal) = cfg.values.get("goal") {
+        t.push_str(&format!("Project goal: {goal}\n\n"));
+    }
+    if let Some(d) = crate::trials::decisions(repo, cfg)? {
+        t.push_str(&format!(
+            "## Decisions the owner already made\n\n{}\n\nWhen one of these settles a question, \
+             answer from it and name it; write `owner:` only when none does.\n\n",
+            d.trim_end()
+        ));
+    }
+    t.push_str(&format!(
+        "## Outcome\n\n{}\n",
+        if body.is_empty() { title } else { body }
+    ));
+    for c in show["criteria"].as_array().into_iter().flatten() {
+        t.push_str(&format!("- {}\n", c["text"].as_str().unwrap_or("")));
+    }
+    if mode == "question" {
+        let q = crate::frame::open_question(show).unwrap_or_default();
+        t.push_str(&format!(
+            "\n## The question\n\nThe worker building it asked: {q}\n\n## How to finish\n\n\
+             Answer it from the repository and the design in your pack. Write to `{}` either\n\
+             `answer: <the answer>` or, when only the owner can decide, `owner: <the question for the owner>`. Then stop.\n",
+            out.display()
+        ));
+    } else {
+        t.push_str(&format!(
+            "\n## How to finish\n\nSplit this outcome into small issues a worker can each build and prove with a test. \
+             Together they deliver this outcome and nothing beyond it. Write to `{}` one line per issue, \
+             and one line per dependency:\n\n```\nchild: <title> | <outcome, one line> | <criterion>; <criterion>\nneeds: <n> <m>\n```\n\n\
+             (`needs: 2 1`: the second needs the first.) {} When only the owner can decide how, \
+             write `owner: <the question>` instead. Then stop.\n",
+            out.display(),
+            crate::frame_plan::REVIEW_HELP
+        ));
+    }
+    t.push_str(&crate::tooling::brief(cfg, &repo.root));
+    t.push_str(&crate::checks::brief_line(cfg));
+    t.push_str(crate::proofkinds::RULES);
+    if let Some(file) = cfg.values.get("prompt.frame") {
+        let text = std::fs::read_to_string(repo.root.join(file))
+            .map_err(|e| AiqError::config(format!("prompt.frame {file}: {e}")))?;
+        t.push('\n');
+        t.push_str(text.trim_end());
+        t.push('\n');
+    }
+    Ok(t)
+}
+
+/// The parent's `needs` links as `ait add --needs` takes them
+/// (`ID[:until]`, comma-separated), or `None` when it has none.
+pub fn parent_needs(show: &Value) -> Option<String> {
+    let ids: Vec<String> = show["links"]["needs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            let id = n["id"].as_str().filter(|i| !i.is_empty())?;
+            Some(match n["until"].as_str() {
+                Some(u) if u != "done" && !u.is_empty() => format!("{id}:{u}"),
+                _ => id.to_string(),
+            })
+        })
+        .collect();
+    (!ids.is_empty()).then(|| ids.join(","))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,5 +220,17 @@ mod tests {
             None,
         ];
         assert_eq!(r, want.map(|x| x.map(str::to_string)));
+    }
+
+    #[test]
+    fn a_child_gets_its_parents_needs_with_their_states() {
+        let show = serde_json::json!({"links": {"needs": [
+            {"id": "APP-1-00", "until": "done"},
+            {"id": "APP-1-01", "until": "in_review"}]}});
+        assert_eq!(
+            super::parent_needs(&show).as_deref(),
+            Some("APP-1-00,APP-1-01:in_review")
+        );
+        assert_eq!(super::parent_needs(&serde_json::json!({})), None);
     }
 }

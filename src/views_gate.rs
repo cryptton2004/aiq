@@ -233,6 +233,7 @@ pub fn page(p: &str, cfg: &Config, from: i64, now: i64) -> Result<Page> {
                 "Latest seconds",
                 "Runs seen",
                 "Change (newest third vs oldest)",
+                "Last 5 runs (min-max)",
             ],
             list("slow_tests")
                 .iter()
@@ -243,12 +244,46 @@ pub fn page(p: &str, cfg: &Config, from: i64, now: i64) -> Result<Page> {
                         t["latest"].clone(),
                         t["runs"].clone(),
                         t["change"].as_f64().map_or(json!("-"), |c| json!(c)),
+                        match (t["last5_min"].as_f64(), t["last5_max"].as_f64()) {
+                            (Some(lo), Some(hi)) => json!(format!("{lo:.1}-{hi:.1}")),
+                            _ => json!("-"),
+                        },
                     ]
                 })
                 .collect(),
         );
         slow["note"] = json!("seconds from the runs where the test was among the 20 slowest");
         tables.push(slow);
+    }
+    let mem = crate::gatewait::recent(p, from)?;
+    let rows: Vec<Vec<Value>> = mem["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| !r["waited_ms"].is_null() || !r["memory_mb"].is_null())
+        .map(|r| {
+            vec![
+                r["result"].clone(),
+                r["seconds"].clone(),
+                json!(
+                    r["waited_ms"]
+                        .as_i64()
+                        .map_or("-".into(), |w| format!("{} s", w / 1000))
+                ),
+                json!(
+                    r["memory_mb"]
+                        .as_f64()
+                        .map_or("-".into(), |m| format!("{m:.0} MB"))
+                ),
+            ]
+        })
+        .collect();
+    if !rows.is_empty() {
+        tables.push(table(
+            "Gates' memory",
+            &["Result", "Seconds", "Waited for memory", "Free commit used"],
+            rows,
+        ));
     }
     tables.push(table(
         "Flaky tests",

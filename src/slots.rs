@@ -36,6 +36,27 @@ fn lane_of(lanes: &[Vec<String>], id: &str) -> i64 {
         .unwrap_or(0) as i64
 }
 
+/// Main red's fix when it is ready to start and is not running, paused
+/// or claimed by someone else.
+fn red_fix(
+    ait: &Ait,
+    repo: &Repo,
+    running: &[(String, i64)],
+    paused: &[String],
+) -> Result<Option<String>> {
+    let Some(red) = crate::mainred::current(repo)? else {
+        return Ok(None);
+    };
+    let Some(bug) = red["bug"].as_str().filter(|b| !b.is_empty()) else {
+        return Ok(None);
+    };
+    if running.iter().any(|(r, _)| r == bug) || paused.iter().any(|p| p == bug) {
+        return Ok(None);
+    }
+    let b = ait.show(bug)?;
+    Ok((b["issue"]["state"] == "ready" && b["claim"]["status"] != "live").then(|| bug.to_string()))
+}
+
 pub fn start(
     ait: &Ait,
     repo: &Repo,
@@ -54,6 +75,10 @@ pub fn start(
         return Ok(rows);
     }
     let mut rows = Vec::new();
+    // Main red: its ready fix owns the next free slot, ahead of every
+    // other start (reviews of other issues cannot land while main is red).
+    let mut fix = red_fix(ait, repo, &running, paused)?;
+    let reserved = usize::from(fix.is_some());
     // Reviews first (design §6): finished work lands before new work starts.
     match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.verify")?)? {
         Some(why) => rows.push(idle(&why)),
@@ -69,7 +94,7 @@ pub fn start(
                 ("retro-start", crate::retro::start),
             ];
             for (name, start) in starts {
-                let free = workers.saturating_sub(running.len() + others);
+                let free = workers.saturating_sub(running.len() + others + reserved);
                 let at = crate::events::now_i64();
                 let v = crate::isolate::step(repo, name, || start(ait, repo, cfg, free))?;
                 others += if v.iter().any(|r| r["kind"] == name && r["state"] == "error") {
@@ -89,7 +114,7 @@ pub fn start(
     // Memory nearly full holds every new build, rework and main red's fix
     // included; only `--now` delegations still start.
     let memory = crate::holds::memory(cfg)?;
-    let free = workers.saturating_sub(running.len() + others);
+    let free = workers.saturating_sub(running.len() + others + reserved);
     let mut wip_full = false;
     let held = hold.as_deref().or(memory.as_deref());
     let delegated = crate::isolate::step(repo, "delegate-start", || {
@@ -139,6 +164,28 @@ pub fn start(
             None
         }
     };
+    // Main red: its fix goes first, whatever its lane (design §6, item 3);
+    // until it has a slot, no rework or new build takes one.
+    if let Some(bug) = fix.clone()
+        && running.len() < workers
+        && memory.is_none()
+    {
+        let back = rework(ait, repo, cfg, &bug)?;
+        // A claim refused at ait's WIP limit: reworks, which hold their
+        // claims already, still go on and may free one.
+        if let Some(mut r) = try_launch(&bug, -1, back.as_ref(), &mut rows)? {
+            r["reason"] = json!("main is red: its fix goes first");
+            rows.push(r);
+            running.push((bug.clone(), -1));
+        }
+        fix = None;
+    }
+    if let Some(bug) = fix {
+        rows.push(idle(&format!(
+            "main is red: the next free slot goes to its fix {bug}"
+        )));
+        return Ok(rows);
+    }
     // Rework first: issues sent back to ready while still claimed by their
     // builder's session go back to that session (deliver before new work).
     let prefix = cfg.get("session_prefix", "aiq-");
@@ -175,25 +222,6 @@ pub fn start(
         r["reason"] = json!(from.why);
         rows.push(r);
         running.push((id.to_string(), li));
-    }
-    // Main red: its fix goes first, whatever its lane (design §6, item 3).
-    if let Some(red) = crate::mainred::current(repo)?
-        && let Some(bug) = red["bug"].as_str().filter(|b| !b.is_empty())
-        && running.len() < workers
-        && memory.is_none()
-        && !running.iter().any(|(r, _)| r == bug)
-        && !paused.iter().any(|p| p == bug)
-    {
-        let b = ait.show(bug)?;
-        if b["issue"]["state"] == "ready" && b["claim"]["status"] != "live" {
-            let back = rework(ait, repo, cfg, bug)?;
-            let Some(mut r) = try_launch(bug, -1, back.as_ref(), &mut rows)? else {
-                return Ok(rows);
-            };
-            r["reason"] = json!("main is red: its fix goes first");
-            rows.push(r);
-            running.push((bug.to_string(), -1));
-        }
     }
     let mut busy = running.len();
     if busy >= workers {
@@ -259,10 +287,19 @@ pub fn start(
                     if let Some(why) = why {
                         return Ok(Err(json!({"issue": id, "state": "skipped", "reason": why})));
                     }
-                    if let Some(why) = crate::waits::waiting(ait, repo, id)? {
+                    if let Some(why) = crate::waits::waiting(ait, repo, cfg, id)? {
                         return Ok(Err(json!({"issue": id, "state": "waiting", "reason": why})));
                     }
-                    Ok(Ok(rework(ait, repo, cfg, id)?))
+                    let back = rework(ait, repo, cfg, id)?;
+                    // Before a first build: a criterion only a failing test
+                    // could prove goes to the owner, not through builds.
+                    if back.is_none()
+                        && let Some(row) =
+                            crate::proofkinds::hold_unprovable(ait, repo, id, &ait.show(id)?)?
+                    {
+                        return Ok(Err(row));
+                    }
+                    Ok(Ok(back))
                 })();
                 let back = match pre {
                     Ok(Ok(back)) => back,

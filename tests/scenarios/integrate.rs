@@ -577,10 +577,15 @@ fn a_red_that_is_the_machines_or_another_checks_is_not_charged() {
 
 #[test]
 fn a_test_that_passed_on_main_and_fails_on_a_branch() {
-    // A door test that fails the same way, wherever it fails.
-    const DOOR: &str = "exit 1\nfail C.Works\nsay   FAIL   Test (Web) (2:10, exit 1)\n\
-         say === Test (Web): FAIL; the last lines ===\n\
-         say error: C.Works: the door did not open within 5 s (took 7 s)\n";
+    // A door test that fails the same way on a branch (the tree with
+    // `file`); main, proven afresh when two branches fail it, passes.
+    let door = |file: &str| {
+        format!(
+            "redwith {file} C.Works\nsay   FAIL   Test (Web) (2:10, exit 1)\n\
+             say === Test (Web): FAIL; the last lines ===\n\
+             say error: C.Works: the door did not open within 5 s (took 7 s)\n"
+        )
+    };
     let t = T::tenant("red");
     // Its door test fails five of these gates on five issues, which the
     // broken-test rule would call the gate's (tests/scenarios/broken.rs);
@@ -595,7 +600,7 @@ fn a_test_that_passed_on_main_and_fails_on_a_branch() {
     // A test that passed on main's recent gates fails on a branch that
     // does not touch it (a door test on DOC-9-10 and APP-9-03): gated
     // once more before it is charged; the same red again is the branch's.
-    ctl(&t, DOOR);
+    ctl(&t, &door("g1.txt"));
     let (g1, _) = t.reviewed("Door one", &[("g1.txt", "g\n")], &["test:G1.Works"]);
     let o = t.aiq_cfg(&["tick"]);
     let r = row(&o, &g1);
@@ -616,7 +621,7 @@ fn a_test_that_passed_on_main_and_fails_on_a_branch() {
     ctl(&t, "exit 1\nfail H.Works\n");
     let (h, _) = t.reviewed("Own red", &[("h.txt", "h\n")], &["test:H.Works"]);
     assert_eq!(row(&t.aiq_cfg(&["tick"]), &h)["to"], "ready");
-    ctl(&t, DOOR);
+    ctl(&t, &door("g2.txt"));
     let (g2, _) = t.reviewed("Door two", &[("g2.txt", "g\n")], &["test:G2.Works"]);
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &g2)["state"], "waiting", "{}", o.stdout);
@@ -640,12 +645,9 @@ fn a_test_that_passed_on_main_and_fails_on_a_branch() {
         ("Door four", "passkey C.Works\n"),
         ("Door five", "passkey C.Works\n"),
     ] {
-        ctl(&t, DOOR);
-        let (g, _) = t.reviewed(
-            title,
-            &[(&format!("{title}.txt"), "g\n")],
-            &["test:G.Works"],
-        );
+        let file = format!("{}.txt", title.replace(' ', "-"));
+        ctl(&t, &door(&file));
+        let (g, _) = t.reviewed(title, &[(&file, "g\n")], &["test:G.Works"]);
         let o = t.aiq_cfg(&["tick"]);
         assert_eq!(row(&o, &g)["state"], "waiting", "{}", o.stdout);
         ctl(&t, retry);
@@ -725,18 +727,16 @@ fn a_test_that_passed_on_main_and_fails_on_a_branch() {
             "System.TimeoutException: the socket did not answer",
         ),
     ] {
+        // Red on the branch only: main, proven afresh, passes.
+        let file = format!("{}.txt", title.replace(' ', "-"));
         ctl(
             &t,
             &format!(
-                "exit 1\nfail D.Works\nsay   FAIL   Test (Unit) (0:40, exit 1)\n\
+                "redwith {file} D.Works\nsay   FAIL   Test (Unit) (0:40, exit 1)\n\
                  say === Test (Unit): FAIL; the last lines ===\nsay {said}\n"
             ),
         );
-        let (d, _) = t.reviewed(
-            title,
-            &[(&format!("{title}.txt"), "d\n")],
-            &["test:Q.Works"],
-        );
+        let (d, _) = t.reviewed(title, &[(&file, "d\n")], &["test:Q.Works"]);
         let o = t.aiq_cfg(&["tick"]);
         assert_eq!(row(&o, &d)["state"], "waiting", "{}", o.stdout);
         // Gated once more, the same red is its own.

@@ -45,6 +45,9 @@ const SCRATCH: [&str; 6] = [
 /// How often a kept folder is looked at again.
 const AGAIN_MS: i64 = 3_600_000;
 
+/// The longest one tick's sweep works on folders.
+const BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// How long `aiq status` shows what the sweeps kept or released.
 const SHOWN_MS: i64 = 24 * 3_600_000;
 
@@ -140,7 +143,13 @@ fn sweep_now(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let mut issues: Option<BTreeMap<String, (String, bool)>> = None;
     let c = db::open()?;
     let mut rows = Vec::new();
+    let began = std::time::Instant::now();
     for w in git::worktrees(&repo.root)? {
+        // Bounded: what is left waits for the next sweep, so a slow disk
+        // never holds the tick (each folder is looked at hourly at most).
+        if began.elapsed() >= BUDGET {
+            break;
+        }
         let Ok(at) = std::fs::canonicalize(&w.path) else {
             continue;
         };

@@ -98,6 +98,28 @@ fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
         since,
     )?;
     let _ = writeln!(t, "- jobs by kind and outcome: {}", list(&jobs));
+    let builds = groups(
+        &c,
+        "SELECT json_extract(data, '$.fail_cause'), COUNT(*) FROM jobs WHERE project = ?1
+         AND kind = 'build' AND started >= ?2 AND json_extract(data, '$.fail_cause') IS NOT NULL
+         GROUP BY 1 ORDER BY 2 DESC",
+        p,
+        since,
+    )?;
+    let _ = writeln!(t, "- failed builds by cause: {}", list(&builds));
+    let by_prefix = groups(
+        &c,
+        "SELECT json_extract(data, '$.cause') || ' in ' || substr(issue, 1, instr(issue, '-') - 1),
+         COUNT(*) FROM events WHERE project = ?1 AND kind = 'integrate' AND to_state = 'refused'
+         AND at_ms >= ?2 AND instr(issue, '-') > 0 GROUP BY 1 ORDER BY 2 DESC LIMIT 10",
+        p,
+        since,
+    )?;
+    let _ = writeln!(
+        t,
+        "- refusals by cause and issue prefix: {}",
+        list(&by_prefix)
+    );
     let (gates, red, secs): (i64, i64, i64) = c
         .query_row(
             "SELECT COUNT(*), COALESCE(SUM(result != 'green'), 0), COALESCE(MAX(seconds), 0)
@@ -174,7 +196,8 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
     let main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
         .trim()
         .to_string();
-    let dir = review::worktree(repo, cfg, "retro", &main)?;
+    // The worker checks it out (crate::prepare): no checkout in the tick.
+    let dir = repo.worktrees_dir(cfg).join("retro");
     let token = format!("{:x}-{:x}-t", now_i64(), std::process::id());
     let exe = std::env::current_exe()?;
     let c = db::open()?;
@@ -230,6 +253,8 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         "model": model,
     });
     effort.stamp(&mut data);
+    data["prepare"] =
+        json!({"worktree": crate::prepare::detached(repo, &dir, &main), "scratch": true});
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],

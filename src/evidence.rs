@@ -46,7 +46,7 @@ fn tried(repo: &Repo, id: &str, hold: &str) -> Result<bool> {
     let n: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'evidence' AND issue = ?2
-             AND json_extract(data, '$.hold') = ?3",
+             AND json_extract(data, '$.hold') = ?3 AND state != 'interrupted'",
             params![repo.project, id, hold],
             |r| r.get(0),
         )
@@ -129,7 +129,8 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
     let template = launch::template(cfg, &engine, "light", clean, false)?.0;
     let prefix = cfg.get("session_prefix", "aiq-");
     let session = format!("{prefix}evidence-{id}");
-    let dir = review::worktree(repo, cfg, &format!("evidence-{id}"), tip)?;
+    // The worker checks it out (crate::prepare): no checkout in the tick.
+    let dir = repo.worktrees_dir(cfg).join(format!("evidence-{id}"));
     let token = format!("{:x}-{:x}-e", now_i64(), std::process::id());
     let exe = std::env::current_exe()?;
     let c = db::open()?;
@@ -187,6 +188,8 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         "tip": tip,
     });
     effort.stamp(&mut data);
+    data["prepare"] =
+        json!({"worktree": crate::prepare::detached(repo, &dir, tip), "scratch": true});
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -272,6 +275,7 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
          a commit or other proof. Then stop.\n",
         out.display()
     ));
+    t.push_str(crate::proofkinds::RULES);
     if let Some(file) = cfg.values.get("prompt.evidence")
         && let Ok(text) = std::fs::read_to_string(repo.root.join(file))
     {

@@ -77,7 +77,7 @@ pub fn on_conflict(
         return Ok(None);
     }
     let branch = reconcile::task_branch(cfg, id);
-    let dir = launch::task_worktree(repo, cfg, id, &branch)?;
+    let dir = crate::prepare::task_worktree(repo, cfg, id, &branch)?;
     let head = git::ok(&dir, &["rev-parse", "HEAD"])?.trim().to_string();
     let clean = git::ok(&dir, &["status", "--porcelain"])?.trim().is_empty();
     if head != tip || !clean {

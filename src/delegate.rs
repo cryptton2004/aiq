@@ -146,7 +146,7 @@ pub fn waiting(repo: &Repo, why: &str) -> Result<Vec<Value>> {
 }
 
 /// Whether ait says the issue does not exist.
-fn gone(e: &crate::error::AiqError) -> bool {
+pub fn gone(e: &crate::error::AiqError) -> bool {
     e.details.as_ref().is_some_and(|d| d["code"] == "NOT_FOUND")
 }
 
@@ -211,7 +211,7 @@ pub fn start(
         }
         let ready = show["issue"]["state"] == "ready";
         let r = if ready {
-            match crate::waits::waiting(ait, repo, &id) {
+            match crate::waits::waiting(ait, repo, cfg, &id) {
                 Ok(Some(why)) => {
                     rows.push(queued(why));
                     continue;

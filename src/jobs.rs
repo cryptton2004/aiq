@@ -83,6 +83,9 @@ pub struct Tree<'a> {
     pub tree: &'a str,
     pub merge: &'a str,
     pub cited: &'a [String],
+    /// Run the gate even when a result for this tree is kept: what the
+    /// cache says is what is in doubt (main proven afresh).
+    pub fresh: bool,
 }
 
 /// The referee a gate result is earned under: a digest of the gate,
@@ -108,7 +111,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     let fair = referee(cfg);
     let mark = format!("gate_referee:{}", t.tree);
     let same = db::kv_get(&c, &repo.project, &mark)?.is_none_or(|r| r == fair);
-    if let Some(g) = db::gate_get(&c, &repo.project, t.tree)?.filter(|_| same) {
+    if let Some(g) = db::gate_get(&c, &repo.project, t.tree)?.filter(|_| same && !t.fresh) {
         // With `test_keys` set, reuse holds only for exact names (a pass of
         // one row is not another's): a miss runs the gate.
         let exact = crate::listkeys::command(cfg).is_some();
@@ -180,13 +183,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         }
     };
     let tok = token();
-    let env = [
-        ("GATE_CITED_TESTS", t.cited.join(" ")),
-        ("AIQ_ISSUE", t.members.join(" ")),
-        ("AIQ_BASE", t.main.to_string()),
-        ("AIQ_TIP", t.tip.to_string()),
-        ("AIQ_JOB_TOKEN", tok.clone()),
-    ];
+    let env = crate::gatewait::gate_env(t, &tok, starting.as_ref());
     if let Some(r) = step("evidence_check", &dir, &env, &mut |_| Ok(()))?
         && r.code != Some(0)
     {
@@ -320,6 +317,10 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ev["tests_timed"] = json!(ran.times.len());
         ev["test_seconds"] = json!(total);
         ev["slowest"] = slowest;
+    }
+    // The gate's result counts even if its memory record cannot be kept.
+    if let Err(e) = crate::gatewait::mark(&mut ev, starting.as_ref(), ran.seconds, &ran.log) {
+        ev["memory_error"] = json!(e.message);
     }
     let out = if green {
         crate::redgate::env_clear(repo, cfg)?;
@@ -554,17 +555,6 @@ pub fn is_ours(pid: u32, token: &str, program: &str) -> bool {
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let want = format!("AIQ_JOB_TOKEN={token}");
     environ.split(|b| *b == 0).any(|e| e == want.as_bytes())
-}
-
-/// Like [`is_ours`], but on Windows any live process with that pid counts
-/// (the image name check can miss, and a wrong "yes" here only makes an
-/// update wait).
-pub fn may_be_ours(pid: u32, token: &str, program: &str) -> bool {
-    if !cfg!(windows) {
-        return is_ours(pid, token, program);
-    }
-    // Bounded; an unreadable list counts as running, so an update waits.
-    crate::alive::list(true).is_none_or(|procs| procs.iter().any(|(p, _)| *p == pid))
 }
 
 /// Stops `pid` and its children if it is still the job's process

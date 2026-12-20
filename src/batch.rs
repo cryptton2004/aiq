@@ -92,6 +92,15 @@ pub fn land(
     Ok(rows)
 }
 
+/// A red's step and error text, folded, for comparing with other issues'.
+fn red_sig(d: &crate::redgate::Diagnosis) -> String {
+    let step = d.step.clone().unwrap_or_default();
+    if step.is_empty() && d.errors.is_empty() {
+        return String::new();
+    }
+    format!("{step}\n{}", crate::redgate::signature(&d.errors))
+}
+
 /// The round in progress: its members, and whether its gate went green.
 #[derive(Default)]
 struct Round {
@@ -176,6 +185,7 @@ fn rounds(
             tree: &last.tree,
             merge: &last.merge,
             cited: &cited,
+            fresh: false,
         };
         let outcome = jobs::gate_tree(repo, cfg, &t)?;
         if let jobs::Outcome::Waiting(why) = &outcome {
@@ -184,6 +194,10 @@ fn rounds(
             rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", why)));
             break;
         }
+        // The candidate by what was gated, not by its merge's sha.
+        let cand = format!("{joined}|{main}|{}", last.tree);
+        // This gate is the members' newest word: an older green goes.
+        crate::outcome::retire(repo, &ids, &cand)?;
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
             // A batch red is evidence for each member at its own tip
             // (crate::repro): the same red on one of them later is a repeat.
@@ -246,6 +260,7 @@ fn rounds(
                     &main,
                     &last.tree,
                     explained,
+                    &red_sig(&diag),
                 )? {
                     // Main itself is red: nobody is charged, and the rest waits.
                     rows.push(waiting(&m.id, "waiting", &why));
@@ -299,9 +314,7 @@ fn rounds(
             }
             jobs::Outcome::Green { passed } => {
                 cur.green = true;
-                // The candidate by what was gated, not by its merge's sha.
-                let cand = format!("{joined}|{main}|{}", last.tree);
-                crate::outcome::green(repo, &ids, &cand, &last.merge)?;
+                crate::outcome::green(repo, &ids, &cand, &last.merge, &main)?;
                 let tips: Vec<(String, String)> = links
                     .iter()
                     .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))

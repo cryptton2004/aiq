@@ -21,6 +21,22 @@ pub const ENVIRONMENT: [&str; 11] = [
     "econnreset",
 ];
 
+/// Words a test runner prints for tests that never ran (lower case). A
+/// red that names no failed test and says this is never the change's:
+/// tests that did not run proved nothing about it.
+pub const NOT_RUN: [&str; 4] = ["notexecuted", "not executed", "were not run", "was not run"];
+
+/// Why a red that names no failed test is the environment's: its output
+/// (`text`, lower case) says tests did not run.
+pub fn not_run(failed: &[String], text: &str) -> Option<String> {
+    let w = NOT_RUN
+        .iter()
+        .find(|w| failed.is_empty() && text.contains(*w))?;
+    Some(format!(
+        "no test failed, but the gate says tests did not run (\"{w}\")"
+    ))
+}
+
 /// The project's `environment_words`: comma-separated, trimmed, lower
 /// case; empty entries dropped (an empty word would match every red).
 pub fn configured(value: &str) -> Vec<String> {
@@ -141,5 +157,13 @@ mod tests {
             class(&[], Some("the build agent lost its disk")),
             Class::Environment(w) if w.starts_with("the gate reported a machine fault: ")
         ));
+    }
+
+    #[test]
+    fn tests_that_never_ran_are_the_environment_only_with_no_failed_test() {
+        let text = "test (functional) notexecuted startup.timesitsphases";
+        assert!(super::not_run(&[], text).is_some());
+        assert_eq!(super::not_run(&["Cart.Adds".into()], text), None);
+        assert_eq!(super::not_run(&[], "build failed"), None);
     }
 }

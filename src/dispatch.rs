@@ -207,6 +207,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     {
         // The owner pressed Stop: not resumed, it waits for them.
         set_state(j.id, "interrupted")?;
+        crate::failcause::record(j.id, "stopped by the owner", &j.data)?;
         let reason = format!("stopped by the owner ({w}) wake: owner");
         let show = ait.show(id)?;
         if show["claim"]["session"] == j.session.as_str() && show["claim"]["status"] == "live" {
@@ -225,7 +226,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     // The worker stopped to wait on another issue (`wait: <ID>`): settled
     // by aiq when that issue is done, never by the owner.
     if let Some((on, _)) = crate::waits::open_wait(&show)
-        && let Some(r) = crate::waits::park(ait, &me, repo, id, j.id, &on)?
+        && let Some(r) = crate::waits::park(ait, &me, repo, cfg, id, j.id, &on)?
     {
         set_state(j.id, "ok")?;
         return Ok(r);
@@ -245,6 +246,8 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Err(w) => w,
         },
     };
+    // Why it failed, kept on the job (crate::failcause).
+    crate::failcause::record(j.id, &why, &j.data)?;
     if !held {
         set_state(j.id, "interrupted")?;
         return Ok(json!({"issue": id, "job": j.id, "state": "released", "reason": why}));
@@ -392,16 +395,17 @@ const GONE: &str = "the worker process is gone (a crash, a reboot or an aiq upda
 fn lost(ait: &Ait, me: &Ait, repo: &Repo, cfg: &Config, j: &Open, r: &Resume) -> Result<Value> {
     let id = j.issue.as_str();
     crate::faults::mark(j.id, "interrupted", GONE)?;
+    let gone = crate::faults::gone_why(j.id, GONE);
     events::append(
         repo,
         Some(id),
         "build",
         "aiq-error",
-        json!({"job": j.id, "reason": GONE}),
+        json!({"job": j.id, "reason": gone}),
     )?;
     let n = crate::faults::count(repo, "build", id)?;
     if n > cfg.num("fault_retries")? as i64 {
-        let reason = crate::faults::parked_reason("build", n, GONE);
+        let reason = crate::faults::parked_reason("build", n, &gone);
         me.state(id, "blocked", &reason)?;
         return Ok(json!({"issue": id, "job": j.id, "state": "parked", "reason": reason}));
     }

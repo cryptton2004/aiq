@@ -177,6 +177,53 @@ pub fn record(repo: &Repo, from: &str, to: &str, by: &str) -> Result<Vec<String>
     Ok(found.into_iter().map(|(id, _)| id).collect())
 }
 
+/// Whether an issue's work is on main, by git, not by ait's state alone.
+#[derive(Debug, PartialEq)]
+pub enum OnMain {
+    /// ait says done or released, and nothing of its branch is off main
+    /// (the merge, when there is one).
+    Yes(Option<String>),
+    /// ait says done or released, but its task branch is not on main.
+    No(String),
+    /// ait does not say done or released (the state).
+    NotDone(String),
+}
+
+/// Has `id` (in ait `state`) landed on main? Its merge on main's
+/// first-parent line says yes; else a task branch that is not on main says
+/// no; else (no branch, or one main contains: work done without code, or
+/// landed by hand) ait's state decides.
+pub fn on_main(repo: &Repo, cfg: &Config, id: &str, state: &str) -> Result<OnMain> {
+    if !matches!(state, "done" | "released") {
+        return Ok(OnMain::NotDone(state.to_string()));
+    }
+    if let Some(m) = crate::reconcile::merged_on_main(repo, cfg, id)? {
+        return Ok(OnMain::Yes(Some(m)));
+    }
+    let branch = crate::reconcile::task_branch(cfg, id);
+    if let Some(tip) = git::commit(&repo.root, &format!("refs/heads/{branch}"))?
+        && !git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg))?
+    {
+        return Ok(OnMain::No(format!(
+            "{id} is {state} in ait, but its branch {branch} ({}) is not on main",
+            crate::reconcile::short(&tip)
+        )));
+    }
+    Ok(OnMain::Yes(None))
+}
+
+impl OnMain {
+    /// `landed on main: yes (<sha>)`, `landed on main: no (<why>)`.
+    pub fn words(&self) -> String {
+        match self {
+            OnMain::Yes(Some(m)) => format!("landed on main: yes ({})", crate::reconcile::short(m)),
+            OnMain::Yes(None) => "landed on main: yes".to_string(),
+            OnMain::No(why) => format!("landed on main: no ({why})"),
+            OnMain::NotDone(s) => format!("landed on main: no (it is {s})"),
+        }
+    }
+}
+
 /// `aiq land <rev>`: queue a commit and publish what the queue can.
 pub fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
     let sha = git::commit(&repo.root, rev)?

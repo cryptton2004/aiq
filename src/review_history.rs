@@ -103,8 +103,33 @@ pub fn review_state(
     let before = crate::proof::counted(notes);
     let reviews = before.iter().filter(|(c, _)| c == "review").count();
     let is_same = reason.contains(STILL_HOLD) && reviews + 1 >= same.max(1);
-    let blocked = is_same || reviews + 1 >= rounds.max(1) || before.len() + 1 >= total.max(1);
+    let mut blocked = is_same || reviews + 1 >= rounds.max(1) || before.len() + 1 >= total.max(1);
+    // Comment-only findings: one more round past `review_rounds`, once per
+    // issue (crate::comment_only).
+    let mark = crate::comment_only::MARK;
+    let had = notes
+        .iter()
+        .any(|n| n["body"].as_str().is_some_and(|b| b.contains(mark)));
+    if blocked && !is_same && before.len() + 1 < total.max(1) && reason.contains(mark) && !had {
+        blocked = false;
+    }
     (if blocked { "blocked" } else { "ready" }, is_same)
+}
+
+/// Whether a review refusal's comment-only words gave it the extra round:
+/// it goes back to ready only because of them. Elsewhere they are dropped,
+/// so a round that never needed them does not use the extra round up.
+pub fn extra_round(
+    notes: &[Value],
+    reason: &str,
+    same: usize,
+    total: usize,
+    rounds: usize,
+) -> bool {
+    let mark = crate::comment_only::MARK;
+    reason.contains(mark)
+        && review_state(notes, reason, same, total, rounds).0 == "ready"
+        && review_state(notes, &reason.replace(mark, ""), same, total, rounds).0 == "blocked"
 }
 
 /// The brief's section for a re-review of `issue` at `tip`, or nothing on
@@ -225,5 +250,20 @@ mod tests {
         // Triage's answer starts nothing afresh.
         let triaged = [one[0].clone(), n("answer: do x (triage job 7, rule y)")];
         assert_eq!(review_state(&triaged, new, 2, 9, 2), ("blocked", false));
+    }
+
+    #[test]
+    fn comment_only_words_count_only_on_the_refusal_they_saved() {
+        let n = |b: &str| serde_json::json!({"kind": "note", "body": b});
+        let mark = crate::comment_only::MARK;
+        let first = format!("a; findings:\n- comment{mark}");
+        // A first refusal goes back to ready anyway: the words are dropped.
+        assert!(!extra_round(&[], &first, 2, 9, 2));
+        // The second, at the rounds cap, gets the extra round.
+        let one = [n("finish refused [review]: a; findings:\n- comment")];
+        assert!(extra_round(&one, &first, 2, 9, 2));
+        // Once given, never again.
+        let given = [n(&format!("finish refused [review]: {first}"))];
+        assert!(!extra_round(&given, &first, 2, 9, 3));
     }
 }

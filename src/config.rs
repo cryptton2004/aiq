@@ -191,7 +191,7 @@ impl Config {
         }
     }
 
-    fn from_values(values: BTreeMap<String, String>, file: Option<PathBuf>) -> Result<Config> {
+    pub fn from_values(values: BTreeMap<String, String>, file: Option<PathBuf>) -> Result<Config> {
         let main_branch = values
             .get("main_branch")
             .cloned()

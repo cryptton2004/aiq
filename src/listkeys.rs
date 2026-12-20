@@ -88,6 +88,17 @@ pub fn remember(repo: &Repo, id: &str, ns: &[String]) -> Result<()> {
     db::kv_set(&c, &repo.project, &cited_key(id), &all.join(","))
 }
 
+/// The criteria of `id` that must keep a test ([`remember`]ed).
+pub fn held(repo: &Repo, id: &str) -> Result<Vec<String>> {
+    let c = db::open()?;
+    Ok(db::kv_get(&c, &repo.project, &cited_key(id))?
+        .unwrap_or_default()
+        .split(',')
+        .filter(|n| !n.is_empty())
+        .map(String::from)
+        .collect())
+}
+
 /// Why the criteria do not hold for a criterion [`remember`]ed: it cites no
 /// test now. `None` when each still does.
 pub fn kept_refusal(repo: &Repo, id: &str, criteria: &[Value]) -> Result<Option<String>> {

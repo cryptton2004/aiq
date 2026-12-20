@@ -15,18 +15,131 @@
 //! and a `review:` proof changed after its review holds the issue.
 
 use crate::config::Repo;
+use crate::db::{self, Db};
 use crate::error::Result;
-use crate::{db, git, proof};
+use crate::{git, proof};
 use serde_json::Value;
 
 /// The kinds of proof a criterion may name.
 pub const KINDS: [&str; 5] = ["test", "commit", "file", "review", "check"];
+
+/// What proof aiq accepts, said once for every brief that writes or
+/// advises proof (build, evidence, triage, planning): a brief that said
+/// less let triage advise proof the gate then refused.
+pub const RULES: &str = "\n## What proof aiq accepts\n\n\
+    - `test:<key>`: a test the gate runs and that passes there. A test that is skipped, excluded \
+    from the gate or expected to fail proves nothing, so a criterion such as \"a test reproduces \
+    the bug\" can never be proven: state the fixed behaviour instead, which a passing test shows.\n\
+    - `file:<path>` (a file the change adds or edits), `review:` (what only reading the change \
+    can show), `check:<name>` (a project check) or `commit:<sha>`: only where no test can prove \
+    the criterion.\n\
+    - A criterion that cited a test that did not hold keeps a test: aiq refuses a commit, file, \
+    review or check in its place.\n";
+
+/// Phrases of a criterion that only a failing test could prove (lower
+/// case): the gate takes only tests that pass.
+const FAILING_TEST: [&str; 9] = [
+    "reproduces the bug",
+    "reproduce the bug",
+    "reproducing the bug",
+    "fails today",
+    "currently fails",
+    "expected to fail",
+    "a failing test",
+    "test that fails",
+    "red test",
+];
+
+/// The criteria (by their text) that only a test that fails could prove,
+/// with why: aiq asks the owner to restate them before anything is built.
+pub fn unprovable<'a>(texts: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let bad: Vec<String> = texts
+        .into_iter()
+        .filter(|t| {
+            let low = t.to_lowercase();
+            FAILING_TEST.iter().any(|p| low.contains(p))
+        })
+        .map(|t| format!("\"{}\"", crate::output::line(t.trim(), 120)))
+        .collect();
+    (!bad.is_empty()).then(|| {
+        format!(
+            "only a test that fails could prove {}, and the gate accepts only tests that pass; \
+             restate it as the fixed behaviour",
+            bad.join(", ")
+        )
+    })
+}
+
+/// Before a first build: an issue with a criterion only a failing test
+/// could prove is blocked for the owner (nothing claimed or charged), as
+/// its builds would only loop through refusals. Returns its row.
+pub fn hold_unprovable(
+    ait: &crate::ait::Ait,
+    repo: &Repo,
+    id: &str,
+    show: &Value,
+) -> Result<Option<Value>> {
+    let texts = show["criteria"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["text"].as_str());
+    let Some(why) = unprovable(texts) else {
+        return Ok(None);
+    };
+    // First builds only: an issue already built, or one the owner sent on
+    // after this hold, goes on as it is.
+    let c = db::open()?;
+    let seen: i64 = c
+        .query_row(
+        "SELECT (SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'build' AND issue = ?2)
+              + (SELECT COUNT(*) FROM events WHERE project = ?1 AND issue = ?2
+                 AND kind = 'build' AND to_state = 'unprovable')",
+        rusqlite::params![repo.project, id],
+        |r| r.get(0),
+    )
+        .db()?;
+    if seen > 0 {
+        return Ok(None);
+    }
+    let why = format!("cannot be proven as written: {why}");
+    ait.state(id, "blocked", &format!("{why} wake: owner"))?;
+    crate::events::append(
+        repo,
+        Some(id),
+        "build",
+        "unprovable",
+        serde_json::json!({"reason": why}),
+    )?;
+    Ok(Some(
+        serde_json::json!({"issue": id, "state": "blocked", "reason": why}),
+    ))
+}
+
+/// Why `advice` (triage's answer and reason) tells the builder to prove a
+/// criterion that must keep a test (`held`, [`crate::listkeys::held`])
+/// with other proof, which aiq would refuse; `None` when it does not.
+pub fn advice_refused(advice: &str, held: &[String]) -> Option<String> {
+    if held.is_empty() {
+        return None;
+    }
+    let kind = KINDS
+        .iter()
+        .filter(|k| **k != "test")
+        .find(|k| has_kind(advice, k))?;
+    Some(format!(
+        "it advised `{kind}:` proof, but criteria {} must keep a test the gate passes",
+        held.join(", ")
+    ))
+}
 
 /// Does `evidence` hold a `<kind>:` token (a bare `review:` counts)?
 pub fn has_kind(evidence: &str, kind: &str) -> bool {
     let p = format!("{kind}:");
     evidence
         .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        // Quoted or in code marks (`` `file:a.cs` ``) it is the same proof.
+        .map(|t| t.trim_start_matches(['`', '"', '\'', '(', '[']))
         .any(|t| t.starts_with(p.as_str()) && (kind == "review" || t.len() > p.len()))
 }
 
@@ -311,5 +424,27 @@ mod tests {
         ]);
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].0, "1");
+    }
+
+    #[test]
+    fn only_a_failing_test_proves_a_reproduction() {
+        let why = unprovable([
+            "the cart adds tax",
+            "A test reproduces the bug (it fails today)",
+        ])
+        .unwrap();
+        assert!(why.contains("reproduces the bug"), "{why}");
+        assert!(!why.contains("adds tax"), "{why}");
+        assert_eq!(unprovable(["a test shows the bug is fixed"]), None);
+    }
+
+    #[test]
+    fn advice_to_trade_a_held_test_for_other_proof_is_refused() {
+        let held = vec!["1".to_string()];
+        let w = advice_refused("Cite criterion 1 as file:a/b.cs", &held).unwrap();
+        assert!(w.contains("`file:`") && w.contains("criteria 1"), "{w}");
+        assert_eq!(advice_refused("cite test:Cart.Adds", &held), None);
+        assert!(advice_refused("Cite it as `file:a/b.cs`", &held).is_some());
+        assert_eq!(advice_refused("Cite it as file:a.cs", &[]), None);
     }
 }

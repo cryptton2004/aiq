@@ -100,6 +100,9 @@ pub fn classify_with(
     {
         return Class::Environment(format!("the gate's output mentions \"{p}\""));
     }
+    if let Some(why) = crate::redwords::not_run(failed, &text) {
+        return Class::Environment(why);
+    }
     if !timed_out && !failed.is_empty() && failed.iter().all(|t| flaky.contains(t)) {
         return Class::Flake(failed.to_vec(), signature(&d.errors));
     }

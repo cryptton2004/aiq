@@ -1,0 +1,83 @@
+//! `aiq stats`: the dashboard's numbers as JSON, with a line of text per
+//! project.
+
+use crate::config::{Config, Repo};
+use crate::error::Result;
+use crate::events::now_i64;
+use crate::output::Output;
+use serde_json::json;
+
+/// `aiq stats [--since 7d] [--project p]`: the dashboard's numbers as JSON.
+pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Output> {
+    let from = now_i64() - crate::telemetry::span(since.unwrap_or("7d"))?;
+    let mut rows = Vec::new();
+    let mut text = String::new();
+    for (repo, cfg) in projects {
+        let mut n = crate::measures::numbers(repo, cfg, from)?;
+        text.push_str(&format!(
+            "{}: {} published, {} refused, {} jobs, {} tokens{}\n",
+            repo.project,
+            n["published"],
+            n["refused"],
+            n["jobs"],
+            n["tokens"],
+            n["money"]
+                .as_f64()
+                .map(|m| format!(", about {m:.2} in money"))
+                .unwrap_or_default()
+        ));
+        crate::failcause::add(&repo.project, from, &mut n, &mut text)?;
+        n["gates"] = crate::gatewait::recent(&repo.project, from)?;
+        if let Some(m) = n["gates"]["memory_mb_max"].as_f64() {
+            text.push_str(&format!("  gates used up to {m:.0} MB of free commit\n"));
+        }
+        let spend: Vec<String> = n["tokens_by_spend"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| match v["per_publish"].as_i64() {
+                Some(p) => format!("{k} {p}"),
+                None => format!("{k} {} (nothing published)", v["tokens"]),
+            })
+            .collect();
+        if !spend.is_empty() {
+            text.push_str(&format!(
+                "  tokens per publish by spend: {}; {}% of all tokens were cache reads\n",
+                spend.join(", "),
+                n["cache_read_pct"].as_f64().map_or(0.0, f64::round)
+            ));
+        }
+        let attempts: Vec<String> = n["build_tokens_by_attempt"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| {
+                let name = if a["attempt"] == 1 {
+                    "first build".to_string()
+                } else {
+                    format!(
+                        "attempt {}",
+                        a["attempt"]
+                            .as_str()
+                            .map_or_else(|| a["attempt"].to_string(), str::to_string)
+                    )
+                };
+                format!(
+                    "{name} {} median ({} jobs, {} in all)",
+                    a["median"], a["jobs"], a["tokens"]
+                )
+            })
+            .collect();
+        if !attempts.is_empty() {
+            text.push_str(&format!(
+                "  build tokens per attempt: {}\n",
+                attempts.join("; ")
+            ));
+        }
+        rows.push(n);
+    }
+    Ok(Output::new(
+        json!({"since_ms": from, "projects": rows}),
+        text,
+    ))
+}

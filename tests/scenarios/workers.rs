@@ -1273,7 +1273,10 @@ fn triage_and_waiting_on_another_issue() {
         .unwrap();
     assert!(again.contains(&format!("session=aiq-build-{w}")), "{again}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{w}.2"))).unwrap();
-    assert!(brief.contains(&format!("{x} is done now")), "{brief}");
+    assert!(
+        brief.contains(&format!("{x} is done and landed on main: yes")),
+        "{brief}"
+    );
     t.tick_until(&fast, |o| state(o, &w) == "released");
     t.ait_ok(&["state", &w, "dropped", "--reason", "test", "--force"]);
 }
@@ -1699,7 +1702,11 @@ fn a_review_that_sends_work_back_reaches_the_builder() {
     // As the story this scene came from left it: one worker, and one failed
     // job opens the breaker, so any failure that counts would show.
     let t = T::tenant("lost");
-    t.with_engine("workers = 1\nneeds_you_max = 100\nbreaker_failures = 1\n");
+    // Its code is a .txt file, which the comment-only round would read as
+    // docs: the round is off so the rounds cap below is what is shown.
+    t.with_engine(
+        "workers = 1\nneeds_you_max = 100\nbreaker_failures = 1\nreview_comment_round = off\n",
+    );
 
     // The builder's session is gone when the review sends the work back:
     // the resume dies in 0 ms. aiq goes on at once in a fresh session on
@@ -2623,7 +2630,7 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         "{blind}"
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{d}.1"))).unwrap();
-    assert!(brief.contains("`review:` for what only"), "{brief}");
+    assert!(brief.contains("`review:` (what only reading"), "{brief}");
 
     // aiq's own evidence job re-points a reviewed criterion onto a test
     // the gate passed, on the commit the review read: the review stands

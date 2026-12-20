@@ -79,6 +79,17 @@ pub fn list(cached: bool) -> Option<Vec<(u32, String)>> {
     Some(procs)
 }
 
+/// Like [`crate::jobs::is_ours`], but on Windows any live process with that pid counts
+/// (the image name check can miss, and a wrong "yes" here only makes an
+/// update wait).
+pub fn may_be_ours(pid: u32, token: &str, program: &str) -> bool {
+    if !cfg!(windows) {
+        return crate::jobs::is_ours(pid, token, program);
+    }
+    // Bounded; an unreadable list counts as running, so an update waits.
+    list(true).is_none_or(|procs| procs.iter().any(|(p, _)| *p == pid))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

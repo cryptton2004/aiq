@@ -153,6 +153,17 @@ pub fn complete(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> 
         events::append(repo, Some(id), "done", "done", json!({"merge": merge}))?;
         crate::repairs::record(repo, &show, merge)?;
     }
+    // Git's answer, for anyone who later asks whether it landed (once per
+    // merge: a reopened issue that lands again says so again).
+    let said = format!("landed on main: yes ({})", short(merge));
+    let known = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|n| n["body"] == said.as_str());
+    if !known {
+        ait.note(id, &said)?;
+    }
     let kept = cleanup(repo, cfg, id, true);
     let folders: Vec<&String> = kept.iter().filter(|k| k.starts_with("worktree ")).collect();
     if !folders.is_empty() {

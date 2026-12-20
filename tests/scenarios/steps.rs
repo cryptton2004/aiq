@@ -23,8 +23,13 @@ fn a_slow_tick_names_the_steps_that_took_its_time() {
         .iter()
         .find(|r| r["half"] == "integration" && r["pass"]["took_ms"].is_object())
         .unwrap_or_else(|| panic!("no timed integration half: {log}"));
+    // Time spent waiting on child programs (git, ait) is named too.
     let took = &integration["pass"]["took_ms"];
-    assert!(took.get("spawn:git").is_some(), "{took}");
+    assert!(
+        took.as_object()
+            .is_some_and(|o| o.keys().any(|k| k.starts_with("spawn:"))),
+        "{integration}"
+    );
     assert!(
         integration["pass"]["ms"].as_i64().is_some(),
         "{integration}"

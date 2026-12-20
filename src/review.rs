@@ -191,7 +191,8 @@ fn launch_one(
     let session = format!("{prefix}verify-{rid}");
     let me = ait.as_session(&session);
     let timeout = cfg.num("timeout.verify")?;
-    let dir = worktree(repo, cfg, &format!("verify-{rid}"), &tip)?;
+    // The worker checks it out (crate::prepare): no checkout in the tick.
+    let dir = repo.worktrees_dir(cfg).join(format!("verify-{rid}"));
     let claim = me.claim(rid, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
     let token = format!("{:x}-{:x}-v{attempt}", now_i64(), std::process::id());
@@ -223,20 +224,15 @@ fn launch_one(
     let effort = crate::effort::apply(cfg, &tier, &mut words)?;
     let verdict = logs.join("verdict.txt");
     let carry = &carry.for_change(&base, &tip);
-    let (text, unshown, supplied) = match refute {
-        None => {
-            let (brief, unshown, supplied) =
-                crate::brief::review(repo, cfg, ait, &show, (&base, &tip), &verdict, &dir, carry)?;
-            let brief = crate::trials::with_impact(cfg, &dir, &logs, parent, &base, &tip, brief)?;
-            (brief, unshown, supplied)
+    // A review's brief reads its checkout: the worker writes it
+    // ([`write_brief`]); a refutation's needs none.
+    let text = match refute {
+        None => String::new(),
+        Some((f, _)) => {
+            refute_brief(&show, &base, &tip, f, &verdict)
+                + &crate::skills::section("verify", &pack, &words)
         }
-        Some((f, _)) => (
-            refute_brief(&show, &base, &tip, f, &verdict),
-            Vec::new(),
-            Vec::new(),
-        ),
     };
-    let text = text + &crate::skills::section("verify", &pack, &words);
     let brief_path = logs.join("brief.md");
     std::fs::write(&brief_path, &text)?;
     let mut data = json!({
@@ -271,13 +267,17 @@ fn launch_one(
         "impact": if refute.is_some() { Value::Null } else { crate::trials::arm_value(cfg, parent) },
         "findings": refute.map(|r| r.0).unwrap_or_default(),
         "partial": refute.map(|r| r.1).unwrap_or_default(),
-        "unshown": unshown,
-        "supplied": supplied,
+        "unshown": [],
+        "supplied": [],
+        "pack": pack.to_string_lossy(),
         "supply_asked": carry.supply,
         "supplied_before": carry.supplied_before,
         "read_before": carry.done,
     });
     effort.stamp(&mut data);
+    data["prepare"] = json!({"worktree": crate::prepare::detached(repo, &dir, &tip),
+        "scratch": true, "project": crate::prepare::project(repo, cfg),
+        "brief": if refute.is_some() { "" } else { "verify" }});
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -309,11 +309,52 @@ pub fn worktree(repo: &Repo, cfg: &Config, name: &str, tip: &str) -> Result<Path
     Ok(dir)
 }
 
+/// Removes a scratch worktree if it is still there (its worker removes it
+/// once its engine ends; this is for a worker that died first).
 pub fn remove_worktree(repo: &Repo, dir: &Path) {
-    let d = dir.to_string_lossy().to_string();
-    let _ = git::run(&repo.root, &["worktree", "remove", "--force", &d]);
-    let _ = git::run(&repo.root, &["worktree", "prune"]);
+    crate::prepare::remove(&repo.root, dir);
 }
+
+/// Writes a review job's brief (`d`, its data) in its worker, once its
+/// checkout is there; returns the files it could not show and those it
+/// supplied whole.
+pub fn write_brief(repo: &Repo, cfg: &Config, d: &Value) -> Result<(Vec<String>, Vec<String>)> {
+    let s = |k: &str| d[k].as_str().unwrap_or("").to_string();
+    let list =
+        |k: &str| -> Vec<String> { serde_json::from_value(d[k].clone()).unwrap_or_default() };
+    let (parent, base, tip) = (s("parent"), s("base"), s("tip"));
+    let ait = Ait::new(repo, cfg)?;
+    let show = ait.show(&parent)?;
+    let carry = Carry {
+        supply: list("supply_asked"),
+        supplied_before: list("supplied_before"),
+        done: list("read_before"),
+        change: (base.clone(), tip.clone()),
+    };
+    let dir = PathBuf::from(s("dir"));
+    let brief_path = PathBuf::from(s("brief"));
+    let logs = brief_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let verdict = PathBuf::from(s("verdict"));
+    let (brief, unshown, supplied) = crate::brief::review(
+        repo,
+        cfg,
+        &ait,
+        &show,
+        (&base, &tip),
+        &verdict,
+        &dir,
+        &carry,
+    )?;
+    let brief = crate::trials::with_impact(cfg, &dir, &logs, &parent, &base, &tip, brief)?;
+    let words = list("words");
+    let text = brief + &crate::skills::section("verify", Path::new(&s("pack")), &words);
+    std::fs::write(&brief_path, text)?;
+    Ok((unshown, supplied))
+}
+
 /// The refutation brief: the change and the findings, one by one.
 pub fn refute_brief(
     show: &Value,

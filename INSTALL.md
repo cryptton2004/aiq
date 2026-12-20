@@ -64,7 +64,10 @@ a group: a class or any name before a `.`, standing for every test under
 it, so `CartTotalsTests` is satisfied by `CartTotalsTests.AddsTax`. A gate
 that checks cited keys itself should accept such a key when a test named
 `<key>.<rest>` ran. Keys hold no spaces; a gate whose test names have
-spaces writes them with `_` (or another fixed rule) in their place.
+spaces writes them with `_` (or another fixed rule) in their place. A gate on this PC
+also gets `AIQ_GATE_WAITED_MS` (how long aiq waited for free memory before
+it) and, once past gates were measured, `AIQ_GATE_NEED_MB`: aiq's own wait
+covers the test steps, so the gate needs no memory wait of its own.
 
 When a test fails because of a file (a rules or allowlist test that scans
 the whole tree), let its failing line name that file by its path from the

@@ -86,7 +86,13 @@ pub fn launch(
     let claim = me.claim(id, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
     let branch = reconcile::task_branch(cfg, id);
-    let dir = task_worktree(repo, cfg, id, &branch)?;
+    // The worker makes the worktree (crate::prepare): no checkout here.
+    let (dir, make) = crate::prepare::task_dir(repo, cfg, id, &branch)?;
+    let main_ref = repo.main_ref(cfg);
+    let start_tip = match git::commit(&repo.root, &format!("refs/heads/{branch}"))? {
+        Some(t) => t,
+        None => git::commit(&repo.root, &main_ref)?.unwrap_or_default(),
+    };
     let show = ait.show(id)?;
     let parent = match show["issue"]["parent"].as_str() {
         Some(p) => Some(ait.show(p)?),
@@ -220,7 +226,7 @@ pub fn launch(
         "timeout_min": resume.and_then(|r| r.minutes).unwrap_or(timeout),
         // Where the branch stood when this run began: its own commits are
         // the ones after it (crate::overtime).
-        "start_tip": crate::git::ok(&dir, &["rev-parse", "HEAD"]).unwrap_or_default(),
+        "start_tip": start_tip,
         "stall_min": cfg.num("stall_minutes")?,
         "tool_stall_min": cfg.num("stall_tool_minutes")?,
         "budget": budget,
@@ -245,6 +251,16 @@ pub fn launch(
         "recheck": crate::recheck::spec(repo, cfg, id, &show)?,
     });
     effort.stamp(&mut data);
+    if make {
+        // A new branch starts at the commit `start_tip` names, not at
+        // wherever main has moved by the time the worker runs.
+        let base = if start_tip.is_empty() {
+            &main_ref
+        } else {
+            &start_tip
+        };
+        data["prepare"] = json!({"worktree": crate::prepare::task(repo, &dir, &branch, base)});
+    }
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -399,38 +415,6 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `<worktrees>/task-<ID>` on `branch` (made from main if it is new).
-pub fn task_worktree(repo: &Repo, cfg: &Config, id: &str, branch: &str) -> Result<PathBuf> {
-    let dir = repo.worktrees_dir(cfg).join(format!("task-{id}"));
-    let full = format!("refs/heads/{branch}");
-    let want = std::fs::canonicalize(&dir).ok();
-    if want.is_some()
-        && git::worktrees(&repo.root)?
-            .iter()
-            .any(|w| std::fs::canonicalize(&w.path).ok() == want)
-    {
-        return Ok(dir);
-    }
-    let d = dir.to_string_lossy().to_string();
-    if git::commit(&repo.root, &full)?.is_some() {
-        // The branch may be checked out elsewhere (a worker's own folder).
-        if let Some(w) = git::worktrees(&repo.root)?
-            .into_iter()
-            .find(|w| w.branch.as_deref() == Some(full.as_str()))
-        {
-            return Ok(w.path);
-        }
-        git::ok(&repo.root, &["worktree", "add", "-q", &d, branch])?;
-    } else {
-        let main = repo.main_ref(cfg);
-        git::ok(
-            &repo.root,
-            &["worktree", "add", "-q", "-b", branch, &d, &main],
-        )?;
-    }
-    Ok(dir)
-}
-
 /// A random version-4 UUID (for `claude --session-id`), from std's random
 /// hasher keys.
 pub fn uuid() -> String {
@@ -549,6 +533,12 @@ pub fn submit_checks(
     let why = match crate::listkeys::kept_refusal(repo, id, &crit)? {
         Some(why) => Some(why),
         None => crate::listkeys::refusal(repo, cfg, id, &tip, &crit, dir)?,
+    };
+    // Without such a command, a key no gate passed and the change does not
+    // add goes back now too.
+    let why = match why {
+        Some(w) => Some(w),
+        None => crate::submitkeys::refusal(repo, cfg, &crit, &tip)?,
     };
     if let Some(why) = why {
         return Ok(Err(format!(

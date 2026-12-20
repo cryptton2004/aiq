@@ -336,9 +336,14 @@ pub fn slow_tests(gates: &[Gev]) -> Vec<Value> {
                 ((new - old) * 10.0).round() / 10.0
             });
             let m = med(&v);
+            // The spread over its last five runs seen.
+            let last5 = &v[v.len().saturating_sub(5)..];
+            let lo = last5.iter().copied().reduce(f64::min);
+            let hi = last5.iter().copied().reduce(f64::max);
             (
                 m,
-                json!({"test": k, "median": m, "latest": v.last(), "runs": v.len(), "change": change}),
+                json!({"test": k, "median": m, "latest": v.last(), "runs": v.len(), "change": change,
+                    "last5_min": lo, "last5_max": hi}),
             )
         })
         .collect();
@@ -569,5 +574,9 @@ mod tests {
         let t = slow_tests(&gates);
         assert_eq!(t[0]["runs"], 3);
         assert_eq!(t[0]["change"], 8.0);
+        assert_eq!(
+            (&t[0]["last5_min"], &t[0]["last5_max"]),
+            (&json!(1.0), &json!(9.0))
+        );
     }
 }

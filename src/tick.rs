@@ -111,6 +111,10 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
         rows.extend(swept);
     }
     crate::steps::time("markers", || crate::trials::markers(repo, cfg))?;
+    let ov = crate::overview::get(&ait)?;
+    rows.extend(crate::steps::time("wakes", || {
+        crate::wakes::pass(&ait, repo, cfg, &ov)
+    })?);
     let workers = crate::steps::time("dispatch", || crate::dispatch::pass(repo, cfg))?;
     let out = json!({"issues": rows, "workers": workers});
     if let Ok(c) = crate::db::open() {
@@ -250,6 +254,10 @@ pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) 
     if slow {
         // A slow half says which steps took the time (crate::steps).
         let mut logged = row.clone();
+        let over = crate::steps::over_budget(&took);
+        if over.as_object().is_some_and(|o| !o.is_empty()) {
+            logged["over_budget"] = over;
+        }
         logged["took_ms"] = took;
         logged["ms"] = json!(ms);
         crate::runlog::write(&repo.project, half_name, &logged);

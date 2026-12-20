@@ -37,7 +37,7 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
     let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
     // It waited on another issue that is done now: back to its builder's
     // session however long the wait took.
-    if let Some(why) = crate::waits::resume_reason(ait, &show) {
+    if let Some(why) = crate::waits::resume_reason(ait, repo, cfg, &show) {
         return Ok(Some(Resume {
             engine_session: d["engine_session"].as_str().unwrap_or("").to_string(),
             attempt: attempt + 1,

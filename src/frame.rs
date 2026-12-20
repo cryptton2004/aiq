@@ -163,7 +163,8 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         .to_string();
     // The claim first: one ait refuses (a WIP limit) leaves nothing behind.
     let g = me.claim(id, timeout.div_ceil(60) + 1)?["claim"]["generation"].to_string();
-    let dir = review::worktree(repo, cfg, &format!("frame-{id}"), &main)?;
+    // The worker checks it out (crate::prepare): no checkout in the tick.
+    let dir = repo.worktrees_dir(cfg).join(format!("frame-{id}"));
     let token = format!("{:x}-{:x}-f", now_i64(), std::process::id());
     let exe = std::env::current_exe()?;
     let c = db::open()?;
@@ -195,7 +196,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
-        crate::brief::frame(repo, cfg, show, mode, &out)?
+        crate::frame_plan::brief(repo, cfg, show, mode, &out)?
             + &crate::skills::section("frame", &pack, &words),
     )?;
     let mut data = json!({
@@ -222,6 +223,8 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         "generation": g,
     });
     effort.stamp(&mut data);
+    data["prepare"] =
+        json!({"worktree": crate::prepare::detached(repo, &dir, &main), "scratch": true});
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],
@@ -330,8 +333,11 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 let mut row = json!({"issue": id, "kind": "frame", "job": job, "state": "lost",
                 "reason": "the worker process is gone; not charged"});
                 if n > cfg.num("fault_retries")? as i64 {
-                    let why =
-                        crate::faults::parked_reason("planning", n, "the worker process is gone");
+                    let why = crate::faults::parked_reason(
+                        "planning",
+                        n,
+                        &crate::faults::gone_why(job, "the worker process is gone"),
+                    );
                     ait.state(&id, "blocked", &why)?;
                     row["state"] = json!("parked");
                     row["reason"] = json!(why);
@@ -406,6 +412,17 @@ fn apply(
     if plan.children.is_empty() {
         return block("the planner proposed no child issue");
     }
+    // A child only a failing test could prove would loop through builds
+    // the gate refuses: the owner restates it before anything is filed.
+    if let Some(why) = crate::proofkinds::unprovable(
+        plan.children
+            .iter()
+            .flat_map(|c| c.criteria.iter().map(String::as_str)),
+    ) {
+        return block(&format!("the plan cannot be proven: {why}"));
+    }
+    // A child waits for what its parent waits for.
+    let needs = crate::frame_plan::parent_needs(&ait.show(id)?);
     // Children are filed planned and made ready only once all of them and
     // their links are in: a half-filed plan never starts a build.
     for ch in &plan.children {
@@ -414,6 +431,9 @@ fn apply(
         let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, outcome, &crit]);
         let mut more = vec!["--body", outcome, "--criteria", &crit, "--state", "planned"];
         more.extend(tag.iter().map(String::as_str));
+        if let Some(n) = &needs {
+            more.extend(["--needs", n.as_str()]);
+        }
         let reviewer = crate::frame_plan::reviewer(cfg, ch);
         if let Some(r) = &reviewer {
             more.extend(["--reviewer", r.as_str()]);

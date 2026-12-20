@@ -32,6 +32,7 @@ mod claims;
 mod client;
 mod codex_log;
 mod codex_session;
+mod comment_only;
 mod config;
 mod context;
 mod controls;
@@ -42,10 +43,12 @@ mod diagnose;
 mod digest;
 mod dispatch;
 mod effort;
+mod envhold;
 mod error;
 mod events;
 mod evidence;
 mod evidence_collect;
+mod failcause;
 mod faults;
 mod features;
 mod flaky;
@@ -54,6 +57,7 @@ mod frame_plan;
 mod gate;
 mod gate_times;
 mod gatemem;
+mod gatewait;
 mod git;
 mod glob;
 mod guard;
@@ -87,6 +91,7 @@ mod passed;
 mod peak;
 mod points;
 mod policy;
+mod prepare;
 mod probe;
 mod proc;
 mod project;
@@ -124,9 +129,11 @@ mod share;
 mod skills;
 mod slots;
 mod stalls;
+mod stats;
 mod status;
 mod steps;
 mod stops;
+mod submitkeys;
 mod sync;
 mod telemetry;
 mod testkeys;
@@ -152,6 +159,7 @@ mod views_waits;
 mod views_work;
 mod waits;
 mod waits_text;
+mod wakes;
 mod weekly;
 #[cfg(windows)]
 mod win;
@@ -366,7 +374,7 @@ fn run(raw: &[String]) -> Result<Output> {
             let cfg = Config::load(&repo, None)?;
             list.push((repo, cfg));
         }
-        return telemetry::cmd_stats(&list, a.opt("since"));
+        return crate::stats::cmd_stats(&list, a.opt("since"));
     }
     if a.command == "run" && !single {
         a.allow(&["interval", "ticks"])?;
@@ -510,7 +518,7 @@ fn run(raw: &[String]) -> Result<Output> {
         "stats" => {
             a.allow(&["since"])?;
             a.exactly(0, "no arguments")?;
-            telemetry::cmd_stats(&[(repo, cfg)], a.opt("since"))
+            crate::stats::cmd_stats(&[(repo, cfg)], a.opt("since"))
         }
         "log" => {
             a.allow(&["tail", "grep", "digest"])?;
