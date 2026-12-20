@@ -56,6 +56,7 @@ mod frame_plan;
 mod gate;
 mod gate_times;
 mod gatemem;
+mod gatewait;
 mod git;
 mod glob;
 mod guard;

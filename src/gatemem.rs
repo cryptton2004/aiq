@@ -121,7 +121,7 @@ pub fn need_mb(floor: f64) -> Result<Option<f64>> {
 }
 
 /// How far before a gate's start its baseline sample may be (ms).
-const BASELINE_MS: i64 = 90_000;
+pub const BASELINE_MS: i64 = 90_000;
 /// The longest gap between samples a measured gate may have (ms).
 const GAP_MS: i64 = 3 * 60_000;
 
@@ -227,8 +227,14 @@ const ADMIT: &str = "gate_memory_admit";
 /// whole run): builds and other gates see it through [`STARTING`] while
 /// it lives. Dropped, it clears the mark, so a gate that returns before it
 /// starts holds nothing.
+#[derive(Default)]
 pub struct Starting {
     project: Option<String>,
+    /// How long it waited for headroom (ms), and the free commit it needed
+    /// and had when it started (MB), as the gate is told.
+    pub waited_ms: i64,
+    pub need_mb: Option<f64>,
+    pub free_mb: Option<f64>,
 }
 
 impl Starting {
@@ -318,7 +324,7 @@ pub fn aiq_running(project: &str) -> Result<usize> {
 pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
     let limit = cfg.num("gate_memory_start")?;
     if limit == 0 {
-        return Ok(Room::Go(Starting { project: None }));
+        return Ok(Room::Go(Starting::default()));
     }
     let c = db::open()?;
     let key = "gate_memory_waiting";
@@ -327,7 +333,7 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
     let floor = floor_mb(cfg)?;
     let need = need_mb(floor)?;
     let low = need.filter(|n| short(&last, *n, now));
-    let go = |why: Option<Value>| -> Result<Room> {
+    let go = |why: Option<Value>, waited_ms: i64| -> Result<Room> {
         // The starting mark goes in before the wait ends, so builds never
         // see neither.
         db::kv_set(&c, &repo.project, STARTING, &std::process::id().to_string())?;
@@ -336,10 +342,19 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
         db::kv_set(&c, &repo.project, key, "")?;
         Ok(Room::Go(Starting {
             project: Some(repo.project.clone()),
+            waited_ms,
+            need_mb: need,
+            free_mb: last.first().and_then(|l| l.2),
         }))
     };
     if !full(&last, limit, floor, now) && low.is_none() {
-        return go(None);
+        // A wait that ended because headroom came back still counts.
+        let kept = db::kv_get(&c, &repo.project, key)?.unwrap_or_default();
+        let since = kept
+            .split_whitespace()
+            .next()
+            .and_then(|v| v.parse::<i64>().ok());
+        return go(None, since.map_or(0, |s| (now - s).max(0)));
     }
     // "<since> <last asked>": builds yield to a wait asked about in the
     // last 5 minutes (`gate_busy`); the wait's own clock runs on.
@@ -365,13 +380,19 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
     let waited_min = (now - since) / 60_000;
     let others = aiq_running(&repo.project)?;
     if others == 0 {
-        return go(Some(json!({"waited_min": waited_min, "reason": format!(
+        return go(
+            Some(json!({"waited_min": waited_min, "reason": format!(
             "the gate started at {what}: nothing else of aiq's runs on this PC, \
-             so waiting would not free memory")})));
+             so waiting would not free memory")})),
+            now - since,
+        );
     }
     if now - since >= STARVE_MS {
-        return go(Some(json!({"waited_min": waited_min, "reason":
-            format!("the gate started at {what} after waiting 30 min")})));
+        return go(
+            Some(json!({"waited_min": waited_min, "reason":
+            format!("the gate started at {what} after waiting 30 min")})),
+            now - since,
+        );
     }
     db::kv_set(&c, &repo.project, key, &format!("{since} {now}"))?;
     Ok(Room::Wait(format!(

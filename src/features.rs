@@ -96,4 +96,5 @@ pub const FEATURES: &[&str] = &[
     "submit-key-check",
     "failure-causes",
     "red-main-slot",
+    "gate-wait-recorded",
 ];

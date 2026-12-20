@@ -15,6 +15,10 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
     for (repo, cfg) in projects {
         let mut n = crate::measures::numbers(repo, cfg, from)?;
         crate::failcause::add(&repo.project, from, &mut n, &mut text)?;
+        n["gates"] = crate::gatewait::recent(&repo.project, from)?;
+        if let Some(m) = n["gates"]["memory_mb_max"].as_f64() {
+            text.push_str(&format!("  gates used up to {m:.0} MB of free commit\n"));
+        }
         text.push_str(&format!(
             "{}: {} published, {} refused, {} jobs, {} tokens{}\n",
             repo.project,

@@ -15,6 +15,7 @@ mod effort;
 mod env_hold;
 mod fail_causes;
 mod frame_needs;
+mod gate_wait;
 mod green_main;
 mod install;
 mod integrate;

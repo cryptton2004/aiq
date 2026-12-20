@@ -183,13 +183,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         }
     };
     let tok = token();
-    let env = [
-        ("GATE_CITED_TESTS", t.cited.join(" ")),
-        ("AIQ_ISSUE", t.members.join(" ")),
-        ("AIQ_BASE", t.main.to_string()),
-        ("AIQ_TIP", t.tip.to_string()),
-        ("AIQ_JOB_TOKEN", tok.clone()),
-    ];
+    let env = crate::gatewait::gate_env(t, &tok, starting.as_ref());
     if let Some(r) = step("evidence_check", &dir, &env, &mut |_| Ok(()))?
         && r.code != Some(0)
     {
@@ -324,6 +318,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ev["test_seconds"] = json!(total);
         ev["slowest"] = slowest;
     }
+    crate::gatewait::mark(&mut ev, starting.as_ref(), ran.seconds, &ran.log)?;
     let out = if green {
         crate::redgate::env_clear(repo, cfg)?;
         Outcome::Green { passed: ran.passed }
