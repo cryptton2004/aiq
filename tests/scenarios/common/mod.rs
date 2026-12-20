@@ -134,6 +134,12 @@ impl T {
         t.git(&["config", "core.autocrlf", "false"]);
         t.write("a.txt", "a\n");
         t.write("src/b.txt", "b\n");
+        // The tests the scripted gate's keys name, as a project's code
+        // names its tests (aiq checks a cited name is written somewhere).
+        t.write(
+            "tests/names.txt",
+            "Works Ok Ran Adds Listed Group CartTotalsTests AddsTax\n",
+        );
         t.write(".gitignore", "*.log\nbin/\n");
         t.git(&["add", "-A"]);
         t.git(&["commit", "-q", "-m", "init"]);

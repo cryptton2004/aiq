@@ -129,6 +129,7 @@ mod stalls;
 mod status;
 mod steps;
 mod stops;
+mod submitkeys;
 mod sync;
 mod telemetry;
 mod testkeys;

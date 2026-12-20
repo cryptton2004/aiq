@@ -527,6 +527,12 @@ pub fn submit_checks(
         Some(why) => Some(why),
         None => crate::listkeys::refusal(repo, cfg, id, &tip, &crit, dir)?,
     };
+    // Without such a command, a key no gate passed and the change does not
+    // add goes back now too.
+    let why = match why {
+        Some(w) => Some(w),
+        None => crate::submitkeys::refusal(repo, cfg, &crit, &tip)?,
+    };
     if let Some(why) = why {
         return Ok(Err(format!(
             "it stopped before its criteria were proven: {why}"

@@ -136,6 +136,7 @@ own config.
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
+| `submit_key_check` | `on`; without `test_keys`, a cited test that no green gate passed and whose name the submitted tree never writes goes back to the builder at submit (`off`: only the land check) |
 | `test_keys` | none; a command that prints, one per line, the names of the project's tests exactly as the gate's `passed-tests.txt` writes them. Builders cite `test:` keys as it prints them, and aiq runs it at submit: a key that is not a printed name (or a whole class of one) goes back to the builder at once, and after the gate names are matched exactly, never guessed. Without it the briefs say "as the gate's passed list names them" and show one line of the project's last green gate |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |
@@ -1250,6 +1251,16 @@ workers; nobody needs to be at the PC.
   list (and for reusing a cached gate), with no re-point: a key that does
   not hold goes back to the builder (`finish refused [evidence-keys]`),
   not to an evidence job.
+- **Unknown test names, without `test_keys`.** At submit, each cited
+  `test:` key must name a test one of the project's green gates passed (by
+  the same rules the land check uses), or its test's own name (the part
+  after the last `.`, `:`, `/`, `\` or `#`, arguments left out) must be
+  written somewhere in the submitted tree (`git grep`, any case): a new
+  test, or one the last gates did not run. A key that is neither goes
+  straight back to the builder before any review or gate: `the evidence
+  cites `test:<key>`, which no gate of this project passed and this change
+  does not add; ...`. With no green gate stored yet nothing is checked;
+  `submit_key_check = off` turns it off. The land check still applies.
 - **A test stays a test.** For every project, a criterion whose `test:`
   key did not hold (at submit, after the gate or in an evidence job) must
   cite a test again: a later submit that cites none there, a commit

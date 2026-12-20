@@ -80,6 +80,7 @@ listed:
 | `landed-on-main` | waits settle, and wakes fire, only once the issue waited on is on main by git (its merge, or its task branch contained in main), not when ait merely says done; each published issue gets a `landed on main: yes (<sha>)` note |
 | `wakes-rechecked` | a blocked issue whose reason ends `wake: <ID> done` is made ready on the first scheduling pass after `<ID>` landed (row `woken`, event `wake`/`woken`); one on a dropped or missing issue becomes `wake: owner` |
 | `progress-counts-notes` | after a refusal, a new commit, a builder's own note, or an answer to resubmit unchanged answers it; only a rework that did none of these is `no progress` |
+| `submit-key-check` | without `test_keys`, a cited test no green gate passed and whose name the submitted tree never writes is refused at submit (setting `submit_key_check`) |
 | `frame-inherits-needs` | a framed issue's children are filed with their parent's `needs` links (and `--until` states) |
 | `worker-prepares` | `aiq worker` makes its job's worktree (and a review's brief) before its engine starts, and removes a scratch worktree after it; a job it could not prepare keeps `prepare_error` and ends as lost to aiq (`aiq_error`), never charged; `logs/run.log` slow halves carry `over_budget` (steps of 30 s or more) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
@@ -308,7 +309,9 @@ part of the contract yet.
   row `woken`, event `wake`); a stall line names a protected-path hold.
   A rework is "no progress" only when it made no new commit, wrote no
   note of its own and was not told to resubmit unchanged (feature
-  `progress-counts-notes`).
+  `progress-counts-notes`). Without `test_keys`, a cited test no green
+  gate passed and whose name the tree never writes goes back at submit
+  (feature `submit-key-check`, setting `submit_key_check`, default `on`).
 - **2026-12-17, api 1**: an older aiq restarts on a newer
   aiq.db (feature `newer-db-restart`). `aiq run` and `aiq serve` that meet
   an aiq.db newer than they know restart on their exe file when it knows

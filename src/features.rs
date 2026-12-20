@@ -93,4 +93,5 @@ pub const FEATURES: &[&str] = &[
     "landed-on-main",
     "wakes-rechecked",
     "progress-counts-notes",
+    "submit-key-check",
 ];
