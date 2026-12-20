@@ -272,6 +272,7 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, hold: &str, out: &Path) -> Res
          a commit or other proof. Then stop.\n",
         out.display()
     ));
+    t.push_str(crate::proofkinds::RULES);
     if let Some(file) = cfg.values.get("prompt.evidence")
         && let Ok(text) = std::fs::read_to_string(repo.root.join(file))
     {

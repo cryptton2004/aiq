@@ -644,6 +644,14 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    `risk-low`, and its review brief lists those criteria under "Proved by
    your review". If a `review:` or `file:` proof changes after the review
    read it, the issue is held until it is resubmitted for review.
+   A test proves a criterion only when the gate runs it and it passes: a
+   skipped, excluded or expected-to-fail test proves nothing. So an issue
+   whose criterion only a failing test could prove ("a test reproduces the
+   bug", "fails today", "expected to fail") is blocked for you before its
+   first build (`cannot be proven as written: ...`), and a plan with such
+   a child is not filed (`the plan cannot be proven: ...`). Restate it as
+   the fixed behaviour. The build, evidence, planning and triage briefs all
+   carry the same "What proof aiq accepts" section.
 2. `git merge-tree` merges the tip with main (a conflict is a rework
    refusal; no gate is spent). `git commit-tree` makes `Merge <ID>: <title>`
    with main as first parent; the body is the proof (criteria with evidence,
@@ -1340,8 +1348,11 @@ protected path, the breaker, approvals or spend.
   `review-again`/`owner`; red gate `regate`/`decided`/`split`/`owner`;
   other refusals `decided`/`split`/`owner`; question `decided`/`owner`.
 - **Checked, then applied once.** Anything else, a `decided` whose rule
-  is not in the decisions file on main, or an issue whose stop, claim or
-  branch tip changed while triage ran (row `stale`) applies nothing.
+  is not in the decisions file on main, advice to prove a criterion that
+  must keep a test with `file:`, `commit:`, `review:` or `check:` (it goes
+  to you: `triage advised proof the gate refuses: ...`), or an issue whose
+  stop, claim or branch tip changed while triage ran (row `stale`) applies
+  nothing.
   `retry` and `review-again` make the issue `ready`; `regate` puts it in
   review on its branch like `aiq regate`, but as aiq (`triage: gate again
   ...`), so a second red still blocks it; `decided` adds the note

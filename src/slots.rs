@@ -262,7 +262,16 @@ pub fn start(
                     if let Some(why) = crate::waits::waiting(ait, repo, id)? {
                         return Ok(Err(json!({"issue": id, "state": "waiting", "reason": why})));
                     }
-                    Ok(Ok(rework(ait, repo, cfg, id)?))
+                    let back = rework(ait, repo, cfg, id)?;
+                    // Before a first build: a criterion only a failing test
+                    // could prove goes to the owner, not through builds.
+                    if back.is_none()
+                        && let Some(row) =
+                            crate::proofkinds::hold_unprovable(ait, repo, id, &ait.show(id)?)?
+                    {
+                        return Ok(Err(row));
+                    }
+                    Ok(Ok(back))
                 })();
                 let back = match pre {
                     Ok(Ok(back)) => back,

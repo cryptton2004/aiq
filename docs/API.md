@@ -76,6 +76,7 @@ listed:
 | `gate-commit-floor` | config key `gate_commit_floor_mb` (default 2048) replaces the fixed 2 GB of free commit in gate admission, the build hold and peak reds |
 | `machine-probe` | on Windows aiq reads the machine itself: the process list, memory, commit, CPU, free disk and the UTC offset (no `tasklist`, no PowerShell) |
 | `environment-hold` | a red that fails the same way as a recent red of a different issue (the same test, or with no failed test the same step and error text on the same main) gates main afresh (event `gate` `green`/`red` on main's tree, never `cached`); main red on a tree that passed before holds every gate (rows `waiting`, reason starts `the gate's environment is broken`), events `integrate` `env-broken` / `env-ok`, one standing `gate` alarm; a red with no failed test whose output says tests did not run (`NotExecuted`, `not executed`, `were not run`) is class `environment` |
+| `proof-rules-first` | an issue whose criterion only a failing test could prove is blocked before its first build (reason starts `cannot be proven as written`, event `build` `unprovable`); a planner's plan with such a child is not filed (`the plan cannot be proven`); a triage proposal advising non-test proof for a criterion that must keep a test goes to the owner (row `owner`, reason starts `triage advised proof the gate refuses`) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
 | `reproduced-red` | a suspect or memory-peak red that fails the same tests an earlier real run failed on the same issue and commit is charged at once (`gate-red`, reason starts `the same tests failed again on the same commit`) |
 | `broken-tests` | a red whose every failed test fails most recent gates is class `broken`: not charged (`gate-environment`), Waits on me item `Broken test`, events `gate` `broken-test` / `broken-test-cleared`; keys `broken_test_window`, `broken_test_fails` |
@@ -284,7 +285,12 @@ part of the contract yet.
   (doubling to 60) until it passes (`integrate env-ok`). A red with no
   failed test whose output says tests did not run is class
   `environment`. A green gate's record is dropped once main moves on or
-  the issue is gated again, so it never counts as stalled.
+  the issue is gated again, so it never counts as stalled. Proof rules
+  come first (feature `proof-rules-first`): an issue whose criterion only
+  a failing test could prove is blocked before its first build (event
+  `build` `unprovable`), a plan with such a child is not filed, and
+  triage advice that trades a test a criterion must keep for other proof
+  goes to the owner.
 - **2026-12-17, api 1**: an older aiq restarts on a newer
   aiq.db (feature `newer-db-restart`). `aiq run` and `aiq serve` that meet
   an aiq.db newer than they know restart on their exe file when it knows

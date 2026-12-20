@@ -78,6 +78,7 @@ pub fn brief(show: &Value, stop: &str, cause: &str, rules: Option<&str>, out: &P
     for a in allowed {
         t.push_str(&format!("- `{a}`: {}\n", what(a)));
     }
+    t.push_str(crate::proofkinds::RULES);
     t.push_str(&format!(
         "\nNever propose to change protected paths, approvals, spend, the breaker or anything the \
          owner stopped. When in doubt, `owner`.\n\n## How to finish\n\nWrite to `{}`: one line \
@@ -215,6 +216,13 @@ pub fn apply(
     if let Err(w) = check(p, cause, rules.as_deref()) {
         return to_owner(
             &format!("triage proposed nothing aiq may apply: {w}"),
+            json!({}),
+        );
+    }
+    let advice = format!("{} {}", p.answer, p.why);
+    if let Some(w) = crate::proofkinds::advice_refused(&advice, &crate::listkeys::held(repo, id)?) {
+        return to_owner(
+            &format!("triage advised proof the gate refuses: {w}"),
             json!({}),
         );
     }

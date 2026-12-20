@@ -2623,7 +2623,7 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
         "{blind}"
     );
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{d}.1"))).unwrap();
-    assert!(brief.contains("`review:` for what only"), "{brief}");
+    assert!(brief.contains("`review:` (what only reading"), "{brief}");
 
     // aiq's own evidence job re-points a reviewed criterion onto a test
     // the gate passed, on the commit the review read: the review stands

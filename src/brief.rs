@@ -64,13 +64,9 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
     t.push_str(&format!(
         "\n## How to finish\n\n\
          - Work in this folder, on branch `{branch}`, and commit your work there.\n\
-         - When a criterion holds, check it with its proof: \
-         `ait criteria {id} --check <n> --evidence \"test:<key>\" --gen {g}` \
-         (a test that proves it; `commit:<sha>` names a commit).\n\
-         - When no test can prove a criterion (a document, a setting, something that already \
-         holds), use `file:<path>` for a file your change adds or edits, or `review:` for what only \
-         reading the change can show; the reviewer checks those. Prefer a test whenever one can \
-         prove it. If nothing needs to change, an empty commit is fine.\n\
+         - When a criterion holds, check it with its proof (what aiq accepts is below): \
+         `ait criteria {id} --check <n> --evidence \"test:<key>\" --gen {g}`. Prefer a test \
+         whenever one can prove it. If nothing needs to change, an empty commit is fine.\n\
          {keys}\
          - Your ait session is already set, so every ait call is recorded as yours.\n\
          - If you need an answer to go on, record it with `ait note {id} \"question: ...\"`, \
@@ -85,6 +81,7 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
         branch = b.branch,
         keys = key_line(repo, cfg)? + &crate::checks::brief_line(cfg)
     ));
+    t.push_str(crate::proofkinds::RULES);
     if let Some(check) = cfg.values.get("pregate").filter(|c| !c.trim().is_empty()) {
         t.push_str(&format!(
             "- Before you stop, merge main into your branch and run the quick pre-gate check \
@@ -441,62 +438,6 @@ fn rulings(cfg: &Config, show: &Value) -> String {
         "\n## The owner's rulings on this issue\n\nThese are part of the outcome: judge the change \
          against them, not against wording they changed.\n\n{out}"
     )
-}
-
-/// The frame brief (S6): answer a worker's question, or split an issue into
-/// ready child issues with no outcome beyond its own.
-pub fn frame(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) -> Result<String> {
-    let issue = &show["issue"];
-    let id = issue["id"].as_str().unwrap_or("");
-    let title = issue["title"].as_str().unwrap_or("");
-    let body = issue["body"].as_str().unwrap_or("").trim();
-    let mut t = format!("# Plan {id}: {title}\n\n");
-    if let Some(goal) = cfg.values.get("goal") {
-        t.push_str(&format!("Project goal: {goal}\n\n"));
-    }
-    if let Some(d) = crate::trials::decisions(repo, cfg)? {
-        t.push_str(&format!(
-            "## Decisions the owner already made\n\n{}\n\nWhen one of these settles a question, \
-             answer from it and name it; write `owner:` only when none does.\n\n",
-            d.trim_end()
-        ));
-    }
-    t.push_str(&format!(
-        "## Outcome\n\n{}\n",
-        if body.is_empty() { title } else { body }
-    ));
-    for c in show["criteria"].as_array().into_iter().flatten() {
-        t.push_str(&format!("- {}\n", c["text"].as_str().unwrap_or("")));
-    }
-    if mode == "question" {
-        let q = crate::frame::open_question(show).unwrap_or_default();
-        t.push_str(&format!(
-            "\n## The question\n\nThe worker building it asked: {q}\n\n## How to finish\n\n\
-             Answer it from the repository and the design in your pack. Write to `{}` either\n\
-             `answer: <the answer>` or, when only the owner can decide, `owner: <the question for the owner>`. Then stop.\n",
-            out.display()
-        ));
-    } else {
-        t.push_str(&format!(
-            "\n## How to finish\n\nSplit this outcome into small issues a worker can each build and prove with a test. \
-             Together they deliver this outcome and nothing beyond it. Write to `{}` one line per issue, \
-             and one line per dependency:\n\n```\nchild: <title> | <outcome, one line> | <criterion>; <criterion>\nneeds: <n> <m>\n```\n\n\
-             (`needs: 2 1`: the second needs the first.) {} When only the owner can decide how, \
-             write `owner: <the question>` instead. Then stop.\n",
-            out.display(),
-            crate::frame_plan::REVIEW_HELP
-        ));
-    }
-    t.push_str(&crate::tooling::brief(cfg, &repo.root));
-    t.push_str(&crate::checks::brief_line(cfg));
-    if let Some(file) = cfg.values.get("prompt.frame") {
-        let text = std::fs::read_to_string(repo.root.join(file))
-            .map_err(|e| AiqError::config(format!("prompt.frame {file}: {e}")))?;
-        t.push('\n');
-        t.push_str(text.trim_end());
-        t.push('\n');
-    }
-    Ok(t)
 }
 
 /// The issue's last handoff, bound to the main it was written at: the

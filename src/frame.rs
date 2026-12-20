@@ -195,7 +195,7 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
-        crate::brief::frame(repo, cfg, show, mode, &out)?
+        crate::frame_plan::brief(repo, cfg, show, mode, &out)?
             + &crate::skills::section("frame", &pack, &words),
     )?;
     let mut data = json!({
@@ -405,6 +405,15 @@ fn apply(
     }
     if plan.children.is_empty() {
         return block("the planner proposed no child issue");
+    }
+    // A child only a failing test could prove would loop through builds
+    // the gate refuses: the owner restates it before anything is filed.
+    if let Some(why) = crate::proofkinds::unprovable(
+        plan.children
+            .iter()
+            .flat_map(|c| c.criteria.iter().map(String::as_str)),
+    ) {
+        return block(&format!("the plan cannot be proven: {why}"));
     }
     // Children are filed planned and made ready only once all of them and
     // their links are in: a half-filed plan never starts a build.
