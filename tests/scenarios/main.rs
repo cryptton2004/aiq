@@ -12,6 +12,7 @@ mod codex;
 mod commit_floor;
 mod dashboard;
 mod effort;
+mod green_main;
 mod install;
 mod integrate;
 mod machine_red;

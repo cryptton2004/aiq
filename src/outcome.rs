@@ -14,7 +14,10 @@
 //!   a try, and past `publish_retries` the issue is parked: left out of
 //!   integration and shown on Waits on me until `aiq unpark <id>`;
 //! - a green member with no outcome after two completed integration passes
-//!   is an error of its own (the watchdog).
+//!   is an error of its own (the watchdog);
+//! - a green record belongs to the candidate it was made for (members, main
+//!   and tree): a later gate of the member, or main moving on, retires it,
+//!   so the watchdog never fires on a green that can no longer publish.
 
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
@@ -91,8 +94,9 @@ pub fn row(repo: &Repo, cfg: &Config, r: &Value) -> Result<()> {
 
 /// The members of a green gate: each is tracked until its merge lands or
 /// it is held, refused or done. `cand` names the candidate stably (members,
-/// base and tree; a rebuilt merge of the same tree keeps it).
-pub fn green(repo: &Repo, ids: &[String], cand: &str, merge: &str) -> Result<()> {
+/// base and tree; a rebuilt merge of the same tree keeps it); `main` is the
+/// main sha it was gated on.
+pub fn green(repo: &Repo, ids: &[String], cand: &str, merge: &str, main: &str) -> Result<()> {
     let c = db::open()?;
     let pass = passes(&c, &repo.project)?;
     db::write(&c, |c| {
@@ -106,8 +110,8 @@ pub fn green(repo: &Repo, ids: &[String], cand: &str, merge: &str) -> Result<()>
                 .filter(|o| o["cand"] == cand)
                 .and_then(|o| o["tries"].as_u64())
                 .unwrap_or(0);
-            let v = json!({"cand": cand, "merge": merge, "pass": pass, "tries": tries,
-                "seen": false, "at": now_i64()});
+            let v = json!({"cand": cand, "merge": merge, "main": main, "pass": pass,
+                "tries": tries, "seen": false, "at": now_i64()});
             db::kv_set(c, &repo.project, &key, &v.to_string())?;
         }
         Ok(())
@@ -123,6 +127,44 @@ pub fn settled(repo: &Repo, id: &str) -> Result<()> {
     )
     .db()?;
     Ok(())
+}
+
+/// A gate of candidate `cand` ran for `ids`: an older green record of
+/// another candidate no longer says anything about them, so it goes. Only
+/// `green:<id>` goes; the last outcome's signature stays, so nothing is
+/// said twice.
+pub fn retire(repo: &Repo, ids: &[String], cand: &str) -> Result<()> {
+    let c = db::open()?;
+    db::write(&c, |c| {
+        for id in ids {
+            let key = format!("green:{id}");
+            let old = db::kv_get(c, &repo.project, &key)?
+                .and_then(|v| serde_json::from_str::<Value>(&v).ok());
+            if old.is_some_and(|o| o["cand"] != cand) {
+                delete_green(c, &repo.project, id)?;
+            }
+        }
+        Ok(())
+    })
+}
+
+fn delete_green(c: &rusqlite::Connection, project: &str, id: &str) -> Result<()> {
+    c.execute(
+        "DELETE FROM kv WHERE project = ?1 AND key = ?2",
+        params![project, format!("green:{id}")],
+    )
+    .db()?;
+    Ok(())
+}
+
+/// The main sha a green record was gated on (records written before it
+/// was stored carry it in their candidate, `members|main|tree`).
+fn green_main(g: &Value) -> Option<String> {
+    g["main"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| g["cand"].as_str()?.split('|').nth(1).map(str::to_string))
+        .filter(|m| !m.is_empty())
 }
 
 /// Whether `id` is a member of a green gate that has not landed yet.
@@ -244,9 +286,12 @@ fn passes(c: &rusqlite::Connection, project: &str) -> Result<u64> {
         .unwrap_or(0))
 }
 
-/// After a completed integration pass: counts it, and makes a green member
-/// with no outcome for two passes an error (a try) of its own.
+/// After a completed integration pass: counts it, retires every green
+/// record of a main that has moved on (it can never publish), and makes a
+/// green member on the current main with no outcome for two passes an
+/// error (a try) of its own.
 pub fn watchdog(repo: &Repo, cfg: &Config) -> Result<()> {
+    let main = crate::publish::main_sha(repo, cfg)?;
     let c = db::open()?;
     let n = passes(&c, &repo.project)? + 1;
     db::kv_set(&c, &repo.project, PASSES, &n.to_string())?;
@@ -266,6 +311,10 @@ pub fn watchdog(repo: &Repo, cfg: &Config) -> Result<()> {
         let Ok(g) = serde_json::from_str::<Value>(&v) else {
             continue;
         };
+        if green_main(&g).is_some_and(|m| m != main) {
+            delete_green(&c, &repo.project, id)?;
+            continue;
+        }
         if g["seen"] == true || n.saturating_sub(g["pass"].as_u64().unwrap_or(n)) < 2 {
             continue;
         }

@@ -804,7 +804,10 @@ main. Each landing names its merge and who published it (`by`: `gate`,
 crash between the move of main and the record is written by the next
 tick. An error after a green gate counts as a try; past `publish_retries`
 the issue is parked (see `aiq unpark`). A green member that two later
-passes say nothing about is an error of its own. A publish right after a
+passes say nothing about is an error of its own, but only while main is
+still the commit it was gated on and no later gate of it has run: a green
+of a main that moved on, or one a newer gate replaced, is dropped
+quietly, since it can never publish. A publish right after a
 gate waits up to 10 seconds for the publish lock another publish holds.
 
 ### Batches

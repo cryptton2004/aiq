@@ -184,6 +184,10 @@ fn rounds(
             rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", why)));
             break;
         }
+        // The candidate by what was gated, not by its merge's sha.
+        let cand = format!("{joined}|{main}|{}", last.tree);
+        // This gate is the members' newest word: an older green goes.
+        crate::outcome::retire(repo, &ids, &cand)?;
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
             // A batch red is evidence for each member at its own tip
             // (crate::repro): the same red on one of them later is a repeat.
@@ -299,9 +303,7 @@ fn rounds(
             }
             jobs::Outcome::Green { passed } => {
                 cur.green = true;
-                // The candidate by what was gated, not by its merge's sha.
-                let cand = format!("{joined}|{main}|{}", last.tree);
-                crate::outcome::green(repo, &ids, &cand, &last.merge)?;
+                crate::outcome::green(repo, &ids, &cand, &last.merge, &main)?;
                 let tips: Vec<(String, String)> = links
                     .iter()
                     .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))
