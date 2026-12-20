@@ -95,4 +95,5 @@ pub const FEATURES: &[&str] = &[
     "progress-counts-notes",
     "submit-key-check",
     "failure-causes",
+    "red-main-slot",
 ];

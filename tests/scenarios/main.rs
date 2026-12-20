@@ -24,6 +24,7 @@ mod pinned_ait;
 mod prepare;
 mod proof_rules;
 mod publish;
+mod red_main_slot;
 mod repro;
 mod restart;
 mod review_tier;

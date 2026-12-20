@@ -876,7 +876,11 @@ If main is red and its tree never passed:
   red (...)"), and so does every other issue;
 - aiq files one ready P0 bug (`<bug_prefix>-...`, "Main is red: <tests>",
   note `origin: aiq main-red`); the workers build it first, whatever its
-  lane, and it is the only issue integration takes;
+  lane, and it is the only issue integration takes. Until it has a slot,
+  the next free slot is kept for it: no review, evidence, planning,
+  triage or retro job, rework or new build takes it (row `idle`, "main is
+  red: the next free slot goes to its fix <ID>"); running jobs are not
+  stopped;
 - `aiq status` shows `main_red` (`MAIN RED` in text);
 - no gate runs while main has not moved. Once it moves (the bug's fix, or
   your own commit), main is gated again; green clears it, and a bug still
