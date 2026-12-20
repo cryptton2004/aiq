@@ -418,6 +418,8 @@ fn apply(
     ) {
         return block(&format!("the plan cannot be proven: {why}"));
     }
+    // A child waits for what its parent waits for.
+    let needs = crate::frame_plan::parent_needs(&ait.show(id)?);
     // Children are filed planned and made ready only once all of them and
     // their links are in: a half-filed plan never starts a build.
     for ch in &plan.children {
@@ -426,6 +428,9 @@ fn apply(
         let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, outcome, &crit]);
         let mut more = vec!["--body", outcome, "--criteria", &crit, "--state", "planned"];
         more.extend(tag.iter().map(String::as_str));
+        if let Some(n) = &needs {
+            more.extend(["--needs", n.as_str()]);
+        }
         let reviewer = crate::frame_plan::reviewer(cfg, ch);
         if let Some(r) = &reviewer {
             more.extend(["--reviewer", r.as_str()]);

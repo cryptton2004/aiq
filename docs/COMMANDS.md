@@ -1422,6 +1422,9 @@ protected path, the breaker, approvals or spend.
   number left, ait places them in another (`--group auto`), as it does for
   reviews. They are filed planned and made ready only once all of them and
   their `needs` links are in, so a half-filed plan never starts a build.
+  Each child also needs whatever its parent needs (the parent's `needs`
+  links, with their `--until` states), so no child starts before the work
+  its parent waited for.
 - A plan aiq cannot record in ait is never planned again in a loop: the
   issue is blocked for you (`aiq could not record frame job <n>'s plan in
   ait: <ait's message>. Dropped the children it had filed: <ids or none>.

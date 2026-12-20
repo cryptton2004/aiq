@@ -89,4 +89,5 @@ pub const FEATURES: &[&str] = &[
     "environment-hold",
     "proof-rules-first",
     "worker-prepares",
+    "frame-inherits-needs",
 ];

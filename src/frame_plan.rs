@@ -162,6 +162,24 @@ pub fn brief(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) ->
     Ok(t)
 }
 
+/// The parent's `needs` links as `ait add --needs` takes them
+/// (`ID[:until]`, comma-separated), or `None` when it has none.
+pub fn parent_needs(show: &Value) -> Option<String> {
+    let ids: Vec<String> = show["links"]["needs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            let id = n["id"].as_str().filter(|i| !i.is_empty())?;
+            Some(match n["until"].as_str() {
+                Some(u) if u != "done" && !u.is_empty() => format!("{id}:{u}"),
+                _ => id.to_string(),
+            })
+        })
+        .collect();
+    (!ids.is_empty()).then(|| ids.join(","))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +220,17 @@ mod tests {
             None,
         ];
         assert_eq!(r, want.map(|x| x.map(str::to_string)));
+    }
+
+    #[test]
+    fn a_child_gets_its_parents_needs_with_their_states() {
+        let show = serde_json::json!({"links": {"needs": [
+            {"id": "APP-1-00", "until": "done"},
+            {"id": "APP-1-01", "until": "in_review"}]}});
+        assert_eq!(
+            super::parent_needs(&show).as_deref(),
+            Some("APP-1-00,APP-1-01:in_review")
+        );
+        assert_eq!(super::parent_needs(&serde_json::json!({})), None);
     }
 }
