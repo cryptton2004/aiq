@@ -83,6 +83,9 @@ pub struct Tree<'a> {
     pub tree: &'a str,
     pub merge: &'a str,
     pub cited: &'a [String],
+    /// Run the gate even when a result for this tree is kept: what the
+    /// cache says is what is in doubt (main proven afresh).
+    pub fresh: bool,
 }
 
 /// The referee a gate result is earned under: a digest of the gate,
@@ -108,7 +111,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     let fair = referee(cfg);
     let mark = format!("gate_referee:{}", t.tree);
     let same = db::kv_get(&c, &repo.project, &mark)?.is_none_or(|r| r == fair);
-    if let Some(g) = db::gate_get(&c, &repo.project, t.tree)?.filter(|_| same) {
+    if let Some(g) = db::gate_get(&c, &repo.project, t.tree)?.filter(|_| same && !t.fresh) {
         // With `test_keys` set, reuse holds only for exact names (a pass of
         // one row is not another's): a miss runs the gate.
         let exact = crate::listkeys::command(cfg).is_some();

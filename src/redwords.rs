@@ -21,6 +21,11 @@ pub const ENVIRONMENT: [&str; 11] = [
     "econnreset",
 ];
 
+/// Words a test runner prints for tests that never ran (lower case). A
+/// red that names no failed test and says this is never the change's:
+/// tests that did not run proved nothing about it.
+pub const NOT_RUN: [&str; 4] = ["notexecuted", "not executed", "were not run", "was not run"];
+
 /// The project's `environment_words`: comma-separated, trimmed, lower
 /// case; empty entries dropped (an empty word would match every red).
 pub fn configured(value: &str) -> Vec<String> {

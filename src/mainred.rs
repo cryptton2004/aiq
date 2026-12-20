@@ -1,13 +1,16 @@
-//! Main red (design §4 "Flakes", §6 dispatch item 3; slice S6). When two
-//! consecutive single-issue gates of different issues fail on the same test,
-//! and that test is outside both branches' changes, aiq gates main's own
-//! tree. If main is red:
+//! Main red (design §4 "Flakes", §6 dispatch item 3). When a single-issue
+//! gate fails the same way as a recent one of a different issue (the same
+//! test outside both changes, or, with no failed test, the same failing
+//! step and error text on the same main), aiq gates main's own tree,
+//! never from the cache. If main is red:
 //!
-//! - the second issue is not charged (it waits in review);
-//! - integration pauses for every issue but the fix: aiq adds one ready,
-//!   P0 bug (`<bug_prefix>`, default `BUG`) naming the failing tests, which
-//!   the workers build first;
-//! - `aiq status` shows `main_red` until main moves and its gate is green.
+//! - the issue is not charged (it waits in review);
+//! - main's tree passed a gate before: nothing in it changed, so the
+//!   gate's environment is broken ([`crate::envhold`]): every gate waits;
+//! - else integration pauses for every issue but the fix: aiq adds one
+//!   ready, P0 bug (`<bug_prefix>`, default `BUG`) naming the failing
+//!   tests, which the workers build first; `aiq status` shows `main_red`
+//!   until main moves and its gate is green.
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -85,17 +88,33 @@ fn failed_of(repo: &Repo, tree: &str) -> Result<Vec<String>> {
         .unwrap_or_default())
 }
 
-/// Gates main's own tree; returns its failed tests when it is red, or
-/// `Err(why)` when the gate must wait for memory headroom (main's state is
-/// then not known: no bug is filed).
-fn gate_main(
+/// Main's tree.
+pub fn tree_of(repo: &Repo, main: &str) -> Result<String> {
+    Ok(
+        git::ok(&repo.root, &["rev-parse", &format!("{main}^{{tree}}")])?
+            .trim()
+            .to_string(),
+    )
+}
+
+/// Whether main's tree has a green gate on record.
+fn was_green(repo: &Repo, tree: &str) -> Result<bool> {
+    let c = db::open()?;
+    Ok(db::gate_get(&c, &repo.project, tree)?.is_some_and(|g| g.result == "green"))
+}
+
+/// Gates main's own tree (afresh when `fresh`, citing `cited`, the tests
+/// in question); returns its failed tests when it is red, or `Err(why)`
+/// when the gate must wait for memory headroom (main's state is then not
+/// known: no bug is filed).
+pub fn gate_main(
     repo: &Repo,
     cfg: &Config,
     main: &str,
+    fresh: bool,
+    cited: &[String],
 ) -> Result<std::result::Result<Option<Vec<String>>, String>> {
-    let tree = git::ok(&repo.root, &["rev-parse", &format!("{main}^{{tree}}")])?
-        .trim()
-        .to_string();
+    let tree = tree_of(repo, main)?;
     let t = jobs::Tree {
         id: "main",
         members: &[],
@@ -103,7 +122,8 @@ fn gate_main(
         tip: main,
         tree: &tree,
         merge: main,
-        cited: &[],
+        cited,
+        fresh,
     };
     Ok(match jobs::gate_tree(repo, cfg, &t)? {
         jobs::Outcome::Green { .. } => Ok(None),
@@ -112,11 +132,15 @@ fn gate_main(
     })
 }
 
+/// Recent single-issue reds kept for comparing (newest last).
+const KEPT: usize = 6;
+
 /// After a red gate of `id` alone: `Some(reason)` when main itself is red,
-/// so `id` must not be charged. A red whose failure names a file the change
-/// touched (`explained`) is the branch's: it is never compared with the
-/// next one (two branches each adding a file a tree-wide test refuses,
-/// 2026-12-07).
+/// or the gate's environment is, so `id` must not be charged. A red whose
+/// failure names a file the change touched (`explained`) is the branch's:
+/// it is never compared with another (two branches each adding a file a
+/// tree-wide test refuses, 2026-12-07). `sig` is the red's step and error
+/// text, folded ([`crate::redgate::signature`]).
 #[allow(clippy::too_many_arguments)]
 pub fn after_red(
     ait: &Ait,
@@ -127,52 +151,81 @@ pub fn after_red(
     main: &str,
     tree: &str,
     explained: bool,
+    sig: &str,
 ) -> Result<Option<String>> {
     let failed = if explained {
         Vec::new()
     } else {
         failed_of(repo, tree)?
     };
+    let sig = if explained { "" } else { sig };
     let paths: Vec<String> = git::ok(&repo.root, &["diff", "--name-only", main, tip])?
         .lines()
         .map(str::to_string)
         .collect();
-    let prev = kv(repo, LAST)?;
-    set(
-        repo,
-        LAST,
-        &json!({"issue": id, "tests": failed, "paths": paths}),
-    )?;
-    if prev["issue"] == id {
-        return Ok(None);
-    }
-    let prev_paths: Vec<String> = serde_json::from_value(prev["paths"].clone()).unwrap_or_default();
-    let shared: Vec<&String> = failed
-        .iter()
-        .filter(|t| {
+    let before = kv(repo, LAST)?;
+    // Older records hold one red, not a list.
+    let mut recent: Vec<Value> = match &before {
+        Value::Array(a) => a.clone(),
+        Value::Object(_) => vec![before.clone()],
+        _ => Vec::new(),
+    };
+    let me = json!({"issue": id, "tests": failed, "paths": paths, "sig": sig, "main": main});
+    recent.push(me);
+    let from = recent.len().saturating_sub(KEPT);
+    set(repo, LAST, &Value::Array(recent[from..].to_vec()))?;
+    let mut shared: Vec<String> = Vec::new();
+    let mut same_sig = false;
+    for prev in recent.iter().rev().skip(1).filter(|p| p["issue"] != id) {
+        let prev_paths: Vec<String> =
+            serde_json::from_value(prev["paths"].clone()).unwrap_or_default();
+        for t in failed.iter().filter(|t| {
             prev["tests"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|x| x == *t))
-        })
-        .filter(|t| !touches(t, &paths) && !touches(t, &prev_paths))
-        .collect();
-    if shared.is_empty() {
+                && !touches(t, &paths)
+                && !touches(t, &prev_paths)
+        }) {
+            if !shared.contains(t) {
+                shared.push(t.clone());
+            }
+        }
+        // No failed test to compare: the same step failing the same way on
+        // the same main.
+        same_sig |= failed.is_empty()
+            && !sig.is_empty()
+            && prev["tests"].as_array().is_none_or(Vec::is_empty)
+            && prev["sig"] == sig
+            && prev["main"] == main;
+    }
+    if shared.is_empty() && !same_sig {
         return Ok(None);
     }
-    let tests = match gate_main(repo, cfg, main)? {
+    let main_tree = tree_of(repo, main)?;
+    let green_before = was_green(repo, &main_tree)?;
+    let tests = match gate_main(repo, cfg, main, true, &shared)? {
         Ok(Some(tests)) => tests,
         Ok(None) => return Ok(None),
         Err(why) => {
             // Main could not be gated yet: nobody is charged, and this red
             // is compared again once it can be.
-            set(repo, LAST, &prev)?;
+            set(repo, LAST, &before)?;
             return Ok(Some(why));
         }
     };
-    let tests = if tests.is_empty() {
-        shared.iter().map(|s| s.to_string()).collect()
+    let what = if shared.is_empty() {
+        crate::output::line(sig.lines().next().unwrap_or(sig), 160)
     } else {
-        tests
+        shared.join(", ")
+    };
+    if green_before {
+        // The same tree passed before: the machine changed, not the code.
+        return crate::envhold::start(repo, id, tree, main, &what, &shared).map(Some);
+    }
+    let tests = match (tests.is_empty(), shared.is_empty()) {
+        (false, _) => tests,
+        (true, false) => shared,
+        (true, true) => vec![what],
     };
     let list = tests.join(", ");
     let prefix = cfg.get("bug_prefix", "BUG");
@@ -230,11 +283,15 @@ fn why(red: &Value) -> String {
 /// At the start of integration: if main was red and has moved, gate it
 /// again. Returns `(reason, bug)` while it is still red.
 pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<(String, String)>> {
+    // A broken gate environment holds every gate, fixes too.
+    if let Some(why) = crate::envhold::check(repo, cfg, main)? {
+        return Ok(Some((why, String::new())));
+    }
     let Some(mut red) = current(repo)? else {
         return Ok(None);
     };
     if red["sha"] != main {
-        match gate_main(repo, cfg, main)? {
+        match gate_main(repo, cfg, main, false, &[])? {
             // No room to gate main yet: it stays red until it is gated.
             Err(_) => {}
             Ok(None) => {

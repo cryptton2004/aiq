@@ -86,4 +86,5 @@ pub const FEATURES: &[&str] = &[
     "effort-per-tier",
     "planner-review-tier",
     "check-proof",
+    "environment-hold",
 ];

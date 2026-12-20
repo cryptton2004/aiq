@@ -838,12 +838,29 @@ in ait's order, up to `batch_max`:
 
 ### Main red
 
-When two consecutive gates of single issues, of different issues, fail on
-the same test, and that test names none of the files either branch
-changed, aiq gates main's own tree. A red whose failing lines name a file
-its branch changed is that branch's and is never compared. If main is red:
+When a gate of a single issue fails the same way as a recent gate of a
+different issue (the same test, naming none of the files either branch
+changed; or, with no failed test, the same failing step and error text
+on the same main), aiq gates main's own tree afresh, never from the
+cache. A red whose failing lines name a file its branch changed is that
+branch's and is never compared.
 
-- the second issue is not charged: it waits in review (`waiting`, "main is
+If main is red and its tree passed a gate before, nothing in the code
+changed, so the gate's environment is broken (a service the tests need is
+down, a disk is full):
+
+- the issue is not charged, and every issue waits in review (`waiting`,
+  "the gate's environment is broken ...");
+- Waits on me shows one gate alarm naming the failure;
+- every integration pass while it lasts gates main again, afresh, at most
+  every 15 minutes, doubling to an hour; the first green lifts the hold
+  and gating resumes by itself.
+
+The issue whose red came first was already charged; that charge stays.
+
+If main is red and its tree never passed:
+
+- the issue is not charged: it waits in review (`waiting`, "main is
   red (...)"), and so does every other issue;
 - aiq files one ready P0 bug (`<bug_prefix>-...`, "Main is red: <tests>",
   note `origin: aiq main-red`); the workers build it first, whatever its
@@ -852,6 +869,10 @@ its branch changed is that branch's and is never compared. If main is red:
 - no gate runs while main has not moved. Once it moves (the bug's fix, or
   your own commit), main is gated again; green clears it, and a bug still
   open is dropped as moot.
+
+A red that names no failed test but whose output says tests did not run
+(`NotExecuted`, `not executed`, `were not run`) is the environment's: it is
+gated again later, never charged.
 
 ### `aiq pause [--reason r]`, `aiq resume`
 
