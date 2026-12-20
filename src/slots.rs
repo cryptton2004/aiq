@@ -114,7 +114,7 @@ pub fn start(
     // Memory nearly full holds every new build, rework and main red's fix
     // included; only `--now` delegations still start.
     let memory = crate::holds::memory(cfg)?;
-    let free = workers.saturating_sub(running.len() + others);
+    let free = workers.saturating_sub(running.len() + others + reserved);
     let mut wip_full = false;
     let held = hold.as_deref().or(memory.as_deref());
     let delegated = crate::isolate::step(repo, "delegate-start", || {
@@ -171,12 +171,13 @@ pub fn start(
         && memory.is_none()
     {
         let back = rework(ait, repo, cfg, &bug)?;
-        let Some(mut r) = try_launch(&bug, -1, back.as_ref(), &mut rows)? else {
-            return Ok(rows);
-        };
-        r["reason"] = json!("main is red: its fix goes first");
-        rows.push(r);
-        running.push((bug.clone(), -1));
+        // A claim refused at ait's WIP limit: reworks, which hold their
+        // claims already, still go on and may free one.
+        if let Some(mut r) = try_launch(&bug, -1, back.as_ref(), &mut rows)? {
+            r["reason"] = json!("main is red: its fix goes first");
+            rows.push(r);
+            running.push((bug.clone(), -1));
+        }
         fix = None;
     }
     if let Some(bug) = fix {

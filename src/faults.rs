@@ -86,6 +86,21 @@ pub fn mark(job: i64, state: &str, why: &str) -> Result<()> {
     Ok(())
 }
 
+/// Why job `job` was lost: its worker's own words when it could not prepare
+/// the job's checkout, else `default`.
+pub fn gone_why(job: i64, default: &str) -> String {
+    let said: Option<String> = db::open().ok().and_then(|c| {
+        c.query_row(
+            "SELECT json_extract(data, '$.prepare_error') FROM jobs WHERE id = ?1",
+            params![job],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten()
+    });
+    said.unwrap_or_else(|| default.to_string())
+}
+
 /// How many of `issue`'s `kind` jobs were lost to a fault since one of them
 /// last ended well, or since the owner last said to try again.
 pub fn count(repo: &Repo, kind: &str, issue: &str) -> Result<i64> {

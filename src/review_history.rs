@@ -116,6 +116,22 @@ pub fn review_state(
     (if blocked { "blocked" } else { "ready" }, is_same)
 }
 
+/// Whether a review refusal's comment-only words gave it the extra round:
+/// it goes back to ready only because of them. Elsewhere they are dropped,
+/// so a round that never needed them does not use the extra round up.
+pub fn extra_round(
+    notes: &[Value],
+    reason: &str,
+    same: usize,
+    total: usize,
+    rounds: usize,
+) -> bool {
+    let mark = crate::comment_only::MARK;
+    reason.contains(mark)
+        && review_state(notes, reason, same, total, rounds).0 == "ready"
+        && review_state(notes, &reason.replace(mark, ""), same, total, rounds).0 == "blocked"
+}
+
 /// The brief's section for a re-review of `issue` at `tip`, or nothing on
 /// a first review.
 pub fn section(repo: &Repo, cfg: &Config, issue: &str, tip: &str) -> Result<String> {
@@ -234,5 +250,20 @@ mod tests {
         // Triage's answer starts nothing afresh.
         let triaged = [one[0].clone(), n("answer: do x (triage job 7, rule y)")];
         assert_eq!(review_state(&triaged, new, 2, 9, 2), ("blocked", false));
+    }
+
+    #[test]
+    fn comment_only_words_count_only_on_the_refusal_they_saved() {
+        let n = |b: &str| serde_json::json!({"kind": "note", "body": b});
+        let mark = crate::comment_only::MARK;
+        let first = format!("a; findings:\n- comment{mark}");
+        // A first refusal goes back to ready anyway: the words are dropped.
+        assert!(!extra_round(&[], &first, 2, 9, 2));
+        // The second, at the rounds cap, gets the extra round.
+        let one = [n("finish refused [review]: a; findings:\n- comment")];
+        assert!(extra_round(&one, &first, 2, 9, 2));
+        // Once given, never again.
+        let given = [n(&format!("finish refused [review]: {first}"))];
+        assert!(!extra_round(&given, &first, 2, 9, 3));
     }
 }

@@ -1702,7 +1702,11 @@ fn a_review_that_sends_work_back_reaches_the_builder() {
     // As the story this scene came from left it: one worker, and one failed
     // job opens the breaker, so any failure that counts would show.
     let t = T::tenant("lost");
-    t.with_engine("workers = 1\nneeds_you_max = 100\nbreaker_failures = 1\n");
+    // Its code is a .txt file, which the comment-only round would read as
+    // docs: the round is off so the rounds cap below is what is shown.
+    t.with_engine(
+        "workers = 1\nneeds_you_max = 100\nbreaker_failures = 1\nreview_comment_round = off\n",
+    );
 
     // The builder's session is gone when the review sends the work back:
     // the resume dies in 0 ms. aiq goes on at once in a fresh session on

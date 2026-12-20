@@ -46,7 +46,7 @@ fn tried(repo: &Repo, id: &str, hold: &str) -> Result<bool> {
     let n: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'evidence' AND issue = ?2
-             AND json_extract(data, '$.hold') = ?3",
+             AND json_extract(data, '$.hold') = ?3 AND state != 'interrupted'",
             params![repo.project, id, hold],
             |r| r.get(0),
         )

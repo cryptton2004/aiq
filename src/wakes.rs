@@ -12,14 +12,22 @@ use crate::landed::OnMain;
 use serde_json::{Value, json};
 
 /// The issue a blocked reason wakes on, unless it wakes the owner: the
-/// first id after its last `wake:`.
+/// first id after its last `wake:`, followed by nothing or by `done`,
+/// `landed` or `released` (other words name a condition git cannot see).
 pub fn target(reason: &str) -> Option<String> {
     let (_, rest) = reason.rsplit_once("wake:")?;
     let rest = rest.trim();
     if rest.starts_with("owner") {
         return None;
     }
-    crate::waits::issue_ids(rest).into_iter().next()
+    let id = crate::waits::issue_ids(rest).into_iter().next()?;
+    let after = rest.split_once(id.as_str())?.1;
+    let word: String = after
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_alphabetic)
+        .collect();
+    matches!(word.as_str(), "" | "done" | "landed" | "released").then_some(id)
 }
 
 /// One pass over the blocked issues of `ov` (the pass's overview).
@@ -42,9 +50,12 @@ pub fn pass(ait: &Ait, repo: &Repo, cfg: &Config, ov: &Value) -> Result<Vec<Valu
 
 fn wake(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, on: &str) -> Result<Option<Value>> {
     {
+        // Only ait's "no such issue" counts as gone; any other error is
+        // this pass's, and the next pass looks again.
         let state = match ait.show(on) {
             Ok(t) => t["issue"]["state"].as_str().unwrap_or("").to_string(),
-            Err(_) => String::new(),
+            Err(e) if crate::delegate::gone(&e) => String::new(),
+            Err(e) => return Err(e),
         };
         if matches!(state.as_str(), "" | "dropped") {
             let gone = if state.is_empty() {
@@ -98,6 +109,7 @@ mod tests {
         );
         assert_eq!(target("build stopped twice: x wake: owner"), None);
         assert_eq!(target("no wake here"), None);
+        assert_eq!(target("asked wake: APP-1-02 answers"), None);
         // The last wake counts: a reason that quotes an older one.
         assert_eq!(target("was wake: APP-1-01 done; now wake: owner"), None);
     }

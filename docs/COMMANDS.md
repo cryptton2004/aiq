@@ -137,7 +137,7 @@ own config.
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
-| `submit_key_check` | `on`; without `test_keys`, a cited test that no green gate passed and whose name the submitted tree never writes goes back to the builder at submit (`off`: only the land check) |
+| `submit_key_check` | `on`; without `test_keys`, a cited test that no green gate passed and whose name the submitted tree never writes (word for word, or all its words in one file) goes back to the builder at submit (`off`: only the land check) |
 | `test_keys` | none; a command that prints, one per line, the names of the project's tests exactly as the gate's `passed-tests.txt` writes them. Builders cite `test:` keys as it prints them, and aiq runs it at submit: a key that is not a printed name (or a whole class of one) goes back to the builder at once, and after the gate names are matched exactly, never guessed. Without it the briefs say "as the gate's passed list names them" and show one line of the project's last green gate |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
 | `auto_promote` | `off`: an issue an agent filed and an agent made ready is not built |

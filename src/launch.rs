@@ -252,7 +252,14 @@ pub fn launch(
     });
     effort.stamp(&mut data);
     if make {
-        data["prepare"] = json!({"worktree": crate::prepare::task(repo, &dir, &branch, &main_ref)});
+        // A new branch starts at the commit `start_tip` names, not at
+        // wherever main has moved by the time the worker runs.
+        let base = if start_tip.is_empty() {
+            &main_ref
+        } else {
+            &start_tip
+        };
+        data["prepare"] = json!({"worktree": crate::prepare::task(repo, &dir, &branch, base)});
     }
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",

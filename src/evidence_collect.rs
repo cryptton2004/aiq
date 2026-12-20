@@ -97,6 +97,27 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, c: &Connection, r: Row) -> Result<(
         ));
     }
     review::remove_worktree(repo, Path::new(d["dir"].as_str().unwrap_or("")));
+    if lost {
+        // aiq's fault, not the work's (a worker that could not even check
+        // the tip out ends here too): tried again, until `fault_retries`
+        // park it.
+        c.execute(
+            "UPDATE jobs SET state = 'interrupted' WHERE id = ?1",
+            params![job],
+        )
+        .db()?;
+        let n = crate::faults::count(repo, "evidence", &id)?;
+        let mut row = json!({"issue": id, "kind": "evidence", "job": job, "state": "lost",
+            "reason": "the worker process is gone; not charged"});
+        if n > cfg.num("fault_retries")? as i64 {
+            let gone = crate::faults::gone_why(job, "the worker process is gone");
+            let why = crate::faults::parked_reason("evidence", n, &gone);
+            ait.state(&id, "blocked", &why)?;
+            row["state"] = json!("parked");
+            row["reason"] = json!(why);
+        }
+        return Ok((row, false));
+    }
     let lines =
         parse(&std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default());
     let end = |s: &str| -> Result<()> {

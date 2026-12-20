@@ -348,13 +348,17 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
         }))
     };
     if !full(&last, limit, floor, now) && low.is_none() {
-        // A wait that ended because headroom came back still counts.
+        // A wait that ended because headroom came back still counts; one
+        // left behind (nobody asked for 30 minutes) does not.
         let kept = db::kv_get(&c, &repo.project, key)?.unwrap_or_default();
-        let since = kept
+        let mut parts = kept
             .split_whitespace()
-            .next()
-            .and_then(|v| v.parse::<i64>().ok());
-        return go(None, since.map_or(0, |s| (now - s).max(0)));
+            .filter_map(|v| v.parse::<i64>().ok());
+        let waited = match (parts.next(), parts.next()) {
+            (Some(s), Some(asked)) if now - asked < STARVE_MS => (now - s).max(0),
+            _ => 0,
+        };
+        return go(None, waited);
     }
     // "<since> <last asked>": builds yield to a wait asked about in the
     // last 5 minutes (`gate_busy`); the wait's own clock runs on.

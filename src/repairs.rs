@@ -244,6 +244,7 @@ const LIFECYCLE: &[&str] = &[
     "question:",
     "landed on main:",
     "woken:",
+    "aiq ",
 ];
 
 /// Does a note after the refusal answer it? A note of at least 20
@@ -253,10 +254,11 @@ fn answered(after: &[&Value], builder: &str) -> bool {
     after.iter().any(|n| {
         let b = n["body"].as_str().unwrap_or("").trim();
         if let Some(a) = b.strip_prefix("answer:") {
-            let a = a.to_lowercase();
+            // Said first, so "do not resubmit unchanged" is no such answer.
+            let a = a.trim_start().to_lowercase();
             return ["resubmit", "submit as is", "submit it as is", "unchanged"]
                 .iter()
-                .any(|w| a.contains(w));
+                .any(|w| a.starts_with(w));
         }
         n["session"].as_str() == Some(builder)
             && b.len() >= 20
@@ -374,6 +376,8 @@ mod tests {
         );
         assert!(answered(&[&ans], b));
         let no = n("aiq-triage-1", "answer: change the code");
-        assert!(!answered(&[&no], b));
+        let not = n("owner", "answer: do not resubmit unchanged; fix the total");
+        let aiq = n(b, "aiq released a stale claim: no heartbeat for 40 minutes");
+        assert!(!answered(&[&no, &not, &aiq], b));
     }
 }

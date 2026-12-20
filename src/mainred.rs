@@ -135,6 +135,11 @@ pub fn gate_main(
 /// Recent single-issue reds kept for comparing (newest last).
 const KEPT: usize = 6;
 
+/// The kv key of main's last fresh green gate (`{main, at}`), trusted for
+/// [`PROVEN_MS`].
+const PROVEN: &str = "main_proven_green";
+const PROVEN_MS: i64 = 2 * 3_600_000;
+
 /// After a red gate of `id` alone: `Some(reason)` when main itself is red,
 /// or the gate's environment is, so `id` must not be charged. A red whose
 /// failure names a file the change touched (`explained`) is the branch's:
@@ -158,7 +163,11 @@ pub fn after_red(
     } else {
         failed_of(repo, tree)?
     };
-    let sig = if explained { "" } else { sig };
+    // A red with no error words matches any other at its step: not compared.
+    let silent = sig
+        .split_once('\n')
+        .is_none_or(|(_, e)| e.trim().is_empty());
+    let sig = if explained || silent { "" } else { sig };
     let paths: Vec<String> = git::ok(&repo.root, &["diff", "--name-only", main, tip])?
         .lines()
         .map(str::to_string)
@@ -201,11 +210,25 @@ pub fn after_red(
     if shared.is_empty() && !same_sig {
         return Ok(None);
     }
+    // Main gated green afresh lately at this commit: not gated again for
+    // every red that matches (a flaky test would cost a full gate each).
+    let proven = kv(repo, PROVEN)?;
+    if proven["main"] == main
+        && proven["at"]
+            .as_i64()
+            .is_some_and(|at| crate::events::now_i64() - at < PROVEN_MS)
+    {
+        return Ok(None);
+    }
     let main_tree = tree_of(repo, main)?;
     let green_before = was_green(repo, &main_tree)?;
     let tests = match gate_main(repo, cfg, main, true, &shared)? {
         Ok(Some(tests)) => tests,
-        Ok(None) => return Ok(None),
+        Ok(None) => {
+            let at = crate::events::now_i64();
+            set(repo, PROVEN, &json!({"main": main, "at": at}))?;
+            return Ok(None);
+        }
         Err(why) => {
             // Main could not be gated yet: nobody is charged, and this red
             // is compared again once it can be.

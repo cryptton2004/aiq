@@ -333,8 +333,11 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 let mut row = json!({"issue": id, "kind": "frame", "job": job, "state": "lost",
                 "reason": "the worker process is gone; not charged"});
                 if n > cfg.num("fault_retries")? as i64 {
-                    let why =
-                        crate::faults::parked_reason("planning", n, "the worker process is gone");
+                    let why = crate::faults::parked_reason(
+                        "planning",
+                        n,
+                        &crate::faults::gone_why(job, "the worker process is gone"),
+                    );
                     ait.state(&id, "blocked", &why)?;
                     row["state"] = json!("parked");
                     row["reason"] = json!(why);

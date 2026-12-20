@@ -14,11 +14,6 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
     let mut text = String::new();
     for (repo, cfg) in projects {
         let mut n = crate::measures::numbers(repo, cfg, from)?;
-        crate::failcause::add(&repo.project, from, &mut n, &mut text)?;
-        n["gates"] = crate::gatewait::recent(&repo.project, from)?;
-        if let Some(m) = n["gates"]["memory_mb_max"].as_f64() {
-            text.push_str(&format!("  gates used up to {m:.0} MB of free commit\n"));
-        }
         text.push_str(&format!(
             "{}: {} published, {} refused, {} jobs, {} tokens{}\n",
             repo.project,
@@ -31,6 +26,11 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
                 .map(|m| format!(", about {m:.2} in money"))
                 .unwrap_or_default()
         ));
+        crate::failcause::add(&repo.project, from, &mut n, &mut text)?;
+        n["gates"] = crate::gatewait::recent(&repo.project, from)?;
+        if let Some(m) = n["gates"]["memory_mb_max"].as_f64() {
+            text.push_str(&format!("  gates used up to {m:.0} MB of free commit\n"));
+        }
         let spend: Vec<String> = n["tokens_by_spend"]
             .as_object()
             .into_iter()

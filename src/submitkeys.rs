@@ -23,10 +23,23 @@ fn squash(s: &str) -> String {
 }
 
 /// The test's own name in a key: its last part after `.`, `:`, `/`, `\`
-/// or `#`, arguments left out.
+/// or `#`, arguments (`(..)` or `[..]`) left out.
 pub fn name(key: &str) -> &str {
     let k = proof::method(key);
+    let k = k.split('[').next().unwrap_or(k).trim();
     k.rsplit(['.', ':', '/', '\\', '#']).next().unwrap_or(k)
+}
+
+/// The words of a name that runners join or rewrite (`adds_tax` for
+/// `adds tax`, a described name split over two calls): pieces of three
+/// or more letters or digits, when there are two or more.
+pub fn pieces(name: &str) -> Vec<String> {
+    let v: Vec<String> = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 3)
+        .map(str::to_string)
+        .collect();
+    if v.len() >= 2 { v } else { Vec::new() }
 }
 
 /// The keys of `criteria` that neither `passed` nor `written` (is this
@@ -63,8 +76,21 @@ pub fn refusal(repo: &Repo, cfg: &Config, criteria: &[Value], tip: &str) -> Resu
     let Some(passed) = last_green(repo)? else {
         return Ok(None);
     };
+    // Written word for word, or all its words in one file.
     let mut written = |n: &str| -> Result<bool> {
-        Ok(git::run(&repo.root, &["grep", "-q", "-i", "-F", "-e", n, tip, "--"])?.ok)
+        if git::run(&repo.root, &["grep", "-q", "-i", "-F", "-e", n, tip, "--"])?.ok {
+            return Ok(true);
+        }
+        let words = pieces(n);
+        if words.is_empty() {
+            return Ok(false);
+        }
+        let mut args = vec!["grep", "-q", "-i", "-F", "--all-match"];
+        for w in &words {
+            args.extend(["-e", w.as_str()]);
+        }
+        args.extend([tip, "--"]);
+        Ok(git::run(&repo.root, &args)?.ok)
     };
     let bad = unknown(criteria, &passed, &mut written)?;
     if bad.is_empty() {
@@ -115,5 +141,9 @@ mod tests {
         assert!(no("test:CartTests.RemovesTax").is_empty());
         assert_eq!(no("test:CartTests.Rounds"), ["CartTests.Rounds"]);
         assert_eq!(name("Cart.Tests:Adds_Tax(1, 2)"), "Adds_Tax");
+        assert_eq!(name("tests/cart.py::test_adds[1-2]"), "test_adds");
+        assert_eq!(pieces("adds_tax"), ["adds", "tax"]);
+        assert_eq!(pieces("Cart adds tax"), ["Cart", "adds", "tax"]);
+        assert!(pieces("AddsTax").is_empty());
     }
 }

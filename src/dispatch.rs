@@ -395,16 +395,17 @@ const GONE: &str = "the worker process is gone (a crash, a reboot or an aiq upda
 fn lost(ait: &Ait, me: &Ait, repo: &Repo, cfg: &Config, j: &Open, r: &Resume) -> Result<Value> {
     let id = j.issue.as_str();
     crate::faults::mark(j.id, "interrupted", GONE)?;
+    let gone = crate::faults::gone_why(j.id, GONE);
     events::append(
         repo,
         Some(id),
         "build",
         "aiq-error",
-        json!({"job": j.id, "reason": GONE}),
+        json!({"job": j.id, "reason": gone}),
     )?;
     let n = crate::faults::count(repo, "build", id)?;
     if n > cfg.num("fault_retries")? as i64 {
-        let reason = crate::faults::parked_reason("build", n, GONE);
+        let reason = crate::faults::parked_reason("build", n, &gone);
         me.state(id, "blocked", &reason)?;
         return Ok(json!({"issue": id, "job": j.id, "state": "parked", "reason": reason}));
     }

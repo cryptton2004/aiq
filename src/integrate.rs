@@ -527,17 +527,20 @@ fn refuse(
         (_, Some((f, _))) => f.clone(),
         _ => crate::repeat::red_tests(m),
     };
-    let (state, is_same) = if cause == "review" {
+    let (state, is_same, extra) = if cause == "review" {
         let rounds = cfg.num("review_rounds")? as usize;
-        crate::review_history::review_state(&notes, msg, same, total, rounds)
+        let (s, i) = crate::review_history::review_state(&notes, msg, same, total, rounds);
+        let e = crate::review_history::extra_round(&notes, msg, same, total, rounds);
+        (s, i, e)
     } else {
-        proof::rework_state(&notes, cause, msg, &tests, same, total)
+        let (s, i) = proof::rework_state(&notes, cause, msg, &tests, same, total);
+        (s, i, false)
     };
     // The extra round's words stay only on a refusal that got it.
-    let mut full = if state == "blocked" {
-        msg.replace(crate::comment_only::MARK, "")
-    } else {
+    let mut full = if extra {
         msg.to_string()
+    } else {
+        msg.replace(crate::comment_only::MARK, "")
     };
     if let Some(r) = red
         && is_same

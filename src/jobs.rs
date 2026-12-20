@@ -318,7 +318,10 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ev["test_seconds"] = json!(total);
         ev["slowest"] = slowest;
     }
-    crate::gatewait::mark(&mut ev, starting.as_ref(), ran.seconds, &ran.log)?;
+    // The gate's result counts even if its memory record cannot be kept.
+    if let Err(e) = crate::gatewait::mark(&mut ev, starting.as_ref(), ran.seconds, &ran.log) {
+        ev["memory_error"] = json!(e.message);
+    }
     let out = if green {
         crate::redgate::env_clear(repo, cfg)?;
         Outcome::Green { passed: ran.passed }

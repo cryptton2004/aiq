@@ -146,7 +146,7 @@ pub fn waiting(repo: &Repo, why: &str) -> Result<Vec<Value>> {
 }
 
 /// Whether ait says the issue does not exist.
-fn gone(e: &crate::error::AiqError) -> bool {
+pub fn gone(e: &crate::error::AiqError) -> bool {
     e.details.as_ref().is_some_and(|d| d["code"] == "NOT_FOUND")
 }
 

@@ -15,8 +15,9 @@
 //! and a `review:` proof changed after its review holds the issue.
 
 use crate::config::Repo;
+use crate::db::{self, Db};
 use crate::error::Result;
-use crate::{db, git, proof};
+use crate::{git, proof};
 use serde_json::Value;
 
 /// The kinds of proof a criterion may name.
@@ -86,6 +87,21 @@ pub fn hold_unprovable(
     let Some(why) = unprovable(texts) else {
         return Ok(None);
     };
+    // First builds only: an issue already built, or one the owner sent on
+    // after this hold, goes on as it is.
+    let c = db::open()?;
+    let seen: i64 = c
+        .query_row(
+        "SELECT (SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'build' AND issue = ?2)
+              + (SELECT COUNT(*) FROM events WHERE project = ?1 AND issue = ?2
+                 AND kind = 'build' AND to_state = 'unprovable')",
+        rusqlite::params![repo.project, id],
+        |r| r.get(0),
+    )
+        .db()?;
+    if seen > 0 {
+        return Ok(None);
+    }
     let why = format!("cannot be proven as written: {why}");
     ait.state(id, "blocked", &format!("{why} wake: owner"))?;
     crate::events::append(
@@ -122,6 +138,8 @@ pub fn has_kind(evidence: &str, kind: &str) -> bool {
     let p = format!("{kind}:");
     evidence
         .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        // Quoted or in code marks (`` `file:a.cs` ``) it is the same proof.
+        .map(|t| t.trim_start_matches(['`', '"', '\'', '(', '[']))
         .any(|t| t.starts_with(p.as_str()) && (kind == "review" || t.len() > p.len()))
 }
 
@@ -426,6 +444,7 @@ mod tests {
         let w = advice_refused("Cite criterion 1 as file:a/b.cs", &held).unwrap();
         assert!(w.contains("`file:`") && w.contains("criteria 1"), "{w}");
         assert_eq!(advice_refused("cite test:Cart.Adds", &held), None);
+        assert!(advice_refused("Cite it as `file:a/b.cs`", &held).is_some());
         assert_eq!(advice_refused("Cite it as file:a.cs", &[]), None);
     }
 }
