@@ -89,4 +89,7 @@ fn a_review_checkout_is_made_and_removed_by_its_worker() {
     let dir = std::path::PathBuf::from(d["dir"].as_str().unwrap());
     assert!(!dir.exists(), "{}", dir.display());
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
+    // Publishing says so from git, on the issue.
+    let notes = t.issue(&a)["notes"].to_string();
+    assert!(notes.contains("landed on main: yes ("), "{notes}");
 }

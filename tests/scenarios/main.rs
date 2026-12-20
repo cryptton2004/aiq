@@ -31,4 +31,5 @@ mod steps;
 mod tooling;
 mod tracker;
 mod version_skew;
+mod wakes;
 mod workers;

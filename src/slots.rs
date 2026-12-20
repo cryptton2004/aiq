@@ -259,7 +259,7 @@ pub fn start(
                     if let Some(why) = why {
                         return Ok(Err(json!({"issue": id, "state": "skipped", "reason": why})));
                     }
-                    if let Some(why) = crate::waits::waiting(ait, repo, id)? {
+                    if let Some(why) = crate::waits::waiting(ait, repo, cfg, id)? {
                         return Ok(Err(json!({"issue": id, "state": "waiting", "reason": why})));
                     }
                     let back = rework(ait, repo, cfg, id)?;

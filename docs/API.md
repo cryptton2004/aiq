@@ -77,6 +77,8 @@ listed:
 | `machine-probe` | on Windows aiq reads the machine itself: the process list, memory, commit, CPU, free disk and the UTC offset (no `tasklist`, no PowerShell) |
 | `environment-hold` | a red that fails the same way as a recent red of a different issue (the same test, or with no failed test the same step and error text on the same main) gates main afresh (event `gate` `green`/`red` on main's tree, never `cached`); main red on a tree that passed before holds every gate (rows `waiting`, reason starts `the gate's environment is broken`), events `integrate` `env-broken` / `env-ok`, one standing `gate` alarm; a red with no failed test whose output says tests did not run (`NotExecuted`, `not executed`, `were not run`) is class `environment` |
 | `proof-rules-first` | an issue whose criterion only a failing test could prove is blocked before its first build (reason starts `cannot be proven as written`, event `build` `unprovable`); a planner's plan with such a child is not filed (`the plan cannot be proven`); a triage proposal advising non-test proof for a criterion that must keep a test goes to the owner (row `owner`, reason starts `triage advised proof the gate refuses`) |
+| `landed-on-main` | waits settle, and wakes fire, only once the issue waited on is on main by git (its merge, or its task branch contained in main), not when ait merely says done; each published issue gets a `landed on main: yes (<sha>)` note |
+| `wakes-rechecked` | a blocked issue whose reason ends `wake: <ID> done` is made ready on the first scheduling pass after `<ID>` landed (row `woken`, event `wake`/`woken`); one on a dropped or missing issue becomes `wake: owner` |
 | `frame-inherits-needs` | a framed issue's children are filed with their parent's `needs` links (and `--until` states) |
 | `worker-prepares` | `aiq worker` makes its job's worktree (and a review's brief) before its engine starts, and removes a scratch worktree after it; a job it could not prepare keeps `prepare_error` and ends as lost to aiq (`aiq_error`), never charged; `logs/run.log` slow halves carry `over_budget` (steps of 30 s or more) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
@@ -298,7 +300,11 @@ part of the contract yet.
   keeps `prepare_error` and is lost to aiq, never charged. A slow half in
   `logs/run.log` names its steps of 30 s or more in `over_budget`.
   A framed issue's children need what their parent needs (feature
-  `frame-inherits-needs`).
+  `frame-inherits-needs`). "Landed on main" is git's answer (feature
+  `landed-on-main`): waits settle only then, and each published issue
+  gets a `landed on main: yes (<sha>)` note. A blocked issue's `wake: <ID>
+  done` is checked on every scheduling pass (feature `wakes-rechecked`,
+  row `woken`, event `wake`); a stall line names a protected-path hold.
 - **2026-12-17, api 1**: an older aiq restarts on a newer
   aiq.db (feature `newer-db-restart`). `aiq run` and `aiq serve` that meet
   an aiq.db newer than they know restart on their exe file when it knows

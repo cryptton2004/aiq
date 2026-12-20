@@ -80,7 +80,13 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
             && now - t > cfg.num("gate_wait_minutes")? as i64 * 60_000
         {
             // APP-7-05: a held issue says why, and what releases it.
-            let held = crate::integrate::held_reason(repo, &ait.show(id)?)?;
+            let held = match crate::integrate::held_reason(repo, &ait.show(id)?)? {
+                Some(h) => Some(h),
+                // A protected path waits for the owner, not for integration.
+                None => crate::overview::protected_hold(i).map(|h| {
+                    format!("held: {h}; it waits for `aiq allow {id}` (or the owner landing it)")
+                }),
+            };
             hits.push(match held {
                 Some(why) => format!(
                     "{id} in review, reviews done {} ago, {}",

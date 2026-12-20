@@ -397,7 +397,9 @@ ready to build" only when ait has nothing buildable. Ready work with a free
 slot and no build started for `idle_alarm_minutes` (30) is a `NEEDS YOU`
 line with that reason (`needs_you` entry of kind `idle`) and an item on
 Waits on me. An issue in review whose green merge waits in the publish
-queue says so on its stall line instead of "integration has not taken it". A
+queue says so on its stall line instead of "integration has not taken it", and
+so does one held on a protected path (`held: protected path ...; it waits for
+\`aiq allow <ID>\``). A
 standing boot alarm that the current `boot_budget` covers is cleared, not
 shown.
 
@@ -943,11 +945,26 @@ workers; nobody needs to be at the PC.
   "wait: <OTHER-ID> <why>"` and stops. aiq gives its claim back, links
   `<ID> needs <OTHER-ID>` in ait (so `ait next` holds it back), and moves
   on (row `waiting`, event `build`/`waiting`). It is not blocked and never
-  shows in Waits on me. Once `<OTHER-ID>` is done, its next build resumes
-  the builder's engine session (however long the wait took) with
-  `<OTHER-ID> is done now ... Merge main into your branch, then finish the
-  rest.` A wait on an issue that was dropped or does not exist is blocked
-  for the owner instead (`... wake: owner`).
+  shows in Waits on me. Once `<OTHER-ID>` has landed on main, its next
+  build resumes the builder's engine session (however long the wait took)
+  with `<OTHER-ID> is done and landed on main: yes (<sha>) ... Merge main
+  into your branch, then finish the rest.` A wait on an issue that was
+  dropped or does not exist is blocked for the owner instead (`... wake:
+  owner`).
+- **Landed on main** is git's answer, never ait's state alone: an issue has
+  landed when ait says done or released and its merge is on main's
+  first-parent line, or, with no such merge, its task branch is gone or
+  contained in main. A done issue whose task branch is not on main has not
+  landed (`landed on main: no (<ID> is done in ait, but its branch ... is
+  not on main)`). Each issue aiq publishes gets one note `landed on main:
+  yes (<sha>)`.
+- **Wakes are checked every pass.** A blocked issue whose reason ends
+  `wake: <OTHER-ID> done` (any words after the id) is moved to `ready` on
+  the first scheduling pass after `<OTHER-ID>` has landed on main, with the
+  reason and a note `woken: <OTHER-ID> is done and landed on main: yes
+  (<sha>)` (row `woken`, event `wake`/`woken`). A wake on an issue that was
+  dropped or does not exist is turned into `... wake: owner` (event
+  `wake`/`owner`). `wake: owner` itself is never touched.
 - **The watchdog** is the worker process itself: past `timeout.build`
   minutes, with no new engine output for `stall_minutes` (`stall_tool_minutes`
   while a tool call the engine started has not answered yet, such as a

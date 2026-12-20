@@ -15,9 +15,10 @@
 //! owner instead: nothing else will settle it.
 
 use crate::ait::Ait;
-use crate::config::Repo;
+use crate::config::{Config, Repo};
 use crate::error::Result;
 use crate::events;
+use crate::landed::OnMain;
 use serde_json::{Value, json};
 
 /// Notes of an issue, oldest first.
@@ -73,18 +74,21 @@ pub fn open_wait(show: &Value) -> Option<(String, String)> {
     Some((target(n[at])?, n[at].to_string()))
 }
 
-/// States in which the issue waited on is settled.
-fn settled(state: &str) -> bool {
-    matches!(state, "done" | "released")
+/// The issue waited on is settled once its work is on main, by git
+/// ([`crate::landed::on_main`]), not when ait merely says done.
+fn settled(repo: &Repo, cfg: &Config, target: &str, state: &str) -> Result<OnMain> {
+    crate::landed::on_main(repo, cfg, target, state)
 }
 
 /// After a worker stopped with an open wait on `target` that is not done
 /// yet: its claim is given back and ait is told the issue needs `target`.
 /// `None` when `target` is already done (the build goes on as usual).
+#[allow(clippy::too_many_arguments)]
 pub fn park(
     ait: &Ait,
     me: &Ait,
     repo: &Repo,
+    cfg: &Config,
     id: &str,
     job: i64,
     target: &str,
@@ -93,7 +97,8 @@ pub fn park(
         Ok(t) => t["issue"]["state"].as_str().unwrap_or("").to_string(),
         Err(_) => String::new(),
     };
-    if settled(&state) {
+    let landed = settled(repo, cfg, target, &state)?;
+    if matches!(landed, OnMain::Yes(_)) {
         return Ok(None);
     }
     let show = ait.show(id)?;
@@ -109,7 +114,8 @@ pub fn park(
     // there already, or would close a cycle, is not an error here.
     let linked = ait.call(&["link", id, "needs", target]).is_ok();
     let reason = format!(
-        "waits for {target} to be done ({state} now); it is built again in its session then"
+        "waits for {target} to land on main ({}); it is built again in its session then",
+        landed.words()
     );
     events::append(
         repo,
@@ -141,7 +147,7 @@ fn unsettleable(ait: &Ait, id: &str, target: &str, state: &str) -> Result<Option
 
 /// Why a ready issue is not built yet: it waits on an issue not yet done.
 /// A wait nothing will settle is blocked for the owner here.
-pub fn waiting(ait: &Ait, _repo: &Repo, id: &str) -> Result<Option<String>> {
+pub fn waiting(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<String>> {
     let show = ait.show(id)?;
     let Some((target, _)) = open_wait(&show) else {
         return Ok(None);
@@ -150,24 +156,36 @@ pub fn waiting(ait: &Ait, _repo: &Repo, id: &str) -> Result<Option<String>> {
         Ok(t) => t["issue"]["state"].as_str().unwrap_or("").to_string(),
         Err(_) => String::new(),
     };
-    if settled(&state) {
+    let landed = settled(repo, cfg, &target, &state)?;
+    if matches!(landed, OnMain::Yes(_)) {
         return Ok(None);
     }
     if let Some(why) = unsettleable(ait, id, &target, &state)? {
         return Ok(Some(why));
     }
-    Ok(Some(format!("waits for {target} to be done ({state} now)")))
+    Ok(Some(format!(
+        "waits for {target} to land on main ({})",
+        landed.words()
+    )))
 }
 
 /// The issue a ready issue waited on, once it is done: the build that
 /// follows resumes the builder's session with this reason.
-pub fn resume_reason(ait: &Ait, show: &Value) -> Option<String> {
+pub fn resume_reason(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value) -> Option<String> {
     let (target, note) = open_wait(show)?;
     let t = ait.show(&target).ok()?;
-    settled(t["issue"]["state"].as_str().unwrap_or("")).then(|| {
+    let landed = settled(
+        repo,
+        cfg,
+        &target,
+        t["issue"]["state"].as_str().unwrap_or(""),
+    )
+    .ok()?;
+    matches!(landed, OnMain::Yes(_)).then(|| {
         format!(
-            "{target} is done now, so what you waited for is on main ({note}). \
-             Merge main into your branch, then finish the rest."
+            "{target} is done and {}, so what you waited for is on main ({note}). \
+             Merge main into your branch, then finish the rest.",
+            landed.words()
         )
     })
 }

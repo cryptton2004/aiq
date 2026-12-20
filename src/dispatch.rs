@@ -225,7 +225,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     // The worker stopped to wait on another issue (`wait: <ID>`): settled
     // by aiq when that issue is done, never by the owner.
     if let Some((on, _)) = crate::waits::open_wait(&show)
-        && let Some(r) = crate::waits::park(ait, &me, repo, id, j.id, &on)?
+        && let Some(r) = crate::waits::park(ait, &me, repo, cfg, id, j.id, &on)?
     {
         set_state(j.id, "ok")?;
         return Ok(r);

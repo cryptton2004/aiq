@@ -153,6 +153,15 @@ pub fn complete(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> 
         events::append(repo, Some(id), "done", "done", json!({"merge": merge}))?;
         crate::repairs::record(repo, &show, merge)?;
     }
+    // Git's answer, for anyone who later asks whether it landed.
+    let said = show["notes"].as_array().into_iter().flatten().any(|n| {
+        n["body"]
+            .as_str()
+            .is_some_and(|b| b.starts_with("landed on main:"))
+    });
+    if !said {
+        ait.note(id, &format!("landed on main: yes ({})", short(merge)))?;
+    }
     let kept = cleanup(repo, cfg, id, true);
     let folders: Vec<&String> = kept.iter().filter(|k| k.starts_with("worktree ")).collect();
     if !folders.is_empty() {

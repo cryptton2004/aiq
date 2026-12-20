@@ -111,6 +111,10 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
         rows.extend(swept);
     }
     crate::steps::time("markers", || crate::trials::markers(repo, cfg))?;
+    let ov = crate::overview::get(&ait)?;
+    rows.extend(crate::steps::time("wakes", || {
+        crate::wakes::pass(&ait, repo, cfg, &ov)
+    })?);
     let workers = crate::steps::time("dispatch", || crate::dispatch::pass(repo, cfg))?;
     let out = json!({"issues": rows, "workers": workers});
     if let Ok(c) = crate::db::open() {

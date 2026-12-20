@@ -211,7 +211,7 @@ pub fn start(
         }
         let ready = show["issue"]["state"] == "ready";
         let r = if ready {
-            match crate::waits::waiting(ait, repo, &id) {
+            match crate::waits::waiting(ait, repo, cfg, &id) {
                 Ok(Some(why)) => {
                     rows.push(queued(why));
                     continue;

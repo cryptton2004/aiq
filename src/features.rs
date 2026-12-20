@@ -90,4 +90,6 @@ pub const FEATURES: &[&str] = &[
     "proof-rules-first",
     "worker-prepares",
     "frame-inherits-needs",
+    "landed-on-main",
+    "wakes-rechecked",
 ];

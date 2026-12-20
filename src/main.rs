@@ -154,6 +154,7 @@ mod views_waits;
 mod views_work;
 mod waits;
 mod waits_text;
+mod wakes;
 mod weekly;
 #[cfg(windows)]
 mod win;

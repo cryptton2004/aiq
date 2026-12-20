@@ -1273,7 +1273,10 @@ fn triage_and_waiting_on_another_issue() {
         .unwrap();
     assert!(again.contains(&format!("session=aiq-build-{w}")), "{again}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{w}.2"))).unwrap();
-    assert!(brief.contains(&format!("{x} is done now")), "{brief}");
+    assert!(
+        brief.contains(&format!("{x} is done and landed on main: yes")),
+        "{brief}"
+    );
     t.tick_until(&fast, |o| state(o, &w) == "released");
     t.ait_ok(&["state", &w, "dropped", "--reason", "test", "--force"]);
 }
