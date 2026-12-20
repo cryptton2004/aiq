@@ -25,6 +25,24 @@ pub struct Out {
     pub stderr: String,
 }
 
+/// Starts `c`. A freshly copied executable can be briefly busy on Linux
+/// (another test's fork still holds the copy's write handle), so that one
+/// error is retried for up to 5 s.
+pub fn spawn(c: &mut std::process::Command) -> Child {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        match c.spawn() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            r => return r.unwrap(),
+        }
+    }
+}
+
 /// Waits for `child` with a hard timeout; kills it and panics on timeout.
 pub fn wait(mut child: Child) -> Out {
     let mut so = child.stdout.take();

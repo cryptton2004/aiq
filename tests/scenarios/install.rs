@@ -84,7 +84,7 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     let cand = t.dir.join(format!("candidate{x}"));
     std::fs::copy(common::BIN, &cand).unwrap();
     let up = |args: &[&str], env: &[(&str, &str)]| {
-        common::wait(t.exe_cmd(&exe, &t.repo, args, env).spawn().unwrap())
+        common::wait(common::spawn(&mut t.exe_cmd(&exe, &t.repo, args, env)))
     };
     let version = env!("CARGO_PKG_VERSION");
     let o = up(&["update", "--from", cand.to_str().unwrap()], &[]);
@@ -206,7 +206,7 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     let other = other_dir.join(format!("aiq{x}"));
     std::fs::copy(common::BIN, &other).unwrap();
     let by_other =
-        |args: &[&str]| common::wait(t.exe_cmd(&other, &t.repo, args, &[]).spawn().unwrap());
+        |args: &[&str]| common::wait(common::spawn(&mut t.exe_cmd(&other, &t.repo, args, &[])));
     for args in [
         vec!["update", "--from", cand.to_str().unwrap()],
         vec!["serve", "--port", "0"],
@@ -234,11 +234,12 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     // release record as above: the live release API refuses unauthenticated
     // callers past its rate limit, which turned a shared CI runner's main
     // build red (2026-12-14).
-    let o = common::wait(
-        t.exe_cmd(&other, &t.repo, &["update", "--check"], &env)
-            .spawn()
-            .unwrap(),
-    );
+    let o = common::wait(common::spawn(&mut t.exe_cmd(
+        &other,
+        &t.repo,
+        &["update", "--check"],
+        &env,
+    )));
     assert_eq!(o.code, 0, "{} {}", o.stdout, o.stderr);
     // A copy inside a registered project's repository is never the PC's
     // aiq, whatever the record says.
@@ -247,11 +248,12 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
     let inner = t.repo.join("tools").join(format!("aiq{x}"));
     std::fs::create_dir_all(inner.parent().unwrap()).unwrap();
     std::fs::copy(common::BIN, &inner).unwrap();
-    let o = common::wait(
-        t.exe_cmd(&inner, &t.repo, &["run", "--ticks", "1"], &[])
-            .spawn()
-            .unwrap(),
-    );
+    let o = common::wait(common::spawn(&mut t.exe_cmd(
+        &inner,
+        &t.repo,
+        &["run", "--ticks", "1"],
+        &[],
+    )));
     assert_eq!(o.code, 4, "{}", o.stdout);
     assert!(
         o.json["error"]["message"]

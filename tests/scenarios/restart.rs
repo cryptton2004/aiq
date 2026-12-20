@@ -74,7 +74,7 @@ fn killed_mid_gate_the_next_tick_gates_again() {
             &["update", "--from", cand.to_str().unwrap()],
             &[],
         );
-        common::wait(c.spawn().unwrap())
+        common::wait(common::spawn(&mut c))
     };
     let o = update();
     assert_eq!(o.code, 5, "{}", o.stdout);
@@ -389,15 +389,12 @@ fn a_second_aiq_run_exits_5_and_status_sees_the_first() {
     let exe = bin.join(format!("aiq{x}"));
     std::fs::copy(common::BIN, &exe).unwrap();
     let _ = std::fs::remove_file(&beat);
-    let run = t
-        .exe_cmd(
-            &exe,
-            &t.repo,
-            &["run", "--interval", "1", "--ticks", "12"],
-            &[],
-        )
-        .spawn()
-        .unwrap();
+    let run = common::spawn(&mut t.exe_cmd(
+        &exe,
+        &t.repo,
+        &["run", "--interval", "1", "--ticks", "12"],
+        &[],
+    ));
     wait_for("the bin copy's run", || {
         beat.exists()
             && run_json()["exe"]
