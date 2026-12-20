@@ -79,13 +79,16 @@ fn a_review_checkout_is_made_and_removed_by_its_worker() {
     )
     .unwrap();
     let a = t.ready("Add a", "a is there");
-    // The tick only starts the job; the worker marks it running.
+    // The tick only starts the job; its worker makes the checkout.
     t.tick_until(&[], |_| !job(&t, "verify").0.is_empty());
-    wait_for("the review's start", || job(&t, "verify").0 == "running");
     let (_, d) = job(&t, "verify");
     let dir = std::path::PathBuf::from(d["dir"].as_str().unwrap());
     // The worker checked it out and wrote the brief that reads it.
-    wait_for("the review checkout", || dir.join("a.txt").exists());
+    wait_for("the review checkout", || {
+        let (s, d) = job(&t, "verify");
+        assert!(s == "starting" || s == "running", "verify job is {s}: {d}");
+        dir.join("a.txt").exists()
+    });
     assert!(job(&t, "verify").1["unshown"].is_array());
     std::fs::write(&go, "").unwrap();
     wait_for("the review's end", || job(&t, "verify").0 == "exited");
