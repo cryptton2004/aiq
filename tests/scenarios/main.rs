@@ -27,6 +27,7 @@ mod repro;
 mod restart;
 mod review_tier;
 mod rework;
+mod rework_notes;
 mod steps;
 mod tooling;
 mod tracker;

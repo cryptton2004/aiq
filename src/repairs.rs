@@ -166,12 +166,18 @@ pub fn no_progress(repo: &Repo, cfg: &Config, show: &Value, tip: &str) -> Result
     }) {
         return Ok(None);
     }
-    // The builder said why the fix is elsewhere, and committed it.
-    let reasoned = notes[r + 1..].iter().any(|b| {
-        b.strip_prefix("rework:")
-            .is_some_and(|w| w.trim().len() >= 20)
-    });
-    if reasoned && prev != tip && !git::ok(&repo.root, &["diff", prev, tip])?.trim().is_empty() {
+    // Anything the builder controls that moved since the refusal answers
+    // it: a new commit, a note of its own (a fix that lives in notes), or an
+    // answer that says to resubmit unchanged. Only a rework that did none
+    // of these is "no progress".
+    let builder = format!(
+        "{prefix}build-{}",
+        show["issue"]["id"].as_str().unwrap_or("")
+    );
+    if answered(&all[r + 1..], &builder) {
+        return Ok(None);
+    }
+    if prev != tip && !git::ok(&repo.root, &["diff", prev, tip])?.trim().is_empty() {
         return Ok(None);
     }
     let cause = proof::refusal_cause(refusal).unwrap_or_default();
@@ -227,6 +233,35 @@ pub fn no_progress(repo: &Repo, cfg: &Config, show: &Value, tip: &str) -> Result
         "no progress: the rework after the [{cause}] refusal changed none of what it named ({})",
         named.join(", ")
     )))
+}
+
+/// Notes aiq writes about an issue's life, not its work.
+const LIFECYCLE: &[&str] = &[
+    "submitted ",
+    "finish ",
+    "origin:",
+    "wait:",
+    "question:",
+    "landed on main:",
+    "woken:",
+];
+
+/// Does a note after the refusal answer it? A note of at least 20
+/// characters from the builder's own session that is not a lifecycle note,
+/// or an `answer:` (anyone's) that says to resubmit unchanged.
+fn answered(after: &[&Value], builder: &str) -> bool {
+    after.iter().any(|n| {
+        let b = n["body"].as_str().unwrap_or("").trim();
+        if let Some(a) = b.strip_prefix("answer:") {
+            let a = a.to_lowercase();
+            return ["resubmit", "submit as is", "submit it as is", "unchanged"]
+                .iter()
+                .any(|w| a.contains(w));
+        }
+        n["session"].as_str() == Some(builder)
+            && b.len() >= 20
+            && !LIFECYCLE.iter().any(|p| b.starts_with(p))
+    })
 }
 
 /// The one uncharged chance a "no progress" rework gets per refusal: the
@@ -321,5 +356,24 @@ mod tests {
         );
         let ids: Vec<&str> = got.iter().map(|(i, _)| i.as_str()).collect();
         assert_eq!(ids, ["mid", "old", "new"]);
+    }
+
+    #[test]
+    fn a_builders_note_or_a_resubmit_answer_answers_a_refusal() {
+        let n = |s: &str, b: &str| json!({"session": s, "body": b});
+        let b = "aiq-build-A-1";
+        let note = n(b, "corrected the measurement in the note above");
+        assert!(answered(&[&note], b));
+        let short = n(b, "ok");
+        let life = n(b, "submitted 0123456789abcdef");
+        let other = n("someone", "corrected the measurement in the note above");
+        assert!(!answered(&[&short, &life, &other], b));
+        let ans = n(
+            "aiq-triage-1",
+            "answer: submit as is, the fix is in the notes",
+        );
+        assert!(answered(&[&ans], b));
+        let no = n("aiq-triage-1", "answer: change the code");
+        assert!(!answered(&[&no], b));
     }
 }

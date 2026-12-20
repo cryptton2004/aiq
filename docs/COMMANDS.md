@@ -1104,9 +1104,15 @@ workers; nobody needs to be at the PC.
   as progress: the rework fixed the evidence, not the code. The rule is
   skipped when the owner ruled on the issue since the last submit (an
   `answer:` or `owner:` note the owner wrote, not one an aiq session
-  wrote), or when the builder wrote `rework: <why the fix is elsewhere>`
-  (at least 20 characters) after the refusal and the branch changed since
-  the refused commit: the rework then goes on to review and the gate.
+  wrote), and whenever anything the builder controls moved since the
+  refusal: a new commit on the branch (whatever files it changed), a note
+  of at least 20 characters from the builder's own session that is not
+  one of aiq's lifecycle notes (`submitted`, `finish ...`, `origin:`,
+  `wait:`, `question:`, `landed on main:`, `woken:`), so a fix that lives
+  in notes counts, or an `answer:` note (anyone's) that says to resubmit
+  unchanged (`resubmit`, `submit as is`, `unchanged`). The rework then goes
+  on to review and the gate. Only a rework that did none of these is "no
+  progress".
 - **One clarification per refusal.** The first "no progress" after a
   refusal is not a stop: the builder is resumed, uncharged, with what the
   refusal named and how to say the fix is elsewhere (`... write \`ait note

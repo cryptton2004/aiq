@@ -92,4 +92,5 @@ pub const FEATURES: &[&str] = &[
     "frame-inherits-needs",
     "landed-on-main",
     "wakes-rechecked",
+    "progress-counts-notes",
 ];
