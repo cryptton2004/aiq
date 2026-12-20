@@ -326,7 +326,7 @@ fn running_gates() -> Result<Vec<String>> {
     Ok(rows
         .into_iter()
         .filter(|(_, _, pid, tok, prog, started)| match pid {
-            Some(p) => crate::jobs::may_be_ours(*p, tok, prog.as_deref().unwrap_or("")),
+            Some(p) => crate::alive::may_be_ours(*p, tok, prog.as_deref().unwrap_or("")),
             None => now - started < 300_000,
         })
         .map(|(project, issue, ..)| format!("{} in {project}", issue.unwrap_or_default()))

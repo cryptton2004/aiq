@@ -19,6 +19,7 @@ mod integrate;
 mod machine_red;
 mod memo;
 mod pinned_ait;
+mod prepare;
 mod proof_rules;
 mod publish;
 mod repro;

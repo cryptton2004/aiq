@@ -59,7 +59,7 @@ pub fn cmd_start(repo: &Repo, cfg: &Config, id: &str, as_: Option<&str>) -> Resu
         }
     };
     let branch = reconcile::task_branch(cfg, id);
-    let dir = launch::task_worktree(repo, cfg, id, &branch)?;
+    let dir = crate::prepare::task_worktree(repo, cfg, id, &branch)?;
     let show = ait.show(id)?;
     let parent = match show["issue"]["parent"].as_str() {
         Some(p) => Some(ait.show(p)?),
@@ -109,7 +109,7 @@ pub fn cmd_submit(repo: &Repo, cfg: &Config, id: &str, as_: Option<&str>) -> Res
             .next(format!("aiq start {id} --as {s}"))
     })?;
     let branch = reconcile::task_branch(cfg, id);
-    let dir = launch::task_worktree(repo, cfg, id, &branch)?;
+    let dir = crate::prepare::task_worktree(repo, cfg, id, &branch)?;
     let dirty = git::ok(&dir, &["status", "--porcelain"])?;
     if !dirty.trim().is_empty() {
         return Err(AiqError::new(

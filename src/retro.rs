@@ -174,7 +174,8 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
     let main = git::ok(&repo.root, &["rev-parse", &repo.main_ref(cfg)])?
         .trim()
         .to_string();
-    let dir = review::worktree(repo, cfg, "retro", &main)?;
+    // The worker checks it out (crate::prepare): no checkout in the tick.
+    let dir = repo.worktrees_dir(cfg).join("retro");
     let token = format!("{:x}-{:x}-t", now_i64(), std::process::id());
     let exe = std::env::current_exe()?;
     let c = db::open()?;
@@ -230,6 +231,8 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         "model": model,
     });
     effort.stamp(&mut data);
+    data["prepare"] =
+        json!({"worktree": crate::prepare::detached(repo, &dir, &main), "scratch": true});
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],

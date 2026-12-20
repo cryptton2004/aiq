@@ -88,4 +88,5 @@ pub const FEATURES: &[&str] = &[
     "check-proof",
     "environment-hold",
     "proof-rules-first",
+    "worker-prepares",
 ];

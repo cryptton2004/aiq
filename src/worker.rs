@@ -47,12 +47,13 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
             format!("job {job} is {state}, not starting"),
         ));
     }
-    let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
     c.execute(
         "UPDATE jobs SET state = 'running', pid = ?1 WHERE id = ?2",
         params![std::process::id(), job],
     )
     .db()?;
+    // Its checkout and the brief that reads it are made here, not in the tick.
+    let d = crate::prepare::for_worker(job, &data)?;
     // A brief that cannot fit the engine's context is never sent: the
     // engine would refuse it at once. The job ends as a stopped one, with
     // the cause, and nothing spent.
@@ -80,6 +81,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
             None,
         ),
     };
+    crate::prepare::after(&d);
     let log = PathBuf::from(d["log"].as_str().unwrap_or(""));
     let mut usage = usage(&log);
     if usage.0.is_none() {

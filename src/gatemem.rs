@@ -290,7 +290,7 @@ fn starting(c: &rusqlite::Connection, but: Option<&str>) -> Result<Vec<String>> 
 /// Whether a process with this id runs.
 fn alive(pid: u32) -> bool {
     if cfg!(windows) {
-        return crate::jobs::may_be_ours(pid, "", "");
+        return crate::alive::may_be_ours(pid, "", "");
     }
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }

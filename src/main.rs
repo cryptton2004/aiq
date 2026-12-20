@@ -88,6 +88,7 @@ mod passed;
 mod peak;
 mod points;
 mod policy;
+mod prepare;
 mod probe;
 mod proc;
 mod project;

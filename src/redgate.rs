@@ -100,12 +100,8 @@ pub fn classify_with(
     {
         return Class::Environment(format!("the gate's output mentions \"{p}\""));
     }
-    if failed.is_empty()
-        && let Some(w) = crate::redwords::NOT_RUN.iter().find(|w| text.contains(*w))
-    {
-        return Class::Environment(format!(
-            "no test failed, but the gate says tests did not run (\"{w}\")"
-        ));
+    if let Some(why) = crate::redwords::not_run(failed, &text) {
+        return Class::Environment(why);
     }
     if !timed_out && !failed.is_empty() && failed.iter().all(|t| flaky.contains(t)) {
         return Class::Flake(failed.to_vec(), signature(&d.errors));
@@ -455,21 +451,6 @@ E:\\W\\Shop.worktrees\\gate\\src\\Application\\Orders\\Pricing\\DiscountRules.cs
             "src/Application/Orders/Pricing/DiscountRules.cs(62,21): error CS1503: Argument 5: cannot convert from 'int' to 'Order?'"
         );
         assert_eq!(classify(&d, &[], &[], false), Class::Branch);
-    }
-
-    #[test]
-    fn tests_that_never_ran_are_the_environment_only_with_no_failed_test() {
-        let log = "  FAIL   Test (Functional) (0:40, exit 1)\n\n=== Test (Functional): FAIL; the last lines ===\nNotExecuted Startup.TimesItsPhases\n";
-        let d = diagnose_text(log, None, WT);
-        assert!(matches!(
-            classify(&d, &[], &[], false),
-            Class::Environment(_)
-        ));
-        // A test that failed is a red of its own, whatever else is said.
-        assert_eq!(
-            classify(&d, &["Cart.Adds".into()], &[], false),
-            Class::Branch
-        );
     }
 
     #[test]

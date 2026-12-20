@@ -186,8 +186,8 @@ console (Task Scheduler). On Windows, whether each worker still runs is
 read from one process list per tick (bounded at 15 s); a list that cannot
 be read never counts a worker as gone. A half of a tick that took 10 s or more is
 always written, with `ms` and `took_ms` (how long each step and each
-program aiq waited on took), and each sample keeps the slowest half as
-`tick_steps`. It rolls over at 5 MB to `run.1.log` and
+program aiq waited on took), and `over_budget` naming each step that took
+30 s or more; each sample keeps the slowest half as `tick_steps`. It rolls over at 5 MB to `run.1.log` and
 `run.2.log`.
 
 ### `aiq install`
@@ -547,7 +547,8 @@ One pass, then exit:
    when main has all its commits. A folder with work in it is kept, looked
    at again at most once an hour, and said again only when the reason
    changes (a `cleanup kept` event, and a line in `aiq status`). Records
-   of worktree folders that no longer exist are pruned.
+   of worktree folders that no longer exist are pruned. One tick's sweep
+   works on folders for at most 20 seconds; the rest waits for the next.
 3. Workers (when an `engine.<name>` is set; see Workers): finished build
    jobs are collected, then ready issues are started (`workers`).
 4. The gate canary, when `canary_commit` is set and `canary_hours` have
@@ -919,7 +920,13 @@ workers; nobody needs to be at the PC.
   shown but not counted), the next issue `ait next` offers (per lane, in order) is
   claimed as the session `<session_prefix>build-<ID>`, gets the worktree
   `<worktrees>/task-<ID>` on `task/<ID>` (from main; reused if it exists),
-  and a job. aiq starts `aiq worker <job>` detached, which runs the engine of
+  and a job. aiq starts `aiq worker <job>` detached. The worker, not the
+  tick, checks out the job's worktree (for every kind of job: builds,
+  reviews, evidence, planning, triage, retrospectives) and writes a
+  review's brief, which reads that checkout, so a slow checkout never holds
+  the tick; a review's or other scratch worktree goes when its engine ends.
+  A checkout the worker cannot make ends the job as lost to aiq
+  (`prepare_error` in its data), never charged. The worker then runs the engine of
   the issue's tier (`tier.<agent>`, default standard) in that worktree with
   the brief on stdin and `AIT_SESSION`, `AIQ_ISSUE`, `AIQ_GEN`,
   `AIQ_ATTEMPT` set. The tick does not wait. Rows (`workers`): `started`,

@@ -242,7 +242,8 @@ fn launch_one(
         .to_string();
     let tip = tip(repo, cfg, id)?;
     let at = if tip.is_empty() { &main } else { &tip };
-    let dir = review::worktree(repo, cfg, &format!("triage-{id}"), at)?;
+    // The worker checks it out (crate::prepare): no checkout in the tick.
+    let dir = repo.worktrees_dir(cfg).join(format!("triage-{id}"));
     let token = format!("{:x}-{:x}-t", now_i64(), std::process::id());
     let exe = std::env::current_exe()?;
     let c = db::open()?;
@@ -304,6 +305,8 @@ fn launch_one(
         "tip": tip,
     });
     effort.stamp(&mut data);
+    data["prepare"] =
+        json!({"worktree": crate::prepare::detached(repo, &dir, at), "scratch": true});
     c.execute(
         "UPDATE jobs SET data = ?1 WHERE id = ?2",
         params![data.to_string(), job],

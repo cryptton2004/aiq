@@ -46,6 +46,26 @@ pub fn spawned(prog: &str, t: Instant) {
     add(&format!("spawn:{prog}"), t.elapsed().as_millis() as i64);
 }
 
+/// A step of a tick at least this long is over its budget: named on its
+/// own in run.log, so the next slow step shows the first time it runs.
+const BUDGET_MS: i64 = 30_000;
+
+/// The steps of `took` (a half's `took_ms`) over [`BUDGET_MS`], or
+/// `AIQ_STEP_BUDGET_MS` (for tests); child-program time is not a step.
+pub fn over_budget(took: &Value) -> Value {
+    let budget = std::env::var("AIQ_STEP_BUDGET_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(BUDGET_MS);
+    let mut m = Map::new();
+    for (k, v) in took.as_object().into_iter().flatten() {
+        if !k.starts_with("spawn:") && v.as_i64().is_some_and(|ms| ms >= budget) {
+            m.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(m)
+}
+
 /// This thread's steps since the last take (the 15 longest), and
 /// clears them.
 pub fn take() -> Value {
@@ -180,5 +200,11 @@ mod tests {
         assert_eq!(rows.len(), 2, "{t}");
         assert_eq!(rows[0][3], "40.0");
         assert_eq!(rows[1][4], "dispatch 11.0 s, spawn:ait 9.0 s");
+    }
+
+    #[test]
+    fn only_steps_past_the_budget_are_named() {
+        let took = json!({"review-start": 149_000, "leftovers": 29_000, "spawn:git": 109_000});
+        assert_eq!(over_budget(&took), json!({"review-start": 149_000}));
     }
 }
