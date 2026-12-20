@@ -81,6 +81,7 @@ listed:
 | `wakes-rechecked` | a blocked issue whose reason ends `wake: <ID> done` is made ready on the first scheduling pass after `<ID>` landed (row `woken`, event `wake`/`woken`); one on a dropped or missing issue becomes `wake: owner` |
 | `progress-counts-notes` | after a refusal, a new commit, a builder's own note, or an answer to resubmit unchanged answers it; only a rework that did none of these is `no progress` |
 | `submit-key-check` | without `test_keys`, a cited test no green gate passed and whose name the submitted tree never writes is refused at submit (setting `submit_key_check`) |
+| `failure-causes` | each failed build's job keeps `fail_cause` (`timeout`, `stalled`, `repeat-call`, `no-commit`, `unproven`, `no-progress`, `budget`, `limit`, `machine`, `owner-stop`, `other`) and `fail_why`; `aiq stats` has `failures` |
 | `frame-inherits-needs` | a framed issue's children are filed with their parent's `needs` links (and `--until` states) |
 | `worker-prepares` | `aiq worker` makes its job's worktree (and a review's brief) before its engine starts, and removes a scratch worktree after it; a job it could not prepare keeps `prepare_error` and ends as lost to aiq (`aiq_error`), never charged; `logs/run.log` slow halves carry `over_budget` (steps of 30 s or more) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
@@ -193,7 +194,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
 | `lint-prompts` | `{"prompts": [{"prohibitions": [...]}]}`, `CHECK_FAILED` when one breaks a rule |
-| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`), `cache_read_pct`, `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone` and `redo_rate`; its other fields are not part of the contract yet |
+| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`), `cache_read_pct`, `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone`, `redo_rate` and `failures` (`{"builds": {cause: n}, "refusals": {cause: {prefix: n}}}`); its other fields are not part of the contract yet |
 | `agent --check` | `{"host", "checks": [{"name", "ok", "detail", "fix"}], "projects_ok": [names], "ready": bool}`; `CHECK_FAILED` (exit 7) when no project can run here. Without `--check` it prints the checks, then runs until stopped |
 | `machines` | `{"machines": [{"name", "role": "host"\|"agent", "online": bool, "busy", "slots", "version", "seen", "missing": [checks]}], "migrate": null or {"to", "state"}}`; `machines forget <name>`: `{"forgotten"}` |
 | `migrate` | `--to <agent>`: `{"to", "state": "draining", "started", "from"}`; `--cancel`: `{"migrate": null}`; alone: `{"migrate": null or {"to", "state": "draining"\|"ready"\|"done"\|"failed", ...}}` |
@@ -312,6 +313,9 @@ part of the contract yet.
   `progress-counts-notes`). Without `test_keys`, a cited test no green
   gate passed and whose name the tree never writes goes back at submit
   (feature `submit-key-check`, setting `submit_key_check`, default `on`).
+  Each failed build keeps one cause (`fail_cause`, `fail_why` in its job
+  data) and `aiq stats` gains `failures`, by cause and, for refusals, by
+  issue prefix (feature `failure-causes`).
 - **2026-12-17, api 1**: an older aiq restarts on a newer
   aiq.db (feature `newer-db-restart`). `aiq run` and `aiq serve` that meet
   an aiq.db newer than they know restart on their exe file when it knows

@@ -2160,7 +2160,15 @@ counts the publishes whose issue was refused at integration before it was
 published, and `redo_rate` is its share of publishes: the Bridge's Last
 24 h, its goal measures and the Measures page count it the same way.
 The text output prints both. A job's tokens include those of the
-subagents its engine started (the engine's own result leaves them out). `--since` takes `30m`, `24h` or `7d`.
+subagents its engine started (the engine's own result leaves them out). `--since` takes `30m`, `24h` or `7d`. `failures` counts failed builds by cause and
+refusals by cause and issue prefix over the same span (`{"builds": {cause:
+n}, "refusals": {cause: {prefix: n}}}`), and the text says `failed builds
+by cause: ...; refusals by cause: ...`. Each failed build's job keeps its
+cause (`fail_cause`) and reason (`fail_why`); the causes are `timeout`,
+`stalled`, `repeat-call`, `no-commit`, `unproven`, `no-progress`,
+`budget`, `limit`, `machine` (worker gone, aiq's own error, a checkout
+that failed, out of memory), `owner-stop` and `other`. A retro's digest
+lists failed builds by cause and refusals by cause and issue prefix.
 
 A Codex engine is counted too when its command prints JSON lines
 (`codex exec --json`): its tokens, with Codex's cached input as cache
@@ -2467,6 +2475,8 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents, the role's skills |
 | `src/skills.rs` | role skills: each kind's skills copied into its pack, its settings file, its brief section |
 | `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |
+| `src/stats.rs` | `aiq stats` |
+| `src/failcause.rs` | one cause per failed build, and the failure tallies |
 | `src/telemetry.rs` | samples, `aiq price`, markers |
 | `src/trials.rs` | `aiq trial` and the trial settings |
 | `src/policy.rs` | dispatch orders and `aiq replay` |

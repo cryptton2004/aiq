@@ -207,6 +207,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     {
         // The owner pressed Stop: not resumed, it waits for them.
         set_state(j.id, "interrupted")?;
+        crate::failcause::record(j.id, "stopped by the owner", &j.data)?;
         let reason = format!("stopped by the owner ({w}) wake: owner");
         let show = ait.show(id)?;
         if show["claim"]["session"] == j.session.as_str() && show["claim"]["status"] == "live" {
@@ -245,6 +246,8 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Err(w) => w,
         },
     };
+    // Why it failed, kept on the job (crate::failcause).
+    crate::failcause::record(j.id, &why, &j.data)?;
     if !held {
         set_state(j.id, "interrupted")?;
         return Ok(json!({"issue": id, "job": j.id, "state": "released", "reason": why}));

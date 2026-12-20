@@ -13,6 +13,7 @@ mod commit_floor;
 mod dashboard;
 mod effort;
 mod env_hold;
+mod fail_causes;
 mod frame_needs;
 mod green_main;
 mod install;
