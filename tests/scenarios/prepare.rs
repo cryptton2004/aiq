@@ -67,32 +67,26 @@ fn a_checkout_that_fails_in_its_worker_is_aiqs_not_the_works() {
 #[test]
 fn a_review_checkout_is_made_and_removed_by_its_worker() {
     let t = T::tenant("preparereview");
-    let go = t.dir.join("go");
     t.with_engine("workers = 1\n");
+    // The review lists the file the build added: it ran in a checkout of
+    // the build's commit. No wait in the engine, so a slow tick cannot
+    // outlast it.
     std::fs::write(
         t.dir.join("engine.ctl"),
-        format!(
-            "build write a.txt alpha\nbuild commit\nbuild check test:Read.Works\n\
-             verify waitfile {}\nverify verdict pass\n",
-            go.display()
-        ),
+        "build write a.txt alpha\nbuild commit\nbuild check test:Read.Works\n\
+         verify tool Bash git ls-files a.txt\nverify verdict pass\n",
     )
     .unwrap();
     let a = t.ready("Add a", "a is there");
     // The tick only starts the job; its worker makes the checkout.
     t.tick_until(&[], |_| !job(&t, "verify").0.is_empty());
-    let (_, d) = job(&t, "verify");
-    let dir = std::path::PathBuf::from(d["dir"].as_str().unwrap());
-    // The worker checked it out and wrote the brief that reads it.
-    wait_for("the review checkout", || {
-        let (s, d) = job(&t, "verify");
-        assert!(s == "starting" || s == "running", "verify job is {s}: {d}");
-        dir.join("a.txt").exists()
-    });
-    assert!(job(&t, "verify").1["unshown"].is_array());
-    std::fs::write(&go, "").unwrap();
     wait_for("the review's end", || job(&t, "verify").0 == "exited");
+    let (_, d) = job(&t, "verify");
+    let log = std::fs::read_to_string(d["log"].as_str().unwrap()).unwrap();
+    assert!(log.contains(r#""content":"a.txt\n""#), "{log}");
+    assert!(d["unshown"].is_array(), "{d}");
     // Gone before any tick collects it.
+    let dir = std::path::PathBuf::from(d["dir"].as_str().unwrap());
     assert!(!dir.exists(), "{}", dir.display());
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 }
