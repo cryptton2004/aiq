@@ -476,6 +476,11 @@ fn verdict_done(
             held.join(", ")
         ));
     }
+    if held.is_empty()
+        && crate::comment_only::all(repo, cfg, j.data["tip"].as_str().unwrap_or(""), &v.findings)?
+    {
+        msg.push_str(crate::comment_only::MARK);
+    }
     // Sent back once only: a collect that is repeated after the parent
     // already left review does not refuse it again.
     let row = if ait.fresh(&["show", parent])?["issue"]["state"] == "in_review" {

@@ -32,6 +32,7 @@ mod claims;
 mod client;
 mod codex_log;
 mod codex_session;
+mod comment_only;
 mod config;
 mod context;
 mod controls;

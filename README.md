@@ -94,7 +94,9 @@ gate, workers, and a smoke test.
    the issue, and says of each earlier finding whether it still holds;
    only a finding that still holds makes it a repeat that waits for you,
    while new findings go back to the builder; the second failed review
-   (`review_rounds`, default 2) waits for you instead of another build.
+   (`review_rounds`, default 2) waits for you instead of another build,
+   except that findings only about comments or docs get one more
+   automatic round first.
    A reviewer's point that breaks nothing (style, naming, a smaller
    improvement) is a `followup:` line: it never blocks the merge. Waits
    on me puts each such point to you, one at a time: file it as an issue,

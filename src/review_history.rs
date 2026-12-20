@@ -103,7 +103,16 @@ pub fn review_state(
     let before = crate::proof::counted(notes);
     let reviews = before.iter().filter(|(c, _)| c == "review").count();
     let is_same = reason.contains(STILL_HOLD) && reviews + 1 >= same.max(1);
-    let blocked = is_same || reviews + 1 >= rounds.max(1) || before.len() + 1 >= total.max(1);
+    let mut blocked = is_same || reviews + 1 >= rounds.max(1) || before.len() + 1 >= total.max(1);
+    // Comment-only findings: one more round past `review_rounds`, once per
+    // issue (crate::comment_only).
+    let mark = crate::comment_only::MARK;
+    let had = notes
+        .iter()
+        .any(|n| n["body"].as_str().is_some_and(|b| b.contains(mark)));
+    if blocked && !is_same && before.len() + 1 < total.max(1) && reason.contains(mark) && !had {
+        blocked = false;
+    }
     (if blocked { "blocked" } else { "ready" }, is_same)
 }
 

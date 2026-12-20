@@ -9,6 +9,7 @@ mod approve;
 mod batch;
 mod broken;
 mod codex;
+mod comment_round;
 mod commit_floor;
 mod dashboard;
 mod effort;

@@ -533,7 +533,12 @@ fn refuse(
     } else {
         proof::rework_state(&notes, cause, msg, &tests, same, total)
     };
-    let mut full = msg.to_string();
+    // The extra round's words stay only on a refusal that got it.
+    let mut full = if state == "blocked" {
+        msg.replace(crate::comment_only::MARK, "")
+    } else {
+        msg.to_string()
+    };
     if let Some(r) = red
         && is_same
     {

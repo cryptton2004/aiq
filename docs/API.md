@@ -84,6 +84,7 @@ listed:
 | `failure-causes` | each failed build's job keeps `fail_cause` (`timeout`, `stalled`, `repeat-call`, `no-commit`, `unproven`, `no-progress`, `budget`, `limit`, `machine`, `owner-stop`, `other`) and `fail_why`; `aiq stats` has `failures` |
 | `red-main-slot` | while main is red and its fix is ready but not running, the next free slot is kept for it (row `idle`, "main is red: the next free slot goes to its fix <ID>") |
 | `gate-wait-recorded` | a local gate gets `AIQ_GATE_WAITED_MS` and `AIQ_GATE_NEED_MB`, its run folder's `memory-wait.txt` says how long aiq waited for memory, its `gate` event keeps `waited_ms` and `memory_mb`; `aiq stats` has `gates` |
+| `comment-only-round` | a failed review whose findings are all comments or docs goes back once more, past `review_rounds`, once per issue (setting `review_comment_round`) |
 | `frame-inherits-needs` | a framed issue's children are filed with their parent's `needs` links (and `--until` states) |
 | `worker-prepares` | `aiq worker` makes its job's worktree (and a review's brief) before its engine starts, and removes a scratch worktree after it; a job it could not prepare keeps `prepare_error` and ends as lost to aiq (`aiq_error`), never charged; `logs/run.log` slow halves carry `over_budget` (steps of 30 s or more) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
@@ -322,7 +323,9 @@ part of the contract yet.
   is told how long aiq waited for memory (`AIQ_GATE_WAITED_MS`,
   `AIQ_GATE_NEED_MB`), its run folder says so (`memory-wait.txt`), and its `gate`
   event keeps `waited_ms` and `memory_mb`; `aiq stats` gains `gates`
-  (feature `gate-wait-recorded`).
+  (feature `gate-wait-recorded`). A failed review whose findings are all
+  comments or docs gets one more automatic round, once per issue (feature
+  `comment-only-round`, setting `review_comment_round`).
 - **2026-12-17, api 1**: an older aiq restarts on a newer
   aiq.db (feature `newer-db-restart`). `aiq run` and `aiq serve` that meet
   an aiq.db newer than they know restart on their exe file when it knows

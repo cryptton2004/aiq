@@ -128,6 +128,7 @@ own config.
 | `verify.<name>` | none (`engine.<name>` reviews) |
 | `timeout.verify` / `budget.verify` | `60` minutes / `0` (none) |
 | `review_diff_lines` | `800` (diff lines a review brief shows, whole files only; changed files that do not fit are listed, and the reviewer must read each) |
+| `review_comment_round` | `on`; a failed review whose findings are all comments or docs gets one more automatic round, once per issue, even past `review_rounds` |
 | `review_rounds` | `2`; failed reviews of one issue (since the owner last answered) before it waits for the owner. A fail that upholds an earlier round's finding waits sooner, at `refuse_blocked_same`; `refuse_blocked_total` still counts every refusal, and whichever is reached first blocks. Triage jobs never take a failed-review block: it stays with the owner |
 | `review_skip` | none; comma-separated globs (as `protected_paths`) of changed files a review leaves out and need not read, such as lockfiles. Files `.gitattributes` marks `linguist-generated` are left out too |
 | `review_rules` / `review_rules_lines` | none / `200`; a file in the repository with the project's rules for every change. Its text as the reviewed change has it goes into every review brief under "Project rules", at most that many lines (the brief says when it was cut), with a sixth check ("the change follows the project's rules above") and a `rules` finding kind. Unset, or no such file in the change: nothing is said |
@@ -1695,6 +1696,15 @@ issue is in review is reviewed by a headless worker:
   answered. The refusal of a repeat ends `; earlier findings still hold:
   R1.2, ...`. The same rule decides which failed reviews the breaker
   counts as wasted: only a repeat.
+- **Comment-only findings get one more round.** A failed review whose
+  findings are all about comments or docs (each finding's lens is `docs`
+  or `comments`, or its file is `.md`, `.txt`, `.rst` or `.adoc`, or every
+  line it points at in the reviewed tip is a comment or blank) goes back
+  to its builder once more even past `review_rounds`, once per issue; the
+  refusal ends `; the findings are all comments or docs: one more
+  automatic round`. A repeat finding, `refuse_blocked_total`, or a second
+  such refusal still waits for the owner. `review_comment_round = off`
+  turns it off.
 - **Every listed file is read before a pass.** aiq checks what the
   reviewer's commands printed, in its engine log: a file counts as read
   when a successful tool result holds its `diff --git` header with its
