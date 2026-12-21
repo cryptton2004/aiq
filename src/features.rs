@@ -102,4 +102,5 @@ pub const FEATURES: &[&str] = &[
     "tracker-hold",
     "start-checks-dependencies",
     "flake-regate",
+    "crash-at-peak",
 ];

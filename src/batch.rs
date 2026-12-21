@@ -263,7 +263,10 @@ fn rounds(
             }
             // A batch red is evidence for each member at its own tip
             // (crate::repro): the same red on one of them later is a repeat.
-            if let jobs::Outcome::Red { failed, class, .. } = &outcome {
+            // The machine's (a peak) is no member's, and spends no retry.
+            if let jobs::Outcome::Red { failed, class, .. } = &outcome
+                && !matches!(class, crate::redgate::Class::Environment(_))
+            {
                 let tips: Vec<(String, String)> = links
                     .iter()
                     .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))
