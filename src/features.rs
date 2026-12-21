@@ -98,4 +98,5 @@ pub const FEATURES: &[&str] = &[
     "red-main-slot",
     "gate-wait-recorded",
     "comment-only-round",
+    "settings-fit",
 ];

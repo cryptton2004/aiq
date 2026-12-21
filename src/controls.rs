@@ -78,6 +78,9 @@ pub fn set(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
         settings::check(key, &value).map_err(|m| {
             AiqError::usage(m).next(format!("the default is '{}'", setting.default))
         })?;
+        let mut after = cfg.values.clone();
+        after.insert(key.to_string(), value.clone());
+        settings::fits(&after, key, &value).map_err(AiqError::usage)?;
     }
     let until = (hours > 0 && !value.is_empty()).then(|| events::now_i64() + hours * 3_600_000);
     let fallback = fallback(cfg, key);

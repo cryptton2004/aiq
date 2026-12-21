@@ -32,6 +32,7 @@ mod restart;
 mod review_tier;
 mod rework;
 mod rework_notes;
+mod settings_fit;
 mod steps;
 mod submit_keys;
 mod tooling;

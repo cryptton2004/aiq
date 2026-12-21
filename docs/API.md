@@ -85,6 +85,7 @@ listed:
 | `red-main-slot` | while main is red and its fix is ready but not running, the next free slot is kept for it (row `idle`, "main is red: the next free slot goes to its fix <ID>") |
 | `gate-wait-recorded` | a local gate gets `AIQ_GATE_WAITED_MS` and `AIQ_GATE_NEED_MB`, its run folder's `memory-wait.txt` says how long aiq waited for memory, its `gate` event keeps `waited_ms` and `memory_mb`; `aiq stats` has `gates` |
 | `comment-only-round` | a failed review whose findings are all comments or docs goes back once more, past `review_rounds`, once per issue (setting `review_comment_round`) |
+| `settings-fit` | a value that names another setting must name one that is set: `set` of a `tier.<name>` whose engine (the part before `:`) has no `engine.<engine>` answers `USAGE` ("... names engine 'opus', but engine.opus is not set ..."), checked only while some engine is set; such a value in the config file raises the standing `config` alarm ("a setting does not fit the rest of the config: ...") once, cleared when it fits; a build whose tier names an unset engine fails before its claim |
 | `frame-inherits-needs` | a framed issue's children are filed with their parent's `needs` links (and `--until` states) |
 | `worker-prepares` | `aiq worker` makes its job's worktree (and a review's brief) before its engine starts, and removes a scratch worktree after it; a job it could not prepare keeps `prepare_error` and ends as lost to aiq (`aiq_error`), never charged; `logs/run.log` slow halves carry `over_budget` (steps of 30 s or more) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
@@ -239,7 +240,8 @@ like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `overrule` (`id`
 (`key`, `value`: text, a number or true/false, `""` going back to the file;
 optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
 `{"key", "value", "until_ms"}`; any config key aiq knows, family keys
-included; a value it refuses, a missing or non-text value, or a timed
+included; a value it refuses (also one that does not fit the rest, such as
+a tier naming an engine that is not set), a missing or non-text value, or a timed
 `identity`/`restart` key answers `USAGE`; an `identity` key while a job of
 the project runs answers `REFUSED`), `stop` (`id`: a job;
 only a running build, else `REFUSED`), `unqueue` (`id`: a commit or its
@@ -286,7 +288,11 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-20, api 1 (latest)**: the gate's environment is told apart
+- **2026-12-21, api 1 (latest)**: settings are checked against each other
+  (feature `settings-fit`): saving a `tier.<name>` whose engine is not set
+  answers `USAGE`, and such a value in the config file is one standing
+  `config` alarm.
+- **2026-12-20, api 1**: the gate's environment is told apart
   from the changes (feature `environment-hold`). When a red fails the same
   way as a recent red of another issue, main is gated afresh; if main's
   tree passed before and now fails, every gate waits (`waiting`, reason

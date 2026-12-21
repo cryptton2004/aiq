@@ -4,6 +4,7 @@
 //! that reads a number or a switch all take the key's default from here.
 
 use crate::error::{AiqError, Result};
+use std::collections::BTreeMap;
 
 /// Which values a key takes. Each kind has its own check (`check`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -294,6 +295,47 @@ pub fn default_of(key: &str) -> Result<&'static str> {
         .ok_or_else(|| AiqError::config(format!("aiq has no default for '{key}'")))
 }
 
+/// How settings fit together, beyond each value's own shape: a value that
+/// names another setting must name one that is set. Checked when the
+/// dashboard saves a value and each time `aiq run` reads the config, so a
+/// misfit is refused or raised once, not found by every job that starts.
+/// `values` are the values in force (file and dashboard, not defaults).
+pub fn fits(
+    values: &BTreeMap<String, String>,
+    key: &str,
+    value: &str,
+) -> std::result::Result<(), String> {
+    if let Some(tier) = key.strip_prefix("tier.")
+        && !value.is_empty()
+    {
+        // No engine at all is a valid state (dispatch is off).
+        let engines: Vec<&str> = values
+            .keys()
+            .filter_map(|k| k.strip_prefix("engine."))
+            .collect();
+        let engine = value.split_once(':').map_or(value, |(e, _)| e);
+        if let Some(first) = engines.first()
+            && !engines.contains(&engine)
+        {
+            return Err(format!(
+                "{key} = {value} names engine '{engine}', but engine.{engine} is not set \
+                 (engines set: {}). A tier is engine:model, e.g. {first}:opus; its effort \
+                 goes in effort.{tier}",
+                engines.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every value in force that does not fit the rest ([`fits`]).
+pub fn misfits(values: &BTreeMap<String, String>) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(|(k, v)| fits(values, k, v).err())
+        .collect()
+}
+
 /// Checks `v` (non-empty) as a value of `key`.
 pub fn check(key: &str, v: &str) -> std::result::Result<(), String> {
     let set = find(key).ok_or_else(|| format!("'{key}' is not a setting aiq knows"))?;
@@ -420,5 +462,27 @@ mod tests {
         assert!(check("main_branch", "-x").is_err());
         assert!(check("gate", "sh \"unclosed").is_err());
         assert!(check("review_diff_lines", "1\n2").is_err());
+    }
+
+    #[test]
+    fn a_tier_must_name_an_engine_that_is_set() {
+        let v = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let set = v(&[("engine.claude", "claude -p")]);
+        let e = fits(&set, "tier.deep", "opus:medium").unwrap_err();
+        assert!(e.contains("engine.opus is not set"), "{e}");
+        assert!(e.contains("effort.deep"), "{e}");
+        assert!(fits(&set, "tier.deep", "claude:opus").is_ok());
+        assert!(fits(&set, "tier.deep", "claude").is_ok());
+        assert!(fits(&set, "tier.deep", "codex").is_err());
+        // No engine set: dispatch is off, nothing to check against.
+        assert!(fits(&v(&[]), "tier.deep", "opus:medium").is_ok());
+        assert!(fits(&set, "workers", "opus").is_ok());
+        let both = v(&[("engine.claude", "c"), ("tier.light", "gpt:mini")]);
+        assert_eq!(misfits(&both).len(), 1);
     }
 }
