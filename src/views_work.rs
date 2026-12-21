@@ -178,7 +178,7 @@ fn s<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
 /// The delegation queue, each entry with the reason the last scheduling
 /// tick gave for it (absent when no recent tick said one).
 fn queue_with_reasons(repo: &Repo) -> Result<Vec<Value>> {
-    let said = crate::tick::last_decision(repo);
+    let said = crate::decided::last(repo);
     Ok(crate::delegate::queue(repo)?
         .into_iter()
         .map(|mut e| {

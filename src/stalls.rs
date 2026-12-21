@@ -191,8 +191,8 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
     if !crate::dispatch::enabled(cfg) {
         return Ok(None);
     }
-    let cap = crate::project::capacity(repo, cfg)?;
-    let slots = cap["slots"].as_u64().unwrap_or(0) as usize;
+    let (cap, slots) = crate::project::slots(repo, cfg)?;
+    let slots = slots as usize;
     let c = db::open()?;
     let busy: i64 = c
         .query_row(
@@ -219,7 +219,7 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
         .count();
     // The last tick's own reason first: the dashboard shows what the
     // scheduler decided, never a hold it works out again on its own.
-    let said = crate::tick::last_decision(repo)
+    let said = crate::decided::last(repo)
         .and_then(|d| d["idle"].as_array()?.first()?.as_str().map(str::to_string))
         .or_else(|| cap["limit"].as_str().map(str::to_string));
     let why = match said {

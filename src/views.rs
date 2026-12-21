@@ -422,8 +422,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    let cap = crate::project::capacity(repo, cfg)?;
-    let workers = cap["slots"].as_u64().unwrap_or(0);
+    let (cap, workers) = crate::project::slots(repo, cfg)?;
     let builds = lanes
         .iter()
         .filter(|l| l["kind"] == "build" && l["state"] != "paused")
@@ -440,11 +439,10 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         tile(
             "Builders",
             format!("{builds} / {workers}"),
-            // The limit that binds, when it is not this project's own.
-            match cap["limit"].as_str() {
-                Some(limit) => limit.to_string(),
-                None => format!("{} jobs of every kind", lanes.len()),
-            },
+            cap["limit"].as_str().map_or_else(
+                || format!("{} jobs of every kind", lanes.len()),
+                str::to_string,
+            ),
             "blue",
         ),
         tile(

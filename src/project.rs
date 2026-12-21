@@ -350,6 +350,13 @@ pub fn capacity(repo: &Repo, cfg: &Config) -> Result<serde_json::Value> {
     Ok(json!({"own": own, "machine_cap": cap, "slots": slots, "limit": limit}))
 }
 
+/// [`capacity`] with its slots as a number.
+pub fn slots(repo: &Repo, cfg: &Config) -> Result<(serde_json::Value, u64)> {
+    let cap = capacity(repo, cfg)?;
+    let n = cap["slots"].as_u64().unwrap_or(0);
+    Ok((cap, n))
+}
+
 pub fn machine_cap() -> Result<Option<usize>> {
     let c = db::open()?;
     Ok(db::kv_get(&c, MACHINE, "workers")?.and_then(|v| v.parse::<usize>().ok()))

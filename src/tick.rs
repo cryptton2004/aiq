@@ -119,40 +119,14 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     let out = json!({"issues": rows, "workers": workers});
     if let Ok(c) = crate::db::open() {
         let _ = crate::db::kv_set(&c, &repo.project, START_REASONS, &reasons(&out));
-        let _ = crate::db::kv_set(&c, &repo.project, LAST_START, &last_start(&out).to_string());
+        let _ = crate::db::kv_set(
+            &c,
+            &repo.project,
+            crate::decided::KEY,
+            &crate::decided::record(&out).to_string(),
+        );
     }
     Ok(out)
-}
-
-const LAST_START: &str = "last_start";
-
-/// What the scheduling half decided, for the dashboard to show as said:
-/// `{at, idle: [reason], queued: {issue: reason}}`. The dashboard never
-/// works out a hold or a limit again on its own.
-fn last_start(p: &Value) -> Value {
-    let rows = p["workers"].as_array().cloned().unwrap_or_default();
-    let idle: Vec<Value> = rows
-        .iter()
-        .filter(|w| w["state"] == "idle")
-        .filter_map(|w| w["reason"].as_str().map(|r| json!(r)))
-        .collect();
-    let mut queued = serde_json::Map::new();
-    for w in rows.iter().filter(|w| w["state"] == "queued") {
-        if let (Some(i), Some(r)) = (w["issue"].as_str(), w["reason"].as_str()) {
-            queued.entry(i).or_insert_with(|| json!(r));
-        }
-    }
-    json!({"at": crate::events::now_i64(), "idle": idle, "queued": queued})
-}
-
-/// The last scheduling tick's decision ([`last_start`]) while it is under
-/// ten minutes old; an older one says nothing about now.
-pub fn last_decision(repo: &Repo) -> Option<Value> {
-    let c = crate::db::open().ok()?;
-    let v: Value =
-        serde_json::from_str(&crate::db::kv_get(&c, &repo.project, LAST_START).ok()??).ok()?;
-    let age = crate::events::now_i64() - v["at"].as_i64()?;
-    (age < 10 * 60_000).then_some(v)
 }
 
 pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
