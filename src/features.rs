@@ -103,4 +103,5 @@ pub const FEATURES: &[&str] = &[
     "start-checks-dependencies",
     "flake-regate",
     "crash-at-peak",
+    "planner-child-tier",
 ];

@@ -292,7 +292,14 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-21, api 1 (latest)**: settings are checked against each other
+- **2026-12-21, api 1 (latest)**: the planner picks each child's build
+  tier and risk (feature `planner-child-tier`). A planner's `child:` line
+  may carry `| tier: light|standard|deep` (filed as ait `--agent`) and
+  `| risk: standard|high` (filed as the label `risk-<x>`) beside
+  `| review: <tier>`, in any order after the criteria. The `frame` `framed`
+  event gains `fields`: per child `id`, filed `tier`, `risk`, `review`, the
+  planner's `asked` values and `not_filed` (a planner's `risk-low`).
+- **2026-12-21, api 1**: settings are checked against each other
   (feature `settings-fit`): saving a `tier.<name>` whose engine is not set
   answers `USAGE`, and such a value in the config file is one standing
   `config` alarm. A tracker check failing on issues outside the gate holds

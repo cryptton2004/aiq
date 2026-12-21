@@ -423,14 +423,21 @@ fn apply(
     }
     // A child waits for what its parent waits for.
     let needs = crate::frame_plan::parent_needs(&ait.show(id)?);
+    let mut fields = Vec::new();
     // Children are filed planned and made ready only once all of them and
     // their links are in: a half-filed plan never starts a build.
     for ch in &plan.children {
         let (title, outcome) = (&ch.title, &ch.outcome);
         let crit = ch.criteria.join("\n");
         let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, outcome, &crit]);
+        let (risk, waived) = crate::frame_plan::risk(ch);
+        let tag = crate::frame_plan::labels(&tag, risk.as_deref());
         let mut more = vec!["--body", outcome, "--criteria", &crit, "--state", "planned"];
         more.extend(tag.iter().map(String::as_str));
+        let agent = crate::frame_plan::agent(ch);
+        if let Some(a) = &agent {
+            more.extend(["--agent", a.as_str()]);
+        }
         if let Some(n) = &needs {
             more.extend(["--needs", n.as_str()]);
         }
@@ -439,7 +446,12 @@ fn apply(
             more.extend(["--reviewer", r.as_str()]);
         }
         let v = crate::ait::add_child(ait, id, title, &more)?;
-        ids.push(v["issue"]["id"].as_str().unwrap_or("").to_string());
+        let child = v["issue"]["id"].as_str().unwrap_or("").to_string();
+        fields.push(
+            json!({"id": child, "tier": agent, "risk": risk, "review": reviewer,
+            "asked": {"tier": ch.tier, "risk": ch.risk, "review": ch.review}, "not_filed": waived}),
+        );
+        ids.push(child);
     }
     for child in ids.iter() {
         ait.note(child, &format!("origin: agent frame job {job}"))?;
@@ -464,7 +476,7 @@ fn apply(
         Some(id),
         "frame",
         "framed",
-        json!({"job": job, "children": ids}),
+        json!({"job": job, "children": ids, "fields": fields}),
     )?;
     Ok(json!({"issue": id, "kind": "frame", "job": job, "state": "framed", "children": ids}))
 }
