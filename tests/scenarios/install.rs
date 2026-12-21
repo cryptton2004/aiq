@@ -558,9 +558,10 @@ fn projects_are_registered_and_reached_by_name() {
     assert_eq!(r.code, 200, "{}", r.body);
     let r = set(r#"{"do":"set","key":"gate","value":"sh evil.sh"}"#);
     assert!(r.body.contains("REFUSED"), "{} {}", r.code, r.body);
-    // The machine-wide cap holds every project: only on the host.
-    let r = set(r#"{"do":"machine_workers","value":"0"}"#);
-    assert!(r.body.contains("REFUSED"), "{} {}", r.code, r.body);
+    // The machine-wide cap is a limit too (the owner's choice, 2026-12-21).
+    let r = set(r#"{"do":"machine_workers","value":"3"}"#);
+    assert_eq!(r.code, 200, "{}", r.body);
+    assert_eq!(t.aiq(&["workers"]).json["workers"], 3);
     // Updating aiq stays on the host.
     let r = https(
         port,

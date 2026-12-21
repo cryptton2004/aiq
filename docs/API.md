@@ -99,7 +99,7 @@ listed:
 | `ait-backoff` | a project whose ait timed out is not asked again for 10 minutes, doubling up to 2 hours (`AIT_BACKOFF`), and shows on Waits on me |
 | `codex-usage` | a job run by `codex exec --json` records its tokens like a Claude job (`tokens_in`/`tokens_out`, `engine_result.usage` in the same four keys: Codex's cache reads and writes taken out of its input; `engine_result.engine` `codex`, `session_id` its thread id, `stretches` its turns, `result`/`is_error` its last message or failure, `terminal_reason` `prompt_too_long` when it ran out of context) and is priced by `aiq price` for its model; `unpriced_jobs` in the numbers (`aiq stats`, Measures); a running Codex command gets the longer quiet time |
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
-| `capacity-shown` | the dashboard shows the slots a project may use now (its `workers` lowered by the machine-wide cap, fair share and agents' slots) and the scheduler's own reasons: Builders tile note names the binding limit, `/work` has `capacity` and queue entries carry the last tick's `reason`, `/settings` has `machine_cap` and `workers_warning`, action `machine_workers` (host only) |
+| `capacity-shown` | the dashboard shows the slots a project may use now (its `workers` lowered by the machine-wide cap, fair share and agents' slots) and the scheduler's own reasons: Builders tile note names the binding limit, `/work` has `capacity` and queue entries carry the last tick's `reason`, `/settings` has `machine_cap` and `workers_warning`, action `machine_workers` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -250,8 +250,8 @@ a tier naming an engine that is not set), a missing or non-text value, or a time
 `identity`/`restart` key answers `USAGE`; an `identity` key while a job of
 the project runs answers `REFUSED`), `stop` (`id`: a job;
 only a running build, else `REFUSED`), `machine_workers` (`value`: a whole number or `off`; sets the
-machine-wide cap like `aiq workers`, answers `{"machine_cap"}`; refused
-over the LAN), `unqueue` (`id`: a commit or its
+machine-wide cap like `aiq workers`, answers `{"machine_cap"}`; allowed
+over the LAN like other limits), `unqueue` (`id`: a commit or its
 start; 404 when not queued), `push` (`id`: a commit on main, or empty), and
 the delegation actions the pages use. `POST /api/update` (`{}`: the latest
 release; `{"rollback": true}`) and `POST /api/update/upload` (the exe or
@@ -310,7 +310,8 @@ part of the contract yet.
   `/settings` gains `machine_cap` (number or null) and `workers_warning`
   (text while `workers` is above the cap, else null). `settings_changed`
   lists a machine-wide cap as `machine-wide workers cap`. New action
-  `machine_workers` (`value`: a number or `off`; `REFUSED` over the LAN);
+  `machine_workers` (`value`: a number or `off`; allowed over the LAN like
+  other limits);
   setting the cap writes a `setting` event `machine_workers` in every
   registered project. Charts gain `slots`; machine samples gain `slots`
   and `occupied` (`cap` keeps meaning the project's `workers`). The idle

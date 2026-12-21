@@ -931,8 +931,8 @@ jobs running in other projects. When the cap binds, the idle row says
 it shows as a marker on their charts, and the Bridge lists it with the
 settings changed outside the config file. Project settings shows the cap
 next to `workers`, warns while `workers` is above it (raising `workers`
-alone then starts nothing more), and can change it on this PC's own
-dashboard (the LAN dashboard is refused: the cap holds every project).
+alone then starts nothing more), and can change it, from the LAN
+dashboard too, like other limits.
 `--now` delegations pass peak hours and a pause, never this cap.
 
 The idle row names the limit that binds: the cap (`the machine's <n>

@@ -240,14 +240,6 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
             Ok(json!({k: on}))
         }
         "machine_workers" => {
-            // A cap over every project is changed on this PC only.
-            if lan {
-                return Err(AiqError::new(
-                    "REFUSED",
-                    "the machine-wide cap changes every project on this PC: change it on this PC's own dashboard",
-                )
-                .next("open http://127.0.0.1:<port>/ on the host PC, or run aiq workers <n>|off there"));
-            }
             crate::project::set_machine_cap(s(body, "value")?, Some(repo))?;
             Ok(json!({"machine_cap": crate::project::machine_cap()?}))
         }
