@@ -198,6 +198,24 @@ fn rounds(
         let cand = format!("{joined}|{main}|{}", last.tree);
         // This gate is the members' newest word: an older green goes.
         crate::outcome::retire(repo, &ids, &cand)?;
+        // The tracker check failed on issues outside the gate: no member's
+        // fault, and every gate would fail the same way. Every gate waits
+        // (crate::envhold), nothing is split, main is not gated for it.
+        if let jobs::Outcome::Red {
+            class: crate::redgate::Class::Others(what),
+            diag,
+            ..
+        } = &outcome
+            && let Some(named) = crate::redgate::others_ids(diag, &ids)
+        {
+            let why = crate::envhold::tracker(ait, repo, &ids, &last.tree, &named, what)?;
+            for id in &ids {
+                rows.push(json!({"issue": id, "state": "waiting", "gated": true,
+                    "cause": "gate-environment", "reason": format!("{why}; not charged")}));
+            }
+            rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
+            break;
+        }
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
             // A batch red is evidence for each member at its own tip
             // (crate::repro): the same red on one of them later is a repeat.

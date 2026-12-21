@@ -126,6 +126,16 @@ pub fn class_name(c: &Class) -> &'static str {
 /// outside the gate (`members`). The step is the one whose name has
 /// `ait check` in it.
 pub fn others(d: &Diagnosis, members: &[String]) -> Option<String> {
+    let ids = others_ids(d, members)?;
+    Some(format!(
+        "the tracker check failed on {} only, not on an issue in this gate",
+        ids.join(", ")
+    ))
+}
+
+/// The issues [`others`] names: the tracker check's step failed, and on
+/// none of `members`.
+pub fn others_ids(d: &Diagnosis, members: &[String]) -> Option<Vec<String>> {
     let step = d.step.as_deref()?.to_lowercase();
     if !step.contains("ait check") {
         return None;
@@ -138,12 +148,7 @@ pub fn others(d: &Diagnosis, members: &[String]) -> Option<String> {
             }
         }
     }
-    (!ids.is_empty() && ids.iter().all(|i| !members.contains(i))).then(|| {
-        format!(
-            "the tracker check failed on {} only, not on an issue in this gate",
-            ids.join(", ")
-        )
-    })
+    (!ids.is_empty() && ids.iter().all(|i| !members.contains(i))).then_some(ids)
 }
 
 /// Every failing test passed on main's recent green gates and is not one

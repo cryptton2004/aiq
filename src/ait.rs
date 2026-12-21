@@ -196,8 +196,37 @@ impl Ait {
         if v["error"]["retryable"] == true {
             e = e.retryable();
         }
-        e.details = Some(v["error"].clone());
+        // `ait check` lists what it found, not an error.
+        e.details = Some(if v["problems"].is_array() {
+            v
+        } else {
+            v["error"].clone()
+        });
         Err(e)
+    }
+
+    /// The issues `ait check --git` names now (its exit 7 is an answer,
+    /// not a failure): asked afresh, never from a cache, within 120 s.
+    pub fn check_git(&self) -> Result<Vec<String>> {
+        let v = match self
+            .within(Duration::from_secs(120))
+            .fresh(&["check", "--git"])
+        {
+            Ok(v) => v,
+            Err(e) => match e.details.as_ref().filter(|d| d["problems"].is_array()) {
+                Some(d) => d.clone(),
+                None => return Err(e),
+            },
+        };
+        let mut ids: Vec<String> = Vec::new();
+        for p in v["problems"].as_array().into_iter().flatten() {
+            if let Some(id) = p["issue"].as_str().filter(|i| !i.is_empty())
+                && !ids.iter().any(|x| x == id)
+            {
+                ids.push(id.to_string());
+            }
+        }
+        Ok(ids)
     }
 
     pub fn show(&self, id: &str) -> Result<Value> {

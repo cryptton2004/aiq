@@ -734,9 +734,14 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    - **other issues' tracker state** (the failing step is the tracker check,
      its name contains `ait check`, and every issue id its errors name is
      outside the gated issues, such as `DONE_NOT_MERGED APP-102-56` for an
-     issue closed by hand): not charged, handled like the machine's
-     (`gate-environment`, gated again after 15, 30, then 60 minutes; from
-     the second in a row a `gate` item asks the owner to fix those issues);
+     issue closed by hand): not charged, and every gate waits
+     (`gate-environment`; a batch is not split, main is not gated for it).
+     One `gate` item on Waits on me names those issues. aiq runs `ait check
+     --git` itself every 5 minutes; once it no longer names them, gating
+     resumes. When aiq's own check does not name them (the gate's tracker
+     check differs from aiq's), or a hold it lifted comes straight back,
+     the gate is tried again after 15, 30, then 60 minutes instead (events
+     `integrate` `tracker-broken` / `tracker-ok`);
    - **a repeat on the same change**: a red that would be a suspect or a
      memory-peak red (below) and fails exactly the set of tests an earlier
      real run failed on the same issue at the same commit (alone or in a

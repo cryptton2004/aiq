@@ -99,4 +99,5 @@ pub const FEATURES: &[&str] = &[
     "gate-wait-recorded",
     "comment-only-round",
     "settings-fit",
+    "tracker-hold",
 ];

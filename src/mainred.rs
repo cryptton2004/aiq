@@ -307,7 +307,7 @@ fn why(red: &Value) -> String {
 /// again. Returns `(reason, bug)` while it is still red.
 pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<(String, String)>> {
     // A broken gate environment holds every gate, fixes too.
-    if let Some(why) = crate::envhold::check(repo, cfg, main)? {
+    if let Some(why) = crate::envhold::check(ait, repo, cfg, main)? {
         return Ok(Some((why, String::new())));
     }
     let Some(mut red) = current(repo)? else {
