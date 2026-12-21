@@ -125,7 +125,11 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
             (
                 "Builders",
                 vec![
-                    card("Slots", cfg.num("workers")?, "workers in this project"),
+                    card(
+                        "Slots",
+                        crate::project::capacity(repo, cfg)?["slots"].clone(),
+                        "workers this project may use now (its workers, the machine-wide cap, fair share)",
+                    ),
                     card("Builds", builds.len(), "started in the window"),
                     card("Exited cleanly", ok, "exit 0"),
                     card(

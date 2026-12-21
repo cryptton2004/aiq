@@ -409,8 +409,8 @@ ${filters.map(([k, l]) => `<button class="pill${workFilter === k ? " on" : ""}" 
 ${issues || '<div class="sub" style="padding:14px 20px">No open issue in this view.</div>'}</div></div></section>
 <aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
 <section class="panel" aria-label="Your queue"><h2 style="margin-bottom:6px">Your queue</h2>
-<p class="sub" style="margin:0 0 14px;font-size:13px;line-height:1.5">Delegated issues start first, in this order, as soon as one of the ${d.workers} worker(s) is free. Nothing is claimed until a worker starts it.</p>
-${(d.queue || []).map(q => `<div class="mono" style="padding:3px 0">${esc(q.issue)}${q.now ? ' <span class="sub">--now</span>' : ""}</div>`).join("") || '<div class="sub">Nothing queued.</div>'}
+<p class="sub" style="margin:0 0 14px;font-size:13px;line-height:1.5">Delegated issues start first, in this order, as soon as one of the ${d.workers} worker(s) this project may use is free. Nothing is claimed until a worker starts it.${d.limit ? " Limit now: " + esc(d.limit) + "." : ""}</p>
+${(d.queue || []).map(q => `<div style="padding:3px 0"><span class="mono">${esc(q.issue)}</span>${q.now ? ' <span class="sub mono">--now</span>' : ""}${q.reason ? '<div class="sub" style="font-size:12px">' + esc(q.reason) + "</div>" : ""}</div>`).join("") || '<div class="sub">Nothing queued.</div>'}
 <div class="sub" style="margin-top:10px">${d.running} job(s) of this project run now${d.paused ? "; paused: " + esc(d.paused) : ""}${d.peak ? "; peak hours " + esc(d.peak) : ""}.</div>
 <label style="display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;cursor:pointer"><input type="checkbox" id="now" ${delegateNow ? "checked" : ""} style="width:18px;height:18px;accent-color:#F0B44C">Run now, even in peak hours or paused (--now)</label>
 <div class="sub mono" style="margin-top:10px">aiq delegate &lt;ID&gt;${delegateNow ? " --now" : ""}</div></section>
@@ -461,7 +461,8 @@ function settings(d) {
 <p class="sub" style="margin:0 0 4px">Every switch here writes an event and a marker on the Bridge charts, so you can compare before and after.</p>
 <div class="row">${sw(d.clean_room, "clean_room", "Clean room launch")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Clean room launch <span style="font-size:12px;color:${d.clean_room ? C.ok : "#9AA6B2"};margin-left:6px">${d.clean_room ? "ON" : "OFF"}</span></div>
 <div class="sub" style="font-size:13px;margin-top:3px;line-height:1.5">Workers load only the brief, this project's rules file and the job's pack. Nothing else from your user settings.</div></div></div>
-<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Every job of this project, your delegations included, uses one of these workers (0 to 32). Raising it is enough; aiq warns if ait's WIP limit is lower.</div>${field("workers", d.workers)}</div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
+<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Every job of this project, your delegations included, uses one of these workers (0 to 32), within the machine-wide cap over every project; aiq warns if that cap or ait's WIP limit is lower.</div>${field("workers", d.workers)}${d.workers_warning ? '<div role="alert" style="margin:8px 0;color:' + C.warn + '">' + esc(d.workers_warning) + "</div>" : ""}
+<div class="sub" style="font-size:13px;margin-top:10px">Machine-wide cap, over every project on this PC (empty or off: none; same as aiq workers &lt;n&gt;|off)</div><div class="field" style="margin-top:6px"><input type="text" id="set-machine_workers" aria-label="machine-wide workers cap" value="${esc(d.machine_cap == null ? "" : d.machine_cap)}" placeholder="off"><button class="opt" style="min-height:34px;padding:6px 12px" data-set="machine_workers">Save</button></div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
 <div class="row">${sw(d.frame_when_idle, "frame_when_idle", "Frame when idle")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Frame when idle</div>
 <div class="sub" style="font-size:13px;margin-top:3px">A worker with nothing ready to build frames the next idea or feature ait offers for framing. Building always comes first.</div></div></div>
 <div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Peak hours</div><div class="sub" style="font-size:13px;margin-top:3px">No scheduled work starts inside the window. Empty means nothing is held back.</div>${field("peak_hours", d.peak_hours, "local time, for example 14:00-20:00 Mon-Fri")}</div></div>
@@ -534,7 +535,7 @@ document.addEventListener("click", async e => {
   try {
     if (ds.set || ds.reset) {
       const k = ds.set || ds.reset, v = ds.set ? $("#set-" + k).value.trim() : "";
-      await act({do: "set", key: k, value: v});
+      await act(k === "machine_workers" ? {do: "machine_workers", value: v || "off"} : {do: "set", key: k, value: v});
       toast(ds.set ? k + " saved" : k + ": back to the config file");
       delete cache[key("measures")];
     } else if (ds.switch) {

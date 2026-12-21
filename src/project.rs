@@ -285,16 +285,8 @@ const MACHINE: &str = "*";
 /// `aiq workers [<n>|off]`: the machine-wide cap on worker processes, over
 /// every project (design §12). Each project's own `workers` still applies.
 pub fn cmd_workers(to: Option<&str>) -> Result<Output> {
-    let c = db::open()?;
     if let Some(v) = to {
-        let v = match v {
-            "off" => String::new(),
-            n => n
-                .parse::<u64>()
-                .map_err(|_| AiqError::usage("workers takes a whole number or off"))?
-                .to_string(),
-        };
-        db::kv_set(&c, MACHINE, "workers", &v)?;
+        set_machine_cap(v, None)?;
     }
     let cap = machine_cap()?;
     Ok(Output::new(
@@ -304,6 +296,58 @@ pub fn cmd_workers(to: Option<&str>) -> Result<Output> {
             None => "no machine-wide cap: each project's `workers` applies".to_string(),
         },
     ))
+}
+
+/// Sets the machine-wide cap (`<n>` or `off`), with a `setting` event in
+/// every registered project and in `from` (the one whose dashboard set it),
+/// so a cap shows on each one's charts and log.
+pub fn set_machine_cap(v: &str, from: Option<&Repo>) -> Result<()> {
+    let v = match v.trim() {
+        "off" | "" => String::new(),
+        n => n
+            .parse::<u64>()
+            .map_err(|_| AiqError::usage("workers takes a whole number or off"))?
+            .to_string(),
+    };
+    let c = db::open()?;
+    db::kv_set(&c, MACHINE, "workers", &v)?;
+    let shown = if v.is_empty() { "off" } else { v.as_str() };
+    let mut names: Vec<String> = home::projects()?.into_iter().map(|p| p.name).collect();
+    if let Some(r) = from.filter(|r| !names.contains(&r.project)) {
+        names.push(r.project.clone());
+    }
+    for name in names {
+        c.execute(
+            "INSERT INTO events(at_ms, project, issue, kind, to_state, data)
+             VALUES (?1, ?2, NULL, 'setting', 'machine_workers', ?3)",
+            rusqlite::params![
+                crate::events::now_i64(),
+                name,
+                json!({"setting": format!("machine workers = {shown}"), "until_ms": null})
+                    .to_string()
+            ],
+        )
+        .db()?;
+    }
+    Ok(())
+}
+
+/// The worker slots this project has, and which limit binds: its own
+/// `workers`, the machine-wide cap, slots kept for other projects, and
+/// agents' slots. The one reading every view and the scheduler share.
+pub fn capacity(repo: &Repo, cfg: &Config) -> Result<serde_json::Value> {
+    let own = cfg.num("workers")? as usize;
+    let (slots, why) = worker_slots(repo, own)?;
+    let cap = machine_cap()?;
+    // Said as a limit, not as "busy": it holds whether or not slots are full.
+    let limit = why.as_ref().map(|w| match cap {
+        Some(n) if !w.starts_with("fair share") => format!(
+            "the machine-wide cap is {n} worker(s) over every project; this project's workers is {own} \
+             (aiq workers <n> or off changes the cap)"
+        ),
+        _ => w.clone(),
+    });
+    Ok(json!({"own": own, "machine_cap": cap, "slots": slots, "limit": limit}))
 }
 
 pub fn machine_cap() -> Result<Option<usize>> {

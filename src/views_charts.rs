@@ -148,7 +148,7 @@ pub fn charts(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     Ok(
         json!({"range": r, "from_ms": from, "to_ms": now, "step_ms": step,
         "edges_ms": (0..=n).map(|i| from + i * step).collect::<Vec<_>>(), "utc_days": false,
-        "cap": cfg.num("workers")?,
+        "cap": crate::project::capacity(repo, cfg)?["slots"],
         "series": series.into_iter().map(|(k, v)| json!({"name": k, "values": v, "unit": unit(k)})).collect::<Vec<_>>(),
         "markers": markers}),
     )

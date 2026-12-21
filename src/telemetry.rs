@@ -213,10 +213,12 @@ pub fn sample(
                     |r| r.get(0),
                 )
                 .db()?;
-            Ok(json!({"builds": builds, "cap": cfg.num("workers")?,
+            Ok(
+                json!({"builds": builds, "cap": crate::project::capacity(repo, cfg)?["slots"],
                 "paused": crate::peak::paused(repo)?.is_some(),
                 "peak": crate::peak::hold(repo, cfg, 0)?.is_some(),
-                "breaker": crate::breaker::open(repo, cfg)?.is_some()}))
+                "breaker": crate::breaker::open(repo, cfg)?.is_some()}),
+            )
         })();
         match db_part {
             Ok(v) => d = v,

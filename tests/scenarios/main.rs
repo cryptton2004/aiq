@@ -8,6 +8,7 @@ mod common;
 mod approve;
 mod batch;
 mod broken;
+mod capacity;
 mod codex;
 mod comment_round;
 mod commit_floor;

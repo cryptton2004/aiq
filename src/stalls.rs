@@ -191,7 +191,8 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
     if !crate::dispatch::enabled(cfg) {
         return Ok(None);
     }
-    let slots = cfg.num("workers")? as usize;
+    let cap = crate::project::capacity(repo, cfg)?;
+    let slots = cap["slots"].as_u64().unwrap_or(0) as usize;
     let c = db::open()?;
     let busy: i64 = c
         .query_row(
@@ -216,15 +217,23 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
         .filter(|i| !matches!(i["type"].as_str(), Some("review" | "milestone" | "release")))
         .filter(|i| !held.iter().any(|h| i["id"] == h.as_str()))
         .count();
-    let why = match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)? {
-        Some(h) => h,
-        None => match crate::holds::build_hold(&ait, repo, cfg, false)? {
+    // The last tick's own reason first: the dashboard shows what the
+    // scheduler decided, never a hold it works out again on its own.
+    let said = crate::tick::last_decision(repo)
+        .and_then(|d| d["idle"].as_array()?.first()?.as_str().map(str::to_string))
+        .or_else(|| cap["limit"].as_str().map(str::to_string));
+    let why = match said {
+        Some(w) => w,
+        None => match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)? {
             Some(h) => h,
-            None if ready == 0 => "nothing ready to build".to_string(),
-            None if let Ok(Ok(Some(h))) = crate::backpressure::start_hold(&ait, repo, cfg) => h,
-            None => match crate::tick::start_reasons(repo) {
-                Some(r) => format!("{ready} issue(s) ready; the last tick started none: {r}"),
-                None => format!("{ready} issue(s) ready to build; the next tick starts them"),
+            None => match crate::holds::build_hold(&ait, repo, cfg, false)? {
+                Some(h) => h,
+                None if ready == 0 => "nothing ready to build".to_string(),
+                None if let Ok(Ok(Some(h))) = crate::backpressure::start_hold(&ait, repo, cfg) => h,
+                None => match crate::tick::start_reasons(repo) {
+                    Some(r) => format!("{ready} issue(s) ready; the last tick started none: {r}"),
+                    None => format!("{ready} issue(s) ready to build; the next tick starts them"),
+                },
             },
         },
     };

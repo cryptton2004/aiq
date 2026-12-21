@@ -922,7 +922,18 @@ The machine-wide cap on worker processes (build, review, evidence, frame,
 refine and retro jobs), over every project on this PC; kept in aiq.db.
 Each project's own `workers` still applies, lowered by the cap less the
 jobs running in other projects. When the cap binds, the idle row says
-`the machine's <n> workers are busy`. `off` removes it.
+`the machine's <n> workers are busy`. `off` removes it. Setting it writes a
+`setting` event (`machine workers = <n>`) in every registered project, so
+it shows as a marker on their charts. Project settings shows the cap next
+to `workers`, warns while `workers` is above it (raising `workers` alone
+then starts nothing more), and can change it. `--now` delegations pass
+peak hours and a pause, never this cap.
+
+The dashboard shows the slots a project may use now (its `workers`, the
+cap, fair share and agents' slots) everywhere it shows slots, and says why
+slots are idle in the scheduler's own words: the last scheduling tick's
+idle reason (and each queued delegation's reason) while that tick is under
+10 minutes old.
 
 Under the cap, slots are shared fairly (design §12): a free slot is kept
 for each other project that has ready work, runs nothing, and has had less
@@ -2062,8 +2073,9 @@ them. A page you open again shows its last answer at once, with a
 - **Work**: every open issue in ait's board order (backlog, ready, waiting,
   running, in review; within each, ait's own priority, rank and id), with
   chips (priority, the running job, who holds the claim), what delegating
-  it would do, a Delegate button, your queue of delegated issues (with the
-  `--now` switch) and recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
+  it would do, a Delegate button, your queue of delegated issues (each with
+  the reason the last tick gave for not starting it yet, and the `--now`
+  switch) and recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
   and its latest steps (what the worker said, each tool call, errors),
   refreshed every 4 s while it runs; "Open transcript" shows every step. A
   running build has a Stop button: the worker stops the engine, the issue

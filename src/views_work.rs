@@ -119,9 +119,10 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
+    let cap = crate::project::capacity(repo, cfg)?;
     Ok(
         json!({"project": repo.project, "issues": issues, "jobs": jobs,
-        "queue": crate::delegate::queue(repo)?, "workers": cfg.num("workers")?, "running": open.len(),
+        "queue": queue_with_reasons(repo)?, "workers": cap["slots"], "limit": cap["limit"], "running": open.len(),
         "peak": cfg.values.get("peak_hours"), "paused": crate::peak::paused(repo)?}),
     )
 }
@@ -146,6 +147,8 @@ pub fn settings(repo: &Repo, cfg: &Config) -> Result<Value> {
         "auto_promote": cfg.on("auto_promote"),
         "frame_when_idle": crate::frame::idle_enabled(cfg),
         "workers": cfg.num("workers")?,
+        "machine_cap": crate::project::machine_cap()?,
+        "workers_warning": cap_warning(cfg)?,
         "lanes": cfg.values.get("lanes"), "lane_list": lanes,
         "peak_hours": cfg.values.get("peak_hours"),
         "paused": crate::peak::paused(repo)?,
@@ -172,6 +175,39 @@ fn s<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 /// A switch on the page: the same as saving the key in All settings.
+/// The delegation queue, each entry with the reason the last scheduling
+/// tick gave for it (absent when no recent tick said one).
+fn queue_with_reasons(repo: &Repo) -> Result<Vec<Value>> {
+    let said = crate::tick::last_decision(repo);
+    Ok(crate::delegate::queue(repo)?
+        .into_iter()
+        .map(|mut e| {
+            let r = match (&said, e["issue"].as_str()) {
+                (Some(d), Some(i)) => d["queued"][i].clone(),
+                _ => Value::Null,
+            };
+            if !r.is_null() {
+                e["reason"] = r;
+            }
+            e
+        })
+        .collect())
+}
+
+/// A warning while this project's `workers` is above the machine-wide cap:
+/// raising `workers` alone then starts nothing more.
+pub fn cap_warning(cfg: &Config) -> Result<Option<String>> {
+    let own = cfg.num("workers")?;
+    Ok(crate::project::machine_cap()?
+        .filter(|cap| own > *cap as u64)
+        .map(|cap| {
+            format!(
+                "workers is {own} but the machine-wide cap is {cap}: at most {cap} job(s) run on this PC \
+                 over every project. Raise the cap here (or aiq workers {own}), or set it off."
+            )
+        }))
+}
+
 fn setting(repo: &Repo, cfg: &Config, key: &str, value: &str) -> Result<()> {
     crate::controls::set(repo, cfg, &json!({"key": key, "value": value}), false).map(|_| ())
 }
@@ -201,6 +237,10 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
         k @ ("auto_promote" | "frame_when_idle") => {
             setting(repo, cfg, k, if on { "on" } else { "off" })?;
             Ok(json!({k: on}))
+        }
+        "machine_workers" => {
+            crate::project::set_machine_cap(s(body, "value")?, Some(repo))?;
+            Ok(json!({"machine_cap": crate::project::machine_cap()?}))
         }
         "clean_room" => {
             Ok(crate::launch::cmd_clean_room(repo, Some(if on { "on" } else { "off" }))?.json)
