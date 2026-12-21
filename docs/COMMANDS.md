@@ -720,8 +720,10 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      machine's too and handled the same way; a real slow query fails again
      with headroom and is then charged;
    - **a known flake** (every failing test failed before on a tree that
-     later passed): gated again at once, not charged; the same flake twice
-     on the same tip is charged as the branch's;
+     later passed, and no failing line names a file the change touched):
+     never charged. Gated again at once; the same flake again on the same
+     tip waits 15, 30, then 60 minutes, and from the third in a row one
+     `gate` item asks the owner to fix or quarantine that test;
    - neither a known flake nor a suspect (below) when a failing line of the
      step (a line that names an error, a failure or a violation, or, when
      none does, the step's verdict line) names a path the change touched
@@ -767,7 +769,8 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      same rule as "no progress" below): gated once more at once, not
      charged, and its retry is gated alone; the same tests failing the same
      way again on the same tip is the branch's (a different red there gets
-     one more retry). A known flake's red is handled the same way. Only a
+     one more retry). A known flake's red is retried the same way, but
+     never charged (above). Only a
      retry that is a real run of the same issue, commit and tree, is green
      and passed each test that failed confirms a flake: the pair is an
      event (`flake` `confirmed`, with both gate jobs) and a row of the Gate

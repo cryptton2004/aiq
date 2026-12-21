@@ -85,3 +85,38 @@ fn a_second_flake_only_red_of_the_same_batch_splits() {
     assert_eq!(t.gate_calls().len(), 3, "batch, its one retry, A alone");
     assert_eq!(t.issue(&b)["issue"]["state"], "in_review", "not charged");
 }
+
+#[test]
+fn a_known_flaky_test_failing_again_on_one_commit_is_never_charged() {
+    // A known-flaky test failed three times on one commit, and the third
+    // red was charged and rebuilt (2026-12-21). It is never the change's:
+    // a repeat waits longer, and the third raises one item for the owner.
+    let t = T::tenant("flakerepeat");
+    seed_flaky(&t);
+    std::fs::write(t.ctl(), "redtimes 99 Flaky.Test\n").unwrap();
+    let (a, _) = t.reviewed("A", &[("a1.txt", "a\n")], &["test:A.Works"]);
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let due = || {
+        db.execute(
+            "UPDATE kv SET value = json_set(value, '$.until', 0) WHERE key LIKE 'envred:%'",
+            [],
+        )
+        .unwrap();
+    };
+    for n in 1..=3 {
+        let o = t.aiq_cfg(&["tick"]);
+        assert_eq!(row(&o, &a)["state"], "waiting", "red {n}: {}", o.stdout);
+        assert_eq!(
+            t.issue(&a)["issue"]["state"],
+            "in_review",
+            "red {n} charged"
+        );
+        due();
+    }
+    assert_eq!(t.gate_calls().len(), 3);
+    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
+    assert!(
+        needs.contains("only known-flaky tests (Flaky.Test)"),
+        "{needs}"
+    );
+}
