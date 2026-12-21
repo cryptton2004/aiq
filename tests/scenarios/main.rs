@@ -16,6 +16,7 @@ mod deps_start;
 mod effort;
 mod env_hold;
 mod fail_causes;
+mod flake_batch;
 mod frame_needs;
 mod gate_wait;
 mod green_main;

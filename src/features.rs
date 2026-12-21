@@ -101,4 +101,5 @@ pub const FEATURES: &[&str] = &[
     "settings-fit",
     "tracker-hold",
     "start-checks-dependencies",
+    "flake-regate",
 ];
