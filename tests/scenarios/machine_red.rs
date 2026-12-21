@@ -55,3 +55,58 @@ fn a_red_naming_a_projects_machine_words_is_not_charged() {
     assert_eq!(r["cause"], "gate-environment", "{}", o.stdout);
     assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
 }
+
+#[test]
+fn a_test_process_crash_at_a_memory_peak_is_the_machines() {
+    // A batch red on a self-test that "got -1073740791" (0xC0000409, a
+    // process crash) with commit at 96-97% was classed the branch's
+    // (2026-12-20).
+    let t = T::tenant("crashpeak");
+    std::fs::write(
+        t.ctl(),
+        "exit 1\nfail Tools.SelfTest\nsay   FAIL   Tests (0:12, exit 1)\n\
+         say === Tests: FAIL; the last lines ===\n\
+         say error: Tools.SelfTest: expected exit 1, got -1073740791\n",
+    )
+    .unwrap();
+    let (a, _) = t.reviewed("A", &[("a1.txt", "a\n")], &["test:A.Works"]);
+    let (b, _) = t.reviewed("B", &[("b1.txt", "b\n")], &["test:B.Works"]);
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    db.execute(
+        "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
+        rusqlite::params![now - 1_000, r#"{"mem": 97, "commit_free_mb": 1300}"#],
+    )
+    .unwrap();
+    let o = t.aiq_cfg(&["tick"]);
+    let class: String = db
+        .query_row(
+            "SELECT json_extract(data, '$.class') FROM events WHERE kind = 'gate'
+             AND to_state = 'red' ORDER BY seq LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(class, "environment", "{}", o.stdout);
+    for id in [&a, &b] {
+        assert_eq!(t.issue(id)["issue"]["state"], "in_review", "{}", o.stdout);
+    }
+}
+
+#[test]
+fn a_crash_code_without_a_memory_peak_stays_the_branchs() {
+    let t = T::tenant("crashnopeak");
+    std::fs::write(
+        t.ctl(),
+        "exit 1\nfail Tools.SelfTest\nsay   FAIL   Tests (0:12, exit 1)\n\
+         say === Tests: FAIL; the last lines ===\n\
+         say error: Tools.SelfTest: expected exit 1, got -1073740791\n",
+    )
+    .unwrap();
+    let (a, _) = t.reviewed("A", &[("a1.txt", "a\n")], &["test:A.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &a)["state"], "refused", "{}", o.stdout);
+}

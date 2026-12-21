@@ -85,6 +85,11 @@ listed:
 | `red-main-slot` | while main is red and its fix is ready but not running, the next free slot is kept for it (row `idle`, "main is red: the next free slot goes to its fix <ID>") |
 | `gate-wait-recorded` | a local gate gets `AIQ_GATE_WAITED_MS` and `AIQ_GATE_NEED_MB`, its run folder's `memory-wait.txt` says how long aiq waited for memory, its `gate` event keeps `waited_ms` and `memory_mb`; `aiq stats` has `gates` |
 | `comment-only-round` | a failed review whose findings are all comments or docs goes back once more, past `review_rounds`, once per issue (setting `review_comment_round`) |
+| `settings-fit` | a value that names another setting must name one that is set: `set` of a `tier.<name>` whose engine (the part before `:`) has no `engine.<engine>` answers `USAGE` ("... names engine 'opus', but engine.opus is not set ..."), checked only while some engine is set; such a value in the config file raises the standing `config` alarm ("a setting does not fit the rest of the config: ...") once, cleared when it fits; a build whose tier names an unset engine fails before its claim |
+| `tracker-hold` | a red whose tracker check (`ait check`) fails only on issues outside the gate holds every gate: rows `waiting` (`gate-environment`, not charged), no `batch` `split`, events `integrate` `tracker-broken` (`ids`, `mode`: `check` or `time`) / `tracker-ok`, one standing `gate` alarm naming the issues; in mode `check` aiq runs `ait check --git` every 5 minutes and lifts the hold once it names none of them; in mode `time` (aiq's check does not name them, or a lifted hold came back within an hour) the gate is tried again after 15, 30, then 60 minutes |
+| `start-checks-dependencies` | before any build starts (new, rework, delegation, approve) ait's `needs` blockers and a parent's unfinished children (review children aside) hold it: row `waiting`, reason `needs <ID> (<state>) first (ait)` or `waits for its children to be done first: ...`; a second give-back in a row with no `question:`/`wait:`/`answer:` note and no commit blocks the issue for the owner (event `build` `gave-back`) |
+| `flake-regate` | a batch red whose every failing test is known flaky (class `flake`) is gated once more as the same batch, afresh, instead of split (event `batch` `flake-regate`: `members`, `tree`, `tests`); a second such red of the same tree splits (`batch` `split`); a red only on known-flaky tests is never charged, even repeated on the same commit (it waits 15/30/60 minutes and, from the third in a row, raises one standing `gate` alarm naming the tests) |
+| `crash-at-peak` | a red (batch too) whose failing lines name a crash code (`-1073740791`, `0xC0000409`, `-1073741819`, `0xC0000005`, `-2147024882`, `0x8007000E`) while this PC's samples show a memory peak during the gate is class `environment` (reason starts `the gate ran through a memory peak (...) and a test process crashed`), once per tip; a batch red of class `environment` is not kept as repeat evidence for its members |
 | `frame-inherits-needs` | a framed issue's children are filed with their parent's `needs` links (and `--until` states) |
 | `worker-prepares` | `aiq worker` makes its job's worktree (and a review's brief) before its engine starts, and removes a scratch worktree after it; a job it could not prepare keeps `prepare_error` and ends as lost to aiq (`aiq_error`), never charged; `logs/run.log` slow halves carry `over_budget` (steps of 30 s or more) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
@@ -239,7 +244,8 @@ like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `overrule` (`id`
 (`key`, `value`: text, a number or true/false, `""` going back to the file;
 optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
 `{"key", "value", "until_ms"}`; any config key aiq knows, family keys
-included; a value it refuses, a missing or non-text value, or a timed
+included; a value it refuses (also one that does not fit the rest, such as
+a tier naming an engine that is not set), a missing or non-text value, or a timed
 `identity`/`restart` key answers `USAGE`; an `identity` key while a job of
 the project runs answers `REFUSED`), `stop` (`id`: a job;
 only a running build, else `REFUSED`), `unqueue` (`id`: a commit or its
@@ -286,7 +292,28 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-20, api 1 (latest)**: the gate's environment is told apart
+- **2026-12-21, api 1 (latest)**: the planner picks each child's build
+  tier and risk (feature `planner-child-tier`). A planner's `child:` line
+  may carry `| tier: light|standard|deep` (filed as ait `--agent`) and
+  `| risk: low|standard|high` (filed as the label `risk-<x>`) beside
+  `| review: <tier>`, in any order after the criteria. The `frame` `framed`
+  event gains `fields`: per child `id`, filed `tier`, `risk`, `review`, the
+  planner's `asked` values.
+- **2026-12-21, api 1**: settings are checked against each other
+  (feature `settings-fit`): saving a `tier.<name>` whose engine is not set
+  answers `USAGE`, and such a value in the config file is one standing
+  `config` alarm. A tracker check failing on issues outside the gate holds
+  every gate until aiq's own `ait check --git` stops naming them (feature
+  `tracker-hold`; events `integrate` `tracker-broken` / `tracker-ok`).
+  A build starts only once ait's needs and a parent's children are done,
+  and two plain give-backs in a row go to the owner (feature
+  `start-checks-dependencies`, event `build` `gave-back`). A batch red only
+  on known-flaky tests is gated once more instead of split (feature
+  `flake-regate`, event `batch` `flake-regate`), and a red only on
+  known-flaky tests is never charged, even when it repeats on one commit.
+  A test process crash code at a memory peak is the machine's (feature
+  `crash-at-peak`).
+- **2026-12-20, api 1**: the gate's environment is told apart
   from the changes (feature `environment-hold`). When a red fails the same
   way as a recent red of another issue, main is gated afresh; if main's
   tree passed before and now fails, every gate waits (`waiting`, reason

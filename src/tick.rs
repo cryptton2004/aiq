@@ -489,26 +489,7 @@ pub fn cmd_run(
 /// Changed keys are an event; a file that no longer reads keeps the last
 /// good values and raises a standing alarm until it reads again.
 pub fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
-    let alarm = |msg: &str| {
-        if let Ok(c) = crate::db::open() {
-            let was = crate::db::kv_get(&c, &repo.project, CONFIG_ALARM)
-                .ok()
-                .flatten()
-                .unwrap_or_default();
-            if was != msg {
-                let _ = crate::db::kv_set(&c, &repo.project, CONFIG_ALARM, msg);
-                if !msg.is_empty() {
-                    let _ = crate::events::append(
-                        repo,
-                        None,
-                        "config",
-                        "refused",
-                        json!({"reason": msg}),
-                    );
-                }
-            }
-        }
-    };
+    let alarm = |msg: &str| crate::config_alarm::set(repo, msg);
     match Config::load(repo, explicit) {
         Ok(newer) => {
             let keys = cfg.changed(&newer);
@@ -522,7 +503,7 @@ pub fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
                 );
             }
             *cfg = newer;
-            alarm("");
+            crate::config_alarm::fit(repo, cfg);
         }
         Err(e) => {
             // The last good values, without the dashboard's lifts whose

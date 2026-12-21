@@ -117,7 +117,9 @@ fn serve(sh: &Shared<'_>, served: &Served, first: Config, watched: bool) -> bool
         let mut gate: Option<ScopedJoinHandle<'_, ()>> = None;
         loop {
             n += 1;
-            if n > 1 {
+            if n == 1 {
+                crate::config_alarm::fit(repo, &cfg);
+            } else {
                 crate::tick::refresh(repo, &mut cfg, sh.explicit);
                 if let Ok(mut m) = served.live.lock() {
                     *m = cfg.clone();

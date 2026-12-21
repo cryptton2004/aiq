@@ -92,6 +92,34 @@ pub fn land(
     Ok(rows)
 }
 
+/// The first flake-only red of the batch tree `tree`: its cached red goes
+/// and the tree is marked, together (a restart cannot lose one), so its
+/// next gate runs afresh. False when the tree had its retry already.
+fn flake_regate(repo: &Repo, ids: &[String], tree: &str, tests: &[String]) -> Result<bool> {
+    let c = db::open()?;
+    let first = db::write(&c, |c| {
+        let first = c
+            .execute(
+                "INSERT INTO kv(project, key, value) VALUES (?1, ?2, '1')
+                 ON CONFLICT(project, key) DO NOTHING",
+                params![repo.project, format!("flake_regate:{tree}")],
+            )
+            .db()?
+            == 1;
+        if first {
+            c.execute(
+                "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
+                params![repo.project, tree],
+            )
+            .db()?;
+            let data = json!({"members": ids, "tree": tree, "tests": tests});
+            events::append_on(c, repo, None, "batch", "flake-regate", data)?;
+        }
+        Ok(first)
+    })?;
+    Ok(first)
+}
+
 /// A red's step and error text, folded, for comparing with other issues'.
 fn red_sig(d: &crate::redgate::Diagnosis) -> String {
     let step = d.step.clone().unwrap_or_default();
@@ -198,10 +226,47 @@ fn rounds(
         let cand = format!("{joined}|{main}|{}", last.tree);
         // This gate is the members' newest word: an older green goes.
         crate::outcome::retire(repo, &ids, &cand)?;
+        // The tracker check failed on issues outside the gate: no member's
+        // fault, and every gate would fail the same way. Every gate waits
+        // (crate::envhold), nothing is split, main is not gated for it.
+        if let jobs::Outcome::Red {
+            class: crate::redgate::Class::Others(what),
+            diag,
+            ..
+        } = &outcome
+            && let Some(named) = crate::redgate::others_ids(diag, &ids)
+        {
+            let why = crate::envhold::tracker(ait, repo, &ids, &last.tree, &named, what)?;
+            for id in &ids {
+                rows.push(json!({"issue": id, "state": "waiting", "gated": true,
+                    "cause": "gate-environment", "reason": format!("{why}; not charged")}));
+            }
+            rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
+            break;
+        }
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
+            // Only known-flaky tests failed (after the gate's own rerun): no
+            // member is to blame, so splitting only multiplies gates. The
+            // same batch is gated once more, for real; a second such red of
+            // this tree splits.
+            if let jobs::Outcome::Red {
+                class: crate::redgate::Class::Flake(tests, _),
+                ..
+            } = &outcome
+                && flake_regate(repo, &ids, &last.tree, tests)?
+            {
+                let mut again: Vec<&Member> = links.iter().map(|l| l.m).collect();
+                again.append(&mut todo);
+                todo = again;
+                solo = false;
+                continue;
+            }
             // A batch red is evidence for each member at its own tip
             // (crate::repro): the same red on one of them later is a repeat.
-            if let jobs::Outcome::Red { failed, class, .. } = &outcome {
+            // The machine's (a peak) is no member's, and spends no retry.
+            if let jobs::Outcome::Red { failed, class, .. } = &outcome
+                && !matches!(class, crate::redgate::Class::Environment(_))
+            {
                 let tips: Vec<(String, String)> = links
                     .iter()
                     .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))

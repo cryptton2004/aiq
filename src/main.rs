@@ -1,5 +1,4 @@
-//! `aiq`: the merge queue (and, in later slices, the worker dispatcher) for
-//! an ait-tracked repository. See docs/COMMANDS.md.
+//! `aiq`: the merge queue and worker dispatcher of an ait-tracked repository.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -34,11 +33,14 @@ mod codex_log;
 mod codex_session;
 mod comment_only;
 mod config;
+mod config_alarm;
 mod context;
 mod controls;
 mod costs;
+mod crashpeak;
 mod db;
 mod delegate;
+mod deps;
 mod diagnose;
 mod digest;
 mod dispatch;

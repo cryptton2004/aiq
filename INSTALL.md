@@ -323,7 +323,10 @@ you instead. Reviews run on the same engine with another model
 model. Every job runs at its tier's effort (`effort.<tier>`, `medium` by
 default), which aiq sets itself, so a change to the effort in your own
 Claude or Codex app never reaches the workers; the Agents page shows the
-effort each job ran at. An issue's second failed review waits for you on Waits on me
+effort each job ran at. A tier is `engine:model` (`claude:opus`), never a
+model and an effort: once an engine is set, a tier that names an engine
+you have not set is refused on the dashboard, and one in the config file
+waits for you on Waits on me until you fix it. An issue's second failed review waits for you on Waits on me
 (`review_rounds`, 2 by default; triage never takes it), instead of being
 built a third time. Minor points a review leaves for later never block a
 merge: Waits on me shows them under "Review points", one at a time, with

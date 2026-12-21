@@ -96,7 +96,7 @@ own config.
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
 | `engine.<name>` | none: build dispatch is off until one is set |
 | `resume.<name>` | none (a resume starts the engine afresh, same ait session) |
-| `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`) |
+| `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`). While any `engine.<name>` is set, a tier must name one of them: the dashboard refuses another, and one in the config file is a Needs-you item ("a setting does not fit the rest of the config") until fixed |
 | `effort.<tier>` | `medium` for every tier (`light`, `standard`, `deep`, `frame`, `triage`, any `tier.<name>`); one of `low`, `medium`, `high`, `xhigh`, `max`, or `engine`. aiq sets it on every job so no worker takes the effort from its user's own settings: it fills `{effort}` in the command; for Claude Code it also sets `CLAUDE_CODE_EFFORT_LEVEL` (which wins over the flag); for `codex exec` it adds or replaces `-c model_reasoning_effort=<level>` (`max` is `xhigh` there). Any other engine without `{effort}` keeps its own setting, and `aiq status` says so. `engine` sets nothing. Each job records `effort` and how it was passed |
 | `workers` | `2` (builds at once in this project) |
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
@@ -108,7 +108,7 @@ own config.
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
 | `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, or less free commit than `gate_commit_floor_mb`, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). While a gate runs on this PC, the lower of this and `gate_memory_start` applies. Missing or old samples hold nothing. `0` turns it off |
-| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less free commit than `gate_commit_floor_mb`, or less free commit than past gates here used (the largest drop in free commit during the last 10 gates on this PC, plus `gate_commit_floor_mb`), but only while aiq's own jobs (of any project, not on an agent) run on this PC, since only they can free memory aiq controls: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom while K of aiq's jobs run on this PC ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. With nothing of aiq's running it starts at once, and after 30 minutes of waiting it starts anyway; either start is an event `gate` `memory-start` saying why. The gate canary waits the same way. While a gate runs on this PC, is starting, waits for headroom, or the gate canary runs, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or free commit under `gate_commit_floor_mb`) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A batch's red at a peak is split as any red and spends no member's free retry. The wait covers the gate's test steps, which run inside it: a project's gate scripts need no wait of their own. A local gate gets `AIQ_GATE_WAITED_MS` (how long it waited) and `AIQ_GATE_NEED_MB` (the free commit past gates needed) in its environment, its run folder (beside `gate.log`, which is left as the gate wrote it) gets `memory-wait.txt`: `aiq waited N s for memory before this gate (free commit needed X MB, free at start Y MB)`, and its `gate` event keeps `waited_ms` and `memory_mb` (the free commit it used, when the samples tell). `aiq stats` (`gates`) and the Gate page show the last gates' waits and memory use, and each slow test's spread over its last five runs. `0` turns admission and the build wait off |
+| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less free commit than `gate_commit_floor_mb`, or less free commit than past gates here used (the largest drop in free commit during the last 10 gates on this PC, plus `gate_commit_floor_mb`), but only while aiq's own jobs (of any project, not on an agent) run on this PC, since only they can free memory aiq controls: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom while K of aiq's jobs run on this PC ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. With nothing of aiq's running it starts at once, and after 30 minutes of waiting it starts anyway; either start is an event `gate` `memory-start` saying why. The gate canary waits the same way. While a gate runs on this PC, is starting, waits for headroom, or the gate canary runs, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or free commit under `gate_commit_floor_mb`) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A red, batch or solo, whose failing lines name a Windows crash code (`-1073740791`/`0xC0000409`, `-1073741819`/`0xC0000005`, `-2147024882`/`0x8007000E`: a test process killed for lack of memory) while the samples show such a peak is the machine's too, even when the test has not passed on main (same once-per-tip rule). A batch's red at a peak is split as any red and spends no member's free retry. The wait covers the gate's test steps, which run inside it: a project's gate scripts need no wait of their own. A local gate gets `AIQ_GATE_WAITED_MS` (how long it waited) and `AIQ_GATE_NEED_MB` (the free commit past gates needed) in its environment, its run folder (beside `gate.log`, which is left as the gate wrote it) gets `memory-wait.txt`: `aiq waited N s for memory before this gate (free commit needed X MB, free at start Y MB)`, and its `gate` event keeps `waited_ms` and `memory_mb` (the free commit it used, when the samples tell). `aiq stats` (`gates`) and the Gate page show the last gates' waits and memory use, and each slow test's spread over its last five runs. `0` turns admission and the build wait off |
 | `gate_commit_floor_mb` | `2048`; free commit (MB) under which this PC's memory counts as full, whatever the percentage says: gates wait (`gate_memory_start`), builds hold (`memory_hold`) and a single issue's red at such a reading is the machine's. Commit belongs to the PC, so set the same value in every project on it. `0` turns the floor off; the need learned from past gates still applies. Gates on an agent PC are not held by memory |
 | `stop_advice` | none; the advice a builder stopped twice gets when aiq starts it once more in a fresh session instead of asking you (unset: a second stop waits on you) |
 | `stop_retries` | `1` (fresh sessions with `stop_advice` per issue before a stop waits on you; your answer on the issue starts the count again) |
@@ -720,8 +720,10 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      machine's too and handled the same way; a real slow query fails again
      with headroom and is then charged;
    - **a known flake** (every failing test failed before on a tree that
-     later passed): gated again at once, not charged; the same flake twice
-     on the same tip is charged as the branch's;
+     later passed, and no failing line names a file the change touched):
+     never charged. Gated again at once; the same flake again on the same
+     tip waits 15, 30, then 60 minutes, and from the third in a row one
+     `gate` item asks the owner to fix or quarantine that test;
    - neither a known flake nor a suspect (below) when a failing line of the
      step (a line that names an error, a failure or a violation, or, when
      none does, the step's verdict line) names a path the change touched
@@ -734,9 +736,15 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    - **other issues' tracker state** (the failing step is the tracker check,
      its name contains `ait check`, and every issue id its errors name is
      outside the gated issues, such as `DONE_NOT_MERGED APP-102-56` for an
-     issue closed by hand): not charged, handled like the machine's
-     (`gate-environment`, gated again after 15, 30, then 60 minutes; from
-     the second in a row a `gate` item asks the owner to fix those issues);
+     issue closed by hand): not charged, and every gate waits
+     (`gate-environment`; a batch is not split, main is not gated for it).
+     One `gate` item on Waits on me names those issues. aiq runs `ait check
+     --git` itself every 5 minutes; once it no longer names them, gating
+     resumes. When aiq's own check does not name them (the gate's tracker
+     check differs from aiq's), or a hold it lifted comes straight back,
+     the gate is tried again after 15, 30, then 60 minutes instead, and the
+     item stays until a gate passes (events `integrate` `tracker-broken` /
+     `tracker-ok`);
    - **a repeat on the same change**: a red that would be a suspect or a
      memory-peak red (below) and fails exactly the set of tests an earlier
      real run failed on the same issue at the same commit (alone or in a
@@ -761,7 +769,8 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      same rule as "no progress" below): gated once more at once, not
      charged, and its retry is gated alone; the same tests failing the same
      way again on the same tip is the branch's (a different red there gets
-     one more retry). A known flake's red is handled the same way. Only a
+     one more retry). A known flake's red is retried the same way, but
+     never charged (above). Only a
      retry that is a real run of the same issue, commit and tree, is green
      and passed each test that failed confirms a flake: the pair is an
      event (`flake` `confirmed`, with both gate jobs) and a row of the Gate
@@ -845,6 +854,11 @@ in ait's order, up to `batch_max`:
   again; red, it alone is refused, then the rest go on. An issue is charged
   only for a red gate of itself alone. A batch tree already gated red is
   split from the cache without a gate.
+- Red only on known-flaky tests (after the gate's own rerun): no member is
+  to blame, so the batch is not split at once; the same batch is gated
+  once more, afresh (event `batch` `flake-regate`). A second flake-only red
+  of the same batch tree splits as above. A tracker red on other issues
+  never splits (it holds every gate, above).
 - An issue whose own gate (of itself alone) went red and was charged is
   gated alone, in its turn, until a gate of it goes green (a cached green
   counts); the other members batch without it. A batch red marks nobody.
@@ -957,6 +971,21 @@ workers; nobody needs to be at the PC.
   into your branch, then finish the rest.` A wait on an issue that was
   dropped or does not exist is blocked for the owner instead (`... wake:
   owner`).
+- **Dependencies are checked before every start** (new builds, rework,
+  delegations, `aiq approve`): an issue ait says needs another first
+  (its `needs` links, as `ait next` applies them; rework and delegations
+  do not come through `ait next`) waits (`needs <ID> (<state>) first
+  (ait)`), and so does a parent with children that are not done, released
+  or dropped (`waits for its children to be done first: <ID> (<state>)`;
+  review children aiq files do not count). Nothing new is claimed (rework keeps
+  its builder's claim while it waits).
+- **Given back without a reason.** A builder that gives the issue back
+  with no `question:`, `wait:` or `answer:` note and no new commit, right
+  after another such give-back of the same issue, is not started again:
+  the issue is blocked for the owner (`its builder gave it back twice in a
+  row without a question, a wait or a commit ... wake: owner`, event
+  `build`/`gave-back`). Only a worker that released the issue itself and
+  exited cleanly counts; a lease that ran out or a stopped worker does not.
 - **Landed on main** is git's answer, never ait's state alone: an issue has
   landed when ait says done or released and its merge is on main's
   first-parent line, or, with no such merge, its task branch is gone or
@@ -1451,9 +1480,23 @@ protected path, the breaker, approvals or spend.
   rule a named check proves), `deep` when it must judge behaviour or design.
   aiq files it as the child's ait `reviewer`, so its review runs on that
   tier (still never on the builder's own model; a high-risk issue still
-  gets its second pass). Only the line's last field counts; a name that is
-  not a tier is ignored and the default applies (built-in tiers in any case,
-  the config's own as spelled). When the asked tier's model is the one that
+  gets its second pass). A name that is not a tier is ignored and the
+  default applies (built-in tiers in any case, the config's own as spelled).
+- A child line may also carry `| tier: light|standard|deep`, the tier that
+  builds it (filed as the child's ait `agent`), and `| risk: low|standard|high`
+  (filed as the label `risk-low`, `risk-standard` or `risk-high`;
+  `risk-low` gets no review beyond the gate, `risk-high` a second review
+  pass). The fields come after the criteria in any order:
+  `child: <title> | <outcome> | <criterion>; <criterion> | tier: light |
+  risk: high | review: light`. aiq reads them from the line's end back to
+  the first field that is not one of the three; each counts once (of
+  repeats, the last wins). Only the value's first word counts, in any case
+  (`Tier: Light / medium.` is `light`; `risk: risk-high` is `high`). A tier
+  other than the three built-in ones, or another risk, is ignored and the
+  default applies, and the plan is still filed. With
+  `tier: deep` and no `review:`, the review runs on the standard tier, as
+  for any deep-built issue. The `frame` `framed` event lists each child's
+  filed `tier`, `risk` and `review`, and what the planner `asked`. When the asked tier's model is the one that
   built the issue, aiq takes the first tier (deep, standard, light, then the
   config's own) whose model differs; when every tier uses that model, the
   review is refused as a config error saying so.

@@ -389,17 +389,15 @@ fn red(
         class = b;
     }
     // The gate ran through a memory peak on this PC: the machine's, once
-    // per tip (crate::gatemem::machine_red).
+    // per tip (crate::crashpeak).
     if class == crate::redgate::Class::Branch
         && named.is_none()
-        && t.members.len() == 1
         && local_gate(repo, t.tree)?
-        && let Some(why) = crate::gatemem::machine_red(
+        && let Some(why) = crate::crashpeak::machine(
             repo,
-            t.id,
-            t.tip,
-            t.tree,
+            t,
             failed,
+            &diag,
             crate::gatemem::floor_mb(cfg)?,
             || passing_on_main(repo, cfg, failed, &changed),
         )?

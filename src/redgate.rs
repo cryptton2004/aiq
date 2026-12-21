@@ -126,6 +126,15 @@ pub fn class_name(c: &Class) -> &'static str {
 /// outside the gate (`members`). The step is the one whose name has
 /// `ait check` in it.
 pub fn others(d: &Diagnosis, members: &[String]) -> Option<String> {
+    let ids = others_ids(d, members)?.join(", ");
+    Some(format!(
+        "the tracker check failed on {ids} only, not on an issue in this gate"
+    ))
+}
+
+/// The issues [`others`] names: the tracker check's step failed, and on
+/// none of `members`.
+pub fn others_ids(d: &Diagnosis, members: &[String]) -> Option<Vec<String>> {
     let step = d.step.as_deref()?.to_lowercase();
     if !step.contains("ait check") {
         return None;
@@ -138,12 +147,7 @@ pub fn others(d: &Diagnosis, members: &[String]) -> Option<String> {
             }
         }
     }
-    (!ids.is_empty() && ids.iter().all(|i| !members.contains(i))).then(|| {
-        format!(
-            "the tracker check failed on {} only, not on an issue in this gate",
-            ids.join(", ")
-        )
-    })
+    (!ids.is_empty() && ids.iter().all(|i| !members.contains(i))).then_some(ids)
 }
 
 /// Every failing test passed on main's recent green gates and is not one
@@ -265,25 +269,29 @@ pub fn not_charged(
         }
         _ => None,
     };
+    // Only known-flaky tests failed: never the change's; a repeat waits.
+    let known = matches!(class, Class::Flake(..));
     if flake && n > 1 {
-        // The same tests failing the same way on the retry: the branch's.
-        // A different red (the machine's before, or other tests) is a
-        // first one again, once.
+        // A suspect failing the same way on its retry: the branch's; a
+        // different red is a first one again, once.
         let same = suspect.as_ref().is_some_and(|s| {
             s["tests"] == was["suspect"]["tests"] && s["sig"] == was["suspect"]["sig"]
         });
-        if same || was["replaced"] == true {
+        if (same || was["replaced"] == true) && !known {
             db::kv_set(&c, &repo.project, &env_key(id), "")?;
             return Ok(None);
         }
-        n = 1;
+        if !same {
+            n = 1;
+        }
     }
     // A hung gate is gated again at once; a second hang on the same tip
     // waits like the machine's and asks the owner, never charged.
-    let wait = if flake || (*class == Class::Hung && n == 1) {
+    let wait = if (flake && n == 1) || (*class == Class::Hung && n == 1) {
         0
     } else {
-        (15 * 60_000) << (n - 1).min(2)
+        let k = if known { n - 2 } else { n - 1 };
+        (15 * 60_000) << k.clamp(0, 2)
     };
     let until = now_i64() + wait;
     // The one free retry of a peak red on this tip, kept with the retry.
@@ -330,8 +338,14 @@ pub fn not_charged(
         ),
         _ => "only known flaky tests failed".to_string(),
     };
-    if !flake && n >= 2 && !matches!(class, Class::Broken(_)) {
+    let alarm = (!flake && n >= 2 && !matches!(class, Class::Broken(_))) || (known && n >= 3);
+    if alarm {
         let text = match class {
+            Class::Flake(t, _) => format!(
+                "only known-flaky tests ({}) failed, {n} times in a row on {id}: {msg}. Not \
+                 charged, gated again hourly at most. NEXT: fix or quarantine that test",
+                t.join(", ")
+            ),
             Class::Others(w) => format!(
                 "{w}, {n} times in a row on {id}: {msg}. \
                  NEXT: fix those issues in ait (`ait check`); aiq gates it again by itself"

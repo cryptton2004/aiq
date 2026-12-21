@@ -7,7 +7,8 @@
 //! failed-tests.txt), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
 //! and fail `<path>` when that file is in the tree it runs on), `redunless
 //! <path> <key>` (exit 1 and fail `<key>` unless that file is in the tree),
-//! `redwith <path> <key>` (exit 1 and fail `<key>` when that file is in the tree),
+//! `redwith <path> <key>` (exit 1 and fail `<key>` when that file is in the tree), `redtimes <n> <key>`
+//! (exit 1 and fail `<key>` on the first n runs only),
 //! `nocite <key>` (exit 1 as a gate that finds no such test, when the
 //! criteria cite that key), `times N` (test-times.txt with `Times.T1`..`Times.TN`
 //! at `i.5` seconds each, plus lines a reader must skip), `sleep N`
@@ -122,6 +123,20 @@ fn main() {
             (Some("redwith"), Some(p)) if std::path::Path::new(p).exists() => {
                 code = 1;
                 failed.push(w.next().unwrap_or(p).to_string());
+            }
+            (Some("redtimes"), Some(n)) => {
+                // Red, failing the key, on the first n runs only.
+                let mut f = ctl.clone().into_os_string();
+                f.push(".redcount");
+                let done: u32 = std::fs::read_to_string(&f)
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                if done < n.parse::<u32>().unwrap_or(0) {
+                    let _ = std::fs::write(&f, (done + 1).to_string());
+                    code = 1;
+                    failed.push(w.next().unwrap_or("Flaky.Test").to_string());
+                }
             }
             (Some("redunless"), Some(p)) if !std::path::Path::new(p).exists() => {
                 code = 1;

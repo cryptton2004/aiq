@@ -83,6 +83,19 @@ pub fn launch(
     let session = format!("{prefix}build-{id}");
     let me = ait.as_session(&session);
     let timeout = cfg.num("timeout.build")?;
+    let show = ait.show(id)?;
+    let tier = show["issue"]["agent"].as_str().unwrap_or("standard");
+    let default = match tier {
+        "light" => "claude:haiku",
+        "deep" => "claude:opus",
+        _ => "claude:sonnet",
+    };
+    let pick = cfg.get(&format!("tier.{tier}"), default);
+    let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
+    let clean = clean_room(repo)?;
+    // A tier whose engine is not set fails here, before the claim, so it
+    // holds no claim for hours.
+    template(cfg, engine, tier, clean, false)?;
     let claim = me.claim(id, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
     let branch = reconcile::task_branch(cfg, id);
@@ -93,20 +106,10 @@ pub fn launch(
         Some(t) => t,
         None => git::commit(&repo.root, &main_ref)?.unwrap_or_default(),
     };
-    let show = ait.show(id)?;
     let parent = match show["issue"]["parent"].as_str() {
         Some(p) => Some(ait.show(p)?),
         None => None,
     };
-    let tier = show["issue"]["agent"].as_str().unwrap_or("standard");
-    let default = match tier {
-        "light" => "claude:haiku",
-        "deep" => "claude:opus",
-        _ => "claude:sonnet",
-    };
-    let pick = cfg.get(&format!("tier.{tier}"), default);
-    let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
-    let clean = clean_room(repo)?;
     // Resume or start fresh, by what a resume would cost: every request of
     // a resume re-reads the whole earlier context (APP-7-05's rework read
     // 430k tokens per request, 12.6M in one job). A fresh session gets the
