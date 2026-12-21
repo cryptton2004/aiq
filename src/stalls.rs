@@ -191,18 +191,10 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
     if !crate::dispatch::enabled(cfg) {
         return Ok(None);
     }
-    let (cap, slots) = crate::project::slots(repo, cfg)?;
-    let slots = slots as usize;
-    let c = db::open()?;
-    let busy: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'build'
-             AND state IN ('starting', 'running')",
-            params![repo.project],
-            |r| r.get(0),
-        )
-        .db()?;
-    let busy = usize::try_from(busy).unwrap_or(0);
+    let cap = crate::project::capacity::of_cfg(repo, cfg)?;
+    let slots = cap.slots;
+    // Every job but gates holds a slot, as the scheduler counts them.
+    let busy = crate::project::capacity::occupied(&repo.project)?;
     if busy >= slots {
         return Ok(None);
     }
@@ -217,30 +209,22 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
         .filter(|i| !matches!(i["type"].as_str(), Some("review" | "milestone" | "release")))
         .filter(|i| !held.iter().any(|h| i["id"] == h.as_str()))
         .count();
-    // The last tick's own reason first: the dashboard shows what the
-    // scheduler decided, never a hold it works out again on its own.
-    let said = crate::decided::last(repo)
-        .and_then(|d| d["idle"].as_array()?.first()?.as_str().map(str::to_string))
-        .or_else(|| cap["limit"].as_str().map(str::to_string));
-    let why = match said {
-        Some(w) => w,
-        None => match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)? {
-            Some(h) => h,
-            None => match crate::holds::build_hold(&ait, repo, cfg, false)? {
-                Some(h) => h,
-                None if ready == 0 => "nothing ready to build".to_string(),
-                None if let Ok(Ok(Some(h))) = crate::backpressure::start_hold(&ait, repo, cfg) => h,
-                None => match crate::tick::start_reasons(repo) {
-                    Some(r) => format!("{ready} issue(s) ready; the last tick started none: {r}"),
-                    None => format!("{ready} issue(s) ready to build; the next tick starts them"),
-                },
+    // The scheduler's own reason, never one worked out again here.
+    let why = match crate::project::capacity::decided::current(repo, &cap) {
+        Err(stale) => stale,
+        Ok(d) => match d["build_idle"].as_str() {
+            Some(w) => w.to_string(),
+            None if ready == 0 => "nothing ready to build".to_string(),
+            None => match d["skipped"].as_str().filter(|s| !s.is_empty()) {
+                Some(r) => format!("{ready} issue(s) ready; the last tick started none: {r}"),
+                None => format!("{ready} issue(s) ready to build; the next tick starts them"),
             },
         },
     };
     let free = slots - busy;
-    let line = format!("{free} of {slots} build slot(s) idle: {why}");
+    let line = format!("{free} of {slots} worker slot(s) idle: {why}");
     let limit = cfg.num("idle_alarm_minutes")? as i64;
-    let last: Option<i64> = c
+    let last: Option<i64> = db::open()?
         .query_row(
             "SELECT MAX(started) FROM jobs WHERE project = ?1 AND kind = 'build'",
             params![repo.project],

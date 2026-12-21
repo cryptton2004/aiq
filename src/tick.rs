@@ -11,7 +11,7 @@
 
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
-use crate::output::{Output, line};
+use crate::output::Output;
 use crate::tick_text::{empty, text};
 use crate::{integrate, queue};
 use serde_json::{Value, json};
@@ -117,15 +117,8 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     })?);
     let workers = crate::steps::time("dispatch", || crate::dispatch::pass(repo, cfg))?;
     let out = json!({"issues": rows, "workers": workers});
-    if let Ok(c) = crate::db::open() {
-        let _ = crate::db::kv_set(&c, &repo.project, START_REASONS, &reasons(&out));
-        let _ = crate::db::kv_set(
-            &c,
-            &repo.project,
-            crate::decided::KEY,
-            &crate::decided::record(&out).to_string(),
-        );
-    }
+    // What it decided, for the dashboard to show as said (crate::decided).
+    let _ = crate::project::capacity::decided::record(repo, cfg, &out);
     Ok(out)
 }
 
@@ -162,47 +155,6 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
     }
     let t = text(&p);
     Ok(Output::new(p, t))
-}
-
-const START_REASONS: &str = "start_reasons";
-
-/// Why the scheduling half started no build: its idle, skipped, waiting
-/// and note rows, kept so the dashboard can say why ready work waits.
-fn reasons(p: &Value) -> String {
-    let started = p["workers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|w| matches!(w["state"].as_str(), Some("started" | "rework" | "resumed")));
-    if started {
-        return String::new();
-    }
-    let parts: Vec<String> = p["workers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|w| {
-            matches!(
-                w["state"].as_str(),
-                Some("idle" | "skipped" | "waiting" | "note")
-            )
-        })
-        .take(6)
-        .map(|w| match w["issue"].as_str() {
-            Some(i) => format!("{i}: {}", line(w["reason"].as_str().unwrap_or(""), 160)),
-            None => line(w["reason"].as_str().unwrap_or(""), 200),
-        })
-        .collect();
-    parts.join("; ")
-}
-
-/// The last scheduling tick's reasons for starting nothing, if any.
-pub fn start_reasons(repo: &Repo) -> Option<String> {
-    let c = crate::db::open().ok()?;
-    crate::db::kv_get(&c, &repo.project, START_REASONS)
-        .ok()
-        .flatten()
-        .filter(|r| !r.is_empty())
 }
 
 /// One half of a pass of one project in `aiq run`: printed as it ends

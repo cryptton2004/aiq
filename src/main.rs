@@ -39,7 +39,6 @@ mod controls;
 mod costs;
 mod crashpeak;
 mod db;
-mod decided;
 mod delegate;
 mod deps;
 mod diagnose;

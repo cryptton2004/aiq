@@ -63,9 +63,7 @@ pub fn start_hold(
         ))));
     }
     let waiting = waiting_builds(&c, &repo.project)?;
-    let workers = crate::project::capacity(repo, cfg)?["slots"]
-        .as_u64()
-        .unwrap_or(0);
+    let workers = cfg.num("workers")?;
     let why = format!(
         "ait's review lane is full, but only of work no gate can move ({q} in the publish \
          queue, {h} held for you or their evidence): builds go on and wait for a place \

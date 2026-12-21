@@ -388,14 +388,18 @@ why it is held and what releases it); a review child
 ready and unclaimed for over 30 min (not when its parent is blocked or back
 in rework: then it waits for the parent); nothing published for 24 h while
 issues are ready (once anything was ever published). They are left out
-when ait cannot be reached. With an engine set, `workers: N of M build
-slot(s) idle: <why>` says why slots sit idle, by the same checks in the
-same order as dispatch: paused, peak hours, the engine's plan usage limit
-(with its reset time), the breaker (with its reason), the owner's queue at
-`needs_you_max`; then "N issue(s) ready; the last tick started none:
-<its reasons>" when the last scheduling tick started nothing and said why,
-else "N issue(s) ready to build; the next tick starts them", or "nothing
-ready to build" only when ait has nothing buildable. Ready work with a free
+when ait cannot be reached. With an engine set, `workers: N of M worker
+slot(s) idle: <why>` says why slots sit idle. M is the slots the project
+may use now (its `workers`, the machine-wide cap, fair share, agents'
+slots); a slot is taken by every running job but gates. The reason is the
+last scheduling tick's own (paused, peak hours, the plan usage limit, the
+breaker, the owner's queue at `needs_you_max`, the machine's workers
+busy, ...); without one, "N issue(s) ready; the last tick started none:
+<its reasons>", "N issue(s) ready to build; the next tick starts them" or
+"nothing ready to build". When that decision no longer applies (over 10
+minutes old, another aiq version, the slots or the pause changed since)
+it says so and that the next scheduling tick decides; the page never
+works a hold out on its own. Ready work with a free
 slot and no build started for `idle_alarm_minutes` (30) is a `NEEDS YOU`
 line with that reason (`needs_you` entry of kind `idle`) and an item on
 Waits on me. An issue in review whose green merge waits in the publish
@@ -924,16 +928,24 @@ Each project's own `workers` still applies, lowered by the cap less the
 jobs running in other projects. When the cap binds, the idle row says
 `the machine's <n> workers are busy`. `off` removes it. Setting it writes a
 `setting` event (`machine workers = <n>`) in every registered project, so
-it shows as a marker on their charts. Project settings shows the cap next
-to `workers`, warns while `workers` is above it (raising `workers` alone
-then starts nothing more), and can change it. `--now` delegations pass
-peak hours and a pause, never this cap.
+it shows as a marker on their charts, and the Bridge lists it with the
+settings changed outside the config file. Project settings shows the cap
+next to `workers`, warns while `workers` is above it (raising `workers`
+alone then starts nothing more), and can change it on this PC's own
+dashboard (the LAN dashboard is refused: the cap holds every project).
+`--now` delegations pass peak hours and a pause, never this cap.
+
+The idle row names the limit that binds: the cap (`the machine's <n>
+workers are busy`) when it alone leaves fewer slots than `workers`, fair
+share when the slots it keeps do.
 
 The dashboard shows the slots a project may use now (its `workers`, the
-cap, fair share and agents' slots) everywhere it shows slots, and says why
-slots are idle in the scheduler's own words: the last scheduling tick's
-idle reason (and each queued delegation's reason) while that tick is under
-10 minutes old.
+cap, fair share and agents' slots) everywhere it shows slots (Builders
+tile, Builders page, Work), and says why slots are idle and why each
+queued delegation waits in the last scheduling tick's own words. When that
+decision no longer applies (over 10 minutes old, another aiq version, the
+slots or the pause changed since) it says that the next scheduling tick
+decides.
 
 Under the cap, slots are shared fairly (design §12): a free slot is kept
 for each other project that has ready work, runs nothing, and has had less

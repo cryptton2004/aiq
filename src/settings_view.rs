@@ -48,10 +48,19 @@ pub fn rows(cfg: &Config) -> Vec<Value> {
 /// The keys the dashboard has changed now, for the Bridge's reminder:
 /// `[{key, value, until_ms}]`.
 pub fn changed(cfg: &Config) -> Value {
-    cfg.dashboard
+    let mut v: Vec<Value> = cfg
+        .dashboard
         .iter()
         .map(|(k, o)| json!({"key": k, "value": o.value, "until_ms": o.until}))
-        .collect()
+        .collect();
+    // A machine-wide cap is set outside any config file; a forgotten one
+    // holds every project, so it is listed with them.
+    if let Ok(Some(n)) = crate::project::machine_cap() {
+        v.push(
+            json!({"key": "machine-wide workers cap", "value": n.to_string(), "until_ms": null}),
+        );
+    }
+    Value::from(v)
 }
 
 #[cfg(test)]

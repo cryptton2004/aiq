@@ -119,10 +119,10 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    let cap = crate::project::capacity(repo, cfg)?;
+    let cap = crate::project::capacity::of_cfg(repo, cfg)?;
     Ok(
         json!({"project": repo.project, "issues": issues, "jobs": jobs,
-        "queue": queue_with_reasons(repo)?, "workers": cap["slots"], "limit": cap["limit"], "running": open.len(),
+        "queue": queue_with_reasons(repo, &cap)?, "workers": cap.slots, "limit": cap.limit_text(), "capacity": cap.json(), "running": open.len(),
         "peak": cfg.values.get("peak_hours"), "paused": crate::peak::paused(repo)?}),
     )
 }
@@ -174,16 +174,16 @@ fn s<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| AiqError::usage(format!("missing \"{key}\"")))
 }
 
-/// A switch on the page: the same as saving the key in All settings.
 /// The delegation queue, each entry with the reason the last scheduling
-/// tick gave for it (absent when no recent tick said one).
-fn queue_with_reasons(repo: &Repo) -> Result<Vec<Value>> {
-    let said = crate::decided::last(repo);
+/// tick gave for it, or why that decision no longer applies.
+fn queue_with_reasons(repo: &Repo, cap: &crate::project::capacity::Capacity) -> Result<Vec<Value>> {
+    let said = crate::project::capacity::decided::current(repo, cap);
     Ok(crate::delegate::queue(repo)?
         .into_iter()
         .map(|mut e| {
             let r = match (&said, e["issue"].as_str()) {
-                (Some(d), Some(i)) => d["queued"][i].clone(),
+                (Ok(d), Some(i)) => d["queued"][i].clone(),
+                (Err(stale), _) => json!(stale),
                 _ => Value::Null,
             };
             if !r.is_null() {
@@ -208,6 +208,7 @@ pub fn cap_warning(cfg: &Config) -> Result<Option<String>> {
         }))
 }
 
+/// A switch on the page: the same as saving the key in All settings.
 fn setting(repo: &Repo, cfg: &Config, key: &str, value: &str) -> Result<()> {
     crate::controls::set(repo, cfg, &json!({"key": key, "value": value}), false).map(|_| ())
 }
@@ -239,6 +240,14 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
             Ok(json!({k: on}))
         }
         "machine_workers" => {
+            // A cap over every project is changed on this PC only.
+            if lan {
+                return Err(AiqError::new(
+                    "REFUSED",
+                    "the machine-wide cap changes every project on this PC: change it on this PC's own dashboard",
+                )
+                .next("open http://127.0.0.1:<port>/ on the host PC, or run aiq workers <n>|off there"));
+            }
             crate::project::set_machine_cap(s(body, "value")?, Some(repo))?;
             Ok(json!({"machine_cap": crate::project::machine_cap()?}))
         }

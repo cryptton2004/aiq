@@ -81,7 +81,8 @@ pub fn start(
     let reserved = usize::from(fix.is_some());
     // Reviews first (design §6): finished work lands before new work starts.
     match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.verify")?)? {
-        Some(why) => rows.push(idle(&why)),
+        // Marked so the build stage's own reason is the one pages show.
+        Some(why) => rows.push(json!({"state": "idle", "reason": why, "stage": "review"})),
         None => {
             // Each start is its own step (crate::isolate): one that fails
             // is logged, and the others and the builds still start.
@@ -130,7 +131,10 @@ pub fn start(
         rows.push(r);
     }
     if let Some(why) = hold {
-        if rows.iter().all(|r| r["state"] != "idle") {
+        if rows
+            .iter()
+            .all(|r| r["state"] != "idle" || r["stage"] == "review")
+        {
             rows.push(idle(&why));
         }
         return Ok(rows);

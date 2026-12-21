@@ -127,7 +127,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 vec![
                     card(
                         "Slots",
-                        crate::project::capacity(repo, cfg)?["slots"].clone(),
+                        crate::project::capacity::of_cfg(repo, cfg)?.slots,
                         "workers this project may use now (its workers, the machine-wide cap, fair share)",
                     ),
                     card("Builds", builds.len(), "started in the window"),
