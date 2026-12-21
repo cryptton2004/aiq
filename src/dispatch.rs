@@ -236,6 +236,14 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         // The worker gave the issue back (a question), or someone else took it.
         set_state(j.id, "ok")?;
         events::append(repo, Some(id), "build", "released", json!({"job": j.id}))?;
+        let branch = format!("refs/heads/{}", crate::reconcile::task_branch(cfg, id));
+        let tip = crate::git::commit(&repo.root, &branch)?;
+        let from = j.data["start_tip"].as_str().unwrap_or("");
+        let back =
+            crate::deps::gave_back(ait, repo, id, j.id, j.started, from, tip.as_deref(), &show);
+        if let Some(r) = back? {
+            return Ok(r);
+        }
         return Ok(json!({"issue": id, "job": j.id, "state": "released",
             "reason": "the worker gave the issue back"}));
     }

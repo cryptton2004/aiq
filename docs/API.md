@@ -87,6 +87,7 @@ listed:
 | `comment-only-round` | a failed review whose findings are all comments or docs goes back once more, past `review_rounds`, once per issue (setting `review_comment_round`) |
 | `settings-fit` | a value that names another setting must name one that is set: `set` of a `tier.<name>` whose engine (the part before `:`) has no `engine.<engine>` answers `USAGE` ("... names engine 'opus', but engine.opus is not set ..."), checked only while some engine is set; such a value in the config file raises the standing `config` alarm ("a setting does not fit the rest of the config: ...") once, cleared when it fits; a build whose tier names an unset engine fails before its claim |
 | `tracker-hold` | a red whose tracker check (`ait check`) fails only on issues outside the gate holds every gate: rows `waiting` (`gate-environment`, not charged), no `batch` `split`, events `integrate` `tracker-broken` (`ids`, `mode`: `check` or `time`) / `tracker-ok`, one standing `gate` alarm naming the issues; in mode `check` aiq runs `ait check --git` every 5 minutes and lifts the hold once it names none of them; in mode `time` (aiq's check does not name them, or a lifted hold came back within an hour) the gate is tried again after 15, 30, then 60 minutes |
+| `start-checks-dependencies` | before any build starts (new, rework, delegation, approve) ait's `needs` blockers and a parent's unfinished children (review children aside) hold it: row `waiting`, reason `needs <ID> (<state>) first (ait)` or `waits for its children to be done first: ...`; a second give-back in a row with no `question:`/`wait:`/`answer:` note and no commit blocks the issue for the owner (event `build` `gave-back`) |
 | `frame-inherits-needs` | a framed issue's children are filed with their parent's `needs` links (and `--until` states) |
 | `worker-prepares` | `aiq worker` makes its job's worktree (and a review's brief) before its engine starts, and removes a scratch worktree after it; a job it could not prepare keeps `prepare_error` and ends as lost to aiq (`aiq_error`), never charged; `logs/run.log` slow halves carry `over_budget` (steps of 30 s or more) |
 | `machine-red-report` | the gate's optional `environment.txt` (first line: why) makes a red class `environment` (reason `the gate reported a machine fault: <why>`); config key `environment_words` adds to aiq's own machine words |
@@ -295,6 +296,9 @@ part of the contract yet.
   `config` alarm. A tracker check failing on issues outside the gate holds
   every gate until aiq's own `ait check --git` stops naming them (feature
   `tracker-hold`; events `integrate` `tracker-broken` / `tracker-ok`).
+  A build starts only once ait's needs and a parent's children are done,
+  and two plain give-backs in a row go to the owner (feature
+  `start-checks-dependencies`, event `build` `gave-back`).
 - **2026-12-20, api 1**: the gate's environment is told apart
   from the changes (feature `environment-hold`). When a red fails the same
   way as a recent red of another issue, main is gated afresh; if main's

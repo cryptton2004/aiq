@@ -12,6 +12,7 @@ mod codex;
 mod comment_round;
 mod commit_floor;
 mod dashboard;
+mod deps_start;
 mod effort;
 mod env_hold;
 mod fail_causes;

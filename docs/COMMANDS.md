@@ -962,6 +962,19 @@ workers; nobody needs to be at the PC.
   into your branch, then finish the rest.` A wait on an issue that was
   dropped or does not exist is blocked for the owner instead (`... wake:
   owner`).
+- **Dependencies are checked before every start** (new builds, rework,
+  delegations, `aiq approve`): an issue ait says needs another first
+  (its `needs` links, as `ait next` applies them; rework and delegations
+  do not come through `ait next`) waits (`needs <ID> (<state>) first
+  (ait)`), and so does a parent with children that are not done, released
+  or dropped (`waits for its children to be done first: <ID> (<state>)`;
+  review children aiq files do not count). Nothing is claimed.
+- **Given back without a reason.** A builder that gives the issue back
+  with no `question:`, `wait:` or `answer:` note and no new commit, right
+  after another such give-back of the same issue, is not started again:
+  the issue is blocked for the owner (`its builder gave it back twice in a
+  row without a question, a wait or a commit ... wake: owner`, event
+  `build`/`gave-back`).
 - **Landed on main** is git's answer, never ait's state alone: an issue has
   landed when ait says done or released and its merge is on main's
   first-parent line, or, with no such merge, its task branch is gone or

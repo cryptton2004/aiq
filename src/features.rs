@@ -100,4 +100,5 @@ pub const FEATURES: &[&str] = &[
     "comment-only-round",
     "settings-fit",
     "tracker-hold",
+    "start-checks-dependencies",
 ];

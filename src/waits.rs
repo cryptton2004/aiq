@@ -145,10 +145,14 @@ fn unsettleable(ait: &Ait, id: &str, target: &str, state: &str) -> Result<Option
     Ok(Some(why))
 }
 
-/// Why a ready issue is not built yet: it waits on an issue not yet done.
-/// A wait nothing will settle is blocked for the owner here.
+/// Why a ready issue is not built yet: it waits on an issue not yet done
+/// (a `wait:` note, or [`crate::deps::unmet`]). A wait nothing will
+/// settle is blocked for the owner here.
 pub fn waiting(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<String>> {
     let show = ait.show(id)?;
+    if let Some(why) = crate::deps::unmet(ait, &show)? {
+        return Ok(Some(why));
+    }
     let Some((target, _)) = open_wait(&show) else {
         return Ok(None);
     };

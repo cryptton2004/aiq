@@ -207,6 +207,19 @@ pub fn start(
         if laned && running.iter().any(|(_, l)| *l == li) {
             continue;
         }
+        // What it needs may not be done yet; read only, one issue's error
+        // is that issue's (crate::isolate).
+        match ait.show(id).and_then(|s| crate::deps::unmet(ait, &s)) {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                rows.push(json!({"issue": id, "state": "waiting", "reason": why}));
+                continue;
+            }
+            Err(e) => {
+                rows.push(crate::isolate::on_issue(repo, "build-start", id, &e)?);
+                continue;
+            }
+        }
         let from = rework(ait, repo, cfg, id)?.unwrap_or_else(|| Resume {
             engine_session: String::new(),
             attempt: 1,
