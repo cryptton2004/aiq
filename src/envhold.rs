@@ -1,10 +1,9 @@
-//! A cause outside every change holds every gate. `machine`: main's own
-//! tree, which passed a gate before, failed afresh the way two different
-//! issues just did ([`crate::mainred::after_red`]); lifted by main's next
-//! green. `tracker`: the gate's tracker check failed on issues outside the
-//! gate ([`crate::redgate::others`]); lifted once aiq's own `ait check
-//! --git` stops naming them. No issue is charged meanwhile; one Needs-you
-//! item (`gate_alarm`) says so.
+//! A cause outside every change holds every gate, charging nobody, with one
+//! Needs-you item (`gate_alarm`). `machine`: main's own tree, which passed
+//! before, failed afresh as two issues did ([`crate::mainred::after_red`]);
+//! lifted by main's next green. `tracker`: the gate's tracker check failed
+//! on issues outside it ([`crate::redgate::others`]); lifted once aiq's own
+//! `ait check --git` stops naming them, or by time when it never did.
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -200,7 +199,12 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
     let tests: Vec<String> = serde_json::from_value(h["tests"].clone()).unwrap_or_default();
     match crate::mainred::gate_main(repo, cfg, main, true, &tests)? {
         Ok(None) => {
-            lift(repo, "env-ok", json!({"main": main, "since": h["since"]}))?;
+            lift(
+                repo,
+                "env-ok",
+                json!({"main": main, "since": h["since"]}),
+                true,
+            )?;
             Ok(None)
         }
         Ok(Some(_)) => {
@@ -245,17 +249,22 @@ fn tracker_due(ait: &Ait, repo: &Repo, mut h: Value) -> Result<Option<String>> {
         LIFTED,
         &json!({"ids": ids, "at": now_i64(), "n": n}).to_string(),
     )?;
+    // By time, the item stays until a gate passes (redgate::env_clear):
+    // the retry may come straight back.
     lift(
         repo,
         "tracker-ok",
         json!({"ids": ids, "mode": h["mode"], "since": h["since"]}),
+        h["mode"] == "check",
     )?;
     Ok(None)
 }
 
-fn lift(repo: &Repo, to: &str, data: Value) -> Result<()> {
+fn lift(repo: &Repo, to: &str, data: Value, clear: bool) -> Result<()> {
     let c = db::open()?;
     db::kv_set(&c, &repo.project, KEY, "")?;
-    crate::canary::raise(&c, &repo.project, crate::redgate::ALARM, "", &Value::Null)?;
+    if clear {
+        crate::canary::raise(&c, &repo.project, crate::redgate::ALARM, "", &Value::Null)?;
+    }
     events::append(repo, None, "integrate", to, data)
 }

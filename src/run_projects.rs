@@ -118,7 +118,7 @@ fn serve(sh: &Shared<'_>, served: &Served, first: Config, watched: bool) -> bool
         loop {
             n += 1;
             if n == 1 {
-                crate::tick::fit(repo, &cfg);
+                crate::config_alarm::fit(repo, &cfg);
             } else {
                 crate::tick::refresh(repo, &mut cfg, sh.explicit);
                 if let Ok(mut m) = served.live.lock() {

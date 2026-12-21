@@ -84,3 +84,46 @@ fn a_tracker_problem_outside_the_gate_holds_gates_until_ait_is_fixed() {
     let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
     assert!(!needs.contains(&x), "{needs}");
 }
+
+#[test]
+fn a_tracker_red_aiq_cannot_see_is_tried_again_by_time() {
+    // The gate's tracker check names an issue aiq's own check does not:
+    // aiq cannot tell when it is fixed, so it tries the gate again after
+    // 15 minutes, then 30, and the item stays meanwhile.
+    let t = T::tenant("trackholdtime");
+    std::fs::write(
+        t.ctl(),
+        "exit 1\nsay   FAIL   ait check (0:01, exit 1)\nsay === ait check: FAIL ===\n\
+         say DONE_NOT_MERGED APP-77-01 is done but not merged\n",
+    )
+    .unwrap();
+    let (a, _) = t.reviewed("A", &[("a1.txt", "a\n")], &["test:A.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &a)["state"], "waiting", "{}", o.stdout);
+    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
+    assert!(needs.contains("does not see it"), "{needs}");
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &a)["state"], "waiting", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), 1, "held, not gated");
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    db.execute(
+        "UPDATE kv SET value = json_set(value, '$.next', 0) WHERE key = 'env_broken'",
+        [],
+    )
+    .unwrap();
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &a)["state"], "waiting", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), 2, "tried once more");
+    let wait: i64 = db
+        .query_row(
+            "SELECT json_extract(value, '$.next') - json_extract(value, '$.since') FROM kv
+             WHERE key = 'env_broken'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(wait, 30 * 60_000, "the wait doubles");
+    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
+    assert!(needs.contains("APP-77-01"), "{needs}");
+    assert_eq!(t.issue(&a)["issue"]["state"], "in_review", "not charged");
+}

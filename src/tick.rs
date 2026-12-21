@@ -489,7 +489,7 @@ pub fn cmd_run(
 /// Changed keys are an event; a file that no longer reads keeps the last
 /// good values and raises a standing alarm until it reads again.
 pub fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
-    let alarm = |msg: &str| config_alarm(repo, msg);
+    let alarm = |msg: &str| crate::config_alarm::set(repo, msg);
     match Config::load(repo, explicit) {
         Ok(newer) => {
             let keys = cfg.changed(&newer);
@@ -503,7 +503,7 @@ pub fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
                 );
             }
             *cfg = newer;
-            fit(repo, cfg);
+            crate::config_alarm::fit(repo, cfg);
         }
         Err(e) => {
             // The last good values, without the dashboard's lifts whose
@@ -515,43 +515,6 @@ pub fn refresh(repo: &Repo, cfg: &mut Config, explicit: Option<&str>) {
                 e.message
             ));
         }
-    }
-}
-
-/// Sets the config item (empty clears it); a new message is an event.
-fn config_alarm(repo: &Repo, msg: &str) {
-    if let Ok(c) = crate::db::open() {
-        let was = crate::db::kv_get(&c, &repo.project, CONFIG_ALARM)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
-        if was != msg {
-            let _ = crate::db::kv_set(&c, &repo.project, CONFIG_ALARM, msg);
-            if !msg.is_empty() {
-                let _ =
-                    crate::events::append(repo, None, "config", "refused", json!({"reason": msg}));
-            }
-        }
-    }
-}
-
-/// For a config that read: a value that does not fit the rest
-/// (`settings::fits`) stays in force, said once as the config item rather
-/// than by every job it stops; none clears the item.
-pub fn fit(repo: &Repo, cfg: &Config) {
-    let misfits = crate::settings::misfits(&cfg.values);
-    if misfits.is_empty() {
-        config_alarm(repo, "");
-    } else {
-        config_alarm(
-            repo,
-            &format!(
-                "a setting does not fit the rest of the config: {}; jobs that need it \
-                 cannot start. NEXT: change it in Project settings > All settings or in \
-                 the config file",
-                misfits.join("; ")
-            ),
-        );
     }
 }
 

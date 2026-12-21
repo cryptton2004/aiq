@@ -34,6 +34,7 @@ mod codex_log;
 mod codex_session;
 mod comment_only;
 mod config;
+mod config_alarm;
 mod context;
 mod controls;
 mod costs;

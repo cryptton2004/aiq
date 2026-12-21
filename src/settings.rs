@@ -309,10 +309,15 @@ pub fn fits(
         && !value.is_empty()
     {
         // No engine at all is a valid state (dispatch is off).
-        let engines: Vec<&str> = values
+        let mut engines: Vec<&str> = values
             .keys()
-            .filter_map(|k| k.strip_prefix("engine."))
+            .filter_map(|k| {
+                k.strip_prefix("engine.")
+                    .or_else(|| k.strip_prefix("clean."))
+            })
             .collect();
+        engines.sort_unstable();
+        engines.dedup();
         let engine = value.split_once(':').map_or(value, |(e, _)| e);
         if let Some(first) = engines.first()
             && !engines.contains(&engine)

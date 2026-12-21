@@ -206,10 +206,11 @@ impl Ait {
     }
 
     /// The issues `ait check --git` names now (its exit 7 is an answer,
-    /// not a failure): asked afresh, never from a cache, within 120 s.
+    /// not a failure): asked afresh, never from a cache, within 300 s (not
+    /// a routine call: a slow check never backs the tracker off).
     pub fn check_git(&self) -> Result<Vec<String>> {
         let v = match self
-            .within(Duration::from_secs(120))
+            .within(Duration::from_secs(300))
             .fresh(&["check", "--git"])
         {
             Ok(v) => v,

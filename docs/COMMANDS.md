@@ -740,8 +740,9 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      --git` itself every 5 minutes; once it no longer names them, gating
      resumes. When aiq's own check does not name them (the gate's tracker
      check differs from aiq's), or a hold it lifted comes straight back,
-     the gate is tried again after 15, 30, then 60 minutes instead (events
-     `integrate` `tracker-broken` / `tracker-ok`);
+     the gate is tried again after 15, 30, then 60 minutes instead, and the
+     item stays until a gate passes (events `integrate` `tracker-broken` /
+     `tracker-ok`);
    - **a repeat on the same change**: a red that would be a suspect or a
      memory-peak red (below) and fails exactly the set of tests an earlier
      real run failed on the same issue at the same commit (alone or in a
@@ -973,13 +974,15 @@ workers; nobody needs to be at the PC.
   do not come through `ait next`) waits (`needs <ID> (<state>) first
   (ait)`), and so does a parent with children that are not done, released
   or dropped (`waits for its children to be done first: <ID> (<state>)`;
-  review children aiq files do not count). Nothing is claimed.
+  review children aiq files do not count). Nothing new is claimed (rework keeps
+  its builder's claim while it waits).
 - **Given back without a reason.** A builder that gives the issue back
   with no `question:`, `wait:` or `answer:` note and no new commit, right
   after another such give-back of the same issue, is not started again:
   the issue is blocked for the owner (`its builder gave it back twice in a
   row without a question, a wait or a commit ... wake: owner`, event
-  `build`/`gave-back`).
+  `build`/`gave-back`). Only a worker that released the issue itself and
+  exited cleanly counts; a lease that ran out or a stopped worker does not.
 - **Landed on main** is git's answer, never ait's state alone: an issue has
   landed when ait says done or released and its merge is on main's
   first-parent line, or, with no such merge, its task branch is gone or
