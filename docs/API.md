@@ -295,10 +295,10 @@ part of the contract yet.
 - **2026-12-21, api 1 (latest)**: the planner picks each child's build
   tier and risk (feature `planner-child-tier`). A planner's `child:` line
   may carry `| tier: light|standard|deep` (filed as ait `--agent`) and
-  `| risk: standard|high` (filed as the label `risk-<x>`) beside
+  `| risk: low|standard|high` (filed as the label `risk-<x>`) beside
   `| review: <tier>`, in any order after the criteria. The `frame` `framed`
   event gains `fields`: per child `id`, filed `tier`, `risk`, `review`, the
-  planner's `asked` values and `not_filed` (a planner's `risk-low`).
+  planner's `asked` values.
 - **2026-12-21, api 1**: settings are checked against each other
   (feature `settings-fit`): saving a `tier.<name>` whose engine is not set
   answers `USAGE`, and such a value in the config file is one standing

@@ -430,7 +430,7 @@ fn apply(
         let (title, outcome) = (&ch.title, &ch.outcome);
         let crit = ch.criteria.join("\n");
         let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, outcome, &crit]);
-        let (risk, waived) = crate::frame_plan::risk(ch);
+        let risk = crate::frame_plan::risk(ch);
         let tag = crate::frame_plan::labels(&tag, risk.as_deref());
         let mut more = vec!["--body", outcome, "--criteria", &crit, "--state", "planned"];
         more.extend(tag.iter().map(String::as_str));
@@ -449,7 +449,7 @@ fn apply(
         let child = v["issue"]["id"].as_str().unwrap_or("").to_string();
         fields.push(
             json!({"id": child, "tier": agent, "risk": risk, "review": reviewer,
-            "asked": {"tier": ch.tier, "risk": ch.risk, "review": ch.review}, "not_filed": waived}),
+            "asked": {"tier": ch.tier, "risk": ch.risk, "review": ch.review}}),
         );
         ids.push(child);
     }

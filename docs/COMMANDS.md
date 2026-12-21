@@ -1483,21 +1483,20 @@ protected path, the breaker, approvals or spend.
   gets its second pass). A name that is not a tier is ignored and the
   default applies (built-in tiers in any case, the config's own as spelled).
 - A child line may also carry `| tier: light|standard|deep`, the tier that
-  builds it (filed as the child's ait `agent`), and `| risk: standard|high`
-  (filed as the label `risk-standard` or `risk-high`; `risk-high` gets a
-  second review pass). The fields come after the criteria in any order:
+  builds it (filed as the child's ait `agent`), and `| risk: low|standard|high`
+  (filed as the label `risk-low`, `risk-standard` or `risk-high`;
+  `risk-low` gets no review beyond the gate, `risk-high` a second review
+  pass). The fields come after the criteria in any order:
   `child: <title> | <outcome> | <criterion>; <criterion> | tier: light |
   risk: high | review: light`. aiq reads them from the line's end back to
   the first field that is not one of the three; each counts once (of
   repeats, the last wins). Only the value's first word counts, in any case
   (`Tier: Light / medium.` is `light`; `risk: risk-high` is `high`). A tier
   other than the three built-in ones, or another risk, is ignored and the
-  default applies, and the plan is still filed. A planner's `risk: low` is
-  never filed: `risk-low` skips the review, and only you waive one. With
+  default applies, and the plan is still filed. With
   `tier: deep` and no `review:`, the review runs on the standard tier, as
   for any deep-built issue. The `frame` `framed` event lists each child's
-  filed `tier`, `risk` and `review`, what the planner `asked`, and a
-  `not_filed` risk-low. When the asked tier's model is the one that
+  filed `tier`, `risk` and `review`, and what the planner `asked`. When the asked tier's model is the one that
   built the issue, aiq takes the first tier (deep, standard, light, then the
   config's own) whose model differs; when every tier uses that model, the
   review is refused as a config error saying so.

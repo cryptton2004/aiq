@@ -40,8 +40,8 @@ pub struct Plan {
 pub const FIELDS_HELP: &str = "A child line may end with `| review: light` when a reviewer \
     only has to confirm mechanical work (comment wording, renames, moves, a rule a named check \
     proves), or `| review: deep` when it must judge behaviour or design. It may also carry \
-    `| tier: light|standard|deep` (the model that builds it) and `| risk: standard|high` \
-    (high gets a second review pass), in any order after the criteria. Leave a field out for \
+    `| tier: light|standard|deep` (the model that builds it) and `| risk: low|standard|high` \
+    (low skips the review, high gets a second review pass), in any order after the criteria. Leave a field out for \
     the project's default.";
 
 /// The named fields a child line may end with.
@@ -146,19 +146,14 @@ pub fn agent(child: &Child) -> Option<String> {
 }
 
 /// The risk label to file for `child` (`high` or `risk-high` is
-/// `risk-high`), and the planner's `risk-low`, which is never filed: that
-/// label skips the review, and only the owner waives a review.
-pub fn risk(child: &Child) -> (Option<String>, Option<String>) {
-    let Some(r) = child.risk.as_deref() else {
-        return (None, None);
-    };
-    let w = word(r);
+/// `risk-high`), else none. `risk-low` skips the review, as on an issue
+/// labelled by hand.
+pub fn risk(child: &Child) -> Option<String> {
+    let w = word(child.risk.as_deref()?);
     let w = w.strip_prefix("risk-").unwrap_or(&w);
-    match w {
-        "standard" | "high" => (Some(format!("risk-{w}")), None),
-        "low" => (None, Some("risk-low".into())),
-        _ => (None, None),
-    }
+    ["low", "standard", "high"]
+        .contains(&w)
+        .then(|| format!("risk-{w}"))
 }
 
 /// The `--labels` words for a child: the tooling words `tag` (as
@@ -305,7 +300,7 @@ mod tests {
         let c = &p.children[0];
         assert_eq!(c.criteria, ["a holds", "a is fast"]);
         assert_eq!(agent(c).as_deref(), Some("light"));
-        assert_eq!(risk(c), (Some("risk-high".into()), None));
+        assert_eq!(risk(c).as_deref(), Some("risk-high"));
         assert_eq!(reviewer(&cfg, c).as_deref(), Some("deep"));
     }
 
@@ -314,14 +309,14 @@ mod tests {
         let p = parse("child: A | a | a holds | review: light | Risk: High. | Tier: Deep / medium");
         let c = &p.children[0];
         assert_eq!(agent(c).as_deref(), Some("deep"));
-        assert_eq!(risk(c).0.as_deref(), Some("risk-high"));
+        assert_eq!(risk(c).as_deref(), Some("risk-high"));
         assert_eq!(c.review.as_deref(), Some("light"));
     }
 
     #[test]
     fn a_line_with_only_review_keeps_the_default_tier_and_no_risk() {
         let c = &parse("child: A | a | a holds | review: light").children[0];
-        assert_eq!((agent(c), risk(c)), (None, (None, None)));
+        assert_eq!((agent(c), risk(c)), (None, None));
         assert_eq!(c.review.as_deref(), Some("light"));
     }
 
@@ -340,10 +335,9 @@ mod tests {
             c.iter().map(agent).collect::<Vec<_>>(),
             [None, None, None, Some("deep".into())]
         );
-        assert_eq!(risk(&c[0]), (None, None));
+        assert_eq!(risk(&c[0]), None);
         assert_eq!(reviewer(&cfg, &c[0]).as_deref(), Some("light"));
-        // A planner's risk-low is never filed.
-        assert_eq!(risk(&c[2]), (None, Some("risk-low".into())));
+        assert_eq!(risk(&c[2]).as_deref(), Some("risk-low"));
     }
 
     #[test]
