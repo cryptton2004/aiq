@@ -106,4 +106,5 @@ pub const FEATURES: &[&str] = &[
     "planner-child-tier",
     "capacity-shown",
     "broken-merge-proof",
+    "unproven-main",
 ];

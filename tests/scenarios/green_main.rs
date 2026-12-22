@@ -27,11 +27,15 @@ fn a_green_on_a_main_that_moved_is_not_called_stalled() {
     t.write("owner.txt", "o\n");
     t.git(&["add", "owner.txt"]);
     t.git(&["commit", "-qm", "owner work"]);
-    std::fs::write(t.ctl(), "exit 1\nfail S.Works\n").unwrap();
+    std::fs::write(t.ctl(), "redwith s.txt S.Works\n").unwrap();
     std::fs::write(&go, "").unwrap();
     let o = common::wait(tick);
     assert_eq!(o.code, 0, "{}", o.stdout);
-    assert_eq!(t.gate_calls().len(), 2, "gated again on the new main");
+    // Gated again on the new main; then that main itself, which aiq had
+    // never gated, and which passes.
+    let gates = t.gate_calls();
+    assert_eq!(gates.len(), 3, "{gates:?}");
+    assert!(gates[2].starts_with(&format!("head={}", t.main_sha())));
     assert_eq!(t.events(&id, "gate", "green").len(), 1);
     for _ in 0..3 {
         t.aiq_cfg(&["tick"]);

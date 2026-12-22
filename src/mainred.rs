@@ -2,7 +2,9 @@
 //! gate fails the same way as a recent one of a different issue (the same
 //! test outside both changes, or, with no failed test, the same failing
 //! step and error text on the same main), aiq gates main's own tree,
-//! never from the cache. If main is red:
+//! never from the cache. A red that would be charged while main's tree has
+//! no green gate (someone else moved main) asks the same of main at once
+//! ([`unproven`]). If main is red:
 //!
 //! - the issue is not charged (it waits in review);
 //! - main's tree passed a gate before: nothing in it changed, so the
@@ -14,10 +16,11 @@
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
-use crate::db;
+use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events;
 use crate::{git, jobs};
+use rusqlite::params;
 use serde_json::{Value, json};
 
 const RED: &str = "main_red";
@@ -113,7 +116,7 @@ pub fn gate_main(
     main: &str,
     fresh: bool,
     cited: &[String],
-) -> Result<std::result::Result<Option<Vec<String>>, String>> {
+) -> Result<std::result::Result<Option<MainRed>, String>> {
     let tree = tree_of(repo, main)?;
     let t = jobs::Tree {
         id: "main",
@@ -128,8 +131,52 @@ pub fn gate_main(
     Ok(match jobs::gate_tree(repo, cfg, &t)? {
         jobs::Outcome::Green { .. } => Ok(None),
         jobs::Outcome::Waiting(why) => Err(why),
-        _ => Ok(Some(failed_of(repo, &tree)?)),
+        jobs::Outcome::Red { diag, failed, .. } => Ok(Some(MainRed {
+            tests: failed,
+            sig: crate::batch::red_sig(&diag),
+        })),
+        _ => Ok(Some(MainRed {
+            tests: failed_of(repo, &tree)?,
+            sig: String::new(),
+        })),
     })
+}
+
+/// Main's own red: its failed tests, and its step and error text folded.
+pub struct MainRed {
+    pub tests: Vec<String>,
+    sig: String,
+}
+
+impl MainRed {
+    /// Whether it is the red a branch met: a test in common, or, when
+    /// neither names a test, the same step and error text.
+    fn same(&self, failed: &[String], sig: &str) -> bool {
+        failed.iter().any(|t| self.tests.contains(t))
+            || (failed.is_empty() && self.tests.is_empty() && !sig.is_empty() && self.sig == sig)
+    }
+}
+
+/// The kv key of the main tree gated for a first red, so one tree is gated
+/// for it once.
+const TRIED: &str = "main_tried";
+
+/// Whether main's tree was never seen green while an earlier gate of the
+/// project was: aiq publishes only gated trees, so someone else moved main
+/// and may have broken it.
+fn unproven(repo: &Repo, tree: &str) -> Result<bool> {
+    if kv(repo, TRIED)? == tree || was_green(repo, tree)? {
+        return Ok(false);
+    }
+    let c = db::open()?;
+    let greens: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM gates WHERE project = ?1 AND result = 'green'",
+            params![repo.project],
+            |r| r.get(0),
+        )
+        .db()?;
+    Ok(greens > 0)
 }
 
 /// Recent single-issue reds kept for comparing (newest last).
@@ -145,7 +192,8 @@ const PROVEN_MS: i64 = 2 * 3_600_000;
 /// failure names a file the change touched (`explained`) is the branch's:
 /// it is never compared with another (two branches each adding a file a
 /// tree-wide test refuses, 2026-12-07). `sig` is the red's step and error
-/// text, folded ([`crate::redgate::signature`]).
+/// text, folded ([`crate::redgate::signature`]). `charged`: the red would
+/// be the branch's, now or on its next repeat.
 #[allow(clippy::too_many_arguments)]
 pub fn after_red(
     ait: &Ait,
@@ -156,6 +204,7 @@ pub fn after_red(
     main: &str,
     tree: &str,
     explained: bool,
+    charged: bool,
     sig: &str,
 ) -> Result<Option<String>> {
     let failed = if explained {
@@ -207,8 +256,15 @@ pub fn after_red(
             && prev["sig"] == sig
             && prev["main"] == main;
     }
-    if shared.is_empty() && !same_sig {
-        return Ok(None);
+    let main_tree = tree_of(repo, main)?;
+    let matched = !shared.is_empty() || same_sig;
+    if !matched {
+        // Nothing to compare: main is asked only when it was never proven.
+        let comparable = !failed.is_empty() || !sig.is_empty();
+        if !charged || !comparable || !unproven(repo, &main_tree)? {
+            return Ok(None);
+        }
+        shared = failed.clone();
     }
     // Main gated green afresh lately at this commit: not gated again for
     // every red that matches (a flaky test would cost a full gate each).
@@ -220,10 +276,14 @@ pub fn after_red(
     {
         return Ok(None);
     }
-    let main_tree = tree_of(repo, main)?;
     let green_before = was_green(repo, &main_tree)?;
     let tests = match gate_main(repo, cfg, main, true, &shared)? {
-        Ok(Some(tests)) => tests,
+        // Red another way (a flake, say) proves nothing about this red.
+        Ok(Some(red)) if !matched && !red.same(&failed, sig) => {
+            set(repo, TRIED, &json!(main_tree))?;
+            return Ok(None);
+        }
+        Ok(Some(red)) => red.tests,
         Ok(None) => {
             let at = crate::events::now_i64();
             set(repo, PROVEN, &json!({"main": main, "at": at}))?;
@@ -329,7 +389,7 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
                 events::append(repo, None, "main", "green", json!({"sha": main}))?;
                 return Ok(None);
             }
-            Ok(Some(tests)) => {
+            Ok(Some(MainRed { tests, .. })) => {
                 red["sha"] = json!(main);
                 if !tests.is_empty() {
                     red["tests"] = json!(tests);

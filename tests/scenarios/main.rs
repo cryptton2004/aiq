@@ -27,6 +27,7 @@ mod install;
 mod integrate;
 mod machine_red;
 mod memo;
+mod outside_push;
 mod pinned_ait;
 mod prepare;
 mod proof_rules;

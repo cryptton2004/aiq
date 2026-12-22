@@ -887,7 +887,11 @@ down, a disk is full):
   every 15 minutes, doubling to an hour; the first green lifts the hold
   and gating resumes by itself.
 
-The issue whose red came first was already charged; that charge stays.
+aiq gates main itself when a red looks like main's: a second issue fails the
+same way, or a red would be charged while main's tree has no green gate of
+its own (someone pushed to main outside aiq). The second case costs one gate
+per main tree, and none while only aiq moves main. A main that is green, or
+red in another way, leaves the red with its branch.
 
 If main is red and its tree never passed:
 

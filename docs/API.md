@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown", "broken-merge-proof"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown", "broken-merge-proof", "unproven-main"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -101,6 +101,7 @@ listed:
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
 | `capacity-shown` | the dashboard shows the slots a project may use now (its `workers` lowered by the machine-wide cap, fair share and agents' slots) and the scheduler's own reasons: Builders tile note names the binding limit, `/work` has `capacity` and queue entries carry the last tick's `reason`, `/settings` has `machine_cap` and `workers_warning`, action `machine_workers` |
 | `broken-merge-proof` | cause `broken-merge` needs a `BROKEN: <file>: <error>` line naming an existing file; any other such line is `unproven` in the `refine` `resolved` event, and the merge is gated |
+| `unproven-main` | a red that would be charged while main's tree has no green gate gates main first; a main that is red the same way takes the red |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -299,6 +300,8 @@ part of the contract yet.
 - **2026-12-22, api 1 (latest)**: fixes to blame and waiting.
   `broken-merge` needs a named file and error; the `refine` `resolved` event
   gains `unproven` (text or null) (feature `broken-merge-proof`).
+  Main is gated before a branch is charged when main's tree was never gated
+  green (`unproven-main`).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

@@ -121,7 +121,7 @@ fn flake_regate(repo: &Repo, ids: &[String], tree: &str, tests: &[String]) -> Re
 }
 
 /// A red's step and error text, folded, for comparing with other issues'.
-fn red_sig(d: &crate::redgate::Diagnosis) -> String {
+pub fn red_sig(d: &crate::redgate::Diagnosis) -> String {
     let step = d.step.clone().unwrap_or_default();
     if step.is_empty() && d.errors.is_empty() {
         return String::new();
@@ -325,6 +325,10 @@ fn rounds(
                     &main,
                     &last.tree,
                     explained,
+                    matches!(
+                        class,
+                        crate::redgate::Class::Branch | crate::redgate::Class::Suspect(..)
+                    ),
                     &red_sig(&diag),
                 )? {
                     // Main itself is red: nobody is charged, and the rest waits.
