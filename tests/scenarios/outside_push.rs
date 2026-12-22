@@ -69,3 +69,59 @@ fn a_main_red_another_way_does_not_excuse_the_branch() {
     assert_eq!(row(&o, &b)["cause"], "gate-red", "{}", o.stdout);
     assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
 }
+
+#[test]
+fn two_branches_failing_alike_are_not_excused_by_another_red_of_main() {
+    // Two issues fail the same test, so main is gated; it fails only a
+    // different test, which excuses neither.
+    let t = T::tenant("twoalike");
+    std::fs::write(
+        t.ctl(),
+        "redwith mark.txt Door.Works\nredunless mark.txt Window.Opens\n",
+    )
+    .unwrap();
+    let (a, _) = t.reviewed("One", &[("mark.txt", "1\n")], &["test:A.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &a)["cause"], "gate-red", "{}", o.stdout);
+    let (b, _) = t.reviewed("Two", &[("mark.txt", "2\n")], &["test:B.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &b)["cause"], "gate-red", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), 3, "One, Two, main");
+    assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
+}
+
+#[test]
+fn a_branchs_own_failure_is_charged_once_main_is_repaired() {
+    let (t, b) = pushed(
+        "pushmixed",
+        "redwith pushed.txt Docs.AreSigned\nredwith second.txt B.Works\n",
+    );
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &b)["state"], "waiting", "{}", o.stdout);
+    t.git(&["rm", "-q", "pushed.txt"]);
+    t.git(&["commit", "-qm", "take the change back"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let r = row(&o, &b);
+    assert_eq!(r["cause"], "gate-red", "{}", o.stdout);
+    let why = r["reason"].as_str().unwrap_or("");
+    assert!(why.contains("B.Works") && !why.contains("Docs"), "{why}");
+}
+
+#[test]
+fn machine_trouble_in_mains_gate_blames_nobody() {
+    let (t, b) = pushed(
+        "pushmachine",
+        "redwith second.txt B.Works\nmachineunless second.txt the database did not start\n",
+    );
+    for _ in 0..2 {
+        let o = t.aiq_cfg(&["tick"]);
+        let r = row(&o, &b);
+        assert_eq!(r["state"], "waiting", "{}", o.stdout);
+        let why = r["reason"].as_str().unwrap_or("");
+        assert!(why.contains("machine trouble"), "{why}");
+    }
+    assert_eq!(t.gate_calls().len(), 3, "main waits before its next gate");
+    assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
+    let bugs = t.ait_ok(&["list", "--type", "bug"])["issues"].to_string();
+    assert_eq!(bugs, "[]");
+}

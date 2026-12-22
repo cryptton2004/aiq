@@ -244,9 +244,6 @@ fn rounds(
             rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
             break;
         }
-        if let jobs::Outcome::Red { failed, .. } = &outcome {
-            crate::flaky::bug::after_red(ait, repo, cfg, failed)?;
-        }
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
             // Only known-flaky tests failed (after the gate's own rerun): no
             // member is to blame, so splitting only multiplies gates. The
@@ -258,6 +255,7 @@ fn rounds(
             } = &outcome
                 && flake_regate(repo, &ids, &last.tree, tests)?
             {
+                crate::flaky::bug::after_red(ait, repo, cfg, tests)?;
                 let mut again: Vec<&Member> = links.iter().map(|l| l.m).collect();
                 again.append(&mut todo);
                 todo = again;
@@ -319,6 +317,21 @@ fn rounds(
                 diag,
             } => {
                 let m = last.m;
+                // The same tests failed on an earlier real run of this same
+                // change: no second free retry (crate::repro).
+                let one = [m.id.clone()];
+                if class != crate::redgate::Class::Branch
+                    && crate::repro::eligible(&class)
+                    && crate::redgate::others(&diag, &one).is_none()
+                    && crate::repro::again(repo, &m.id, &m.auth.tip, &failed)?
+                {
+                    msg = format!(
+                        "the same tests failed again on the same commit of {} ({}): {msg}",
+                        m.id,
+                        failed.join(", ")
+                    );
+                    class = crate::redgate::Class::Branch;
+                }
                 if let Some(why) = crate::mainred::after_red(
                     ait,
                     repo,
@@ -339,21 +352,8 @@ fn rounds(
                     rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
                     break;
                 }
-                // The same tests failed on an earlier real run of this same
-                // change: no second free retry (crate::repro).
-                let one = [m.id.clone()];
-                if class != crate::redgate::Class::Branch
-                    && crate::repro::eligible(&class)
-                    && crate::redgate::others(&diag, &one).is_none()
-                    && crate::repro::again(repo, &m.id, &m.auth.tip, &failed)?
-                {
-                    msg = format!(
-                        "the same tests failed again on the same commit of {} ({}): {msg}",
-                        m.id,
-                        failed.join(", ")
-                    );
-                    class = crate::redgate::Class::Branch;
-                }
+                // Main is not to blame, so a flaky test here is a flake.
+                crate::flaky::bug::after_red(ait, repo, cfg, &failed)?;
                 let tip = [(m.id.clone(), m.auth.tip.clone())];
                 crate::repro::seen(repo, &tip, &failed, &class)?;
                 if class != crate::redgate::Class::Branch

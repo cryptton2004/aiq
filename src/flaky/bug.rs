@@ -17,27 +17,24 @@ use serde_json::{Map, Value, json};
 /// kv key: `{test: {"bug", "at"}}`, the last bug raised for each test.
 const KEY: &str = "flaky_bugs";
 const DAYS: i64 = 7;
-/// Open bugs whose text is read for the test's name, at most.
-const READ: usize = 50;
 const OPEN: &str = "idea,planned,ready,blocked,decision,in_review";
 
-/// After a red gate that failed `failed`: each of them that is known flaky
-/// (or broken) and has failed `flaky_bug_reds` gates gets its open bug
-/// raised to P1, or a new one. Its own error is logged, never the gate's.
+/// After a red gate that failed `failed` and was not main's: each of them
+/// that is known flaky (failed, then passed on one tree) and has failed
+/// `flaky_bug_reds` gates of separate changes gets its open bug raised to
+/// P1, or a new one. An error is logged and ends only its own test.
 pub fn after_red(ait: &Ait, repo: &Repo, cfg: &Config, failed: &[String]) -> Result<()> {
-    crate::isolate::step(repo, "flaky-bug", || {
-        let most = cfg.num("flaky_bug_reds")? as usize;
-        if most == 0 || failed.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut known = crate::measures::flaky_tests(&repo.project)?;
-        known.extend(crate::broken::known(&repo.project)?);
-        for test in failed.iter().filter(|t| known.contains(t)) {
-            one(ait, repo, cfg, test, most)?;
-        }
-        Ok(Vec::new())
-    })
-    .map(|_| ())
+    let most = cfg.num("flaky_bug_reds")? as usize;
+    if most == 0 || failed.is_empty() {
+        return Ok(());
+    }
+    let known = crate::measures::flaky_tests(&repo.project)?;
+    for test in failed.iter().filter(|t| known.contains(t)) {
+        crate::isolate::step(repo, "flaky-bug", || {
+            one(ait, repo, cfg, test, most).map(|()| Vec::new())
+        })?;
+    }
+    Ok(())
 }
 
 fn one(ait: &Ait, repo: &Repo, cfg: &Config, test: &str, most: usize) -> Result<()> {
@@ -57,24 +54,30 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, test: &str, most: usize) -> Result<
             .find_map(|k| crate::stalls::iso_ms(issue[*k].as_str()?));
         from = from.max(closed.unwrap_or(0));
     }
-    let runs = reds(repo, test, from)?;
-    let (n, apart) = crate::broken::count(&runs, test);
-    if n < most || !apart {
+    let n = separate(&reds(repo, test, from)?);
+    if n < most {
         return Ok(());
     }
     let (bug, to) = match named(ait, test)? {
+        // Someone has it: looked at again after a later red.
+        Some(i) if !i["claim"].is_null() => return Ok(()),
         Some(i) => {
             let id = i["id"].as_str().unwrap_or("").to_string();
-            let urgent = matches!(i["priority"].as_str(), Some("P0" | "P1"));
-            if !urgent && i["claim"].is_null() {
+            if matches!(i["priority"].as_str(), Some("P0" | "P1")) {
+                (id, None)
+            } else {
                 ait.call(&["edit", &id, "--priority", "P1"])?;
+                (id, Some("raised"))
             }
-            (id, "raised")
         }
-        None => (file(ait, cfg, test, n)?, "filed"),
+        None => (file(ait, cfg, test, n)?, Some("filed")),
     };
     kept.insert(test.to_string(), json!({"bug": bug, "at": now_i64()}));
     db::kv_set(&c, &repo.project, KEY, &Value::Object(kept).to_string())?;
+    let Some(to) = to else { return Ok(()) };
+    if to == "filed" {
+        ait.note(&bug, "origin: aiq flaky-test")?;
+    }
     events::append(
         repo,
         Some(&bug),
@@ -84,9 +87,23 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, test: &str, most: usize) -> Result<
     )
 }
 
+/// How many of `runs` (each its issues) share no issue with one counted
+/// before: a change gated again is one change, and a gate of main none.
+fn separate(runs: &[Vec<String>]) -> usize {
+    let mut seen: Vec<&String> = Vec::new();
+    let mut n = 0;
+    for run in runs {
+        if !run.is_empty() && !run.iter().any(|i| seen.contains(&i)) {
+            n += 1;
+            seen.extend(run);
+        }
+    }
+    n
+}
+
 /// The real red gates since `from` that failed `test` and were not blamed
 /// on the change or the machine.
-fn reds(repo: &Repo, test: &str, from: i64) -> Result<Vec<crate::broken::Run>> {
+fn reds(repo: &Repo, test: &str, from: i64) -> Result<Vec<Vec<String>>> {
     let c = db::open()?;
     let mut st = c
         .prepare(
@@ -105,27 +122,19 @@ fn reds(repo: &Repo, test: &str, from: i64) -> Result<Vec<crate::broken::Run>> {
         .into_iter()
         .flatten()
         .filter_map(|m| serde_json::from_str::<Vec<String>>(&m).ok())
-        .map(|m| (m, vec![test.to_string()]))
         .collect())
 }
 
-/// The open bug that names `test`: in its title, else in its text.
+/// The open bug whose title names `test`. A mention in a bug's text is not
+/// enough: that bug may be about something else.
 fn named(ait: &Ait, test: &str) -> Result<Option<Value>> {
     let v = ait.call(&["list", "--type", "bug", "--state", OPEN, "--limit", "1000"])?;
-    let bugs = v["issues"].as_array().cloned().unwrap_or_default();
-    if let Some(i) = bugs
-        .iter()
+    Ok(v["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .find(|i| names(i["title"].as_str().unwrap_or(""), test))
-    {
-        return Ok(Some(i.clone()));
-    }
-    for i in bugs.iter().take(READ) {
-        let show = ait.show(i["id"].as_str().unwrap_or(""))?;
-        if names(show["issue"]["body"].as_str().unwrap_or(""), test) {
-            return Ok(Some(i.clone()));
-        }
-    }
-    Ok(None)
+        .cloned())
 }
 
 /// Whether `text` holds `test` as a whole name, not inside a longer one.
@@ -148,8 +157,8 @@ fn file(ait: &Ait, cfg: &Config, test: &str, n: usize) -> Result<String> {
         "P1",
         "--body",
         &format!(
-            "{test} fails and then passes on the same code: it turned {n} gates red in the last \
-             {DAYS} days, on changes that share nothing. Find why its result varies and fix that, \
+            "{test} fails and then passes on the same code: it turned the gates of {n} \
+             separate changes red in the last {DAYS} days. Find why its result varies and fix that, \
              in the test or in the code it runs. Removing, skipping or loosening the test is not \
              a fix."
         ),
@@ -158,14 +167,24 @@ fn file(ait: &Ait, cfg: &Config, test: &str, n: usize) -> Result<String> {
         "--state",
         "ready",
     ])?;
-    let id = bug["issue"]["id"].as_str().unwrap_or("").to_string();
-    ait.note(&id, "origin: aiq flaky-test")?;
-    Ok(id)
+    Ok(bug["issue"]["id"].as_str().unwrap_or("").to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::names;
+    use super::{names, separate};
+
+    #[test]
+    fn only_separate_changes_count() {
+        let runs = |l: &[&[&str]]| -> Vec<Vec<String>> {
+            l.iter()
+                .map(|r| r.iter().map(|i| i.to_string()).collect())
+                .collect()
+        };
+        assert_eq!(separate(&runs(&[&["A"], &["A"], &["B"]])), 2);
+        assert_eq!(separate(&runs(&[&["A"], &[], &["B", "C"], &["C"]])), 2);
+        assert_eq!(separate(&runs(&[&["A"], &["B"], &["C"]])), 3);
+    }
 
     #[test]
     fn a_bug_names_a_test_only_by_its_whole_name() {

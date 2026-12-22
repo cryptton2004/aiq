@@ -85,13 +85,17 @@ fn failed_reviews(rows: &[Value]) -> Value {
 }
 
 /// Why the unclaimed review `id` has not started, from `said` ([`current`]).
+/// It is the last tick's word: a cause fixed since shows until the next.
 pub fn review_reason(said: &std::result::Result<Value, String>, id: &str) -> String {
     match said {
         Err(stale) => stale.clone(),
         Ok(d) => d["reviews"][id]
             .as_str()
-            .map(|e| format!("starting it failed: {e}"))
-            .or_else(|| d["review_idle"].as_str().map(str::to_string))
+            .map(|e| format!("at the last scheduling tick, starting it failed: {e}"))
+            .or_else(|| {
+                let why = d["review_idle"].as_str()?;
+                Some(format!("at the last scheduling tick: {why}"))
+            })
             .unwrap_or_else(|| "the next scheduling tick takes it".to_string()),
     }
 }
@@ -147,9 +151,12 @@ mod tests {
             "review_idle": super::review_idle(&rows)}));
         assert_eq!(
             super::review_reason(&said, "APP-3"),
-            "starting it failed: engine.x is not set"
+            "at the last scheduling tick, starting it failed: engine.x is not set"
         );
-        assert_eq!(super::review_reason(&said, "APP-4"), "peak hours");
+        assert_eq!(
+            super::review_reason(&said, "APP-4"),
+            "at the last scheduling tick: peak hours"
+        );
         // A build's own hold says nothing about reviews.
         assert_eq!(
             super::review_idle(&[json!({"state": "idle", "reason": "breaker open"})]),

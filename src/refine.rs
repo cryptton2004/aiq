@@ -458,9 +458,11 @@ fn finish(
     }
     let wider = outside(&dir, d["marked"].as_str().unwrap_or(""), &merged, &paths)?;
     let result = d["engine_result"]["result"].as_str().unwrap_or("");
+    // A file, not a folder (an empty path is the root folder).
     let in_a_tree = |file: &str| {
         [merged.as_str(), tip, main].iter().any(|c| {
-            git::run(&repo.root, &["cat-file", "-e", &format!("{c}:{file}")]).is_ok_and(|r| r.ok)
+            git::ok(&repo.root, &["cat-file", "-t", &format!("{c}:{file}")])
+                .is_ok_and(|t| t.trim() == "blob")
         })
     };
     if let Some(said) = broken::proven(result, in_a_tree) {

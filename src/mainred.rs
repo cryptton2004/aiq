@@ -19,6 +19,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events;
+use crate::redgate::Class;
 use crate::{git, jobs};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -131,21 +132,27 @@ pub fn gate_main(
     Ok(match jobs::gate_tree(repo, cfg, &t)? {
         jobs::Outcome::Green { .. } => Ok(None),
         jobs::Outcome::Waiting(why) => Err(why),
-        jobs::Outcome::Red { diag, failed, .. } => Ok(Some(MainRed {
+        // The gate did not run: main's state is not known.
+        jobs::Outcome::EvidenceFailed(why) => Err(why),
+        jobs::Outcome::Red {
+            diag,
+            failed,
+            class,
+            ..
+        } => Ok(Some(MainRed {
             tests: failed,
             sig: crate::batch::red_sig(&diag),
-        })),
-        _ => Ok(Some(MainRed {
-            tests: failed_of(repo, &tree)?,
-            sig: String::new(),
+            class,
         })),
     })
 }
 
-/// Main's own red: its failed tests, and its step and error text folded.
+/// Main's own red: its failed tests, its step and error text folded, and
+/// whose fault it was.
 pub struct MainRed {
     pub tests: Vec<String>,
     sig: String,
+    class: Class,
 }
 
 impl MainRed {
@@ -155,28 +162,48 @@ impl MainRed {
         failed.iter().any(|t| self.tests.contains(t))
             || (failed.is_empty() && self.tests.is_empty() && !sig.is_empty() && self.sig == sig)
     }
+
+    /// The machine failed, so the red says nothing about main's code.
+    fn machine(&self) -> bool {
+        matches!(
+            self.class,
+            Class::Environment(_) | Class::Hung | Class::TimedOut(_) | Class::Others(_)
+        )
+    }
 }
 
-/// The kv key of the main tree gated for a first red, so one tree is gated
-/// for it once.
+/// kv `{tree, at}`: the main tree that was last red in another way than the
+/// red it was gated for. A first red never gates it again; a second issue's
+/// matching red does after [`PROVEN_MS`].
 const TRIED: &str = "main_tried";
+/// kv `{tree, at, why}`: main's gate hit machine trouble. Reds that would
+/// ask main again wait [`MACHINE_MS`] first.
+const TROUBLE: &str = "main_trouble";
+const MACHINE_MS: i64 = 15 * 60_000;
 
-/// Whether main's tree was never seen green while an earlier gate of the
-/// project was: aiq publishes only gated trees, so someone else moved main
-/// and may have broken it.
+/// Whether kv `v` is about `tree` and younger than `ms`.
+fn fresh(v: &Value, tree: &str, ms: i64) -> bool {
+    v["tree"] == tree
+        && v["at"]
+            .as_i64()
+            .is_some_and(|at| crate::events::now_i64() - at < ms)
+}
+
+/// Whether main's tree was never seen green though aiq has published: aiq
+/// publishes only gated trees, so someone else moved main and may have
+/// broken it.
 fn unproven(repo: &Repo, tree: &str) -> Result<bool> {
-    if kv(repo, TRIED)? == tree || was_green(repo, tree)? {
+    if kv(repo, TRIED)?["tree"] == tree || was_green(repo, tree)? {
         return Ok(false);
     }
     let c = db::open()?;
-    let greens: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM gates WHERE project = ?1 AND result = 'green'",
-            params![repo.project],
-            |r| r.get(0),
-        )
-        .db()?;
-    Ok(greens > 0)
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE project = ?1
+         AND kind = 'publish' AND to_state = 'published')",
+        params![repo.project],
+        |r| r.get(0),
+    )
+    .db()
 }
 
 /// Recent single-issue reds kept for comparing (newest last).
@@ -276,11 +303,42 @@ pub fn after_red(
     {
         return Ok(None);
     }
+    if fresh(&kv(repo, TRIED)?, &main_tree, PROVEN_MS) {
+        return Ok(None);
+    }
+    let trouble = kv(repo, TROUBLE)?;
+    if fresh(&trouble, &main_tree, MACHINE_MS) {
+        set(repo, LAST, &before)?;
+        return Ok(Some(trouble["why"].as_str().unwrap_or("").to_string()));
+    }
     let green_before = was_green(repo, &main_tree)?;
     let tests = match gate_main(repo, cfg, main, true, &shared)? {
-        // Red another way (a flake, say) proves nothing about this red.
-        Ok(Some(red)) if !matched && !red.same(&failed, sig) => {
-            set(repo, TRIED, &json!(main_tree))?;
+        // The machine failed on a tree never seen green: main may be fine,
+        // so there is no bug to file and nobody to charge yet.
+        Ok(Some(red)) if red.machine() && !green_before => {
+            let why = format!(
+                "main was gated to see whether this red is its own, and that gate hit machine \
+                 trouble ({}); not charged; main is gated again in {} min",
+                crate::redgate::class_name(&red.class),
+                MACHINE_MS / 60_000
+            );
+            let at = crate::events::now_i64();
+            set(
+                repo,
+                TROUBLE,
+                &json!({"tree": main_tree, "at": at, "why": why}),
+            )?;
+            set(repo, LAST, &before)?;
+            return Ok(Some(why));
+        }
+        // Red another way, or only a known flake: that proves nothing about
+        // this red.
+        Ok(Some(red))
+            if !red.machine()
+                && (matches!(red.class, Class::Flake(..)) || !red.same(&shared, sig)) =>
+        {
+            let at = crate::events::now_i64();
+            set(repo, TRIED, &json!({"tree": main_tree, "at": at}))?;
             return Ok(None);
         }
         Ok(Some(red)) => red.tests,

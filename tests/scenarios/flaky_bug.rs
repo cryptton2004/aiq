@@ -71,13 +71,11 @@ fn an_open_bug_that_names_the_test_is_raised_instead() {
     let mine = t.ait_ok(&[
         "add",
         "BUG",
-        "The door sometimes sticks",
+        "Door.Works sometimes sticks",
         "--type",
         "bug",
         "--priority",
         "P3",
-        "--body",
-        "Seen in Door.Works on slow machines.",
         "--state",
         "planned",
     ])["issue"]["id"]
@@ -91,6 +89,34 @@ fn an_open_bug_that_names_the_test_is_raised_instead() {
     assert_eq!(b[0]["id"], mine.as_str());
     assert_eq!(b[0]["priority"], "P1");
     assert_eq!(b[0]["state"], "planned", "its state stays the owner's");
+}
+
+#[test]
+fn a_bug_that_only_mentions_the_test_is_left_alone() {
+    let t = T::tenant("flakymention");
+    two_reds(&t);
+    let other = t.ait_ok(&[
+        "add",
+        "BUG",
+        "The window sticks",
+        "--type",
+        "bug",
+        "--priority",
+        "P3",
+        "--body",
+        "Door.Works passes, so it is not the door.",
+        "--state",
+        "planned",
+    ])["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.reviewed("A", &[("a1.txt", "a\n")], &["test:A.Works"]);
+    t.aiq_cfg(&["tick"]);
+    let b = bugs(&t);
+    assert_eq!(b.len(), 2, "{b:?}");
+    let mine = b.iter().find(|i| i["id"] == other.as_str()).unwrap();
+    assert_eq!(mine["priority"], "P3");
 }
 
 #[test]

@@ -56,14 +56,28 @@ fn open_reviews(ait: &Ait) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Starts up to `slots` reviews. One that fails to start takes no slot;
-/// a row says so when reviews wait only for a slot.
+/// Reviews that may fail to start in one tick: past it the cause is shared
+/// (an engine's setting, say), and trying every other one only costs time.
+const FAILED_STARTS: usize = 10;
+
+/// Starts up to `slots` reviews. One that fails to start takes no slot,
+/// unless its worker did start; a row says so when reviews wait only for a
+/// slot.
 pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
     let mut rows: Vec<Value> = Vec::new();
+    let from = crate::events::now_i64();
+    let (mut started, mut failed) = (0, 0);
     for rev in open_reviews(ait)? {
-        if rows.iter().filter(|r| r["state"] == "started").count() >= slots {
+        if started >= slots {
             rows.push(json!({"state": "idle", "stage": "review",
-                "reason": "every free worker slot is taken; reviews start first when one frees up"}));
+                "reason": "no worker slot is free for a review; reviews start first when one is"}));
+            break;
+        }
+        if failed >= FAILED_STARTS {
+            rows.push(
+                json!({"state": "idle", "stage": "review", "reason": format!(
+                "{failed} reviews failed to start in this tick, so the rest were not tried")}),
+            );
             break;
         }
         let parent = rev["parent"].as_str().unwrap_or("");
@@ -75,6 +89,15 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             }
             launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()).map(Some)
         })?;
+        match row.as_ref().map(|r| r["state"] == "error") {
+            Some(true) => {
+                // It may have failed after its worker started.
+                failed += 1;
+                started = crate::isolate::started_since(repo, "verify", from)?;
+            }
+            Some(false) => started += 1,
+            None => {}
+        }
         rows.extend(row);
     }
     Ok(rows)
