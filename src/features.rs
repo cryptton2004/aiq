@@ -111,4 +111,5 @@ pub const FEATURES: &[&str] = &[
     "review-wait-reason",
     "flaky-bug",
     "console-colours",
+    "review-kinds",
 ];

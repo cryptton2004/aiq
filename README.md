@@ -97,10 +97,12 @@ gate, workers, and a smoke test.
    (`review_rounds`, default 2) waits for you instead of another build,
    except that findings only about comments or docs get one more
    automatic round first.
-   A reviewer's point that breaks nothing (style, naming, a smaller
-   improvement) is a `followup:` line: it never blocks the merge. Waits
-   on me puts each such point to you, one at a time: file it as an issue,
-   later, or drop it. Points never count as open items or pause builds.
+   What a reviewer notices beyond that never blocks the merge, and it
+   says which kind it is. Wrong behaviour goes to Waits on me: file it as
+   an issue, later, or drop it. A promise of the parent issue that does
+   not hold yet keeps the parent open: aiq files one issue to check it
+   before the parent could close. Tidying is stored and never asked.
+   These points never count as open items or pause builds.
    A worker lost to a crash, a reboot or an aiq update is restarted
    without charging the work, and parked as an aiq fault after
    `fault_retries`. An error on one finished job never stops the tick:

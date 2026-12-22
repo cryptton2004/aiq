@@ -65,6 +65,7 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
             .flatten()
             .any(|p| p["id"] == *id && p["state"] == "in_review")
     };
+    let holding = crate::points::gaps::holding(repo)?;
     let mut issues = Vec::new();
     for i in list["issues"].as_array().into_iter().flatten() {
         let id = i["id"].as_str().unwrap_or("");
@@ -109,6 +110,9 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
                 "held by {}",
                 i["claim"]["session"].as_str().unwrap_or("someone")
             ));
+        }
+        if let Some(n) = holding.get(id) {
+            chips.push(format!("kept open: {n} promise(s) to check"));
         }
         let shown = if job.is_some() { "running" } else { state };
         issues.push(json!({"id": id, "title": i["title"], "state": shown, "chips": chips,
@@ -271,6 +275,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
                 .map_err(|_| AiqError::usage("\"id\" must be the triage job's number"))?;
             crate::triage_apply::overrule(repo, cfg, job)
         }
+        "point_file_group" => crate::points::file_group(&ait, repo, s(body, "id")?),
         k @ ("point_file" | "point_later" | "point_drop" | "point_noted") => {
             crate::points::answer(&ait, repo, s(body, "id")?, &k["point_".len()..])
         }
@@ -336,6 +341,8 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
         "drop" => {
             let id = s(body, "id")?;
             let why = body["text"].as_str().unwrap_or("dropped by the owner");
+            // Best effort: the sweep files the check issue when this cannot.
+            let _ = crate::points::gaps::before_close(&ait, repo, id);
             me.call(&["state", id, "dropped", "--reason", why, "--force"])?;
             crate::claims::release_dropped(&ait, repo, cfg, id)?;
             owner(repo, id, "dropped", why)?;

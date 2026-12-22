@@ -1757,8 +1757,8 @@ issue is in review is reviewed by a headless worker:
   `review_rules_lines` lines; the facts about 30 words plus at most
   `review_facts_lines` lines.
 - **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
-  `summary:`, `finding: <lens> | <where> | <what>`, `followup: <where> |
-  <what>` and `scope:` lines to the file in `AIQ_VERDICT`. Pass: aiq closes
+  `summary:`, `finding: <lens> | <where> | <what>`, `scope:` and
+  remark lines (`bug:`, `gap:`, `tidy:`, below) to the file in `AIQ_VERDICT`. Pass: aiq closes
   the review as the reviewer (`ait done --ran <model>`; findings are
   noted). Fail (at least one
   finding): the review is dropped and the issue goes back to ready with
@@ -1766,19 +1766,48 @@ issue is in review is reviewed by a headless worker:
   the builder's session with the findings. A `verdict:` line that says
   neither `pass` nor `fail` is no verdict. Rows: `started`, `reviewing`,
   `passed`, `changes requested`.
-- **Points for later never block.** A point that breaks no criterion,
-  test, wiring or rule (style, naming, a smaller improvement) is a
-  `followup:` line, never a finding; when only such points are left the
-  verdict is `pass` (a `fail` that names only `followup:` lines is no
-  verdict, and the review runs again). The `followup:` lines of any
-  verdict, and the `finding:` lines of a passing one, are review points:
-  aiq files nothing itself. Waits on me shows them in "Review points", one
-  at a time (oldest first, "1 of N"), with three answers: **File it as an
-  issue** (`Review point on <ID>: <what>`, state `idea`, discovered from
-  the reviewed issue, `--group auto` on an ait that has it), **Later**
-  (asked again after those waiting then) and **Drop it**. A verdict's
-  points are recorded once, even if its collect is repeated. Points are not open
-  items: they never count toward `needs_you_max` or hold builds.
+- **Remarks never block, and each says what it is.** What breaks no
+  criterion, test, wiring or rule is a remark, not a finding; when only
+  remarks are left the verdict is `pass` (a `fail` that names no finding,
+  or only `none`, is no verdict, and the review runs again). `none`,
+  `n/a`, `-` and an empty text are no remark. aiq records the remarks of
+  every verdict file once, also when the verdict itself cannot be used,
+  and tells the next review of the issue not to repeat them. The brief
+  names the project's own checks (`check.<name>`), so that nobody remarks
+  on what they cover.
+
+  | Line | Means | What aiq does |
+  |---|---|---|
+  | `bug: <where> \| <when> \| <what goes wrong>` | wrong behaviour the criteria do not cover | asks the owner |
+  | `gap: <where> \| <what the parent promises> \| <what is missing>` | the parent issue's outcome will not hold | keeps the parent open |
+  | `tidy: <where> \| <what>` | style, naming, wording, a copy (at most three) | stores it, asks nobody |
+
+  In doubt a remark reaches the owner: a `followup:` line, a passing
+  verdict's `finding:` and a `gap:` with a part missing count as `bug:`.
+- **Bugs wait on the owner, side by side.** Waits on me shows them in
+  "Review points", those about the same issue and file together (at most
+  10), each with its own answers: **File it as an issue** (`Review point
+  on <ID>: <what>`, state `idea`, discovered from the reviewed issue,
+  `--group auto` on an ait that has it), **Later** (asked again after
+  those waiting then) and **Drop it**. **File these together** makes one
+  issue of the ones shown. Points are not open items: they never count
+  toward `needs_you_max` or hold builds. The Bridge counts the remarks put
+  to the owner, per 100 publishes.
+- **A parent never closes quietly over a missing promise.** The review
+  brief shows the parent's outcome (up to 40 lines) and its other issues.
+  Before the parent's last open child is closed (landed, or dropped on the
+  dashboard), aiq files one issue under it, `Check what reviews said is
+  still missing from <ID>`, with a criterion for each gap; it is ready at
+  once and holds the parent open. A worker that finds every promise kept
+  already cites the tests and commits nothing: aiq closes the issue when
+  the green gate of main as it is now passed every cited test (`holds on
+  main at <commit>`); any other proof counts as no commit, as before. A
+  gap goes to the owner instead, as "promise not kept", when the reviewed
+  issue has no parent, the parent's check was filed before, the parent was
+  closed anyway (seen on the next scheduling tick), or ait refused the
+  filing three times (its last child then closes). The gaps of a dropped
+  parent are dropped with it. The Work page shows `kept open: <n>
+  promise(s) to check` on the parent.
 - **When a failed review waits for the owner.** A second failed review is
   a repeat only when it upholds an earlier round's finding: then it is
   blocked at `refuse_blocked_same`, as before. A fail with only new
@@ -1833,7 +1862,7 @@ issue is in review is reviewed by a headless worker:
   a re-review": an earlier finding that still holds fails the change, and
   so does anything the rework broke (a failing criterion, a weakened test,
   unwired code, a broken rule); a new point about code the rework did not
-  touch, or one that breaks none of those, is a `followup:` line, so each
+  touch, or one that breaks none of those, is a remark, so each
   round no longer starts from scratch (one issue took eight builds of
   fresh findings, another four review refusals of new nits).
 - **The owner's rulings.** The brief has "The owner's rulings on this
@@ -2564,6 +2593,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
 | `src/leftovers.rs` | worktrees nothing will come back for: removed each tick, or kept and named |
+| `src/points.rs`, `src/points/gaps.rs` | review remarks by kind: put to the owner, held against the parent, or stored |
 | `src/delegate.rs` | `aiq delegate` and its queue |
 | `src/waits.rs` | a worker's `wait:` on another issue |
 | `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |

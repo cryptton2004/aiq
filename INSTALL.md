@@ -331,10 +331,13 @@ model and an effort: once an engine is set, a tier that names an engine
 you have not set is refused on the dashboard, and one in the config file
 waits for you on Waits on me until you fix it. An issue's second failed review waits for you on Waits on me
 (`review_rounds`, 2 by default; triage never takes it), instead of being
-built a third time. Minor points a review leaves for later never block a
-merge: Waits on me shows them under "Review points", one at a time, with
-File it as an issue, Later and Drop it. They never count toward
-`needs_you_max`.
+built a third time. What a review notices beyond that never blocks a
+merge: wrong behaviour shows on Waits on me under "Review points", with
+File it as an issue, Later and Drop it; a missing promise keeps the parent
+issue open; tidying is only stored. They never count toward
+`needs_you_max`. If your `prompt.verify` tells reviewers to write
+`followup:` lines, change it to `bug:`, `gap:` and `tidy:`: every
+`followup:` still goes to you.
 
 To have reviews hold every change to your project's own rules, write them
 in a file in the repository and set `review_rules = <that file>`. To give

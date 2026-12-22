@@ -3,7 +3,8 @@
 //! except that while the file `SLOWAIT_FLAG` exists a `list` or `next`
 //! first hangs for 60 seconds, the way a stuck tracker call does. With
 //! `SLOWAIT_LOG` set it appends each call's arguments to that file, and
-//! with `SLOWAIT_VERSION` set `version` answers that version itself.
+//! with `SLOWAIT_VERSION` set `version` answers that version itself. An
+//! `add` whose title holds the text `SLOWAIT_REFUSE` is refused for good.
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +26,15 @@ fn main() {
     {
         println!("{{\"api\":1,\"version\":\"{v}\"}}");
         return;
+    }
+    if let Ok(text) = std::env::var("SLOWAIT_REFUSE")
+        && args.first().map(String::as_str) == Some("add")
+        && args.get(2).is_some_and(|t| t.contains(&text))
+    {
+        println!(
+            "{{\"error\":{{\"code\":\"INVALID_INPUT\",\"message\":\"refused by the test\",\"retryable\":false}}}}"
+        );
+        std::process::exit(2);
     }
     let slow = std::env::var("SLOWAIT_FLAG")
         .ok()

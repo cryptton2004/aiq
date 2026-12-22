@@ -137,6 +137,7 @@ pub fn complete(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, merge: &str) -> 
     let show = ait.show(id)?;
     let mut row = json!({"issue": id, "state": "done", "merge": merge});
     if !ait::finished(&show["issue"]) {
+        crate::points::gaps::before_close(ait, repo, id)?;
         let criteria = show["criteria"].as_array().cloned().unwrap_or_default();
         let summary = proof::proof(&criteria, &done_reviews(ait, id)?);
         ait.done(id, &summary).map_err(|e| {

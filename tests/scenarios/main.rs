@@ -38,6 +38,7 @@ mod publish;
 mod red_main_slot;
 mod repro;
 mod restart;
+mod review_kinds;
 mod review_tier;
 mod review_waits;
 mod rework;

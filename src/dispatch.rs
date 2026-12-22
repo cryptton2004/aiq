@@ -31,6 +31,7 @@ use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::launch::{Resume, launch};
+use crate::points::gaps;
 use crate::worker;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -261,6 +262,16 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         Some(w) => w,
         None => match submittable(repo, cfg, j, &show)? {
             Ok(sha) => return submit(ait, &me, repo, cfg, j, &show, &sha),
+            // A check issue main already keeps needs no commit.
+            Err(w) if held && j.code == Some(0) && gaps::unbuilt(repo, cfg, &show, &j.data)? => {
+                match gaps::finish(&me, repo, cfg, j.id, &show)? {
+                    Ok(row) => {
+                        set_state(j.id, "ok")?;
+                        return Ok(row);
+                    }
+                    Err(proof) => format!("{w}; {proof}"),
+                }
+            }
             Err(w) => w,
         },
     };

@@ -317,6 +317,22 @@ part of the contract yet.
   starts and ends with a reset code. `--json`, pipes, files and `run.log`
   are unchanged unless `CLICOLOR_FORCE` is set, which colours piped text
   but never `--json` (`console-colours`).
+  A review verdict's remarks have kinds: `bug:`, `gap:` and `tidy:` lines
+  (feature `review-kinds`). The `review` `point` event gains `class`
+  (`bug`, `gap` or `tidy`; absent on older ones) and, for a gap that keeps
+  its parent open, `holds` (the parent's id); it is also recorded for a
+  verdict that cannot be used. `followups` on `verify` events holds the
+  text of every remark. `waits.points` lists no `tidy` and no held gap; an
+  item gains `class`, `says` and `why` (texts, may be empty), and `points`
+  gains `group` (the points on the same issue and file, the first one
+  included) and, for two or more, `file_group` (`label`, `do`, `id`). New
+  action `point_file_group` (`id`: numbers with commas; answers `{"points",
+  "state": "filed", "issue"}`). New event kind `gap`: `filed` (`issue`,
+  `gaps`), `owner` (`reason`, `gaps`) and `kept` (`job`, `main`). An issue
+  in `/work` may have the chip `kept open: <n> promise(s) to check`. A
+  build of aiq's own check issue may end `done` with no commit.
+  `owner_touches` gains `remarks` and `remarks_per_100` (null when nothing
+  was published).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

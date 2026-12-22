@@ -267,7 +267,7 @@ ${linkPanel(d)}
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
 <div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>
 <div style="margin-top:8px;font-size:12px;font-weight:600;color:${tone(m.tone)}">${esc(m.status)}</div><div class="sub" style="font-size:11px;margin-top:2px">was ${esc(m.was)}</div></div>`).join("")}</div>
-${d.owner_touches ? `<p class="sub" style="margin:10px 0 0" aria-label="Your touches by cause">Your touches: ${d.owner_touches.total}${d.owner_touches.per_publish == null ? " (nothing published)" : ` (${d.owner_touches.per_publish} per publish)`}${d.owner_touches.by_cause.map(c => ` · ${esc(c.cause)} ${c.n}`).join("")}. Not measured: ${esc(d.owner_touches.unmeasured)}.</p>` : ""}</section>
+${d.owner_touches ? `<p class="sub" style="margin:10px 0 0" aria-label="Your touches by cause">Your touches: ${d.owner_touches.total}${d.owner_touches.per_publish == null ? " (nothing published)" : ` (${d.owner_touches.per_publish} per publish)`}${d.owner_touches.by_cause.map(c => ` · ${esc(c.cause)} ${c.n}`).join("")}. Not measured: ${esc(d.owner_touches.unmeasured)}. Review remarks put to you: ${+d.owner_touches.remarks}${d.owner_touches.remarks_per_100 == null ? "" : ` (${d.owner_touches.remarks_per_100} per 100 publishes)`}.</p>` : ""}</section>
 ${lanesPanel(d)}
 <section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time</h2>
 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${ranges()}<input type="text" id="mname" aria-label="Marker name" placeholder="marker name" style="width:150px;padding:6px 10px"><button class="pill" style="border-style:dashed" data-do="marker">+ Marker</button></div></div>
@@ -361,16 +361,22 @@ ${decided(d)}
 ${d.answered.map(e => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(e.at_ms))}</span><span style="color:#C9D1D9">${esc(e.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
 }
 
-// Review points left for later, one at a time (not counted as open).
+// One review point with its own answers.
+function point(p) {
+  return `<div style="display:grid;gap:6px"><div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span style="font-weight:600">${esc(p.headline)}</span>${p.says ? `<span class="chip">${esc(p.says)}</span>` : ""}<span class="sub" style="margin-left:auto">${esc(when(p.at_ms))}</span></div>
+<div class="sub mono">${esc(p.point)}</div>${p.why ? `<div class="sub">${esc(p.why)}</div>` : ""}
+<div style="display:flex;flex-wrap:wrap;gap:8px">${p.options.map(o => `<button class="opt" data-do="${esc(o.do)}" data-id="${esc(o.id)}" data-label="${esc(o.label)}">${esc(o.label)}</button>`).join("")}</div></div>`;
+}
+// Review points: those about one issue and file together (not counted as open).
 function points(d) {
   const p = d.points || {};
   const noted = (p.noted || []).length ? `<div class="sub">Noted for aiq (yours to take to aiq):</div>${p.noted.map(x => `<div class="sub mono">${esc(x.point)}</div>`).join("")}` : "";
   if (!p.waiting) return noted ? `<section class="panel" aria-label="Noted for aiq" style="display:grid;gap:8px"><div class="ph"><h2>Noted for aiq</h2></div>${noted}</section>` : "";
-  return `<section class="panel" aria-label="Review points" style="display:grid;gap:12px"><div class="ph"><h2>Review points</h2><span class="sub">one at a time; not counted as open, never pause builds</span></div>
-<article class="card" style="display:grid;gap:8px"><div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span class="tag">Point 1 of ${+p.waiting}</span><span class="mono" style="color:${C.blue}">${esc(p.id)}</span><span class="sub" style="margin-left:auto">${esc(when(p.at_ms))}</span></div>
-<div style="font-weight:600">${esc(p.headline)}</div><div class="sub mono">${esc(p.point)}</div>
-<div class="sub">${p.kind === "aiq" ? `A planning or retro job says aiq itself should do this${p.id ? " (while planning " + esc(p.id) + ")" : ""}; nothing was filed in the project. Noted: you take it to aiq; Later asks again after the others; Drop forgets it.` : `The review did not block ${esc(p.id)} for it. File it and it becomes an idea discovered from ${esc(p.id)}; Later asks again after the others; Drop forgets it.`}</div>${noted}
-<div style="display:flex;flex-wrap:wrap;gap:8px">${p.options.map(o => `<button class="opt" data-do="${esc(o.do)}" data-id="${esc(o.id)}" data-label="${esc(o.label)}">${esc(o.label)}</button>`).join("")}</div></article></section>`;
+  return `<section class="panel" aria-label="Review points" style="display:grid;gap:12px"><div class="ph"><h2>Review points</h2><span class="sub">wrong behaviour and broken promises only; not counted as open, never pause builds</span></div>
+<article class="card" style="display:grid;gap:8px"><div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span class="tag">${p.group && p.group.length > 1 ? `${p.group.length} of ${+p.waiting}, same file` : `Point 1 of ${+p.waiting}`}</span><span class="mono" style="color:${C.blue}">${esc(p.id)}</span></div>
+${(p.group || [p]).map(point).join("")}
+<div class="sub">${p.kind === "aiq" ? `A planning or retro job says aiq itself should do this${p.id ? " (while planning " + esc(p.id) + ")" : ""}; nothing was filed in the project. Noted: you take it to aiq; Later asks again after the others; Drop forgets it.` : `The review did not block ${esc(p.id)} for this. File it and it becomes an idea discovered from ${esc(p.id)}; Later asks again after the others; Drop forgets it.`}</div>${noted}
+${p.file_group ? `<div><button class="opt" data-do="${esc(p.file_group.do)}" data-id="${esc(p.file_group.id)}" data-label="${esc(p.file_group.label)}">${esc(p.file_group.label)}</button></div>` : ""}</article></section>`;
 }
 
 // Triage's rulings (not counted as open), and decisions-file lines from

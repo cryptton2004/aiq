@@ -312,8 +312,10 @@ pub fn review(
     if let Some(goal) = cfg.values.get("goal") {
         t.push_str(&format!("Project goal: {goal}\n"));
     }
+    let mut promise = String::new();
     if let Some(p) = issue["parent"].as_str() {
         let ps = ait.show(p)?;
+        promise = crate::points::gaps::section(ait, id, &ps)?;
         let pt = ps["issue"]["title"].as_str().unwrap_or("");
         let first = first_line(ps["issue"]["body"].as_str().unwrap_or(""));
         t.push_str(&format!("Parent {p} ({pt}): {first}\n"));
@@ -321,7 +323,9 @@ pub fn review(
     t.push_str("\n## Outcome\n\n");
     let body = issue["body"].as_str().unwrap_or("").trim();
     t.push_str(if body.is_empty() { title } else { body });
-    t.push_str("\n\n## Criteria\n\n");
+    t.push('\n');
+    t.push_str(&promise);
+    t.push_str("\n## Criteria\n\n");
     let crit = integrate::criteria(show);
     for c in &crit {
         t.push_str(&format!(
@@ -342,6 +346,7 @@ pub fn review(
     ));
     t.push_str(&crate::reviewdiff::section(&split, base, tip));
     t.push_str(&crate::review_history::section(repo, cfg, id, tip)?);
+    t.push_str(&crate::points::section(repo, id)?);
     t.push_str(&rulings(cfg, show));
     let tests = proof::cited_tests(&crit);
     if !tests.is_empty() {
@@ -379,6 +384,8 @@ pub fn review(
             "read: <path of each file not shown above, one per line>\n",
         )
     };
+    let remarks = crate::points::LINES;
+    let how = crate::points::how(cfg);
     t.push_str(&format!(
         "\n## What to check\n\n\
          1. Criteria: each criterion holds in this change, and its cited test proves it.\n\
@@ -393,11 +400,9 @@ pub fn review(
          already exists.\n\
          \n## How to finish\n\n\
          Write your verdict to `{}`, one item per line:\n\n\
-         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse{kind}> | <file:line> | <what is wrong>\nfollowup: <file:line> | <what could be better>\nscope: none\n{read}```\n\n\
+         ```\nverdict: pass\nsummary: <one line>\nfinding: <criteria|tests|wired|reuse{kind}> | <file:line> | <what is wrong>\n{remarks}scope: none\n{read}```\n\n\
          Use `verdict: fail` when the change must be reworked; a fail names at least one finding. \
-         A point that breaks no criterion, test, wiring or rule (style, naming, a smaller \
-         improvement) is a `followup:` line, not a finding: it never fails the change (when only \
-         such points are left, the verdict is `pass`), and the owner decides whether to file it. \
+         {how}\n\
          `scope:` says what the diff does beyond the outcome, or `none`. \
          Changes you make in this folder are discarded. Then stop.\n",
         verdict.display()

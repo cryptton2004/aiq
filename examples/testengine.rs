@@ -17,7 +17,7 @@
 //! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (a line added to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass`, `verdict fail <lens> <where>
 //! <text>`, `verdict new <lens> <where> <text>` (a fail that clears every earlier finding the
 //! brief lists and raises a new one) or `verdict followup <where> <text>` (a pass with a point
-//! for later), written to `AIQ_VERDICT`. With `exec` as the first argument it prints
+//! for later) or `verdict lines <line> ;; <line>` (those lines as they are), written to `AIQ_VERDICT`. With `exec` as the first argument it prints
 //! Codex's `codex exec --json` lines instead of stream-json, and with `CODEX_HOME` set
 //! writes Codex's session file naming the model (`--model`'s, else `gpt-session`).
 
@@ -292,6 +292,10 @@ fn main() {
                 // A verdict line that is neither pass nor fail.
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
                 let _ = std::fs::write(to, "verdict: maybe\nsummary: unsure\nscope: none\n");
+            }
+            ["verdict", "lines", text @ ..] => {
+                let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
+                let _ = std::fs::write(to, text.join(" ").replace(" ;; ", "\n") + "\n");
             }
             ["verdict", "followup", at, text @ ..] => {
                 let to = std::env::var("AIQ_VERDICT").unwrap_or_default();
