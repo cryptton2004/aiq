@@ -1,0 +1,177 @@
+//! One bug per flaky test that keeps turning gates red. The retry rules
+//! keep such reds from the changes, but nothing fixed the test, and every
+//! red still cost a gate. Counted from the real gate runs of the last
+//! [`DAYS`]; the bug is built like any other, so nobody is asked.
+
+use crate::ait::Ait;
+use crate::config::{Config, Repo};
+use crate::db::{self, Db};
+use crate::error::Result;
+use crate::events::{self, now_i64};
+use rusqlite::params;
+use serde_json::{Map, Value, json};
+
+/// A bug the owner dropped stays the answer: `finished` is false for it, so
+/// its test gets no second one.
+///
+/// kv key: `{test: {"bug", "at"}}`, the last bug raised for each test.
+const KEY: &str = "flaky_bugs";
+const DAYS: i64 = 7;
+/// Open bugs whose text is read for the test's name, at most.
+const READ: usize = 50;
+const OPEN: &str = "idea,planned,ready,blocked,decision,in_review";
+
+/// After a red gate that failed `failed`: each of them that is known flaky
+/// (or broken) and has failed `flaky_bug_reds` gates gets its open bug
+/// raised to P1, or a new one. Its own error is logged, never the gate's.
+pub fn after_red(ait: &Ait, repo: &Repo, cfg: &Config, failed: &[String]) -> Result<()> {
+    crate::isolate::step(repo, "flaky-bug", || {
+        let most = cfg.num("flaky_bug_reds")? as usize;
+        if most == 0 || failed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut known = crate::measures::flaky_tests(&repo.project)?;
+        known.extend(crate::broken::known(&repo.project)?);
+        for test in failed.iter().filter(|t| known.contains(t)) {
+            one(ait, repo, cfg, test, most)?;
+        }
+        Ok(Vec::new())
+    })
+    .map(|_| ())
+}
+
+fn one(ait: &Ait, repo: &Repo, cfg: &Config, test: &str, most: usize) -> Result<()> {
+    let c = db::open()?;
+    let mut kept: Map<String, Value> = db::kv_get(&c, &repo.project, KEY)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let mut from = now_i64() - DAYS * 86_400_000;
+    if let Some(last) = kept.get(test) {
+        let issue = ait.show(last["bug"].as_str().unwrap_or(""))?["issue"].clone();
+        if !crate::ait::finished(&issue) {
+            return Ok(());
+        }
+        // Only reds after its bug closed say it is still flaky.
+        let closed = ["done_at", "updated_at"]
+            .iter()
+            .find_map(|k| crate::stalls::iso_ms(issue[*k].as_str()?));
+        from = from.max(closed.unwrap_or(0));
+    }
+    let runs = reds(repo, test, from)?;
+    let (n, apart) = crate::broken::count(&runs, test);
+    if n < most || !apart {
+        return Ok(());
+    }
+    let (bug, to) = match named(ait, test)? {
+        Some(i) => {
+            let id = i["id"].as_str().unwrap_or("").to_string();
+            let urgent = matches!(i["priority"].as_str(), Some("P0" | "P1"));
+            if !urgent && i["claim"].is_null() {
+                ait.call(&["edit", &id, "--priority", "P1"])?;
+            }
+            (id, "raised")
+        }
+        None => (file(ait, cfg, test, n)?, "filed"),
+    };
+    kept.insert(test.to_string(), json!({"bug": bug, "at": now_i64()}));
+    db::kv_set(&c, &repo.project, KEY, &Value::Object(kept).to_string())?;
+    events::append(
+        repo,
+        Some(&bug),
+        "flaky-bug",
+        to,
+        json!({"test": test, "reds": n, "days": DAYS}),
+    )
+}
+
+/// The real red gates since `from` that failed `test` and were not blamed
+/// on the change or the machine.
+fn reds(repo: &Repo, test: &str, from: i64) -> Result<Vec<crate::broken::Run>> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT json_extract(data, '$.members') FROM events WHERE project = ?1
+             AND kind = 'gate' AND to_state = 'red' AND at_ms > ?2
+             AND json_extract(data, '$.class') IN ('flake', 'broken', 'suspect')
+             AND EXISTS (SELECT 1 FROM json_each(events.data, '$.failed') WHERE value = ?3)",
+        )
+        .db()?;
+    let rows: Vec<Option<String>> = st
+        .query_map(params![repo.project, from, test], |r| r.get(0))
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    Ok(rows
+        .into_iter()
+        .flatten()
+        .filter_map(|m| serde_json::from_str::<Vec<String>>(&m).ok())
+        .map(|m| (m, vec![test.to_string()]))
+        .collect())
+}
+
+/// The open bug that names `test`: in its title, else in its text.
+fn named(ait: &Ait, test: &str) -> Result<Option<Value>> {
+    let v = ait.call(&["list", "--type", "bug", "--state", OPEN, "--limit", "1000"])?;
+    let bugs = v["issues"].as_array().cloned().unwrap_or_default();
+    if let Some(i) = bugs
+        .iter()
+        .find(|i| names(i["title"].as_str().unwrap_or(""), test))
+    {
+        return Ok(Some(i.clone()));
+    }
+    for i in bugs.iter().take(READ) {
+        let show = ait.show(i["id"].as_str().unwrap_or(""))?;
+        if names(show["issue"]["body"].as_str().unwrap_or(""), test) {
+            return Ok(Some(i.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `text` holds `test` as a whole name, not inside a longer one.
+fn names(text: &str, test: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(test).any(|(i, m)| {
+        !text[..i].chars().next_back().is_some_and(part)
+            && !text[i + m.len()..].chars().next().is_some_and(part)
+    })
+}
+
+fn file(ait: &Ait, cfg: &Config, test: &str, n: usize) -> Result<String> {
+    let bug = ait.call(&[
+        "add",
+        &cfg.get("bug_prefix", "BUG"),
+        &format!("Flaky test: {}", crate::output::line(test, 160)),
+        "--type",
+        "bug",
+        "--priority",
+        "P1",
+        "--body",
+        &format!(
+            "{test} fails and then passes on the same code: it turned {n} gates red in the last \
+             {DAYS} days, on changes that share nothing. Find why its result varies and fix that, \
+             in the test or in the code it runs. Removing, skipping or loosening the test is not \
+             a fix."
+        ),
+        "--criteria",
+        &format!("{test} passes, and what made its result vary is fixed"),
+        "--state",
+        "ready",
+    ])?;
+    let id = bug["issue"]["id"].as_str().unwrap_or("").to_string();
+    ait.note(&id, "origin: aiq flaky-test")?;
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names;
+
+    #[test]
+    fn a_bug_names_a_test_only_by_its_whole_name() {
+        assert!(names("Flaky: Door.Works", "Door.Works"));
+        assert!(names("`Shop.Door.Works` varies", "Door.Works"));
+        assert!(!names("Door.WorksTwice varies", "Door.Works"));
+        assert!(!names("BackDoor.Works varies", "Door.Works"));
+    }
+}

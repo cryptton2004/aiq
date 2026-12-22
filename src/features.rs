@@ -109,4 +109,5 @@ pub const FEATURES: &[&str] = &[
     "unproven-main",
     "refusal-in-brief",
     "review-wait-reason",
+    "flaky-bug",
 ];

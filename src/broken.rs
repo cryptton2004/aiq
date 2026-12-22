@@ -103,6 +103,11 @@ fn kept(project: &str) -> Result<Map<String, Value>> {
         .unwrap_or_default())
 }
 
+/// The tests now broken.
+pub fn known(project: &str) -> Result<Vec<String>> {
+    Ok(kept(project)?.keys().cloned().collect())
+}
+
 fn keep(project: &str, m: &Map<String, Value>) -> Result<()> {
     let c = db::open()?;
     db::kv_set(&c, project, KEY, &Value::Object(m.clone()).to_string())

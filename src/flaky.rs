@@ -7,6 +7,8 @@
 //! 2026-12-06) is charged and never recorded. Confirmed flakes show on the
 //! Gate page; they never wait on the owner.
 
+pub mod bug;
+
 use crate::config::Repo;
 use crate::db::{self, Db};
 use crate::error::Result;

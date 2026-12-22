@@ -244,6 +244,9 @@ fn rounds(
             rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
             break;
         }
+        if let jobs::Outcome::Red { failed, .. } = &outcome {
+            crate::flaky::bug::after_red(ait, repo, cfg, failed)?;
+        }
         if links.len() > 1 && !matches!(outcome, jobs::Outcome::Green { .. }) {
             // Only known-flaky tests failed (after the gate's own rerun): no
             // member is to blame, so splitting only multiplies gates. The

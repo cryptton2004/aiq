@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown", "broken-merge-proof", "unproven-main", "refusal-in-brief", "review-wait-reason"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown", "broken-merge-proof", "unproven-main", "refusal-in-brief", "review-wait-reason", "flaky-bug"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -104,6 +104,7 @@ listed:
 | `unproven-main` | a red that would be charged while main's tree has no green gate gates main first; a main that is red the same way takes the red |
 | `refusal-in-brief` | a build brief carries the refusal however old the last build is and whoever did it, and every failed test when there are more than five |
 | `review-wait-reason` | an unclaimed review's `will` in `/work`, and its `STALLED` line, say why it has not started |
+| `flaky-bug` | `flaky_bug_reds`: one P1 bug per known-flaky test that keeps turning gates red (event `flaky-bug` `filed` or `raised`: `test`, `reds`, `days`) |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -309,6 +310,8 @@ part of the contract yet.
   An unclaimed review's `will` in `/work` and its `STALLED` line give the
   reason, and an idle row of `workers` may have `stage` `review` or `all`
   (`review-wait-reason`).
+  New config key `flaky_bug_reds` (3) and event kind `flaky-bug`
+  (`flaky-bug`).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

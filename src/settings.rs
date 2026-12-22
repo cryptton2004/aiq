@@ -126,6 +126,7 @@ pub const ALL: &[Setting] = &[
     s("canary_hours", GATE, Num(1, 8_760), "24", Live, "How often the gate canary runs."),
     s("broken_test_window", GATE, Num(1, 1_000), "10", Live, "How many of the project's latest gate runs decide whether a test is broken."),
     s("broken_test_fails", GATE, Num(0, 1_000), "5", Live, "A test that failed at least this many of those runs, on two issues or more, is broken: a red of only broken tests is not charged and waits, and you are asked once to fix the test (0: off)."),
+    s("flaky_bug_reds", GATE, Num(0, 1_000), "3", Live, "A known-flaky test that turned this many gates red in 7 days gets one P1 bug: its open one is raised, else one is filed (0: off)."),
     s("flaky_main_gates", GATE, Num(0, 1_000), "10", Live, "A red test that passed on one of main's last this-many gates is gated once more before it is charged."),
     s("flaky_issues", GATE, Num(1, 100), "2", Live, "No longer used: confirmed flaky tests show on the Gate page. Kept so existing configs load."),
     s("flaky_notice_days", GATE, Num(0, 365), "3", Live, "No longer used: confirmed flaky tests show on the Gate page. Kept so existing configs load."),

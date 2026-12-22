@@ -19,6 +19,7 @@ mod effort;
 mod env_hold;
 mod fail_causes;
 mod flake_batch;
+mod flaky_bug;
 mod frame_child_tier;
 mod frame_needs;
 mod gate_wait;

@@ -91,6 +91,7 @@ own config.
 | `broken_test_window` | `10`; how many of the project's latest real gate runs decide whether a test is broken |
 | `broken_test_fails` | `5`; a test that failed at least this many of them, on two runs that share no issue, is broken: a red of only broken tests is not charged and waits, and Waits on me asks once to fix it (`0` turns it off; above `broken_test_window` is a config error) |
 | `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
+| `flaky_bug_reds` | `3` (a known-flaky test that turned this many gates red in 7 days gets one P1 bug: its open one is raised, else one is filed; `0`: off) |
 | `flaky_issues` / `flaky_notice_days` | no longer used (confirmed flaky tests show on the Gate page); still accepted so existing configs load |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
@@ -781,7 +782,13 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      and passed each test that failed confirms a flake: the pair is an
      event (`flake` `confirmed`, with both gate jobs) and a row of the Gate
      page's **Confirmed flaky tests**. Nothing about flaky tests waits on
-     the owner, and the `flaky` item under `needs_you` is gone (one older
+     the owner: one that turned `flaky_bug_reds` (3) gates red in 7 days, on
+     runs that share no issue, gets one bug the workers build like any
+     other. An open, unclaimed bug that names the test is raised to P1; if
+     none does, aiq files `Flaky test: <test>` (P1, ready, note `origin: aiq
+     flaky-test`). There is no second one while it is open, or after you
+     drop it; after it is done, only later reds count (event `flaky-bug`
+     `filed` or `raised`). The `flaky` item under `needs_you` is gone (one older
      aiq raised is not shown). Branches whose reds repeat on their retry (a
      test that reads the whole tree, broken by each branch in its own way)
      are never recorded. The failure text is the red's first error lines,
@@ -2562,6 +2569,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/diagnose.rs` | a red gate's failing step and the lines that explain it |
 | `src/redgate.rs` | whose fault a red gate was |
 | `src/flaky.rs` | confirmed flakes (a red that passed its retry on the same commit) and the possibly-flaky notice |
+| `src/flaky/bug.rs` | the one bug for a flaky test that keeps turning gates red |
 | `src/redwords.rs` | the words in a red gate's output that mean the machine failed |
 | `src/timeout.rs` | a gate stopped at its time limit: one retry, then charged |
 | `src/tooling.rs` | tooling work waits for the owner's go: the match, `aiq approve`, the brief paragraph, `aiq:` lines |

@@ -76,6 +76,9 @@ src/Shop/Cart.cs has 1, the allowlist 0`). aiq then charges the red to the
 branch that changed that file at once, instead of gating it again and
 flagging the test as possibly flaky.
 
+A known-flaky test that turns `flaky_bug_reds` gates red in 7 days (3 by
+default, 0 for off) gets one urgent bug in your tracker, under `bug_prefix`.
+
 If your gate can, let it also write `test-times.txt` to `GATE_RESULTS_DIR`:
 one line per test, its key (as in `passed-tests.txt`), a tab, and the
 seconds it took (`CartTotalsTests.AddsTax<TAB>1.5`). It is optional. With
