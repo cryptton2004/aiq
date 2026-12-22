@@ -115,6 +115,7 @@ listed:
 | `gate-scope` | keys `gate_scope` (`full`, `affected`) and `gate_full_paths`; the gate gets `GATE_SCOPE`, and may say in `gate-result.json` what ran (`scope`); `gate` events gain `scope`; aiq.db schema 5 keeps every run (`gate_runs`), and `gates` holds full results only |
 | `full-run` | keys `full_run_landings`, `full_run_hours`; `refs/aiq/verified` is main's newest commit with a full green run; `status` gains `full_run` (`verified`, `pending`, `owed`; null for a project that never needs one); event `main` `verified`; a publish row held for it has `cause: "full-run"` |
 | `auto-revert` | key `auto_revert` (on; acts only on a red full run on main, and needs `recheck`): events `main` `revert-started`, `reverted` (`merge`, `revert`, `tests`), `revert-dropped`, `no-revert` (`reason`), `branch-kept`, `send-back-failed`; the revert commit's trailer `Reverts-Merge: <sha>` names the merge |
+| `land-now` | `aiq land-now <ID>` and the action `land_now`: one reviewed issue lands without its gate; event `owner` `landed-without-gate` (`merge`, `check`, `protected`), publish `by: "land-now"`; a commit `aiq land` publishes with no green gate gets the event `publish` `without-gate` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -214,6 +215,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `update` | `{"from", "to", "exe", "previous"}`; with `--check`, or when nothing is newer: `{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`; `--rollback` answers like an update |
 | `regate <ID>` | `{"issue", "state": "in_review", "from", "tip"}`; `REFUSED` or `BUSY` saying why not |
 | `gate-next <ID> [--off]` | `{"issue", "gate_next": bool, "ahead": number}` (`ahead`: older marks before it; absent with `--off`); `REFUSED` when it is not in review or in a worker, `NOTHING_TO_DO` when `--off` finds no mark |
+| `land-now <ID>` | `{"issue", "state": "published", "merge", "check": text, "protected": [paths]}` (`closing`: why the tracker could not be told yet); `REFUSED` or `CHECK_FAILED` with the reason, and then nothing landed |
 | `unpark <ID>` | `{"issue", "parked": false}`; `NOTHING_TO_DO` (exit 6) when it is not parked |
 | `marker add` / `marker list` | `{"markers": [{"name", "at_ms"}]}` |
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
@@ -257,7 +259,7 @@ absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
 `refuse`, `drop`, `allow`, `promote` (`id`, `text`), `approve` (`id`; answers
 like `aiq approve`), `point_noted` (`id`: a point's number), `regate` (`id`; answers
-like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `gate_next` and `gate_next_off` (`id`; answer like `aiq gate-next`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
+like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `gate_next` and `gate_next_off` (`id`; answer like `aiq gate-next`), `land_now` (`id`; answers `{"issue", "state": "landing"}` at once, and the Gate page's "In review" row says how it went; `REFUSED` over the LAN), `overrule` (`id`: a triage job's number), `fix_link`, `set`
 (`key`, `value`: text, a number or true/false, `""` going back to the file;
 optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
 `{"key", "value", "until_ms"}`; any config key aiq knows, family keys
@@ -364,6 +366,7 @@ part of the contract yet.
   `main` `verified`, publish cause `full-run` (`gate-scope`, `full-run`).
   New key `auto_revert` (on): the one landed issue that broke a full run is
   taken back off main (`auto-revert`).
+  New command `aiq land-now <ID>` and action `land_now` (`land-now`).
   aiq.db schema 5: an older aiq does not open it.
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's

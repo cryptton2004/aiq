@@ -14,7 +14,8 @@ use crate::{git, jobs, mainred, publish};
 use serde_json::{Value, json};
 
 pub const REF: &str = "refs/aiq/verified";
-/// kv: why a run is owed at once.
+/// kv `{sha, why}`: a landing without a gate; a run is owed at once until
+/// main's last full run has seen it.
 const DUE: &str = "full_run_due";
 /// kv `{main, n, at, why}`: a run that could not say anything about main.
 const RETRY: &str = "full_run_retry";
@@ -40,6 +41,39 @@ pub fn verified(repo: &Repo, main: &str) -> Result<Option<String>> {
     }
 }
 
+/// Before something lands on `main` without a gate: a main that a full gate
+/// passed is what the next full run is compared with.
+pub fn base(repo: &Repo, cfg: &Config, main: &str) -> Result<()> {
+    if jobs::proven(repo, cfg, &mainred::tree_of(repo, main)?)? {
+        mark(repo, main)?;
+    }
+    Ok(())
+}
+
+/// Asks for a full run at once, as soon as `sha` is on main.
+pub fn due(repo: &Repo, sha: &str, why: &str) -> Result<()> {
+    let c = db::open()?;
+    let v = json!({"sha": sha, "why": why});
+    db::kv_set(&c, &repo.project, DUE, &v.to_string())
+}
+
+/// Why a run is owed at once, if one is.
+fn asked(repo: &Repo, main: &str, verified: Option<&str>) -> Result<Option<String>> {
+    let Some(v) = kept(repo, DUE)?.and_then(|v| serde_json::from_str::<Value>(&v).ok()) else {
+        return Ok(None);
+    };
+    let sha = v["sha"].as_str().unwrap_or("");
+    if git::commit(&repo.root, sha)?.is_none() || !git::is_ancestor(&repo.root, sha, main)? {
+        return Ok(None);
+    }
+    if let Some(seen) = verified
+        && git::is_ancestor(&repo.root, sha, seen)?
+    {
+        return Ok(None);
+    }
+    Ok(v["why"].as_str().map(str::to_string))
+}
+
 fn kept(repo: &Repo, key: &str) -> Result<Option<String>> {
     let c = db::open()?;
     Ok(db::kv_get(&c, &repo.project, key)?.filter(|v| !v.is_empty()))
@@ -48,10 +82,11 @@ fn kept(repo: &Repo, key: &str) -> Result<Option<String>> {
 /// What main owes, read only. All empty for a project whose every gate is
 /// full and that never landed anything without one.
 pub fn state(repo: &Repo, cfg: &Config, main: &str) -> Result<State> {
-    let due = kept(repo, DUE)?;
     let on = cfg.get("gate_scope", "full") == "affected";
     let known = verified(repo, main)?;
-    if !on && due.is_none() && known.is_none() {
+    let due = asked(repo, main, known.as_deref())?;
+    if !on && due.is_none() {
+        // Every gate is full: the next landing proves main again.
         return Ok(State::default());
     }
     let Some(v) = known else {
@@ -137,8 +172,8 @@ fn mark(repo: &Repo, main: &str) -> Result<()> {
     )?;
     let c = db::open()?;
     c.execute(
-        "DELETE FROM kv WHERE project = ?1 AND key IN (?2, ?3)",
-        rusqlite::params![repo.project, DUE, RETRY],
+        "DELETE FROM kv WHERE project = ?1 AND key = ?2",
+        rusqlite::params![repo.project, RETRY],
     )
     .db()?;
     events::append(repo, None, "main", "verified", json!({"sha": main}))
@@ -160,14 +195,17 @@ pub fn pass(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         return Ok(Some(why));
     }
     let main = publish::main_sha(repo, cfg)?;
-    // A red main, or a broken gate environment, has its own checks.
-    if clear(repo, cfg, &main)? || mainred::check(ait, repo, cfg, &main)?.is_some() {
+    if clear(repo, cfg, &main)? {
         return Ok(None);
     }
     let now = state(repo, cfg, &main)?;
     let Some(why) = now.owed else {
         return Ok(None);
     };
+    // A red main, or a broken gate environment, has its own checks.
+    if mainred::check(ait, repo, cfg, &main)?.is_some() {
+        return Ok(None);
+    }
     let last: Value = kept(repo, RETRY)?
         .and_then(|v| serde_json::from_str(&v).ok())
         .filter(|v: &Value| v["main"] == main.as_str())

@@ -201,7 +201,7 @@ pub fn cmd(repo: &Repo, cfg: &Config, id: &str, on: bool) -> Result<Output> {
 /// The issues in review with their button, for the Gate page.
 pub fn rows(repo: &Repo, issues: &[Value]) -> Result<Vec<Vec<Value>>> {
     let marks = marks(repo)?;
-    Ok(issues
+    issues
         .iter()
         .filter(|i| i["type"] != "review")
         .map(|i| {
@@ -212,12 +212,20 @@ pub fn rows(repo: &Repo, issues: &[Value]) -> Result<Vec<Vec<Value>>> {
             } else {
                 ("ordinary", "Gate next", "gate_next")
             };
-            vec![
+            let (running, last) = crate::landnow::shown(repo, id)?.unwrap_or_default();
+            let land = if running {
+                json!("landing now")
+            } else {
+                crate::controls::button("Land now", "land_now", id)
+            };
+            Ok(vec![
                 json!(id),
                 i["title"].clone(),
                 json!(turn),
                 crate::controls::button(label, act, id),
-            ]
+                land,
+                json!(if running { String::new() } else { last }),
+            ])
         })
-        .collect())
+        .collect()
 }

@@ -352,6 +352,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
         "set" => crate::controls::set(repo, cfg, body, lan),
         "stop" => crate::controls::stop(repo, body),
         "unqueue" => crate::controls::unqueue(repo, body),
+        "land_now" => crate::landnow::begin(repo, cfg, s(body, "id")?, lan),
         "gate_next" => crate::batch::next::set(repo, cfg, s(body, "id")?, true),
         "gate_next_off" => crate::batch::next::set(repo, cfg, s(body, "id")?, false),
         "unpark" => crate::outcome::unpark(repo, s(body, "id")?),

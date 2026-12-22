@@ -43,7 +43,7 @@ pub fn lock_wait(repo: &Repo, wait: Duration) -> Result<Lock> {
 
 /// One pass over the queue, oldest first, under the held lock. Main is
 /// linear, so a held entry holds every entry behind it.
-pub fn drain(repo: &Repo, cfg: &Config, _held: &Lock, by: &str) -> Result<Value> {
+pub fn drain(repo: &Repo, cfg: &Config, held: &Lock, by: &str) -> Result<Value> {
     finish_pending(repo, cfg)?;
     let mut results = Vec::new();
     let mut blocked_by: Option<String> = None;
@@ -70,37 +70,31 @@ pub fn drain(repo: &Repo, cfg: &Config, _held: &Lock, by: &str) -> Result<Value>
             results.push(row);
             continue;
         }
-        let from = publish::main_sha(repo, cfg)?;
-        pending(repo, Some(&json!({"from": from, "to": e.sha, "by": by})))?;
-        let r = publish::publish(repo, cfg, &e.sha);
-        match r? {
-            Ok(p) => {
-                jobs::fault("before_record");
-                let ids = record(repo, &p.from, &p.to, by)?;
-                pending(repo, None)?;
+        match publish_one(repo, cfg, held, &e.sha, by)? {
+            Ok((p, ids)) => {
                 queue::remove(repo, &e)?;
                 row["state"] = json!("published");
                 row["from"] = json!(p.from);
                 row["to"] = json!(p.to);
                 row["how"] = json!(p.how);
+                if ids.is_empty() {
+                    by_hand(repo, cfg, &p.to)?;
+                }
                 row["issues"] = json!(ids);
                 if !p.missing.is_empty() {
                     row["missing"] = json!(p.missing);
                 }
             }
             Err(Verdict::Done) => {
-                pending(repo, None)?;
                 queue::remove(repo, &e)?;
                 row["state"] = json!("done");
             }
             Err(v @ Verdict::Stale { .. }) => {
-                pending(repo, None)?;
                 queue::remove(repo, &e)?;
                 queue::merge(&mut row, queue::verdict_json(&v));
                 row["state"] = json!("dropped");
             }
             Err(v) => {
-                pending(repo, None)?;
                 queue::merge(&mut row, queue::verdict_json(&v));
                 blocked_by = Some(e.sha.clone());
             }
@@ -108,6 +102,52 @@ pub fn drain(repo: &Repo, cfg: &Config, _held: &Lock, by: &str) -> Result<Value>
         results.push(row);
     }
     Ok(json!({ "main": publish::main_sha(repo, cfg)?, "results": results }))
+}
+
+/// Moves main onto `sha` and records the issues that landed with it, or
+/// says why not. What is being done is written down first (above).
+pub fn publish_one(
+    repo: &Repo,
+    cfg: &Config,
+    _held: &Lock,
+    sha: &str,
+    by: &str,
+) -> Result<std::result::Result<(publish::Published, Vec<String>), Verdict>> {
+    finish_pending(repo, cfg)?;
+    let from = publish::main_sha(repo, cfg)?;
+    pending(repo, Some(&json!({"from": from, "to": sha, "by": by})))?;
+    let r = publish::publish(repo, cfg, sha)?;
+    let r = match r {
+        Ok(p) => {
+            jobs::fault("before_record");
+            let ids = record(repo, &p.from, &p.to, by)?;
+            Ok((p, ids))
+        }
+        Err(v) => Err(v),
+    };
+    pending(repo, None)?;
+    Ok(r)
+}
+
+/// A commit landed by hand had no gate: said once, and with affected-only
+/// gates (which would not cover it) main's full run is owed at once.
+fn by_hand(repo: &Repo, cfg: &Config, sha: &str) -> Result<()> {
+    if !cfg.values.contains_key("gate")
+        || jobs::proven(repo, cfg, &crate::mainred::tree_of(repo, sha)?)?
+    {
+        return Ok(());
+    }
+    crate::events::append(
+        repo,
+        None,
+        "publish",
+        "without-gate",
+        json!({"sha": sha, "reason": "landed by hand, without a gate"}),
+    )?;
+    if cfg.get("gate_scope", "full") == "affected" {
+        crate::fullrun::due(repo, sha, "a commit was landed by hand, without a gate")?;
+    }
+    Ok(())
 }
 
 fn pending(repo: &Repo, v: Option<&Value>) -> Result<()> {

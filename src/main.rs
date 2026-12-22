@@ -76,6 +76,7 @@ mod isolate;
 mod jobs;
 mod lan;
 mod landed;
+mod landnow;
 mod launch;
 mod lean;
 mod leftovers;
@@ -492,6 +493,11 @@ fn run(raw: &[String]) -> Result<Output> {
             a.allow(&[])?;
             let id = a.exactly(1, "one issue id: aiq unpark <ID>")?[0].clone();
             outcome::cmd_unpark(&repo, &id)
+        }
+        "land-now" => {
+            a.allow(&[])?;
+            let id = a.exactly(1, "one issue id: aiq land-now <ID>")?[0].clone();
+            landnow::cmd(&repo, &cfg, &id)
         }
         "gate-next" => {
             a.allow(&["off"])?;

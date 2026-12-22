@@ -512,6 +512,34 @@ is refused (`aiq delegate <ID> --now` has it built ahead of the rest), and a
 worker cannot use this. The Gate page has the same as a button, **Gate
 next** / **Ordinary turn**, in its table "In review".
 
+### `aiq land-now <ID>`
+
+The owner lands one reviewed issue at once, without its gate: for a hotfix or
+a small tweak that cannot wait. Its reviews and evidence must be there as for
+any landing. aiq merges it with main, runs `pregate` on exactly that merge
+(when it is set; at most `pregate_minutes`), and publishes that merge or
+nothing. A gate that runs meanwhile is not stopped, but starts over, since
+main moved.
+
+It is refused when the publish queue is not empty, when your uncommitted
+changes are in the way, when main or the issue changes during the check,
+while a broken change is being taken back, inside a worker, and when the
+change edits what checks the others (aiq's config, or the script of `gate`,
+`holdout`, `recheck`, `pregate` or `evidence_check`). Its other protected
+paths are allowed by this landing, once.
+
+The issue gets the note `landed without gate by the owner`, and main's full
+run is owed at once: it goes before every other gate, and nothing else is
+published until it has passed. If the hotfix broke main, it comes back off
+(see "Auto-revert"). The Gate page has it as **Land now** in the table "In
+review" (click twice to confirm; only on this PC's own dashboard); the last
+column says how it went.
+
+`aiq land <commit>` stays the way to land a commit that has no issue. Such a
+commit is recorded as landed without a gate (event `publish`
+`without-gate`), and with `gate_scope = affected` main's full run is owed at
+once too.
+
 ### `aiq unpark <ID>`
 
 The owner lets aiq integrate again an issue it parked: its gate went green

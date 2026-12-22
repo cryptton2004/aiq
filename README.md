@@ -160,7 +160,9 @@ gate, workers, and a smoke test.
   builder.
 - Something urgent? **Gate next** (a button on the Gate page, or
   `aiq gate-next <ID>`) gates one reviewed issue before the others, with
-  every check it would have had anyway.
+  every check it would have had anyway. For a real hotfix, **Land now**
+  (`aiq land-now <ID>`) puts it on main with only the quick check; main's
+  full run follows at once, and a hotfix that broke main comes back off it.
 - Once a gate goes green, what happens next to each issue is written down:
   waiting, queued (and why), an error, or published (by the gate, a tick or
   your own `aiq land`). A publish that keeps failing is parked on Waits on

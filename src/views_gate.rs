@@ -42,12 +42,21 @@ fn in_review(repo: &Repo, cfg: &Config) -> Vec<Value> {
     }
     let mut t = table(
         "In review",
-        &["Issue", "Title", "Turn at the gate", ""],
+        &[
+            "Issue",
+            "Title",
+            "Turn at the gate",
+            "",
+            "",
+            "Last try to land now",
+        ],
         rows,
     );
     t["note"] = json!(
         "Gate next: gated alone before the others once its reviews and proof hold; a running gate \
-         finishes first, and after two of these in a row the ordinary batch goes"
+         finishes first, and after two of these in a row the ordinary batch goes. \
+         Land now: on main without its gate, for a hotfix; only the quick check (pregate) runs \
+         first, and main's full run follows"
     );
     vec![t]
 }

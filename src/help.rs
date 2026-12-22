@@ -31,6 +31,8 @@ Commands:
   gate-next <ID> [--off]
                  gate a reviewed issue before the others, alone (after the
                  gate that runs now); --off: its ordinary turn again
+  land-now <ID>  land a reviewed issue at once, without its gate: only the quick
+                 check (pregate) runs, and main's full run follows
   unpark <ID>    integrate again an issue parked after its green gate did not publish
   start|submit|release <ID> --as <session> [--note t]
                  work an issue by hand through aiq's own paths: claim it and

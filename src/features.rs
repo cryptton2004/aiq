@@ -121,4 +121,5 @@ pub const FEATURES: &[&str] = &[
     "gate-scope",
     "full-run",
     "auto-revert",
+    "land-now",
 ];

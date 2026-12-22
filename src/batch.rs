@@ -467,7 +467,7 @@ fn rounds(
 
 /// The chain of at most `max` merges for `round` on `main`. Members that
 /// cannot join get their row in `rows`.
-fn build<'a>(
+pub fn build<'a>(
     ait: &Ait,
     repo: &Repo,
     cfg: &Config,
