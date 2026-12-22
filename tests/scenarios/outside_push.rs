@@ -67,7 +67,18 @@ fn a_main_red_another_way_does_not_excuse_the_branch() {
     );
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &b)["cause"], "gate-red", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), 3, "main was asked");
     assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
+    // What main failed then is remembered: a branch failing that is not
+    // charged, though nothing failed it before.
+    std::fs::write(t.ctl(), "exit 1\nfail Other.Works\n").unwrap();
+    let (c, _) = t.reviewed("Third", &[("third.txt", "t\n")], &["test:C.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &c)["state"], "waiting", "{}", o.stdout);
+    assert_eq!(
+        t.aiq_cfg(&["status"]).json["main_red"]["tests"][0],
+        "Other.Works"
+    );
 }
 
 #[test]
@@ -87,6 +98,65 @@ fn two_branches_failing_alike_are_not_excused_by_another_red_of_main() {
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &b)["cause"], "gate-red", "{}", o.stdout);
     assert_eq!(t.gate_calls().len(), 3, "One, Two, main");
+    assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
+}
+
+#[test]
+fn main_is_compared_with_all_the_branch_failed() {
+    // Two branches share Door.Works, so main is asked; it fails the other
+    // test of the second one, which is main's then.
+    let t = T::tenant("allcompared");
+    std::fs::write(t.ctl(), "exit 1\nfail Door.Works\n").unwrap();
+    let (a, _) = t.reviewed("One", &[("one.txt", "1\n")], &["test:A.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &a)["cause"], "gate-red", "{}", o.stdout);
+    std::fs::write(
+        t.ctl(),
+        "exit 1\nfail Window.Opens\nredwith two.txt Door.Works\n",
+    )
+    .unwrap();
+    let (b, _) = t.reviewed("Two", &[("two.txt", "2\n")], &["test:B.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &b)["state"], "waiting", "{}", o.stdout);
+    assert_eq!(
+        t.aiq_cfg(&["status"]).json["main_red"]["tests"][0],
+        "Window.Opens"
+    );
+}
+
+/// Ends the wait before main is gated again.
+fn wait_is_over(t: &T, key: &str, field: &str) {
+    rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db"))
+        .unwrap()
+        .execute(
+            "UPDATE kv SET value = json_set(value, ?1, 0) WHERE key = ?2",
+            [field, key],
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_repaired_main_recovers_from_machine_trouble_by_itself() {
+    let (t, b) = pushed("repairtrouble", "redwith pushed.txt Docs.AreSigned\n");
+    t.aiq_cfg(&["tick"]);
+    assert!(!t.aiq_cfg(&["status"]).json["main_red"].is_null());
+    // Main is repaired, but the machine fails during its first gate.
+    // (To a tree of its own: the one before was gated green.)
+    t.git(&["rm", "-q", "pushed.txt"]);
+    t.write("fixed.txt", "f\n");
+    t.git(&["add", "fixed.txt"]);
+    t.git(&["commit", "-qm", "take the change back"]);
+    std::fs::write(t.ctl(), "machineunless none.txt the database is down\n").unwrap();
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &b)["state"], "waiting", "{}", o.stdout);
+    let gates = t.gate_calls().len();
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.gate_calls().len(), gates, "it waits first");
+    // The machine works again: no new commit is needed.
+    std::fs::write(t.ctl(), "").unwrap();
+    wait_is_over(&t, "main_trouble", "$.at");
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &b)["state"], "published", "{}", o.stdout);
     assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
 }
 
@@ -118,10 +188,23 @@ fn machine_trouble_in_mains_gate_blames_nobody() {
         let r = row(&o, &b);
         assert_eq!(r["state"], "waiting", "{}", o.stdout);
         let why = r["reason"].as_str().unwrap_or("");
-        assert!(why.contains("machine trouble"), "{why}");
+        assert!(why.contains("the database did not start"), "{why}");
     }
     assert_eq!(t.gate_calls().len(), 3, "main waits before its next gate");
     assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
     let bugs = t.ait_ok(&["list", "--type", "bug"])["issues"].to_string();
     assert_eq!(bugs, "[]");
+    // It keeps failing: every gate waits, and the owner is told once.
+    for _ in 0..2 {
+        wait_is_over(&t, "main_trouble", "$.at");
+        t.aiq_cfg(&["tick"]);
+    }
+    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
+    assert!(needs.contains("the database did not start"), "{needs}");
+    // The machine is fixed: the branch answers for its own red.
+    std::fs::write(t.ctl(), "redwith second.txt B.Works\n").unwrap();
+    wait_is_over(&t, "env_broken", "$.next");
+    let o = t.aiq_cfg(&["tick"]);
+    let why = row(&o, &b)["reason"].as_str().unwrap_or("").to_string();
+    assert!(why.contains("B.Works failed, but passes on main"), "{why}");
 }

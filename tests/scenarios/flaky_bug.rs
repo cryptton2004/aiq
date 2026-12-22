@@ -10,15 +10,20 @@ fn db(t: &T) -> rusqlite::Connection {
 /// `Door.Works` is known flaky (red, then green on one tree) and has
 /// failed two gates on two issues; the next gate fails it once more.
 fn two_reds(t: &T) {
+    reds(t, &["APP-9-01", "APP-9-02"]);
+}
+
+/// One gate each that `Door.Works` failed for these issues, after the pair
+/// on the first that shows it is flaky.
+fn reds(t: &T, issues: &[&str]) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64;
-    let runs = [
-        ("red", "APP-9-01", "t1"),
-        ("green", "APP-9-01", "t1"),
-        ("red", "APP-9-02", "t2"),
-    ];
+    let mut runs = vec![("green", issues[0], "t0")];
+    let trees = ["t0", "t1", "t2", "t3"];
+    runs.extend(issues.iter().zip(trees).map(|(i, t)| ("red", *i, t)));
+    runs.swap(0, 1);
     for (i, (to, id, tree)) in runs.iter().enumerate() {
         let failed: &[&str] = if *to == "red" { &["Door.Works"] } else { &[] };
         let data = serde_json::json!({"members": [id], "failed": failed, "tree": tree,
@@ -62,6 +67,16 @@ fn the_third_red_files_one_bug() {
     t.reviewed("C", &[("c1.txt", "c\n")], &["test:C.Works"]);
     t.aiq_cfg(&["tick"]);
     assert_eq!(bugs(&t).len(), 1);
+}
+
+#[test]
+fn repeats_of_one_change_are_not_separate_reds() {
+    let t = T::tenant("flakyrepeat");
+    reds(&t, &["APP-9-01", "APP-9-01", "APP-9-01"]);
+    let (a, _) = t.reviewed("A", &[("a1.txt", "a\n")], &["test:A.Works"]);
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.issue(&a)["issue"]["state"], "in_review", "a known flake");
+    assert!(bugs(&t).is_empty(), "{:?}", bugs(&t));
 }
 
 #[test]

@@ -679,8 +679,8 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    reviews with who closed them), the last paragraph `Issue-ID: <ID>`. The
    task branch is not changed.
 3. The gate worktree is put on that commit (`checkout --detach --force`,
-   `clean -ffd`; ignored build output is kept). `evidence_check`, if set,
-   then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
+   `clean -ffd`; ignored build output is kept). `evidence_check`, if set
+   (not for a gate of main itself, which has no evidence), then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
    writes `passed-tests.txt`, optionally `failed-tests.txt`,
    `test-times.txt` and `flaky-tests.txt`: one test key per line, tests
    that failed and passed on the gate's own retry, kept on the `gate`
@@ -912,9 +912,12 @@ aiq). The second case costs nothing while only aiq moves main. Either way
 main takes the red only when it fails one of the same tests (or, with no
 test named, at the same step with the same error). A main that is green,
 red in another way, or red only on a known flaky test leaves the red with
-its branch, and is not asked again for two hours. When machine trouble
-stops main's gate, nobody is charged and main is gated again after 15
-minutes. A failure of the branch's own beside main's is charged once main
+its branch, and is not asked again for two hours, unless a later branch
+fails what main failed then. When the machine fails during main's gate,
+nobody is charged and main is gated again after 15 minutes; at the third
+time in a row (the first, for a main that passed before) every gate waits,
+with one item on Waits on me, until main can be gated. A repaired main is
+checked the same way, so machine trouble never leaves it red. A failure of the branch's own beside main's is charged once main
 is repaired and the branch is gated again.
 
 If main is red and its tree never passed:
@@ -1591,7 +1594,7 @@ does not commit. Then aiq:
 - charges the normal `conflict` rework when markers remain, the merge is
   no longer in progress, or the issue was submitted again;
 - sends it back without a gate (cause `broken-merge`, `ready`) when the job
-  proves that the merged result does not build: a line `BROKEN: <file>:
+  says clearly that the merged result does not build: a line `BROKEN: <file>:
   <error>` that names a file (not a folder) of the merge, the branch or
   main, and an error that does not start by denying one. The merge stays on the branch and the builder gets the job's
   words. Any other `BROKEN:` line (`BROKEN: none`) is only kept in the
@@ -2571,6 +2574,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/reconcile.rs` | what git already says about an issue |
 | `src/proof.rs` | the rules an integration reads from ait (pure functions) |
 | `src/mainred.rs` | main red: the bug aiq files, and waiting for its fix |
+| `src/mainred/probe.rs` | gating main itself, and what its answers prove |
 | `src/canary.rs` | the gate canary |
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |

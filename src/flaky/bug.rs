@@ -88,10 +88,13 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, test: &str, most: usize) -> Result<
 }
 
 /// How many of `runs` (each its issues) share no issue with one counted
-/// before: a change gated again is one change, and a gate of main none.
+/// before, the smallest first (a batch must not hide its members' own
+/// reds): a change gated again is one change, and a gate of main none.
 fn separate(runs: &[Vec<String>]) -> usize {
     let mut seen: Vec<&String> = Vec::new();
     let mut n = 0;
+    let mut runs: Vec<&Vec<String>> = runs.iter().collect();
+    runs.sort_by_key(|r| r.len());
     for run in runs {
         if !run.is_empty() && !run.iter().any(|i| seen.contains(&i)) {
             n += 1;
@@ -157,7 +160,7 @@ fn file(ait: &Ait, cfg: &Config, test: &str, n: usize) -> Result<String> {
         "P1",
         "--body",
         &format!(
-            "{test} fails and then passes on the same code: it turned the gates of {n} \
+            "{test} has failed and then passed on the same code. It turned the gates of {n} \
              separate changes red in the last {DAYS} days. Find why its result varies and fix that, \
              in the test or in the code it runs. Removing, skipping or loosening the test is not \
              a fix."
@@ -184,6 +187,8 @@ mod tests {
         assert_eq!(separate(&runs(&[&["A"], &["A"], &["B"]])), 2);
         assert_eq!(separate(&runs(&[&["A"], &[], &["B", "C"], &["C"]])), 2);
         assert_eq!(separate(&runs(&[&["A"], &["B"], &["C"]])), 3);
+        // The batch first, then its members alone, in any order.
+        assert_eq!(separate(&runs(&[&["A", "B"], &["A"], &["B"], &["C"]])), 3);
     }
 
     #[test]

@@ -32,6 +32,34 @@ fn waiting(t: &T) -> (String, String) {
     (id, rev)
 }
 
+#[test]
+fn a_review_with_nothing_to_read_leaves_its_slot_to_the_next() {
+    // The first review's issue has no `submitted` note, so it cannot start;
+    // with one slot, the second one does.
+    let t = T::tenant("reviewidle");
+    t.with_engine("workers = 1\n");
+    std::fs::write(t.dir.join("engine.ctl"), "verify sleep 5\n").unwrap();
+    let bare = t.ready("Bare", "it works");
+    t.ait_ok(&["claim", &bare, "--as", "w1"]);
+    t.ait_ok(&["state", &bare, "in_review", "--as", "w1", "--force"]);
+    t.ait_ok(&[
+        "add",
+        "APP",
+        "Review it",
+        "--type",
+        "review",
+        "--parent",
+        &bare,
+    ]);
+    let (_, rev) = waiting(&t);
+    let o = t.aiq_cfg(&["tick"]);
+    let started = o.json["workers"].as_array().is_some_and(|w| {
+        w.iter()
+            .any(|r| r["issue"] == rev.as_str() && r["state"] == "started")
+    });
+    assert!(started, "{}", o.stdout);
+}
+
 /// The Bridge's stall line and the Work page's text for `rev`.
 fn shown(t: &T, rev: &str) -> (String, String) {
     let stalled = t.aiq_cfg(&["status"]).json["stalled"].to_string();

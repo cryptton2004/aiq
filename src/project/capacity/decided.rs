@@ -84,6 +84,18 @@ fn failed_reviews(rows: &[Value]) -> Value {
         .into()
 }
 
+/// The reviews whose start failed in the last recorded tick, however old.
+pub fn failed_starts(repo: &Repo) -> Result<Vec<String>> {
+    let c = crate::db::open()?;
+    let v: Value = crate::db::kv_get(&c, &repo.project, KEY)?
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    Ok(v["reviews"]
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
 /// Why the unclaimed review `id` has not started, from `said` ([`current`]).
 /// It is the last tick's word: a cause fixed since shows until the next.
 pub fn review_reason(said: &std::result::Result<Value, String>, id: &str) -> String {
