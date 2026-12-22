@@ -160,8 +160,8 @@ gate, workers, and a smoke test.
   `aiq unpark` lets it go again. `aiq run`'s console lines are also kept in
   `AIQ_HOME/logs/run.log`, so they survive a run with no console.
 - Console colours have a meaning: red failed, yellow waits for you, green is
-  published, and everything else is plain. The programs aiq starts can't
-  change them. Set `NO_COLOR=1` to turn them off.
+  published, and everything else is plain. Colours left behind by programs
+  aiq starts no longer reach aiq's lines. `NO_COLOR=1` turns colours off.
 - The dashboard listens on `127.0.0.1` only, and accepts actions only from
   its own page. `aiq serve --lan` also opens it to your other devices over
   HTTPS, each with its own token (`aiq remote add <name>`); updating aiq

@@ -2,7 +2,7 @@
 //! yellow waits for the owner, green published. They come from the row's
 //! state, and never reach a pipe, `--json` or run.log.
 
-use crate::common::{Out, T};
+use crate::common::{self, Out, T};
 
 const FORCE: &[(&str, &str)] = &[("CLICOLOR_FORCE", "1")];
 const RED: &str = "\u{1b}[0m\u{1b}[31m";
@@ -71,4 +71,16 @@ fn pipes_json_and_no_color_carry_no_codes() {
     let o = t.aiq_env(&bad, FORCE);
     assert_eq!(o.json["error"]["code"], "NOT_FOUND", "{}", o.stdout);
     assert!(plain(&o.stdout), "{}", o.stdout);
+    // Nor on the stderr of a --json command: here the warning that no
+    // `aiq run` serves this project.
+    let root = t.repo.to_string_lossy().to_string();
+    let o = t.aiq(&["project", "add", &root, "--name", "demo"]);
+    assert_eq!(o.code, 0, "{}", o.stdout);
+    let list = ["marker", "list", "--project", "demo"];
+    let o = common::wait(t.aiq_cmd(&t.dir, &list, FORCE).spawn().unwrap());
+    assert!(
+        o.stderr.contains("WARNING: aiq run") && plain(&o.stderr),
+        "{}",
+        o.stderr
+    );
 }

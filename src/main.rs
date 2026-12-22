@@ -253,7 +253,7 @@ Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
 fn main() {
     update::remember_exe();
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+    let json_mode = args::Args::wants_json(&raw);
     let mut r = run(&raw);
     // A run that meets a newer aiq.db before its loop (its config reads
     // aiq.db) says so where the owner looks, as one in the loop does.
@@ -278,7 +278,7 @@ fn main() {
 }
 
 fn run(raw: &[String]) -> Result<Output> {
-    let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+    let json_mode = args::Args::wants_json(raw);
     let a = Args::parse(raw)?;
     if a.command.is_empty() || a.command == "help" || a.flag("help") {
         return Ok(Output::new(json!({"help": HELP}), HELP));

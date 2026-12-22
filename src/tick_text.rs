@@ -9,12 +9,17 @@ use std::io::Write;
 /// Only what the owner must act on is `Waits`: a row that waits for a
 /// slot, a reset or another issue is plain.
 fn tone(r: &Value) -> Tone {
+    // Its green merge waits behind the owner's own uncommitted files.
+    if r["held"]["state"] == "held" && r["held"]["paths"].is_array() {
+        return Tone::Waits;
+    }
     match r["state"].as_str().unwrap_or("") {
         "published" => Tone::Good,
-        "blocked" | "parked" | "owner" | "proposed" => Tone::Waits,
+        "blocked" | "parked" | "owner" | "proposed" | "waits on you" => Tone::Waits,
         // Held by the owner's own uncommitted files, not by a full lane.
         "held" if r["paths"].is_array() => Tone::Waits,
-        "error" | "refused" | "conflict" | "failed" | "lost" | "unfit" => Tone::Bad,
+        "error" | "refused" | "conflict" | "failed" | "lost" | "unfit" | "not_filed"
+        | "wake_error" => Tone::Bad,
         _ => Tone::Plain,
     }
 }
@@ -113,6 +118,11 @@ mod tests {
         assert_eq!(of(json!({"state": "published"})), Tone::Good);
         assert_eq!(of(json!({"state": "parked"})), Tone::Waits);
         assert_eq!(of(json!({"state": "refused"})), Tone::Bad);
+        assert_eq!(of(json!({"state": "waits on you"})), Tone::Waits);
+        assert_eq!(of(json!({"state": "not_filed"})), Tone::Bad);
+        assert_eq!(of(json!({"state": "wake_error"})), Tone::Bad);
+        let held = json!({"state": "queued", "held": {"state": "held", "paths": ["a.txt"]}});
+        assert_eq!(of(held), Tone::Waits);
         // Held by a dirty path waits for the owner; by a full lane it does not.
         assert_eq!(
             of(json!({"state": "held", "paths": ["a.txt"]})),

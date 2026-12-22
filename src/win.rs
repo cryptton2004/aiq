@@ -92,6 +92,7 @@ pub fn utc_offset_minutes() -> Result<i64, String> {
 
 /// Turns on escape codes for the console behind stdout or stderr; false
 /// when that stream is no console or an old one that cannot take them.
+/// The setting is the window's, so it also holds for the programs in it.
 pub fn console_escapes(stderr: bool) -> bool {
     use w::co::{CONSOLE, STD_HANDLE};
     let which = if stderr {

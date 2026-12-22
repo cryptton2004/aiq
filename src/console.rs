@@ -1,9 +1,9 @@
 //! The one place that prints aiq's text for people. A line's colour says
-//! what it means; it never carries over from another program.
+//! what it means.
 //!
 //! The programs aiq starts share its console window, and on Windows any of
-//! them can change the window's current colour. So on a terminal every line
-//! starts with a reset, in the same write as its text.
+//! them can leave its colour behind. So on a terminal every line starts
+//! with a reset, in the same write as its text.
 
 use std::io::{IsTerminal, Write};
 
@@ -25,7 +25,9 @@ pub type Line = (Tone, String);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Paint {
     /// Not a terminal: the text exactly as it is.
-    None,
+    Raw,
+    /// A terminal that takes no escape codes: text only.
+    Clean,
     /// A terminal whose user wants no colours: resets only.
     Reset,
     Colour,
@@ -51,15 +53,24 @@ pub fn lines(tone: Tone, text: &str) -> Vec<Line> {
 
 pub fn out(lines: &[Line]) {
     let mut s = std::io::stdout().lock();
-    let terminal = s.is_terminal() && escapes(false);
-    let _ = s.write_all(render(paint(terminal), lines).as_bytes());
+    let terminal = s.is_terminal();
+    write(&mut s, terminal, false, lines);
     let _ = s.flush();
 }
 
 pub fn err(lines: &[Line]) {
     let mut s = std::io::stderr().lock();
-    let terminal = s.is_terminal() && escapes(true);
-    let _ = s.write_all(render(paint(terminal), lines).as_bytes());
+    let terminal = s.is_terminal();
+    write(&mut s, terminal, true, lines);
+}
+
+/// One write per line, each asking for escape codes again: a program aiq
+/// started may change the console between two lines.
+fn write(s: &mut impl Write, terminal: bool, stderr: bool, lines: &[Line]) {
+    for l in lines {
+        let paint = paint(terminal, terminal && escapes(stderr));
+        let _ = s.write_all(render(paint, l).as_bytes());
+    }
 }
 
 /// One message on stderr.
@@ -79,42 +90,38 @@ fn escapes(stderr: bool) -> bool {
     }
 }
 
-fn paint(terminal: bool) -> Paint {
+fn paint(terminal: bool, escapes: bool) -> Paint {
     let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
-    choose(
-        terminal,
-        set("NO_COLOR").is_some(),
-        set("CLICOLOR_FORCE").is_some_and(|v| v != "0"),
-    )
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // A program reads what `--json` prints, stderr included.
+    let force =
+        set("CLICOLOR_FORCE").is_some_and(|v| v != "0") && !crate::args::Args::wants_json(&args);
+    choose(terminal, escapes, set("NO_COLOR").is_some(), force)
 }
 
-fn choose(terminal: bool, no_color: bool, force: bool) -> Paint {
-    match (terminal, no_color) {
-        (true, true) => Paint::Reset,
-        (false, true) => Paint::None,
-        (true, false) => Paint::Colour,
-        (false, false) if force => Paint::Colour,
-        (false, false) => Paint::None,
+fn choose(terminal: bool, escapes: bool, no_color: bool, force: bool) -> Paint {
+    match (terminal, escapes) {
+        (true, false) => Paint::Clean,
+        (true, true) if no_color => Paint::Reset,
+        (true, true) => Paint::Colour,
+        (false, _) if force && !no_color => Paint::Colour,
+        (false, _) => Paint::Raw,
     }
 }
 
-fn render(paint: Paint, lines: &[Line]) -> String {
-    let mut s = String::new();
-    for (tone, text) in lines {
-        if paint == Paint::None {
-            s.push_str(text);
-        } else {
-            s.push_str(RESET);
-            if paint == Paint::Colour {
-                s.push_str(tone.code());
-            }
-            // Text from git, ait or a worker must not steer the terminal.
-            s.extend(text.chars().filter(|c| *c == '\t' || !c.is_control()));
-            s.push_str(RESET);
-        }
-        s.push('\n');
+fn render(paint: Paint, (tone, text): &Line) -> String {
+    // Text from git, ait or a worker must not steer the terminal.
+    let clean = || -> String {
+        text.chars()
+            .filter(|c| *c == '\t' || !c.is_control())
+            .collect()
+    };
+    match paint {
+        Paint::Raw => format!("{text}\n"),
+        Paint::Clean => format!("{}\n", clean()),
+        Paint::Reset => format!("{RESET}{}{RESET}\n", clean()),
+        Paint::Colour => format!("{RESET}{}{}{RESET}\n", tone.code(), clean()),
     }
-    s
 }
 
 #[cfg(test)]
@@ -123,27 +130,24 @@ mod tests {
 
     #[test]
     fn colours_only_on_a_terminal_unless_forced() {
-        assert_eq!(choose(true, false, false), Paint::Colour);
-        assert_eq!(choose(true, true, true), Paint::Reset);
-        assert_eq!(choose(false, false, false), Paint::None);
-        assert_eq!(choose(false, false, true), Paint::Colour);
-        assert_eq!(choose(false, true, true), Paint::None);
+        assert_eq!(choose(true, true, false, false), Paint::Colour);
+        assert_eq!(choose(true, true, true, true), Paint::Reset);
+        assert_eq!(choose(false, false, false, false), Paint::Raw);
+        assert_eq!(choose(false, false, false, true), Paint::Colour);
+        assert_eq!(choose(false, false, true, true), Paint::Raw);
+        // Forcing colours never sends codes to a console that shows them raw.
+        assert_eq!(choose(true, false, false, true), Paint::Clean);
     }
 
     #[test]
-    fn every_terminal_line_starts_from_a_reset() {
-        let l = [
-            (Tone::Bad, "a\u{1b}[34mb".to_string()),
-            (Tone::Plain, "c".to_string()),
-        ];
+    fn a_terminal_line_starts_from_a_reset_and_steers_nothing() {
+        let l = (Tone::Bad, "a\u{1b}[34mb".to_string());
         assert_eq!(
             render(Paint::Colour, &l),
-            "\u{1b}[0m\u{1b}[31ma[34mb\u{1b}[0m\n\u{1b}[0mc\u{1b}[0m\n"
+            "\u{1b}[0m\u{1b}[31ma[34mb\u{1b}[0m\n"
         );
-        assert_eq!(
-            render(Paint::Reset, &l),
-            "\u{1b}[0ma[34mb\u{1b}[0m\n\u{1b}[0mc\u{1b}[0m\n"
-        );
-        assert_eq!(render(Paint::None, &l), "a\u{1b}[34mb\nc\n");
+        assert_eq!(render(Paint::Reset, &l), "\u{1b}[0ma[34mb\u{1b}[0m\n");
+        assert_eq!(render(Paint::Clean, &l), "a[34mb\n");
+        assert_eq!(render(Paint::Raw, &l), "a\u{1b}[34mb\n");
     }
 }
