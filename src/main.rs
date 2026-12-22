@@ -34,6 +34,7 @@ mod codex_session;
 mod comment_only;
 mod config;
 mod config_alarm;
+mod console;
 mod context;
 mod controls;
 mod costs;
@@ -577,23 +578,22 @@ fn run(raw: &[String]) -> Result<Output> {
 /// command but those that show it already warns on stderr when `aiq run`
 /// has stopped ticking.
 fn stale_warning(repo: &Repo, cfg: &Config, command: &str) {
-    if matches!(command, "run" | "status" | "serve" | "worker" | "tick") {
-        return;
-    }
-    let registered = home::projects()
-        .map(|p| p.iter().any(|x| x.name == repo.project))
-        .unwrap_or(false);
-    if !registered {
+    let registered = || {
+        home::projects()
+            .map(|p| p.iter().any(|x| x.name == repo.project))
+            .unwrap_or(false)
+    };
+    if matches!(command, "run" | "status" | "serve" | "worker" | "tick") || !registered() {
         return;
     }
     if let Ok(h) = status::heartbeat(cfg)
         && h["stale"] == true
     {
-        let when = h["minutes_ago"]
-            .as_u64()
-            .map_or("has never ticked".to_string(), |m| {
-                format!("stopped {m} min ago")
-            });
-        eprintln!("WARNING: aiq run {when}: nothing lands until it runs again");
+        let when = match h["minutes_ago"].as_u64() {
+            Some(m) => format!("stopped {m} min ago"),
+            None => "has never ticked".to_string(),
+        };
+        let text = format!("WARNING: aiq run {when}: nothing lands until it runs again");
+        console::say(console::Tone::Waits, &text);
     }
 }

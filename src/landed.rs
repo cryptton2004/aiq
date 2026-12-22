@@ -14,6 +14,7 @@
 //! caller can drain an entry between them.
 
 use crate::config::{Config, Repo};
+use crate::console::Tone;
 use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::output::{Output, line};
@@ -284,5 +285,11 @@ pub fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
     let mut j = row;
     j["queued"] = json!(queued);
     j["main"] = pass["main"].clone();
-    Ok(Output::new(j, text))
+    let tone = match state.as_str() {
+        "published" | "done" => Tone::Good,
+        "held" => Tone::Waits,
+        "dropped" => Tone::Bad,
+        _ => Tone::Plain,
+    };
+    Ok(Output::toned(j, crate::console::lines(tone, &text)))
 }

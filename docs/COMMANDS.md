@@ -616,6 +616,13 @@ While it is stale, any other command in a registered project prints
 `WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
 their own way).
 Prints each tick as it runs (`--json`: `{"tick", "project", "pass"}` lines).
+On a terminal, a line's colour says what it means, and comes from the row's
+state: red failed (`error`, `refused`, `conflict`, `lost`, a canary alarm),
+yellow waits for you (`blocked`, `parked`, `held` by your own uncommitted
+files), green is `published`, the rest is plain. The same holds for `aiq
+tick`, `aiq land` and every error. A program aiq starts can't change these
+colours. `NO_COLOR=1` turns them off, `CLICOLOR_FORCE=1` colours piped text
+too; `--json` and `run.log` never carry colour codes.
 In each project, integration (the publish queue, the gate, the canary) runs
 on a thread of its own beside the scheduling ticks, so builders keep
 starting, and finished jobs are collected, while a gate runs; a new

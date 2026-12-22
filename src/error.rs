@@ -88,12 +88,26 @@ impl AiqError {
         s
     }
 
+    /// The text as terminal lines: red, but for what to run next and a
+    /// queue with nothing to do, which is no failure.
+    fn lines(&self) -> Vec<crate::console::Line> {
+        use crate::console::Tone;
+        let bad = self.code != "NOTHING_TO_DO";
+        self.text()
+            .lines()
+            .map(|l| {
+                let red = bad && !l.starts_with("NEXT: ");
+                (if red { Tone::Bad } else { Tone::Plain }, l.to_string())
+            })
+            .collect()
+    }
+
     /// JSON mode prints the error object on stdout; text mode prints on stderr.
     pub fn print(&self, json: bool) {
         if json {
             let _ = writeln!(std::io::stdout().lock(), "{}", self.to_json());
         } else {
-            let _ = writeln!(std::io::stderr().lock(), "{}", self.text());
+            crate::console::err(&self.lines());
         }
     }
 }

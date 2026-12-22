@@ -90,9 +90,43 @@ pub fn utc_offset_minutes() -> Result<i64, String> {
     Ok(crate::probe::offset_minutes(ticks(&a), ticks(&b)))
 }
 
+/// Turns on escape codes for the console behind stdout or stderr; false
+/// when that stream is no console or an old one that cannot take them.
+pub fn console_escapes(stderr: bool) -> bool {
+    use w::co::{CONSOLE, STD_HANDLE};
+    let which = if stderr {
+        STD_HANDLE::ERROR
+    } else {
+        STD_HANDLE::OUTPUT
+    };
+    let Ok(mut guard) = w::HSTD::GetStdHandle(which) else {
+        return false;
+    };
+    // The guard would close the process's own stdout or stderr.
+    let h = guard.leak();
+    let Ok(mode) = h.GetConsoleMode() else {
+        return false;
+    };
+    let want =
+        mode | CONSOLE::ENABLE_PROCESSED_OUTPUT | CONSOLE::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    mode == want || h.SetConsoleMode(want).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_for_escape_codes_leaves_stdout_open() {
+        use std::io::Write;
+        for stderr in [false, true, false] {
+            let first = console_escapes(stderr);
+            assert_eq!(first, console_escapes(stderr));
+        }
+        // The raw handle, not `println!`, which the test harness captures.
+        assert!(std::io::stdout().write_all(b"\n").is_ok());
+        assert!(std::io::stdout().flush().is_ok());
+    }
 
     fn at(y: u16, mo: u16, d: u16, h: u16, mi: u16) -> u64 {
         let st = w::SYSTEMTIME {
