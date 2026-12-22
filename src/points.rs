@@ -65,9 +65,29 @@ fn kv_point(seq: i64) -> String {
     format!("point:{seq}")
 }
 
+/// This repository's lock `name`, so that one pass at a time, in any
+/// process, files `what`. A crash releases it.
+fn lock(repo: &Repo, name: &str, what: &str) -> Result<crate::queue::Lock> {
+    crate::share::wait_lock(
+        &repo.state_dir()?.join(name),
+        &format!("another aiq is filing {what}"),
+        std::time::Duration::from_secs(30),
+    )
+}
+
+/// How much a kind asks for: the same words are recorded again only when a
+/// later review gives them a weightier kind.
+fn weight(class: &str) -> u8 {
+    match class {
+        TIDY => 0,
+        BUG => 1,
+        _ => 2,
+    }
+}
+
 /// Records the remarks of verdict job `job` (the review `review` of
 /// `issue`), all or none, once per job; one already recorded for `issue`
-/// word for word is left out. Returns how many it recorded.
+/// word for word, as this kind or a weightier one, is left out. Returns how many it recorded.
 pub fn record(
     ait: &Ait,
     repo: &Repo,
@@ -81,10 +101,15 @@ pub fn record(
     } else {
         None
     };
-    let known: Vec<String> = recorded(repo, issue)?.into_iter().map(|r| r.1).collect();
+    let known = recorded(repo, issue)?;
     let mut rows = Vec::new();
-    for r in remarks {
-        if known.contains(&r.text) || rows.iter().any(|(t, _)| *t == r.text) {
+    for (i, r) in remarks.iter().enumerate() {
+        let w = weight(r.class);
+        let before = known.iter().any(|(k, t)| *t == r.text && weight(k) >= w);
+        let here = remarks.iter().enumerate().any(|(j, o)| {
+            o.text == r.text && (weight(o.class) > w || (o.class == r.class && j < i))
+        });
+        if before || here {
             continue;
         }
         let mut more = json!({"class": r.class});
@@ -124,7 +149,8 @@ pub fn section(repo: &Repo, issue: &str) -> Result<String> {
     let list: String = known.iter().map(|(k, t)| format!("- {k}: {t}\n")).collect();
     Ok(format!(
         "\n## Already remarked\n\nEarlier reviews of this issue wrote these down. Do not repeat \
-         them, in other words either.\n\n{list}"
+         them, in other words either. Only when one has the wrong kind, write it again word for \
+         word with the right kind.\n\n{list}"
     ))
 }
 
@@ -207,6 +233,8 @@ struct Point {
     class: String,
     /// Why a missing promise is the owner's now, when aiq could not check it.
     why: String,
+    /// A filing of it began, and aiq stopped before it was recorded.
+    filing: bool,
 }
 
 /// The points that wait for the owner: not tidying, and not a gap that
@@ -217,13 +245,15 @@ fn open(repo: &Repo) -> Result<Vec<Point>> {
         .prepare(
             "SELECT e.seq, COALESCE(e.issue, ''), COALESCE(json_extract(e.data, '$.point'), ''),
                     e.at_ms, CAST(COALESCE(l.value, '0') AS INTEGER), e.kind = 'aiq',
-                    COALESCE(json_extract(e.data, '$.class'), ''), COALESCE(o.value, '')
+                    COALESCE(json_extract(e.data, '$.class'), ''), COALESCE(o.value, ''),
+                    d.key IS NOT NULL
              FROM events e
              LEFT JOIN kv o ON o.project = e.project AND o.key = 'gap_owner:' || e.seq
              LEFT JOIN kv d ON d.project = e.project AND d.key = 'point:' || e.seq
              LEFT JOIN kv l ON l.project = e.project AND l.key = 'point_later:' || e.seq
              WHERE e.project = ?1 AND e.kind IN ('review', 'aiq') AND e.to_state = 'point'
-             AND d.key IS NULL AND COALESCE(json_extract(e.data, '$.class'), '') != 'tidy'
+             AND (d.key IS NULL OR d.value = 'filing')
+             AND COALESCE(json_extract(e.data, '$.class'), '') != 'tidy'
              AND (json_extract(e.data, '$.holds') IS NULL OR o.key IS NOT NULL)",
         )
         .db()?;
@@ -238,6 +268,7 @@ fn open(repo: &Repo) -> Result<Vec<Point>> {
                 aiq: r.get(5)?,
                 class: r.get(6)?,
                 why: r.get(7)?,
+                filing: r.get(8)?,
             })
         })
         .db()?
@@ -381,6 +412,7 @@ pub fn answer(ait: &Ait, repo: &Repo, n: &str, how: &str) -> Result<Value> {
         .trim()
         .parse()
         .map_err(|_| AiqError::usage("\"id\" must be the review point's number"))?;
+    let _one = lock(repo, "points.lock", "a review point")?;
     let Some(p) = open(repo)?.into_iter().find(|p| p.n == seq) else {
         return Err(AiqError::new(
             "NOT_FOUND",
@@ -426,6 +458,7 @@ pub fn file_group(ait: &Ait, repo: &Repo, ids: &str) -> Result<Value> {
         .map(|n| n.trim().parse())
         .collect::<std::result::Result<_, _>>()
         .map_err(|_| AiqError::usage("\"id\" must be review points' numbers, with commas"))?;
+    let _one = lock(repo, "points.lock", "a review point")?;
     let all = open(repo)?;
     let ps: Vec<&Point> = all
         .iter()
@@ -455,21 +488,33 @@ pub fn file_group(ait: &Ait, repo: &Repo, ids: &str) -> Result<Value> {
     Ok(json!({"points": seqs, "state": "filed", "issue": id}))
 }
 
-/// Files points of one issue as one idea. Claimed first: a second answer
-/// finds them taken. A filing that fails gives them back; the idea names
-/// the points' numbers, so one whose answer was lost can be found by hand.
+/// Files points of one issue as one idea, under the caller's lock. That it
+/// began is written first and the idea names the points' numbers, so a
+/// filing whose answer was lost is found again, not repeated.
 fn file(ait: &Ait, repo: &Repo, ps: &[&Point]) -> Result<String> {
     let c = db::open()?;
-    let set = |v: &str| {
+    let set = |ps: &[&Point], v: &str| {
         db::write(&c, |c| {
             ps.iter()
                 .try_for_each(|p| db::kv_set(c, &repo.project, &kv_point(p.n), v))
         })
     };
+    let mut left: Vec<&Point> = Vec::new();
+    let mut found = None;
+    for p in ps {
+        match if p.filing { filed_as(ait, p)? } else { None } {
+            Some(id) => {
+                set(&[*p], &id)?;
+                found = Some(id);
+            }
+            None => left.push(*p),
+        }
+    }
+    let ps = left.as_slice();
     let Some(p) = ps.first() else {
-        return Err(AiqError::usage("no review point to file"));
+        return found.ok_or_else(|| AiqError::usage("no review point to file"));
     };
-    set("filing")?;
+    set(ps, "filing")?;
     let prefix = p.parent.split('-').next().unwrap_or(&p.parent);
     let t = match ps.len() {
         1 => title(&p.parent, &p.text),
@@ -497,22 +542,32 @@ fn file(ait: &Ait, repo: &Repo, ps: &[&Point]) -> Result<String> {
     if crate::overview::has(ait, "group-auto") {
         a.extend(["--group", "auto"]);
     }
-    let v = match ait.call(&a) {
-        Ok(v) => v,
-        Err(e) => {
-            for p in ps {
-                c.execute(
-                    "DELETE FROM kv WHERE project = ?1 AND key = ?2",
-                    params![repo.project, kv_point(p.n)],
-                )
-                .db()?;
-            }
-            return Err(e);
-        }
-    };
+    let v = ait.call(&a)?;
     let id = v["issue"]["id"].as_str().unwrap_or("").to_string();
-    set(&id)?;
+    set(ps, &id)?;
     Ok(id)
+}
+
+/// The idea an unrecorded filing of `p` made, when it got that far.
+fn filed_as(ait: &Ait, p: &Point) -> Result<Option<String>> {
+    let prefix = p.parent.split('-').next().unwrap_or(&p.parent);
+    let v = ait.fresh(&["list", "--prefix", prefix, "--all", "--limit", "100000"])?;
+    let about = format!("on {}: ", p.parent);
+    let number = format!("(review point {})", p.n);
+    for i in v["issues"].as_array().into_iter().flatten() {
+        let title = i["title"].as_str().unwrap_or("");
+        if !title.contains("eview point") || !title.contains(&about) {
+            continue;
+        }
+        let id = i["id"].as_str().unwrap_or("");
+        if ait.show(id)?["issue"]["body"]
+            .as_str()
+            .is_some_and(|b| b.contains(&number))
+        {
+            return Ok(Some(id.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
