@@ -134,8 +134,15 @@ impl<'a> Laptop<'a> {
 
     /// Starts `aiq agent` with more options.
     pub fn start_with(&self, more: &[&str]) -> Running {
+        self.start_env(more, &[])
+    }
+
+    /// Starts `aiq agent` with more options and environment variables.
+    pub fn start_env(&self, more: &[&str], vars: &[(&str, &str)]) -> Running {
         let env = self.env();
-        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let mut env: Vec<(&str, &str)> =
+            env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        env.extend(vars);
         let err = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

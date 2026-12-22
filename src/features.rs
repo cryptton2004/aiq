@@ -122,4 +122,5 @@ pub const FEATURES: &[&str] = &[
     "full-run",
     "auto-revert",
     "land-now",
+    "background-work",
 ];

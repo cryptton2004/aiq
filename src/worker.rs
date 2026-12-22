@@ -205,8 +205,8 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
         .filter(|w| !w.is_empty())
         .unwrap_or("three times this project's median first build")
         .to_string();
-    // A tool call still running (a long pre-gate or test run) writes no
-    // output: it gets `stall_tool_minutes`, not `stall_minutes`.
+    // A tool call or background command still running (a long pre-gate or
+    // test run) writes no output: `stall_tool_minutes`, not `stall_minutes`.
     let tool_stall = Duration::from_millis(d["tool_stall_min"].as_u64().unwrap_or(90) * minute);
     let limits = Limits {
         timeout,
@@ -270,6 +270,7 @@ fn watch(
             size = now;
             moved = Instant::now();
         }
+        let (silence, running) = quiet(&meter, stall, tool_stall);
         let why = if stop.exists() {
             Some(format!("{OWNER_STOP}stopped from the dashboard"))
         } else if budget > 0 && meter.used * 100 >= budget * 85 {
@@ -292,15 +293,10 @@ fn watch(
             Some(format!(
                 "stopped: the same {tool} call 3 times with the same answer and no commit (no progress)"
             ))
-        } else if moved.elapsed() > quiet(&meter, stall, tool_stall) {
+        } else if moved.elapsed() > silence {
             Some(format!(
-                "stopped: no new output for {} min (no progress{})",
-                quiet(&meter, stall, tool_stall).as_secs() / 60,
-                if meter.open.is_empty() {
-                    ""
-                } else {
-                    ", with a tool call still running"
-                }
+                "stopped: no new output for {} min (no progress{running})",
+                silence.as_millis() / u128::from(minute_ms())
             ))
         } else {
             None

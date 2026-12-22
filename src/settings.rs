@@ -232,7 +232,7 @@ pub const ALL: &[Setting] = &[
     s("ceremony_max", LIMITS, Num(1, 1_000), "6", Live, "The breaker also stops builds above this many jobs per publish over 24 h."),
     s("ceremony_min_jobs", LIMITS, Num(1, 10_000), "12", Live, "Jobs in 24 h before the ceremony check applies."),
     s("stall_minutes", ALARMS, POS_MIN, "20", Live, "A worker silent this long is stopped."),
-    s("stall_tool_minutes", ALARMS, POS_MIN, "90", Live, "The same while a tool call it started still runs. An agent PC uses its own value."),
+    s("stall_tool_minutes", ALARMS, POS_MIN, "90", Live, "The same while a tool call or background command it started still runs. An agent PC uses its own value."),
     s("stale_tick_minutes", ALARMS, POS_MIN, "5", Live, "aiq status warns when aiq run's last tick is older."),
     s("fault_retries", ALARMS, Num(1, 20), "2", Live, "Times aiq restarts an issue's worker lost to its own fault (or the machine's) before it parks the issue as an aiq fault."),
     s("publish_retries", ALARMS, Num(0, 20), "2", Live, "Times aiq tries again to publish a green gate whose publish failed before it parks the issue on Waits on me (0: park at once)."),
