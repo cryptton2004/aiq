@@ -170,6 +170,14 @@ fn main() {
                     failed.push(w.next().unwrap_or("Some.Test").to_string());
                 }
             }
+            // `redpair <a> <b> <key>`: red, failing the key, with both files.
+            (Some("redpair"), Some(a)) => {
+                let b = w.next().unwrap_or("");
+                if std::path::Path::new(a).exists() && std::path::Path::new(b).exists() {
+                    code = 1;
+                    failed.push(w.next().unwrap_or("Some.Test").to_string());
+                }
+            }
             // `redonrun <n> <key>`: red, failing the key, on the nth run only.
             (Some("redonrun"), Some(n)) => {
                 let mut f = ctl.clone().into_os_string();

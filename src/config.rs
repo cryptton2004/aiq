@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(c.num("batch_max").unwrap(), 9);
         c.drop_expired(100);
         assert_eq!(c.num("review_diff_lines").unwrap(), 900);
-        assert_eq!(c.num("batch_max").unwrap(), 3);
+        assert_eq!(c.num("batch_max").unwrap(), 5);
         assert!(c.dashboard.is_empty());
     }
 

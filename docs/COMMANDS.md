@@ -84,7 +84,7 @@ own config.
 | `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and the gate's (and holdout's) script are always added when they are in the repository, whether the command names the script by a relative path or an absolute one |
 | `protected_land_lines` | `20`; Waits on me recommends "Land it" for a protected change only when it changes at most this many lines (added plus removed, a binary file counts as more) and leaves the referee alone |
 | `stale_tick_minutes` | `5` |
-| `batch_max` | `3` (most issues in one gate) |
+| `batch_max` | `5` (most issues in one gate; aiq never waits to fill one) |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
 | `canary_hours` | `24` (how often the canary runs) |
@@ -878,11 +878,18 @@ in ait's order, up to `batch_max`:
   or its evidence does not hold, nothing is published; that member is held
   or waits, and the rest are gated again next tick. Published rows carry
   `batch` (the members).
-- Not green: the batch is split, not bisected. The oldest member is gated
-  alone on main: green, it is published at once and the rest are batched
-  again; red, it alone is refused, then the rest go on. An issue is charged
-  only for a red gate of itself alone. A batch tree already gated red is
-  split from the cache without a gate.
+- Not green: the batch is split. The member the failure points at is gated
+  alone on main first, else the oldest: green, it is published at once and
+  the rest are batched again; red, it alone is refused, then the rest go on
+  together. An issue is charged only for a red gate of itself alone. A
+  batch tree already gated red is split from the cache without a gate, so a
+  combination that failed is not gated again until a member or main changes.
+- The failure points at a member when only that one changed a file it names,
+  or, with `recheck` set, when the failed tests (at most 20) first fail
+  again at that member's merge: aiq runs them on the batch's merges from the
+  first on, for at most `gate_timeout_minutes`. This only picks the order.
+  Event `batch` `split` keeps the choice (`first`), and event `batch`
+  `culprit` says whether that member's own gate then blamed it (`right`).
 - Red only on known-flaky tests (after the gate's own rerun): no member is
   to blame, so the batch is not split at once; the same batch is gated
   once more, afresh (event `batch` `flake-regate`). A second flake-only red

@@ -110,6 +110,7 @@ listed:
 | `gate-rerun` | a red gate's 1 to 20 failed tests are run again with `recheck` on the same tree (key `gate_rerun`); the `gate` event gains `rerun` (`rounds`, `still`, `cleared`, `result`: `green`, `flaky`, `failed`, `undecided`; `why`); the gate gets `AIQ_GATE_RUN` and `AIQ_TREE` and may write `gate-result.json`, without which a passing rerun never turns it green |
 | `pre-queue-check` | aiq runs `pregate` itself on a finished build merged with main, before its review (keys `pregate_run`, `pregate_minutes`, `burn_in`): the build's row is `held` meanwhile and takes no worker slot; its job data keeps `precheck` (`state`, `tip`, `base`, `result`: `passed`, `change fails`, `undecided`; `why`, `log`, `burn_in`); event `build` `prechecked` |
 | `gate-tries` | `gate_tries` red gates charged to an issue since the owner last answered block it for the owner; failed reviews do not count |
+| `batch-culprit` | after a red batch, the member the failure points at is gated alone first: event `batch` `split` keeps `first` (`issue`, `tip`, `by`: `file` or `tests`, `ran`) or null; event `batch` `culprit` (`by`, `right`) once that member's own gate answers |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -347,6 +348,8 @@ part of the contract yet.
   new keys `pregate_run` (on), `pregate_minutes` (20) and `burn_in` (5),
   event `build` `prechecked` (`pre-queue-check`). New key `gate_tries` (2):
   an issue's second charged red gate waits for the owner (`gate-tries`).
+  `batch_max` is 5 by default (was 3); a red batch gates its likely culprit
+  first (`batch-culprit`).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

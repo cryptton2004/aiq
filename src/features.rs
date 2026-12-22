@@ -116,4 +116,5 @@ pub const FEATURES: &[&str] = &[
     "gate-rerun",
     "pre-queue-check",
     "gate-tries",
+    "batch-culprit",
 ];

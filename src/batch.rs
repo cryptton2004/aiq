@@ -7,14 +7,17 @@
 //!   conflicts with main is sent back for rework; one that conflicts only
 //!   with an earlier member waits for the next round, and nothing is
 //!   written on it.
-//! - **Splitting:** a batch that is not green is split, not bisected: its
-//!   oldest member is gated alone on main. Green, it is published at once
-//!   and the rest is batched again; red, it is refused and the rest goes on.
+//! - **Splitting:** when a batch is not green, the member the failure points
+//!   at ([`culprit`]), else the oldest, is gated alone on main. Green, it is
+//!   published at once and the rest is batched again; red, it is refused and
+//!   the rest goes on together.
 //!   An issue is charged only for a red gate of itself alone, never for a
 //!   batch's result.
 //! - **Alone after its own red:** an issue whose own gate went red and was
 //!   charged is gated alone until it goes green; the rest batch without it.
 //! - **Publishing:** all or nothing, as one move of main onto the chain.
+
+mod culprit;
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -165,6 +168,8 @@ fn rounds(
     let mut seen = Vec::new();
     let mut moved = 0;
     let mut solo = false;
+    // The member the last split pointed at, until its own gate answers.
+    let mut suspect: Option<(String, Value)> = None;
     // Members whose own gate went red and was charged, with no green since:
     // each is gated alone, in its turn, and the rest batch without it.
     let mut alone: Vec<String> = Vec::new();
@@ -274,7 +279,16 @@ fn rounds(
                     .collect();
                 crate::repro::seen(repo, &tips, failed, class)?;
             }
-            // Split: the oldest alone, then the rest.
+            // Split: the likely culprit alone, else the oldest; then the rest.
+            let pick = match &outcome {
+                jobs::Outcome::Red {
+                    diag,
+                    class,
+                    failed,
+                    ..
+                } => culprit::find(repo, cfg, &links, &main, diag, class, failed)?,
+                _ => None,
+            };
             let why = match &outcome {
                 jobs::Outcome::Red { msg, .. } | jobs::Outcome::EvidenceFailed(msg) => msg.clone(),
                 jobs::Outcome::Green { .. } | jobs::Outcome::Waiting(_) => String::new(),
@@ -291,12 +305,19 @@ fn rounds(
                     )
                     .db()?;
                 if first == 1 {
-                    let data = json!({"members": ids, "tree": last.tree, "reason": why});
+                    let how = pick.as_ref().map(|p| p.how.clone());
+                    let data = json!({"members": ids, "tree": last.tree, "reason": why,
+                        "first": how});
                     events::append_on(c, repo, None, "batch", "split", data)?;
                 }
                 Ok(())
             })?;
             let mut again: Vec<&Member> = links.iter().map(|l| l.m).collect();
+            if let Some(p) = pick {
+                let m = again.remove(p.at);
+                suspect = Some((m.id.clone(), p.how));
+                again.insert(0, m);
+            }
             again.append(&mut todo);
             todo = again;
             solo = true;
@@ -382,10 +403,12 @@ fn rounds(
                 };
                 let row = integrate::rework_red(ait, repo, cfg, &m.id, &msg, &red)?;
                 jobs::charged(repo, &last.tree)?;
+                culprit::answered(repo, &mut suspect, &ids, true)?;
                 rows.push(row);
             }
             jobs::Outcome::Green { passed, flaky } => {
                 cur.green = true;
+                culprit::answered(repo, &mut suspect, &ids, false)?;
                 crate::flaky::bug::after_red(ait, repo, cfg, &flaky)?;
                 crate::outcome::green(repo, &ids, &cand, &last.merge, &main)?;
                 let tips: Vec<(String, String)> = links
