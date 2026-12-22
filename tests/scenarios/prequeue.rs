@@ -121,13 +121,24 @@ fn the_check_holds_no_worker_slot() {
     let a = t.ready("One", "it opens");
     let b = t.ready("Two", "it opens");
     // One worker: the second build starts while the first is being checked.
-    let o = t.tick_until(&[], |_| {
-        t.engine_calls()
-            .iter()
-            .any(|c| c.starts_with(&format!("issue={b} ")))
-    });
+    // These ticks run with no pipes: on Windows the check inherits them, so
+    // reading a tick's output would wait for the check to end.
+    let c = t.cfg().to_string_lossy().to_string();
+    let start = std::time::Instant::now();
+    let second = format!("issue={b} ");
+    while !t.engine_calls().iter().any(|c| c.starts_with(&second)) {
+        assert!(start.elapsed().as_secs() < 25, "{:?}", t.engine_calls());
+        let status = t
+            .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     let ended = t.events(&a, "build", "prechecked");
-    assert!(ended.is_empty(), "{ended:?} {}", o.stdout);
+    assert!(ended.is_empty(), "{ended:?}");
     std::fs::write(&go, "").unwrap();
     done(&t, &a);
     done(&t, &b);
