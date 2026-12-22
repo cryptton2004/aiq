@@ -16,9 +16,11 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Rework goes back to the builder's own session (§11): the issue was
-/// refused or held since its last build, and that build ended within
-/// `resume_hours`.
+/// Rework of an issue that was refused or held: back to the builder's own
+/// session (§11) when its last build ended within `resume_hours`, else a
+/// fresh one. Either way the refusal reaches the brief: a fresh builder
+/// that never saw it repeats the refused work. An issue first built by
+/// hand has no aiq session, and gets its refusal too.
 pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Resume>> {
     let c = db::open()?;
     let last: Option<(i64, Option<i64>, String, i64)> = c
@@ -30,10 +32,17 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
         )
         .optional()
         .db()?;
-    let Some((job, ended, data, attempt)) = last else {
-        return Ok(None);
-    };
     let show = ait.show(id)?;
+    let Some((job, ended, data, attempt)) = last else {
+        return Ok(sent_back(&show).map(|why| Resume {
+            engine_session: String::new(),
+            attempt: 2,
+            stops: 0,
+            from: None,
+            why,
+            minutes: None,
+        }));
+    };
     let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
     // It waited on another issue that is done now: back to its builder's
     // session however long the wait took.
@@ -49,26 +58,60 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
     }
     let hours = cfg.num("resume_hours")?;
     let age = now_i64() - ended.unwrap_or(0);
-    if age > i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX) {
-        return Ok(None);
-    }
-    let Some(note) = show["notes"]
+    let recent = age <= i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX);
+    let session = d["engine_session"].as_str().filter(|_| recent);
+    Ok(sent_back(&show).map(|why| Resume {
+        engine_session: session.unwrap_or("").to_string(),
+        attempt: attempt + 1,
+        stops: 0,
+        from: Some(job),
+        why,
+        minutes: None,
+    }))
+}
+
+/// Why the issue came back: its newest refusal or hold note.
+fn sent_back(show: &Value) -> Option<String> {
+    show["notes"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|n| n["body"].as_str())
         .rfind(|b| b.starts_with("finish refused") || b.starts_with("finish held"))
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Resume {
-        engine_session: d["engine_session"].as_str().unwrap_or("").to_string(),
-        attempt: attempt + 1,
-        stops: 0,
-        from: Some(job),
-        why: format!("your work was sent back: {note}"),
-        minutes: None,
-    }))
+        .map(|note| format!("your work was sent back: {note}"))
+}
+
+/// Every test that failed in the red gate `id` was last refused for, one
+/// per line (the refusal's text names five): empty when five or fewer.
+pub fn failed_tests(repo: &Repo, id: &str) -> Result<String> {
+    /// Names a brief lists before it only counts the rest.
+    const MOST: usize = 100;
+    let c = db::open()?;
+    let list: Option<String> = c
+        .query_row(
+            "SELECT json_extract(data, '$.failed') FROM events WHERE project = ?1 AND issue = ?2
+             AND kind = 'integrate' AND to_state = 'refused' ORDER BY seq DESC LIMIT 1",
+            params![repo.project, id],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?
+        .flatten();
+    let failed: Vec<String> = list
+        .and_then(|l| serde_json::from_str(&l).ok())
+        .unwrap_or_default();
+    if failed.len() <= 5 {
+        return Ok(String::new());
+    }
+    let mut t: String = failed
+        .iter()
+        .take(MOST)
+        .map(|f| format!("- {f}\n"))
+        .collect();
+    if failed.len() > MOST {
+        t.push_str(&format!("- and {} more\n", failed.len() - MOST));
+    }
+    Ok(t)
 }
 
 /// Resume the earlier session (`true`) or start a fresh one, and why.

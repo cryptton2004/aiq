@@ -25,6 +25,7 @@ mod gate_wait;
 mod green_main;
 mod install;
 mod integrate;
+mod late_refusal;
 mod machine_red;
 mod memo;
 mod outside_push;

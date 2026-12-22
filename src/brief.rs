@@ -152,6 +152,14 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
                     .join("\n")
             ));
         }
+        if sent.contains("finish refused [gate-red]") {
+            let failed = crate::rework::failed_tests(repo, b.id)?;
+            if !failed.is_empty() {
+                t.push_str(&format!(
+                    "\n## The tests that failed\n\nEvery one the red gate named:\n{failed}"
+                ));
+            }
+        }
         let refusal = why
             .split_once("finish refused")
             .map(|(_, r)| format!("finish refused{r}"));

@@ -155,7 +155,7 @@ own config.
 | `prohibition_trial` | `off`; `on` splits issues into two arms, with and without the prompt's marked prohibition block (`aiq prohibitions`) |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts |
-| `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) |
+| `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently; later it starts a fresh one, with the refusal in the brief all the same) |
 | `breaker_failures` / `breaker_window` | `3` / `30` minutes (failed jobs in the window that open the breaker; `0` turns this cause off) |
 | `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more wasted jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) |
 | `idle_alarm_minutes` | `30` (ready work, a free build slot and no build started this long is a Waits on me item and a `needs_you` entry of kind `idle`, with the reason; `0` turns it off) |
@@ -1194,7 +1194,10 @@ workers; nobody needs to be at the PC.
 - **Rework goes back to its builder.** An issue refused (red gate, conflict)
   or held after its build comes back to ready; its next build resumes the
   same engine session if the last build ended within `resume_hours`, with
-  the refusal in the brief (`rework`). Resume or fresh is chosen by what a
+  the refusal in the brief (`rework`). Past `resume_hours`, or when the
+  first build was not aiq's, a fresh session starts, with the refusal in
+  its brief too. After a red gate with more than five failed tests the
+  brief lists them all (up to 100). Resume or fresh is chosen by what a
   resume would cost: a session whose context had grown past 150,000 tokens
   (read from the last job that made a request, its log when it was not
   recorded) is not resumed, since every request of a resume re-reads all

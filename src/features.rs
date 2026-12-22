@@ -107,4 +107,5 @@ pub const FEATURES: &[&str] = &[
     "capacity-shown",
     "broken-merge-proof",
     "unproven-main",
+    "refusal-in-brief",
 ];
