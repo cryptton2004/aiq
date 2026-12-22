@@ -14,8 +14,10 @@ const KEY: &str = "last_start";
 const FRESH_MS: i64 = 10 * 60_000;
 
 /// Stores the scheduling half's decision: `{at, version, slots, paused,
-/// build_idle, queued: {issue: reason}, skipped}`. `build_idle` is why a
-/// build slot stayed free (the review stage's own hold is not it).
+/// build_idle, queued: {issue: reason}, skipped, review_idle, reviews:
+/// {review: reason}}`. `build_idle` is why a build slot stayed free (the
+/// review stage's own hold is not it); `review_idle` is why the review
+/// stage left reviews waiting, `reviews` the ones whose start failed.
 pub fn record(repo: &Repo, cfg: &Config, p: &Value) -> Result<()> {
     let rows = p["workers"].as_array().cloned().unwrap_or_default();
     let build_idle = rows
@@ -31,7 +33,8 @@ pub fn record(repo: &Repo, cfg: &Config, p: &Value) -> Result<()> {
     let v = json!({"at": crate::events::now_i64(), "version": env!("CARGO_PKG_VERSION"),
         "slots": crate::project::capacity::of_cfg(repo, cfg)?.slots,
         "paused": crate::peak::paused(repo)?.is_some(),
-        "build_idle": build_idle, "queued": queued, "skipped": skipped(&rows)});
+        "build_idle": build_idle, "queued": queued, "skipped": skipped(&rows),
+        "review_idle": review_idle(&rows), "reviews": failed_reviews(&rows)});
     let c = crate::db::open()?;
     crate::db::kv_set(&c, &repo.project, KEY, &v.to_string())
 }
@@ -54,6 +57,43 @@ fn skipped(rows: &[Value]) -> String {
         })
         .collect::<Vec<_>>()
         .join("; ")
+}
+
+/// Why the review stage left reviews waiting: its own hold, a full
+/// machine, or its step failing as a whole.
+fn review_idle(rows: &[Value]) -> Option<&str> {
+    rows.iter()
+        .find(|w| {
+            (w["state"] == "idle" && (w["stage"] == "review" || w["stage"] == "all"))
+                || (w["kind"] == "review-start" && w["state"] == "error" && w["issue"].is_null())
+        })
+        .and_then(|w| w["reason"].as_str())
+}
+
+/// The reviews whose start failed, each with its error.
+fn failed_reviews(rows: &[Value]) -> Value {
+    rows.iter()
+        .filter(|w| w["kind"] == "review-start" && w["state"] == "error")
+        .filter_map(|w| {
+            Some((
+                w["issue"].as_str()?.to_string(),
+                json!(line(w["reason"].as_str()?, 300)),
+            ))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Why the unclaimed review `id` has not started, from `said` ([`current`]).
+pub fn review_reason(said: &std::result::Result<Value, String>, id: &str) -> String {
+    match said {
+        Err(stale) => stale.clone(),
+        Ok(d) => d["reviews"][id]
+            .as_str()
+            .map(|e| format!("starting it failed: {e}"))
+            .or_else(|| d["review_idle"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "the next scheduling tick takes it".to_string()),
+    }
 }
 
 /// The last decision while it still applies to `now` (same aiq, same
@@ -96,6 +136,30 @@ pub fn current(repo: &Repo, now: &Capacity) -> std::result::Result<Value, String
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn a_waiting_review_gets_its_own_error_before_the_stages_reason() {
+        let rows = vec![
+            json!({"issue": "APP-3", "kind": "review-start", "state": "error", "reason": "engine.x is not set"}),
+            json!({"state": "idle", "stage": "review", "reason": "peak hours"}),
+        ];
+        let said = Ok(json!({"reviews": super::failed_reviews(&rows),
+            "review_idle": super::review_idle(&rows)}));
+        assert_eq!(
+            super::review_reason(&said, "APP-3"),
+            "starting it failed: engine.x is not set"
+        );
+        assert_eq!(super::review_reason(&said, "APP-4"), "peak hours");
+        // A build's own hold says nothing about reviews.
+        assert_eq!(
+            super::review_idle(&[json!({"state": "idle", "reason": "breaker open"})]),
+            None
+        );
+        assert_eq!(
+            super::review_reason(&Err("no tick".into()), "APP-3"),
+            "no tick"
+        );
+    }
 
     #[test]
     fn nothing_started_lists_why_and_a_start_clears_it() {

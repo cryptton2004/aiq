@@ -70,7 +70,8 @@ pub fn start(
     let mut others = verifying;
     if running.len() + others >= workers {
         let why = machine.unwrap_or_else(|| format!("all {workers} workers are busy"));
-        let mut rows = vec![idle(&why)];
+        // No stage ran: reviews wait for the same reason.
+        let mut rows = vec![json!({"state": "idle", "reason": why, "stage": "all"})];
         rows.extend(crate::delegate::waiting(repo, &why)?);
         return Ok(rows);
     }

@@ -56,11 +56,14 @@ fn open_reviews(ait: &Ait) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Starts up to `slots` reviews.
+/// Starts up to `slots` reviews. One that fails to start takes no slot;
+/// a row says so when reviews wait only for a slot.
 pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
-    let mut rows = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
     for rev in open_reviews(ait)? {
-        if rows.len() >= slots {
+        if rows.iter().filter(|r| r["state"] == "started").count() >= slots {
+            rows.push(json!({"state": "idle", "stage": "review",
+                "reason": "every free worker slot is taken; reviews start first when one frees up"}));
             break;
         }
         let parent = rev["parent"].as_str().unwrap_or("");

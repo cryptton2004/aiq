@@ -56,6 +56,15 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         "--limit",
         "500",
     ])?;
+    let cap = crate::project::capacity::of_cfg(repo, cfg)?;
+    let said = crate::project::capacity::decided::current(repo, &cap);
+    let in_review = |id: &Value| {
+        list["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| p["id"] == *id && p["state"] == "in_review")
+    };
     let mut issues = Vec::new();
     for i in list["issues"].as_array().into_iter().flatten() {
         let id = i["id"].as_str().unwrap_or("");
@@ -63,6 +72,14 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         let job = open.iter().find(|(o, _, _)| o == id);
         let will = match (job, state) {
             (Some((_, n, k)), _) => format!("already running: job {n}, {k}"),
+            (None, "ready" | "planned") if i["type"] == "review" && i["claim"].is_null() => {
+                if in_review(&i["parent"]) {
+                    let why = crate::project::capacity::decided::review_reason(&said, id);
+                    format!("review it; not started yet: {why}")
+                } else {
+                    "nothing until its issue is in review again".to_string()
+                }
+            }
             (None, "idea" | "planned") => "frame it into child issues".to_string(),
             (None, "ready") if i["claim"]["status"] == "live" => format!(
                 "nothing: {} holds it",
@@ -119,7 +136,6 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    let cap = crate::project::capacity::of_cfg(repo, cfg)?;
     Ok(
         json!({"project": repo.project, "issues": issues, "jobs": jobs,
         "queue": queue_with_reasons(repo, &cap)?, "workers": cap.slots, "limit": cap.limit_text(), "capacity": cap.json(), "running": open.len(),

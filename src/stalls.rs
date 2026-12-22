@@ -120,25 +120,38 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
         .filter(|i| i["type"] != "review" && i["state"] != "in_review")
         .filter_map(|i| i["id"].as_str())
         .collect();
-    let open: Vec<String> = crate::overview::issues(&ov, "ready")
+    let open: Vec<(String, String)> = crate::overview::issues(&ov, "ready")
         .filter(|r| r["type"] == "review" && r["claim"]["status"] != "live")
         .filter(|r| !r["parent"].as_str().is_some_and(|p| away.contains(&p)))
         .filter_map(|r| {
             let t = at(&r["created_at"])?;
             (now - t > OPEN_REVIEW).then(|| {
-                format!(
-                    "{} (review of {}, unclaimed {})",
-                    r["id"].as_str().unwrap_or(""),
+                let id = r["id"].as_str().unwrap_or("");
+                let text = format!(
+                    "{id} (review of {}, unclaimed {})",
                     r["parent"].as_str().unwrap_or("?"),
                     age(now - t)
-                )
+                );
+                (id.to_string(), text)
             })
         })
         .collect();
     if !open.is_empty() {
+        // The scheduler's own reason, never one worked out again here.
+        let cap = crate::project::capacity::of_cfg(repo, cfg)?;
+        let said = crate::project::capacity::decided::current(repo, &cap);
+        let mut whys: Vec<String> = Vec::new();
+        for (id, _) in &open {
+            let why = crate::project::capacity::decided::review_reason(&said, id);
+            if !whys.contains(&why) {
+                whys.push(why);
+            }
+        }
+        let ids: Vec<&str> = open.iter().map(|(_, t)| t.as_str()).collect();
         out.push(format!(
-            "STALLED: {} open: no reviewer started it",
-            open.join(", ")
+            "STALLED: {} open: no reviewer started it: {}",
+            ids.join(", "),
+            crate::output::line(&whys.join(" | "), 400)
         ));
     }
     // 4. Nothing published for a day while work is ready (only once

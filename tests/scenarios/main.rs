@@ -37,6 +37,7 @@ mod red_main_slot;
 mod repro;
 mod restart;
 mod review_tier;
+mod review_waits;
 mod rework;
 mod rework_notes;
 mod settings_fit;

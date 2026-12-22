@@ -386,7 +386,9 @@ stall lines, `STALLED: ...`: an issue in review whose reviews have all
 been done for over 2 h but integration has not taken it (a held one says
 why it is held and what releases it); a review child
 ready and unclaimed for over 30 min (not when its parent is blocked or back
-in rework: then it waits for the parent); nothing published for 24 h while
+in rework: then it waits for the parent), with the reason the last
+scheduling tick left it, such as the error its start failed with or the
+hold on reviews; nothing published for 24 h while
 issues are ready (once anything was ever published). They are left out
 when ait cannot be reached. With an engine set, `workers: N of M worker
 slot(s) idle: <why>` says why slots sit idle. M is the slots the project
