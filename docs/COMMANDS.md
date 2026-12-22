@@ -108,7 +108,7 @@ own config.
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
 | `timeout.build` | `150` minutes |
 | `stall_minutes` | `20` (no new engine output that long stops it) |
-| `stall_tool_minutes` | `90` (the same, while a tool call the engine started is still running, such as a long pre-gate check or test run; never shorter than `stall_minutes`) |
+| `stall_tool_minutes` | `90` (the same, while a tool call the engine started, or a command or subagent it left in the background, is still running, such as a long pre-gate check or test run; never shorter than `stall_minutes`) |
 | `aiq_error_pause_minutes` | `30` (after a fresh session also failed on one of aiq's own engine errors, the wait before the next fresh try) |
 | `fault_retries` | `2`; how many times aiq restarts an issue's build, review or planning worker lost to its own fault or the machine's (a vanished worker, an engine aiq could not start) before it parks the issue as an aiq fault |
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
@@ -1166,9 +1166,10 @@ workers; nobody needs to be at the PC.
   `wake`/`owner`). `wake: owner` itself is never touched.
 - **The watchdog** is the worker process itself: past `timeout.build`
   minutes, with no new engine output for `stall_minutes` (`stall_tool_minutes`
-  while a tool call the engine started has not answered yet, such as a
-  long pre-gate check; the reason then says `with a tool call still
-  running`), or when the
+  while a tool call the engine started has not answered yet, or a command
+  or subagent it left in the background still runs, such as a long pre-gate
+  check; the reason then says `with a tool call still running` or `with
+  background work still running`), or when the
   engine makes the same tool call (same name and input) and gets the same
   answer 3 times with no commit in the task folder in between, it stops
   the engine (no progress). A poll whose answer changes is not a loop; one

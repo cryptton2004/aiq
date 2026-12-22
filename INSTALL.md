@@ -305,7 +305,8 @@ median first build, counting every token the whole job read (5,000,000
 tokens until three first builds are measured; a first build stopped at the
 ceiling never lowers it), and carries on in a fresh session; `first_build_ceiling = off` lifts that for
 first builds. Ready work that has not started for `idle_alarm_minutes` (30)
-shows on Waits on me with the reason. A worker waiting on a long tool call (a pre-gate check) gets
+shows on Waits on me with the reason. A worker waiting on a long tool call or a
+command it left running in the background (a pre-gate check) gets
 `stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).
 
 `--tools` loads only the built-in tools a worker needs and

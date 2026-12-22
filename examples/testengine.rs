@@ -12,7 +12,7 @@
 //! `commit`, `check <evidence>` (checks every criterion, through ait), `checkone <n> <evidence>` (checks criterion n),
 //! `question` (a question note and a release), `release` (a release alone), `sleep <seconds>`, `waitfile <path>`
 //! (wait, at most 120 s, until that file exists; a scenario writes it),
-//! `exit <code>`, `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
+//! `exit <code>`, `background <what>` (the list of work running in the background: one such command, or none without `<what>`), `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
 //! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `stretch <tokens>` (such a request and the result of a stretch: a session that pauses and wakes), `tool <name> <command>` (a tool call; a `git` command also runs, its output the call's result),
 //! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (a line added to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass`, `verdict fail <lens> <where>
 //! <text>`, `verdict new <lens> <where> <text>` (a fail that clears every earlier finding the
@@ -239,6 +239,19 @@ fn main() {
                 }
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
+            ["background", what @ ..] => {
+                let tasks = if what.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "{{\"task_id\":\"b1\",\"task_type\":\"local_bash\",\"description\":\"{}\"}}",
+                        what.join(" ")
+                    )
+                };
+                println!(
+                    "{{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[{tasks}]}}"
+                );
+            }
             ["subagent", what @ ..] => {
                 let what = what.join(" ");
                 println!(

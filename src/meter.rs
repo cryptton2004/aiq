@@ -38,6 +38,10 @@ pub struct Meter {
     pub looped: Option<String>,
     /// Tool calls started and not yet answered (their `tool_use` ids).
     pub open: std::collections::HashSet<String>,
+    /// Commands and subagents the session left running in the background,
+    /// as the engine last listed them. Their tool calls are answered at
+    /// once, so `open` does not hold them.
+    pub background: usize,
 }
 
 impl Meter {
@@ -72,6 +76,13 @@ impl Meter {
                     _ => {}
                 }
                 continue;
+            }
+            // The engine lists all of them again at every start and end.
+            if v["type"] == "system"
+                && v["subtype"] == "background_tasks_changed"
+                && let Some(tasks) = v["tasks"].as_array()
+            {
+                self.background = tasks.len();
             }
             if v["type"] == "user" {
                 for t in v["message"]["content"].as_array().into_iter().flatten() {
@@ -159,12 +170,15 @@ impl Meter {
     }
 }
 
-/// How long the log may stay quiet: longer while a tool call runs.
-pub fn quiet(meter: &Meter, stall: Duration, tool_stall: Duration) -> Duration {
-    if meter.open.is_empty() {
-        stall
+/// How long the log may stay quiet, and what still runs, as the stop reason
+/// says it: longer while a tool call or background work runs.
+pub fn quiet(meter: &Meter, stall: Duration, tool_stall: Duration) -> (Duration, &'static str) {
+    if !meter.open.is_empty() {
+        (tool_stall, ", with a tool call still running")
+    } else if meter.background > 0 {
+        (tool_stall, ", with background work still running")
     } else {
-        tool_stall
+        (stall, "")
     }
 }
 
@@ -189,12 +203,12 @@ mod tests {
             ..Meter::default()
         };
         m.feed(&log);
-        assert_eq!(quiet(&m, stall, tool), tool);
+        assert_eq!(quiet(&m, stall, tool).0, tool);
         let answer = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#;
         std::fs::write(&log, format!("{call}\n{answer}\n")).unwrap();
         m.feed(&log);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(quiet(&m, stall, tool), stall);
+        assert_eq!(quiet(&m, stall, tool).0, stall);
     }
 
     #[test]
@@ -209,12 +223,12 @@ mod tests {
         let (stall, tool) = (Duration::from_secs(20), Duration::from_secs(90));
         let mut m = Meter::default();
         m.feed(&log);
-        assert_eq!(quiet(&m, stall, tool), tool);
+        assert_eq!(quiet(&m, stall, tool).0, tool);
         let done = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","exit_code":0,"status":"completed"}}"#;
         std::fs::write(&log, format!("{start}\n{done}\n")).unwrap();
         m.feed(&log);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(quiet(&m, stall, tool), stall);
+        assert_eq!(quiet(&m, stall, tool).0, stall);
     }
 
     #[test]

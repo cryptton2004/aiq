@@ -6,6 +6,7 @@
 mod common;
 
 mod approve;
+mod background;
 mod batch;
 mod broken;
 mod broken_merge;
