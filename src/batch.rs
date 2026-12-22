@@ -18,6 +18,7 @@
 //! - **Publishing:** all or nothing, as one move of main onto the chain.
 
 mod culprit;
+pub mod next;
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -179,14 +180,26 @@ fn rounds(
             alone.push(m.id.clone());
         }
     }
+    let mut gates = 0;
     while !todo.is_empty() {
+        if gates > 0
+            && let Some(id) = next::overtaken(ait, repo, cfg, members)?
+        {
+            let why = format!("{id} is gated next (aiq gate-next): the next tick takes the rest");
+            rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
+            break;
+        }
+        let marks = next::order(repo, &mut todo)?;
         let main = reconcile::read_main(repo, cfg, &mut seen)?;
-        let first_alone = todo.first().is_some_and(|m| alone.contains(&m.id));
+        let first_alone = todo
+            .first()
+            .is_some_and(|m| alone.contains(&m.id) || marks.contains(&m.id));
         let (round, cap): (Vec<&Member>, usize) = if solo || first_alone {
             (todo.drain(..1).collect(), 1)
         } else {
-            let (batch, rest): (Vec<&Member>, Vec<&Member>) =
-                todo.drain(..).partition(|m| !alone.contains(&m.id));
+            let (batch, rest): (Vec<&Member>, Vec<&Member>) = todo
+                .drain(..)
+                .partition(|m| !alone.contains(&m.id) && !marks.contains(&m.id));
             todo = rest;
             (batch, max)
         };
@@ -227,6 +240,8 @@ fn rounds(
             rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", why)));
             break;
         }
+        gates += 1;
+        next::gated(repo, &ids, &marks)?;
         // The candidate by what was gated, not by its merge's sha.
         let cand = format!("{joined}|{main}|{}", last.tree);
         // This gate is the members' newest word: an older green goes.

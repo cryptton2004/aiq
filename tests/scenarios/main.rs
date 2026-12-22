@@ -25,6 +25,7 @@ mod flake_batch;
 mod flaky_bug;
 mod frame_child_tier;
 mod frame_needs;
+mod gate_next;
 mod gate_rerun;
 mod gate_wait;
 mod green_main;

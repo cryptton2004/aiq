@@ -111,6 +111,7 @@ listed:
 | `pre-queue-check` | aiq runs `pregate` itself on a finished build merged with main, before its review (keys `pregate_run`, `pregate_minutes`, `burn_in`): the build's row is `held` meanwhile and takes no worker slot; its job data keeps `precheck` (`state`, `tip`, `base`, `result`: `passed`, `change fails`, `undecided`; `why`, `log`, `burn_in`); event `build` `prechecked` |
 | `gate-tries` | `gate_tries` red gates charged to an issue since the owner last answered block it for the owner; failed reviews do not count |
 | `batch-culprit` | after a red batch, the member the failure points at is gated alone first: event `batch` `split` keeps `first` (`issue`, `tip`, `by`: `file` or `tests`, `ran`) or null; event `batch` `culprit` (`by`, `right`) once that member's own gate answers |
+| `gate-next` | `aiq gate-next <ID> [--off]` and the actions `gate_next`, `gate_next_off`: that issue is gated before the others, alone; events `gate-next` `on`, `off`, `ended`; the Gate page's first table is "In review", with the button |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -209,6 +210,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
 | `update` | `{"from", "to", "exe", "previous"}`; with `--check`, or when nothing is newer: `{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`; `--rollback` answers like an update |
 | `regate <ID>` | `{"issue", "state": "in_review", "from", "tip"}`; `REFUSED` or `BUSY` saying why not |
+| `gate-next <ID> [--off]` | `{"issue", "gate_next": bool, "ahead": number}` (`ahead`: older marks before it; absent with `--off`); `REFUSED` when it is not in review or in a worker, `NOTHING_TO_DO` when `--off` finds no mark |
 | `unpark <ID>` | `{"issue", "parked": false}`; `NOTHING_TO_DO` (exit 6) when it is not parked |
 | `marker add` / `marker list` | `{"markers": [{"name", "at_ms"}]}` |
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
@@ -252,7 +254,7 @@ absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
 `refuse`, `drop`, `allow`, `promote` (`id`, `text`), `approve` (`id`; answers
 like `aiq approve`), `point_noted` (`id`: a point's number), `regate` (`id`; answers
-like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
+like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `gate_next` and `gate_next_off` (`id`; answer like `aiq gate-next`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
 (`key`, `value`: text, a number or true/false, `""` going back to the file;
 optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
 `{"key", "value", "until_ms"}`; any config key aiq knows, family keys
@@ -350,6 +352,8 @@ part of the contract yet.
   an issue's second charged red gate waits for the owner (`gate-tries`).
   `batch_max` is 5 by default (was 3); a red batch gates its likely culprit
   first (`batch-culprit`).
+  New command `aiq gate-next <ID> [--off]` with its actions, and the Gate
+  page's table "In review" (`gate-next`).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

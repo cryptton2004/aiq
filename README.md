@@ -153,6 +153,9 @@ gate, workers, and a smoke test.
   under `AIQ_HOME`, never in the repository. The backlog stays in ait.
 - The publish queue is git refs, so a crash loses nothing. A crash loses at
   most one gate run.
+- Something urgent? **Gate next** (a button on the Gate page, or
+  `aiq gate-next <ID>`) gates one reviewed issue before the others, with
+  every check it would have had anyway.
 - Once a gate goes green, what happens next to each issue is written down:
   waiting, queued (and why), an error, or published (by the gate, a tick or
   your own `aiq land`). A publish that keeps failing is parked on Waits on

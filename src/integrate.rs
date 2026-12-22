@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let ait = Ait::new(repo, cfg)?;
     let issues = ait.in_review()?;
+    batch::next::sweep(repo, &issues)?;
     if issues.is_empty() {
         return Ok(Vec::new());
     }
@@ -86,7 +87,7 @@ fn error_row(id: &str, e: &crate::error::AiqError) -> Value {
     json!({"issue": id, "state": "error", "reason": e.message, "next": e.next})
 }
 
-enum Prep {
+pub enum Prep {
     Row(Value),
     Ready(Member),
 }
@@ -99,7 +100,8 @@ pub struct Member {
     pub cited: Vec<String>,
 }
 
-fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
+/// Whether `id` may join a gate now, and its row when not.
+pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
     if let Some(merge) = reconcile::merged_on_main(repo, cfg, id)? {
         let r = reconcile::complete(ait, repo, cfg, id, &merge)?;
         crate::outcome::settled(repo, id)?;

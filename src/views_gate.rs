@@ -1,9 +1,10 @@
 //! The dashboard's Gate page: gate time over time, per ship, per issue
 //! and per test (see [`crate::gate_times`]), the runs, and flaky tests.
 
-use crate::config::Config;
+use crate::config::{Config, Repo};
 use crate::error::Result;
 use crate::measures::{DAY, mins};
+use crate::views_pages::table;
 use serde_json::{Value, json};
 
 /// `YYYY-MM-DD` of a UTC day.
@@ -29,12 +30,32 @@ fn m1(v: &Value) -> Value {
 
 type Page = (&'static str, Vec<Value>, Value, Vec<Value>);
 
-pub fn page(p: &str, cfg: &Config, from: i64, now: i64) -> Result<Page> {
+/// The issues in review with their "Gate next" button; nothing when the
+/// tracker does not answer (the rest of the page needs only aiq.db).
+fn in_review(repo: &Repo, cfg: &Config) -> Vec<Value> {
+    let rows = crate::ait::Ait::new(repo, cfg)
+        .and_then(|a| a.in_review())
+        .and_then(|issues| crate::batch::next::rows(repo, &issues))
+        .unwrap_or_default();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let mut t = table(
+        "In review",
+        &["Issue", "Title", "Turn at the gate", ""],
+        rows,
+    );
+    t["note"] = json!(
+        "Gate next: gated alone before the others once its reviews and proof hold; a running gate \
+         finishes first, and after two of these in a row the ordinary batch goes"
+    );
+    vec![t]
+}
+
+pub fn page(repo: &Repo, cfg: &Config, from: i64, now: i64) -> Result<Page> {
+    let p = repo.project.as_str();
     let card = |label: &str, value: String, note: String| -> Value {
         json!({"label": label, "value": value, "note": note})
-    };
-    let table = |title: &str, columns: &[&str], rows: Vec<Vec<Value>>| -> Value {
-        json!({"title": title, "columns": columns, "rows": rows})
     };
     let g = crate::gate_times::gates(p, from)?;
     let r = crate::gate_times::report(p, from, now)?;
@@ -123,7 +144,8 @@ pub fn page(p: &str, cfg: &Config, from: i64, now: i64) -> Result<Page> {
             json!({"name": format!("gate minutes per landed issue, per {per}"), "unit": "min/issue", "values": bars("per_landed")}),
         ],
     );
-    let mut tables = vec![table(
+    let mut tables = in_review(repo, cfg);
+    tables.push(table(
         "Gate time per day (UTC)",
         &[
             "Day",
@@ -155,7 +177,7 @@ pub fn page(p: &str, cfg: &Config, from: i64, now: i64) -> Result<Page> {
                 ]
             })
             .collect(),
-    )];
+    ));
     let mut ships = table(
         "Ships",
         &[

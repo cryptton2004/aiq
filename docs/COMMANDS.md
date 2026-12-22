@@ -497,6 +497,18 @@ the issue's direct parent):
 Dispatch, planning, the idle alarm and the demand number all read this
 one answer.
 
+### `aiq gate-next <ID> [--off]`
+
+The owner has one issue in review gated before the others, alone. Only the
+order changes: reviews, proof, protected paths and the gate itself are the
+same. A gate that runs now finishes first; the rest of a split batch waits.
+The oldest mark goes first, and after two marked gates in a row one ordinary
+batch goes. The mark survives a restart and ends when the issue lands, is
+sent back or is dropped; `--off` ends it sooner. An issue not in review yet
+is refused (`aiq delegate <ID> --now` has it built ahead of the rest), and a
+worker cannot use this. The Gate page has the same as a button, **Gate
+next** / **Ordinary turn**, in its table "In review".
+
 ### `aiq unpark <ID>`
 
 The owner lets aiq integrate again an issue it parked: its gate went green
