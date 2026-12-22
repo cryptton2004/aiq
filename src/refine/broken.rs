@@ -2,12 +2,11 @@
 
 /// A refine job's proof that the merge does not build: its first
 /// `BROKEN: <file>: <error>` line whose file `exists`, with an error after
-/// it. Words alone prove nothing (a job that wrote it saw nothing "that
-/// fails to build", or `BROKEN: none`, was refused for them): the gate
-/// builds the merge anyway.
+/// it that does not start by denying one. Anything else proves nothing: the
+/// gate builds the merge anyway.
 pub fn proven(text: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
     lines(text)
-        .find(|l| file_and_error(l).is_some_and(|(file, error)| !error.is_empty() && exists(&file)))
+        .find(|l| file_and_error(l).is_some_and(|(file, error)| says_error(error) && exists(&file)))
         .map(|l| crate::output::line(l, 300))
 }
 
@@ -18,10 +17,26 @@ pub fn lines(text: &str) -> impl Iterator<Item = &str> {
         .map(str::trim)
 }
 
+/// Whether the words after the file tell of an error ("no errors found"
+/// tells of none).
+fn says_error(error: &str) -> bool {
+    let first = error
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| !w.is_empty())
+        .unwrap_or("")
+        .to_lowercase();
+    let denies = matches!(
+        first.as_str(),
+        "" | "no" | "none" | "nothing" | "not" | "ok" | "n" | "unknown"
+    );
+    !denies || error.contains("no such") || error.contains("not found")
+}
+
 /// `src/F.cs(60,70): error CS1503: ...` as its file (with `/`, without the
 /// position) and its error.
 fn file_and_error(line: &str) -> Option<(String, &str)> {
-    let (at, error) = line.split_once(": ")?;
+    // A position may be followed by the error with no space (`F.cs:12:x`).
+    let (at, error) = line.split_once(": ").or_else(|| line.rsplit_once(':'))?;
     let mut file = at.trim_matches('`');
     let position = |c: char| c.is_ascii_digit() || matches!(c, ',' | '-' | ' ');
     if let Some((f, p)) = file.strip_suffix(')').and_then(|f| f.rsplit_once('('))
@@ -63,6 +78,7 @@ mod tests {
                 "BROKEN: `src\\F.cs`: no such name",
                 "`src\\F.cs`: no such name",
             ),
+            ("BROKEN: src/F.cs:12:error X1", "src/F.cs:12:error X1"),
             ("BROKEN: none\nBROKEN: src/F.cs: CS1", "src/F.cs: CS1"),
         ] {
             assert_eq!(heard(said).as_deref(), Some(want), "{said}");
@@ -77,6 +93,9 @@ mod tests {
             "The first build failed only on a missing restore; then it succeeded.",
             "BROKEN: src/Gone.cs: CS1503 argument 5",
             "BROKEN: src/F.cs: ",
+            "BROKEN: src/F.cs: no errors found",
+            "BROKEN: src/F.cs: not determined",
+            "BROKEN: : CS1503",
         ] {
             assert_eq!(heard(said), None, "{said}");
         }

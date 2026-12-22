@@ -91,7 +91,7 @@ own config.
 | `broken_test_window` | `10`; how many of the project's latest real gate runs decide whether a test is broken |
 | `broken_test_fails` | `5`; a test that failed at least this many of them, on two runs that share no issue, is broken: a red of only broken tests is not charged and waits, and Waits on me asks once to fix it (`0` turns it off; above `broken_test_window` is a config error) |
 | `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
-| `flaky_bug_reds` | `3` (a known-flaky test that turned this many gates red in 7 days gets one P1 bug: its open one is raised, else one is filed; `0`: off) |
+| `flaky_bug_reds` | `3` (a known-flaky test that turned the gates of this many separate changes red in 7 days gets one P1 bug: the open one whose title names it is raised, else one is filed; `0`: off) |
 | `flaky_issues` / `flaky_notice_days` | no longer used (confirmed flaky tests show on the Gate page); still accepted so existing configs load |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
@@ -783,9 +783,9 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      event (`flake` `confirmed`, with both gate jobs) and a row of the Gate
      page's **Confirmed flaky tests**. Nothing about flaky tests waits on
      the owner: one that turned `flaky_bug_reds` (3) gates red in 7 days, on
-     runs that share no issue, gets one bug the workers build like any
-     other. An open, unclaimed bug that names the test is raised to P1; if
-     none does, aiq files `Flaky test: <test>` (P1, ready, note `origin: aiq
+     as many separate changes, gets one bug the workers build like any
+     other. An open, unclaimed bug whose title names the test is raised to
+     P1 (a claimed one is left alone); if there is none, aiq files `Flaky test: <test>` (P1, ready, note `origin: aiq
      flaky-test`). There is no second one while it is open, or after you
      drop it; after it is done, only later reds count (event `flaky-bug`
      `filed` or `raised`). The `flaky` item under `needs_you` is gone (one older
@@ -898,9 +898,15 @@ down, a disk is full):
 
 aiq gates main itself when a red looks like main's: a second issue fails the
 same way, or a red would be charged while main's tree has no green gate of
-its own (someone pushed to main outside aiq). The second case costs one gate
-per main tree, and none while only aiq moves main. A main that is green, or
-red in another way, leaves the red with its branch.
+its own though aiq has published before (someone pushed to main outside
+aiq). The second case costs nothing while only aiq moves main. Either way
+main takes the red only when it fails one of the same tests (or, with no
+test named, at the same step with the same error). A main that is green,
+red in another way, or red only on a known flaky test leaves the red with
+its branch, and is not asked again for two hours. When machine trouble
+stops main's gate, nobody is charged and main is gated again after 15
+minutes. A failure of the branch's own beside main's is charged once main
+is repaired and the branch is gated again.
 
 If main is red and its tree never passed:
 
@@ -1205,7 +1211,8 @@ workers; nobody needs to be at the PC.
   same engine session if the last build ended within `resume_hours`, with
   the refusal in the brief (`rework`). Past `resume_hours`, or when the
   first build was not aiq's, a fresh session starts, with the refusal in
-  its brief too. After a red gate with more than five failed tests the
+  its brief too; it counts as rework (the token ceiling applies). A
+  refusal that later submitted work answered is left out. After a red gate with more than five failed tests the
   brief lists them all (up to 100). Resume or fresh is chosen by what a
   resume would cost: a session whose context had grown past 150,000 tokens
   (read from the last job that made a request, its log when it was not
@@ -1576,10 +1583,11 @@ does not commit. Then aiq:
   no longer in progress, or the issue was submitted again;
 - sends it back without a gate (cause `broken-merge`, `ready`) when the job
   proves that the merged result does not build: a line `BROKEN: <file>:
-  <error>` that names a file of the merge, the branch or main, and an
-  error. The merge stays on the branch and the builder gets the job's
-  words. Any other claim (`BROKEN: none`, "the build fails") is only kept
-  in the `resolved` event (`unproven`), and the gate builds the merge.
+  <error>` that names a file (not a folder) of the merge, the branch or
+  main, and an error that does not start by denying one. The merge stays on the branch and the builder gets the job's
+  words. Any other `BROKEN:` line (`BROKEN: none`) is only kept in the
+  `resolved` event (`unproven`), other words are ignored, and the gate
+  builds the merge.
 
 One refine job per submitted commit: a second conflict at the same commit
 is the normal rework. Without an engine, conflicts are charged as before.

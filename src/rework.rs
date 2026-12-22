@@ -70,28 +70,37 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
     }))
 }
 
-/// Why the issue came back: its newest refusal or hold note.
+/// Why the issue came back: its newest refusal or hold note, unless work was
+/// submitted after it (that work answered it).
 fn sent_back(show: &Value) -> Option<String> {
     show["notes"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|n| n["body"].as_str())
-        .rfind(|b| b.starts_with("finish refused") || b.starts_with("finish held"))
+        .rfind(|b| {
+            ["finish refused", "finish held", "submitted "]
+                .iter()
+                .any(|p| b.starts_with(p))
+        })
+        .filter(|b| !b.starts_with("submitted "))
         .map(|note| format!("your work was sent back: {note}"))
 }
 
-/// Every test that failed in the red gate `id` was last refused for, one
-/// per line (the refusal's text names five): empty when five or fewer.
-pub fn failed_tests(repo: &Repo, id: &str) -> Result<String> {
+/// Every test that failed in the red gate that `sent` (the refusal in the
+/// brief) is about, one per line (the refusal's text names five): empty
+/// when five or fewer, or when no recorded refusal has that text.
+pub fn failed_tests(repo: &Repo, id: &str, sent: &str) -> Result<String> {
     /// Names a brief lists before it only counts the rest.
     const MOST: usize = 100;
     let c = db::open()?;
     let list: Option<String> = c
         .query_row(
             "SELECT json_extract(data, '$.failed') FROM events WHERE project = ?1 AND issue = ?2
-             AND kind = 'integrate' AND to_state = 'refused' ORDER BY seq DESC LIMIT 1",
-            params![repo.project, id],
+             AND kind = 'integrate' AND to_state = 'refused'
+             AND instr(?3, '[gate-red]: ' || json_extract(data, '$.reason')) > 0
+             ORDER BY seq DESC LIMIT 1",
+            params![repo.project, id, sent],
             |r| r.get(0),
         )
         .optional()
@@ -320,6 +329,16 @@ pub fn build_attempts(all: &[Job]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_counts_until_work_is_submitted_after_it() {
+        let show = |notes: &[&str]| json!({"notes": notes.iter().map(|b| json!({"body": b})).collect::<Vec<_>>()});
+        let why = |n: &[&str]| sent_back(&show(n));
+        let red = "finish refused [gate-red]: T";
+        assert!(why(&["submitted a", red, "just a note"]).is_some_and(|w| w.ends_with(red)));
+        assert_eq!(why(&["submitted a", red, "submitted b"]), None);
+        assert!(why(&[red, "submitted b", "finish held: X"]).is_some_and(|w| w.ends_with("X")));
+    }
 
     #[test]
     fn a_large_session_is_not_resumed() {

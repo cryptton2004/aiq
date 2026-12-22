@@ -140,19 +140,25 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
         // The scheduler's own reason, never one worked out again here.
         let cap = crate::project::capacity::of_cfg(repo, cfg)?;
         let said = crate::project::capacity::decided::current(repo, &cap);
-        let mut whys: Vec<String> = Vec::new();
-        for (id, _) in &open {
+        let mut by_why: Vec<(String, Vec<&str>)> = Vec::new();
+        for (id, text) in &open {
             let why = crate::project::capacity::decided::review_reason(&said, id);
-            if !whys.contains(&why) {
-                whys.push(why);
+            match by_why.iter_mut().find(|(w, _)| *w == why) {
+                Some((_, texts)) => texts.push(text),
+                None => by_why.push((why, vec![text])),
             }
         }
-        let ids: Vec<&str> = open.iter().map(|(_, t)| t.as_str()).collect();
-        out.push(format!(
-            "STALLED: {} open: no reviewer started it: {}",
-            ids.join(", "),
-            crate::output::line(&whys.join(" | "), 400)
-        ));
+        let groups: Vec<String> = by_why
+            .iter()
+            .map(|(why, texts)| {
+                format!(
+                    "{} open: no reviewer started it: {}",
+                    texts.join(", "),
+                    crate::output::line(why, 300)
+                )
+            })
+            .collect();
+        out.push(format!("STALLED: {}", groups.join("; ")));
     }
     // 4. Nothing published for a day while work is ready (only once
     // something was ever published here).

@@ -101,10 +101,10 @@ listed:
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
 | `capacity-shown` | the dashboard shows the slots a project may use now (its `workers` lowered by the machine-wide cap, fair share and agents' slots) and the scheduler's own reasons: Builders tile note names the binding limit, `/work` has `capacity` and queue entries carry the last tick's `reason`, `/settings` has `machine_cap` and `workers_warning`, action `machine_workers` |
 | `broken-merge-proof` | cause `broken-merge` needs a `BROKEN: <file>: <error>` line naming an existing file; any other such line is `unproven` in the `refine` `resolved` event, and the merge is gated |
-| `unproven-main` | a red that would be charged while main's tree has no green gate gates main first; a main that is red the same way takes the red |
-| `refusal-in-brief` | a build brief carries the refusal however old the last build is and whoever did it, and every failed test when there are more than five |
-| `review-wait-reason` | an unclaimed review's `will` in `/work`, and its `STALLED` line, say why it has not started |
-| `flaky-bug` | `flaky_bug_reds`: one P1 bug per known-flaky test that keeps turning gates red (event `flaky-bug` `filed` or `raised`: `test`, `reds`, `days`) |
+| `unproven-main` | a red that would be charged while main's tree has no green gate gates main first; only a main that fails one of the same tests takes a red, and machine trouble in main's gate charges nobody |
+| `refusal-in-brief` | a build brief carries the refusal however old the last build is and whoever did it, and every failed test when there are more than five; a refusal that later work answered is left out |
+| `review-wait-reason` | an unclaimed review's `will` in `/work`, and its `STALLED` line, say why it had not started at the last scheduling tick |
+| `flaky-bug` | `flaky_bug_reds`: one P1 bug per known-flaky test that keeps turning the gates of separate changes red (event `flaky-bug` `filed` or `raised`: `test`, `reds`, `days`) |
 
 Every new optional ability adds a name here and a changelog line.
 
