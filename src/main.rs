@@ -34,6 +34,7 @@ mod codex_session;
 mod comment_only;
 mod config;
 mod config_alarm;
+mod console;
 mod context;
 mod controls;
 mod costs;
@@ -252,7 +253,7 @@ Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
 fn main() {
     update::remember_exe();
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+    let json_mode = args::Args::wants_json(&raw);
     let mut r = run(&raw);
     // A run that meets a newer aiq.db before its loop (its config reads
     // aiq.db) says so where the owner looks, as one in the loop does.
@@ -277,7 +278,7 @@ fn main() {
 }
 
 fn run(raw: &[String]) -> Result<Output> {
-    let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+    let json_mode = args::Args::wants_json(raw);
     let a = Args::parse(raw)?;
     if a.command.is_empty() || a.command == "help" || a.flag("help") {
         return Ok(Output::new(json!({"help": HELP}), HELP));
@@ -577,23 +578,22 @@ fn run(raw: &[String]) -> Result<Output> {
 /// command but those that show it already warns on stderr when `aiq run`
 /// has stopped ticking.
 fn stale_warning(repo: &Repo, cfg: &Config, command: &str) {
-    if matches!(command, "run" | "status" | "serve" | "worker" | "tick") {
-        return;
-    }
-    let registered = home::projects()
-        .map(|p| p.iter().any(|x| x.name == repo.project))
-        .unwrap_or(false);
-    if !registered {
+    let registered = || {
+        home::projects()
+            .map(|p| p.iter().any(|x| x.name == repo.project))
+            .unwrap_or(false)
+    };
+    if matches!(command, "run" | "status" | "serve" | "worker" | "tick") || !registered() {
         return;
     }
     if let Ok(h) = status::heartbeat(cfg)
         && h["stale"] == true
     {
-        let when = h["minutes_ago"]
-            .as_u64()
-            .map_or("has never ticked".to_string(), |m| {
-                format!("stopped {m} min ago")
-            });
-        eprintln!("WARNING: aiq run {when}: nothing lands until it runs again");
+        let when = match h["minutes_ago"].as_u64() {
+            Some(m) => format!("stopped {m} min ago"),
+            None => "has never ticked".to_string(),
+        };
+        let text = format!("WARNING: aiq run {when}: nothing lands until it runs again");
+        console::say(console::Tone::Waits, &text);
     }
 }

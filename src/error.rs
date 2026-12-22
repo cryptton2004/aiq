@@ -79,13 +79,28 @@ impl AiqError {
         serde_json::json!({ "error": e })
     }
 
+    #[cfg(test)]
     pub fn text(&self) -> String {
+        let l: Vec<String> = self.lines().into_iter().map(|(_, l)| l).collect();
+        l.join("\n")
+    }
+
+    /// The text as terminal lines: red, but for what to run next and a
+    /// queue with nothing to do, which is no failure.
+    fn lines(&self) -> Vec<crate::console::Line> {
+        use crate::console::{Tone, lines};
+        let tone = if self.code == "NOTHING_TO_DO" {
+            Tone::Plain
+        } else {
+            Tone::Bad
+        };
         let hint = if self.retryable { " (retryable)" } else { "" };
-        let mut s = format!("aiq: error [{}]: {}{}", self.code, self.message, hint);
+        let head = format!("aiq: error [{}]: {}{hint}", self.code, self.message);
+        let mut t = lines(tone, &head);
         if let Some(n) = &self.next {
-            s.push_str(&format!("\nNEXT: {n}"));
+            t.extend(lines(Tone::Plain, &format!("NEXT: {n}")));
         }
-        s
+        t
     }
 
     /// JSON mode prints the error object on stdout; text mode prints on stderr.
@@ -93,7 +108,7 @@ impl AiqError {
         if json {
             let _ = writeln!(std::io::stdout().lock(), "{}", self.to_json());
         } else {
-            let _ = writeln!(std::io::stderr().lock(), "{}", self.text());
+            crate::console::err(&self.lines());
         }
     }
 }

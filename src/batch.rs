@@ -121,7 +121,7 @@ fn flake_regate(repo: &Repo, ids: &[String], tree: &str, tests: &[String]) -> Re
 }
 
 /// A red's step and error text, folded, for comparing with other issues'.
-fn red_sig(d: &crate::redgate::Diagnosis) -> String {
+pub fn red_sig(d: &crate::redgate::Diagnosis) -> String {
     let step = d.step.clone().unwrap_or_default();
     if step.is_empty() && d.errors.is_empty() {
         return String::new();
@@ -255,6 +255,7 @@ fn rounds(
             } = &outcome
                 && flake_regate(repo, &ids, &last.tree, tests)?
             {
+                crate::flaky::bug::after_red(ait, repo, cfg, tests)?;
                 let mut again: Vec<&Member> = links.iter().map(|l| l.m).collect();
                 again.append(&mut todo);
                 todo = again;
@@ -271,7 +272,7 @@ fn rounds(
                     .iter()
                     .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))
                     .collect();
-                crate::repro::seen(repo, &tips, failed, class)?;
+                crate::repro::seen(repo, &tips, failed, class, crate::repro::job(repo)?)?;
             }
             // Split: the oldest alone, then the rest.
             let why = match &outcome {
@@ -316,22 +317,6 @@ fn rounds(
                 diag,
             } => {
                 let m = last.m;
-                if let Some(why) = crate::mainred::after_red(
-                    ait,
-                    repo,
-                    cfg,
-                    &m.id,
-                    &m.auth.tip,
-                    &main,
-                    &last.tree,
-                    explained,
-                    &red_sig(&diag),
-                )? {
-                    // Main itself is red: nobody is charged, and the rest waits.
-                    rows.push(waiting(&m.id, "waiting", &why));
-                    rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
-                    break;
-                }
                 // The same tests failed on an earlier real run of this same
                 // change: no second free retry (crate::repro).
                 let one = [m.id.clone()];
@@ -347,8 +332,31 @@ fn rounds(
                     );
                     class = crate::redgate::Class::Branch;
                 }
+                let run = crate::repro::job(repo)?;
+                if let Some(why) = crate::mainred::after_red(
+                    ait,
+                    repo,
+                    cfg,
+                    &m.id,
+                    &m.auth.tip,
+                    &main,
+                    &last.tree,
+                    explained,
+                    matches!(
+                        class,
+                        crate::redgate::Class::Branch | crate::redgate::Class::Suspect(..)
+                    ),
+                    &red_sig(&diag),
+                )? {
+                    // Main itself is red: nobody is charged, and the rest waits.
+                    rows.push(waiting(&m.id, "waiting", &why));
+                    rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
+                    break;
+                }
+                // Main is not to blame, so a flaky test here is a flake.
+                crate::flaky::bug::after_red(ait, repo, cfg, &failed)?;
                 let tip = [(m.id.clone(), m.auth.tip.clone())];
-                crate::repro::seen(repo, &tip, &failed, &class)?;
+                crate::repro::seen(repo, &tip, &failed, &class, run)?;
                 if class != crate::redgate::Class::Branch
                     && let Some(row) = crate::redgate::not_charged(
                         repo,

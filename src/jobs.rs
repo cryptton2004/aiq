@@ -184,7 +184,9 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     };
     let tok = token();
     let env = crate::gatewait::gate_env(t, &tok, starting.as_ref());
-    if let Some(r) = step("evidence_check", &dir, &env, &mut |_| Ok(()))?
+    // Main alone has no issue whose evidence could be checked.
+    if !t.members.is_empty()
+        && let Some(r) = step("evidence_check", &dir, &env, &mut |_| Ok(()))?
         && r.code != Some(0)
     {
         return Ok(Outcome::EvidenceFailed(format!(

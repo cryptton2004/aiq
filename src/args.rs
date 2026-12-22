@@ -84,6 +84,11 @@ impl Args {
             .and_then(|(_, v)| v.as_deref())
     }
 
+    /// Whether the command line asks for JSON (`--json`, before any `--`).
+    pub fn wants_json(raw: &[String]) -> bool {
+        raw.iter().take_while(|a| *a != "--").any(|a| a == "--json")
+    }
+
     #[cfg(test)]
     pub fn positionals(&self) -> &[String] {
         &self.pos

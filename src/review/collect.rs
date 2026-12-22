@@ -4,7 +4,7 @@
 use super::read;
 use super::repeat;
 use super::rounds::{base_of, next_round, within};
-use super::verdict::{Verdict, concrete, parse, refuted};
+use super::verdict::{Verdict, concrete, parse, refuted, remarks};
 use super::{Carry, launch_one, remove_worktree};
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -120,6 +120,15 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     let rev = ait.show(rid)?;
     let held = rev["claim"]["session"] == j.session.as_str() && rev["claim"]["status"] == "live";
     let stops = j.data["stops"].as_i64().unwrap_or(0);
+    // Whatever becomes of the verdict or its worker: a remark is not lost
+    // with a review that has to run again.
+    let text = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""));
+    let mut said = text.unwrap_or_default();
+    if j.state != "exited" {
+        // A worker that died may have left its last line half written.
+        said.truncate(said.rfind('\n').map_or(0, |n| n + 1));
+    }
+    let points = crate::points::record(ait, repo, parent, rid, j.id, &remarks(&said))?;
     if j.state != "exited" && held {
         return lost(ait, &me, repo, cfg, j, &g);
     }
@@ -257,7 +266,9 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
             return same_again(repo, &me, j, &with_cause(w, &j.data));
         }
         match read {
-            Ok((v, partial)) => return verdict_done(ait, &me, repo, cfg, j, &g, &v, &partial),
+            Ok((v, partial)) => {
+                return verdict_done(ait, &me, repo, cfg, j, &g, &v, &partial, points);
+            }
             Err(w) => with_cause(&w, &j.data),
         }
     };
@@ -363,6 +374,7 @@ fn verdict_done(
     g: &str,
     v: &Verdict,
     partial: &[String],
+    points: usize,
 ) -> Result<Value> {
     let rid = j.issue.as_str();
     let parent = j.data["parent"].as_str().unwrap_or("");
@@ -389,24 +401,6 @@ fn verdict_done(
         .as_str()
         .unwrap_or("")
         .to_string();
-    // Points for later go to the owner once, whatever the verdict: the
-    // first collect of this verdict (the review is still open) records
-    // them.
-    let later: Vec<String> = if v.pass {
-        v.findings
-            .iter()
-            .filter(|f| !f.starts_with("scope |"))
-            .chain(&v.followups)
-            .cloned()
-            .collect()
-    } else {
-        v.followups.clone()
-    };
-    let points = if was == "done" || was == "dropped" {
-        0
-    } else {
-        crate::points::record(repo, parent, rid, j.id, &later)?
-    };
     if v.pass {
         if was != "done" {
             if !findings.is_empty() {

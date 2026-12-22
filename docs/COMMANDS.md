@@ -91,6 +91,7 @@ own config.
 | `broken_test_window` | `10`; how many of the project's latest real gate runs decide whether a test is broken |
 | `broken_test_fails` | `5`; a test that failed at least this many of them, on two runs that share no issue, is broken: a red of only broken tests is not charged and waits, and Waits on me asks once to fix it (`0` turns it off; above `broken_test_window` is a config error) |
 | `flaky_main_gates` | `10`; a failing test counts as passing on main when one of main's last this many green gates passed it |
+| `flaky_bug_reds` | `3` (a known-flaky test that turned the gates of this many separate changes red in 7 days gets one P1 bug: the open one whose title names it is raised, else one is filed; `0`: off) |
 | `flaky_issues` / `flaky_notice_days` | no longer used (confirmed flaky tests show on the Gate page); still accepted so existing configs load |
 | `lan_allow` | private ranges and loopback; comma-separated address ranges (`192.168.1.0/24`) that may reach `aiq serve --lan` |
 | `tls_cert` / `tls_key` | `AIQ_HOME/tls/cert.pem` / `key.pem`; the certificate and key `aiq serve --lan` uses |
@@ -155,7 +156,7 @@ own config.
 | `prohibition_trial` | `off`; `on` splits issues into two arms, with and without the prompt's marked prohibition block (`aiq prohibitions`) |
 | `bug_prefix` | `BUG` (the prefix of the bug aiq files when main is red) |
 | `peak_hours` | none; local windows `HH:MM-HH:MM [Mon-Fri]`, `;`-separated, in which no worker starts |
-| `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently) |
+| `resume_hours` | `24` (rework resumes the builder's engine session if its last build ended this recently; later it starts a fresh one, with the refusal in the brief all the same) |
 | `breaker_failures` / `breaker_window` | `3` / `30` minutes (failed jobs in the window that open the breaker; `0` turns this cause off) |
 | `ceremony_max` / `ceremony_min_jobs` | `6` / `12` (more wasted jobs per publish than this over 24 h, once that many jobs ran, opens the breaker; `0` turns it off) |
 | `idle_alarm_minutes` | `30` (ready work, a free build slot and no build started this long is a Waits on me item and a `needs_you` entry of kind `idle`, with the reason; `0` turns it off) |
@@ -386,16 +387,22 @@ stall lines, `STALLED: ...`: an issue in review whose reviews have all
 been done for over 2 h but integration has not taken it (a held one says
 why it is held and what releases it); a review child
 ready and unclaimed for over 30 min (not when its parent is blocked or back
-in rework: then it waits for the parent); nothing published for 24 h while
+in rework: then it waits for the parent), with the reason the last
+scheduling tick left it, such as the error its start failed with or the
+hold on reviews; nothing published for 24 h while
 issues are ready (once anything was ever published). They are left out
-when ait cannot be reached. With an engine set, `workers: N of M build
-slot(s) idle: <why>` says why slots sit idle, by the same checks in the
-same order as dispatch: paused, peak hours, the engine's plan usage limit
-(with its reset time), the breaker (with its reason), the owner's queue at
-`needs_you_max`; then "N issue(s) ready; the last tick started none:
-<its reasons>" when the last scheduling tick started nothing and said why,
-else "N issue(s) ready to build; the next tick starts them", or "nothing
-ready to build" only when ait has nothing buildable. Ready work with a free
+when ait cannot be reached. With an engine set, `workers: N of M worker
+slot(s) idle: <why>` says why slots sit idle. M is the slots the project
+may use now (its `workers`, the machine-wide cap, fair share, agents'
+slots); a slot is taken by every running job but gates. The reason is the
+last scheduling tick's own (paused, peak hours, the plan usage limit, the
+breaker, the owner's queue at `needs_you_max`, the machine's workers
+busy, ...); without one, "N issue(s) ready; the last tick started none:
+<its reasons>", "N issue(s) ready to build; the next tick starts them" or
+"nothing ready to build". When that decision no longer applies (over 10
+minutes old, another aiq version, the slots or the pause changed since)
+it says so and that the next scheduling tick decides; the page never
+works a hold out on its own. Ready work with a free
 slot and no build started for `idle_alarm_minutes` (30) is a `NEEDS YOU`
 line with that reason (`needs_you` entry of kind `idle`) and an item on
 Waits on me. An issue in review whose green merge waits in the publish
@@ -609,6 +616,15 @@ While it is stale, any other command in a registered project prints
 `WARNING: aiq run ...` on stderr (`status`, `serve` and `tick` show it
 their own way).
 Prints each tick as it runs (`--json`: `{"tick", "project", "pass"}` lines).
+On a terminal, a line's colour says what it means, and comes from the row's
+state: red failed (such as `error`, `refused`, `conflict`, a canary alarm),
+yellow waits for you (such as `blocked`, `parked`, or held by your own
+uncommitted files), green is `published`, the rest is plain. The same holds for `aiq
+tick`, `aiq land` and every error. Each line starts from a colour reset, so
+a colour left behind by a program aiq started does not reach it.
+`NO_COLOR=1` turns the colours off; `CLICOLOR_FORCE=1` also colours text sent
+to a pipe or a file, but never a `--json` command. `run.log` never carries
+colour codes.
 In each project, integration (the publish queue, the gate, the canary) runs
 on a thread of its own beside the scheduling ticks, so builders keep
 starting, and finished jobs are collected, while a gate runs; a new
@@ -663,8 +679,8 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    reviews with who closed them), the last paragraph `Issue-ID: <ID>`. The
    task branch is not changed.
 3. The gate worktree is put on that commit (`checkout --detach --force`,
-   `clean -ffd`; ignored build output is kept). `evidence_check`, if set,
-   then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
+   `clean -ffd`; ignored build output is kept). `evidence_check`, if set
+   (not for a gate of main itself, which has no evidence), then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
    writes `passed-tests.txt`, optionally `failed-tests.txt`,
    `test-times.txt` and `flaky-tests.txt`: one test key per line, tests
    that failed and passed on the gate's own retry, kept on the `gate`
@@ -775,7 +791,13 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
      and passed each test that failed confirms a flake: the pair is an
      event (`flake` `confirmed`, with both gate jobs) and a row of the Gate
      page's **Confirmed flaky tests**. Nothing about flaky tests waits on
-     the owner, and the `flaky` item under `needs_you` is gone (one older
+     the owner: one that turned `flaky_bug_reds` (3) gates red in 7 days, on
+     as many separate changes, gets one bug the workers build like any
+     other. An open, unclaimed bug whose title names the test is raised to
+     P1 (a claimed one is left alone); if there is none, aiq files `Flaky test: <test>` (P1, ready, note `origin: aiq
+     flaky-test`). There is no second one while it is open, or after you
+     drop it; after it is done, only later reds count (event `flaky-bug`
+     `filed` or `raised`). The `flaky` item under `needs_you` is gone (one older
      aiq raised is not shown). Branches whose reds repeat on their retry (a
      test that reads the whole tree, broken by each branch in its own way)
      are never recorded. The failure text is the red's first error lines,
@@ -883,7 +905,20 @@ down, a disk is full):
   every 15 minutes, doubling to an hour; the first green lifts the hold
   and gating resumes by itself.
 
-The issue whose red came first was already charged; that charge stays.
+aiq gates main itself when a red looks like main's: a second issue fails the
+same way, or a red would be charged while main's tree has no green gate of
+its own though aiq has published before (someone pushed to main outside
+aiq). The second case costs nothing while only aiq moves main. Either way
+main takes the red only when it fails one of the same tests (or, with no
+test named, at the same step with the same error). A main that is green,
+red in another way, or red only on a known flaky test leaves the red with
+its branch, and is not asked again for two hours, unless a later branch
+fails what main failed then. When the machine fails during main's gate,
+nobody is charged and main is gated again after 15 minutes; at the third
+time in a row (the first, for a main that passed before) every gate waits,
+with one item on Waits on me, until main can be gated. A repaired main is
+checked the same way, so machine trouble never leaves it red. A failure of the branch's own beside main's is charged once main
+is repaired and the branch is gated again.
 
 If main is red and its tree never passed:
 
@@ -922,7 +957,26 @@ The machine-wide cap on worker processes (build, review, evidence, frame,
 refine and retro jobs), over every project on this PC; kept in aiq.db.
 Each project's own `workers` still applies, lowered by the cap less the
 jobs running in other projects. When the cap binds, the idle row says
-`the machine's <n> workers are busy`. `off` removes it.
+`the machine's <n> workers are busy`. `off` removes it. Setting it writes a
+`setting` event (`machine workers = <n>`) in every registered project, so
+it shows as a marker on their charts, and the Bridge lists it with the
+settings changed outside the config file. Project settings shows the cap
+next to `workers`, warns while `workers` is above it (raising `workers`
+alone then starts nothing more), and can change it, from the LAN
+dashboard too, like other limits.
+`--now` delegations pass peak hours and a pause, never this cap.
+
+The idle row names the limit that binds: the cap (`the machine's <n>
+workers are busy`) when it alone leaves fewer slots than `workers`, fair
+share when the slots it keeps do.
+
+The dashboard shows the slots a project may use now (its `workers`, the
+cap, fair share and agents' slots) everywhere it shows slots (Builders
+tile, Builders page, Work), and says why slots are idle and why each
+queued delegation waits in the last scheduling tick's own words. When that
+decision no longer applies (over 10 minutes old, another aiq version, the
+slots or the pause changed since) it says that the next scheduling tick
+decides.
 
 Under the cap, slots are shared fairly (design §12): a free slot is kept
 for each other project that has ready work, runs nothing, and has had less
@@ -1167,7 +1221,11 @@ workers; nobody needs to be at the PC.
 - **Rework goes back to its builder.** An issue refused (red gate, conflict)
   or held after its build comes back to ready; its next build resumes the
   same engine session if the last build ended within `resume_hours`, with
-  the refusal in the brief (`rework`). Resume or fresh is chosen by what a
+  the refusal in the brief (`rework`). Past `resume_hours`, or when the
+  first build was not aiq's, a fresh session starts, with the refusal in
+  its brief too; it counts as rework (the token ceiling applies). A
+  refusal that later submitted work answered is left out. After a red gate with more than five failed tests the
+  brief lists them all (up to 100). Resume or fresh is chosen by what a
   resume would cost: a session whose context had grown past 150,000 tokens
   (read from the last job that made a request, its log when it was not
   recorded) is not resumed, since every request of a resume re-reads all
@@ -1536,9 +1594,12 @@ does not commit. Then aiq:
 - charges the normal `conflict` rework when markers remain, the merge is
   no longer in progress, or the issue was submitted again;
 - sends it back without a gate (cause `broken-merge`, `ready`) when the job
-  says the merged result does not build (a last line `BROKEN: <file>:
-  <error>`, which its brief asks for, or words like "the build fails"):
-  the merge stays on the branch and the builder gets the job's words.
+  says clearly that the merged result does not build: a line `BROKEN: <file>:
+  <error>` that names a file (not a folder) of the merge, the branch or
+  main, and an error that does not start by denying one. The merge stays on the branch and the builder gets the job's
+  words. Any other `BROKEN:` line (`BROKEN: none`) is only kept in the
+  `resolved` event (`unproven`), other words are ignored, and the gate
+  builds the merge.
 
 One refine job per submitted commit: a second conflict at the same commit
 is the normal rework. Without an engine, conflicts are charged as before.
@@ -1709,8 +1770,8 @@ issue is in review is reviewed by a headless worker:
   `review_rules_lines` lines; the facts about 30 words plus at most
   `review_facts_lines` lines.
 - **aiq acts on the verdict.** The worker writes `verdict: pass|fail`,
-  `summary:`, `finding: <lens> | <where> | <what>`, `followup: <where> |
-  <what>` and `scope:` lines to the file in `AIQ_VERDICT`. Pass: aiq closes
+  `summary:`, `finding: <lens> | <where> | <what>`, `scope:` and
+  remark lines (`bug:`, `gap:`, `tidy:`, below) to the file in `AIQ_VERDICT`. Pass: aiq closes
   the review as the reviewer (`ait done --ran <model>`; findings are
   noted). Fail (at least one
   finding): the review is dropped and the issue goes back to ready with
@@ -1718,19 +1779,54 @@ issue is in review is reviewed by a headless worker:
   the builder's session with the findings. A `verdict:` line that says
   neither `pass` nor `fail` is no verdict. Rows: `started`, `reviewing`,
   `passed`, `changes requested`.
-- **Points for later never block.** A point that breaks no criterion,
-  test, wiring or rule (style, naming, a smaller improvement) is a
-  `followup:` line, never a finding; when only such points are left the
-  verdict is `pass` (a `fail` that names only `followup:` lines is no
-  verdict, and the review runs again). The `followup:` lines of any
-  verdict, and the `finding:` lines of a passing one, are review points:
-  aiq files nothing itself. Waits on me shows them in "Review points", one
-  at a time (oldest first, "1 of N"), with three answers: **File it as an
-  issue** (`Review point on <ID>: <what>`, state `idea`, discovered from
-  the reviewed issue, `--group auto` on an ait that has it), **Later**
-  (asked again after those waiting then) and **Drop it**. A verdict's
-  points are recorded once, even if its collect is repeated. Points are not open
-  items: they never count toward `needs_you_max` or hold builds.
+- **Remarks never block, and each says what it is.** What breaks no
+  criterion, test, wiring or rule is a remark, not a finding; when only
+  remarks are left the verdict is `pass` (a `fail` that names no finding,
+  or only `none`, is no verdict, and the review runs again). `none`,
+  `n/a`, `-` and an empty text are no remark. aiq records the remarks of
+  every verdict file once, also when the verdict itself cannot be used or
+  the reviewer's process died (a half-written last line is left out), and
+  tells the next review of the issue not to repeat them. The same words
+  count again only under a weightier kind (`tidy`, then `bug`, then `gap`). The brief
+  names the project's own checks (`check.<name>`), so that nobody remarks
+  on what they cover.
+
+  | Line | Means | What aiq does |
+  |---|---|---|
+  | `bug: <where> \| <when> \| <what goes wrong>` | wrong behaviour the criteria do not cover | asks the owner |
+  | `gap: <where> \| <what the parent promises> \| <what is missing>` | the parent issue's outcome will not hold | keeps the parent open |
+  | `tidy: <where> \| <what>` | style, naming, wording, a copy (at most three) | stores it, asks nobody |
+
+  In doubt a remark reaches the owner: a `followup:` line, a passing
+  verdict's `finding:` and a `gap:` with a part missing count as `bug:`.
+- **Bugs wait on the owner, side by side.** Waits on me shows them in
+  "Review points", those about the same issue and file together (at most
+  10), each with its own answers: **File it as an issue** (`Review point
+  on <ID>: <what>`, state `idea`, discovered from the reviewed issue,
+  `--group auto` on an ait that has it), **Later** (asked again after
+  those waiting then) and **Drop it**. **File these together** makes one
+  issue of the ones shown. One whose filing was cut off by a crash is shown
+  again; filing it again finds the issue made the first time. Points are not open items: they never count
+  toward `needs_you_max` or hold builds. The Bridge counts the remarks put
+  to the owner, per 100 publishes.
+- **A parent never closes quietly over a missing promise.** The review
+  brief shows the parent's outcome (up to 40 lines) and its other issues.
+  Before the parent's last open child is closed (landed, or dropped on the
+  dashboard), aiq files one issue under it, `Check what reviews said is
+  still missing from <ID>`, with a criterion for each gap; it is ready at
+  once and holds the parent open. A worker that finds every promise kept
+  already cites the tests and commits nothing: aiq closes the issue when
+  the green gate of main as it is now passed every cited test (`holds on
+  main at <commit>`); any other proof counts as no commit, as before. Only
+  the issue aiq recorded as the parent's check may close this way. A
+  gap goes to the owner instead, as "promise not kept", when the reviewed
+  issue has no parent, the parent's check does not ask about it, the parent was
+  closed anyway (seen on the next scheduling tick), or ait refused the
+  filing three times (its last child then closes, and a check issue that
+  could not be made ready is dropped). Until then a drop on the dashboard
+  is refused with the reason. The gaps of a dropped
+  parent are dropped with it. The Work page shows `kept open: <n>
+  promise(s) to check` on the parent.
 - **When a failed review waits for the owner.** A second failed review is
   a repeat only when it upholds an earlier round's finding: then it is
   blocked at `refuse_blocked_same`, as before. A fail with only new
@@ -1785,7 +1881,7 @@ issue is in review is reviewed by a headless worker:
   a re-review": an earlier finding that still holds fails the change, and
   so does anything the rework broke (a failing criterion, a weakened test,
   unwired code, a broken rule); a new point about code the rework did not
-  touch, or one that breaks none of those, is a `followup:` line, so each
+  touch, or one that breaks none of those, is a remark, so each
   round no longer starts from scratch (one issue took eight builds of
   fresh findings, another four review refusals of new nits).
 - **The owner's rulings.** The brief has "The owner's rulings on this
@@ -2062,8 +2158,9 @@ them. A page you open again shows its last answer at once, with a
 - **Work**: every open issue in ait's board order (backlog, ready, waiting,
   running, in review; within each, ait's own priority, rank and id), with
   chips (priority, the running job, who holds the claim), what delegating
-  it would do, a Delegate button, your queue of delegated issues (with the
-  `--now` switch) and recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
+  it would do, a Delegate button, your queue of delegated issues (each with
+  the reason the last tick gave for not starting it yet, and the `--now`
+  switch) and recent jobs. A job shows its digest (see `aiq log`), its start-up tokens
   and its latest steps (what the worker said, each tool call, errors),
   refreshed every 4 s while it runs; "Open transcript" shows every step. A
   running build has a Stop button: the worker stops the engine, the issue
@@ -2483,6 +2580,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/reconcile.rs` | what git already says about an issue |
 | `src/proof.rs` | the rules an integration reads from ait (pure functions) |
 | `src/mainred.rs` | main red: the bug aiq files, and waiting for its fix |
+| `src/mainred/probe.rs` | gating main itself, and what its answers prove |
 | `src/canary.rs` | the gate canary |
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |
@@ -2508,12 +2606,14 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |
 | `src/refine.rs` | the refinery for small conflicts |
+| `src/refine/broken.rs` | when a refine job's `BROKEN:` line counts |
 | `src/regate.rs` | `aiq regate`: gate a falsely red issue again, no rebuild |
 | `src/retro.rs` | the retrospective |
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
 | `src/leftovers.rs` | worktrees nothing will come back for: removed each tick, or kept and named |
+| `src/points.rs`, `src/points/gaps.rs` | review remarks by kind: put to the owner, held against the parent, or stored |
 | `src/delegate.rs` | `aiq delegate` and its queue |
 | `src/waits.rs` | a worker's `wait:` on another issue |
 | `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |
@@ -2526,6 +2626,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/diagnose.rs` | a red gate's failing step and the lines that explain it |
 | `src/redgate.rs` | whose fault a red gate was |
 | `src/flaky.rs` | confirmed flakes (a red that passed its retry on the same commit) and the possibly-flaky notice |
+| `src/flaky/bug.rs` | the one bug for a flaky test that keeps turning gates red |
 | `src/redwords.rs` | the words in a red gate's output that mean the machine failed |
 | `src/timeout.rs` | a gate stopped at its time limit: one retry, then charged |
 | `src/tooling.rs` | tooling work waits for the owner's go: the match, `aiq approve`, the brief paragraph, `aiq:` lines |

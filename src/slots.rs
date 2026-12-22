@@ -70,7 +70,8 @@ pub fn start(
     let mut others = verifying;
     if running.len() + others >= workers {
         let why = machine.unwrap_or_else(|| format!("all {workers} workers are busy"));
-        let mut rows = vec![idle(&why)];
+        // No stage ran: reviews wait for the same reason.
+        let mut rows = vec![json!({"state": "idle", "reason": why, "stage": "all"})];
         rows.extend(crate::delegate::waiting(repo, &why)?);
         return Ok(rows);
     }
@@ -81,7 +82,8 @@ pub fn start(
     let reserved = usize::from(fix.is_some());
     // Reviews first (design §6): finished work lands before new work starts.
     match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.verify")?)? {
-        Some(why) => rows.push(idle(&why)),
+        // Marked so the build stage's own reason is the one pages show.
+        Some(why) => rows.push(json!({"state": "idle", "reason": why, "stage": "review"})),
         None => {
             // Each start is its own step (crate::isolate): one that fails
             // is logged, and the others and the builds still start.
@@ -130,7 +132,10 @@ pub fn start(
         rows.push(r);
     }
     if let Some(why) = hold {
-        if rows.iter().all(|r| r["state"] != "idle") {
+        if rows
+            .iter()
+            .all(|r| r["state"] != "idle" || r["stage"] == "review")
+        {
             rows.push(idle(&why));
         }
         return Ok(rows);

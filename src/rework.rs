@@ -16,9 +16,11 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Rework goes back to the builder's own session (§11): the issue was
-/// refused or held since its last build, and that build ended within
-/// `resume_hours`.
+/// Rework of an issue that was refused or held: back to the builder's own
+/// session (§11) when its last build ended within `resume_hours`, else a
+/// fresh one. Either way the refusal reaches the brief: a fresh builder
+/// that never saw it repeats the refused work. An issue first built by
+/// hand has no aiq session, and gets its refusal too.
 pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Resume>> {
     let c = db::open()?;
     let last: Option<(i64, Option<i64>, String, i64)> = c
@@ -30,10 +32,17 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
         )
         .optional()
         .db()?;
-    let Some((job, ended, data, attempt)) = last else {
-        return Ok(None);
-    };
     let show = ait.show(id)?;
+    let Some((job, ended, data, attempt)) = last else {
+        return Ok(sent_back(&show).map(|why| Resume {
+            engine_session: String::new(),
+            attempt: 2,
+            stops: 0,
+            from: None,
+            why,
+            minutes: None,
+        }));
+    };
     let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
     // It waited on another issue that is done now: back to its builder's
     // session however long the wait took.
@@ -49,26 +58,83 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
     }
     let hours = cfg.num("resume_hours")?;
     let age = now_i64() - ended.unwrap_or(0);
-    if age > i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX) {
-        return Ok(None);
-    }
-    let Some(note) = show["notes"]
+    let recent = age <= i64::try_from(hours * 3_600_000).unwrap_or(i64::MAX);
+    let session = d["engine_session"].as_str().filter(|_| recent);
+    Ok(sent_back(&show).map(|why| Resume {
+        engine_session: session.unwrap_or("").to_string(),
+        attempt: attempt + 1,
+        stops: 0,
+        from: Some(job),
+        why,
+        minutes: None,
+    }))
+}
+
+fn is_sent_back(note: &str) -> bool {
+    note.starts_with("finish refused") || note.starts_with("finish held")
+}
+
+/// Why the issue came back: its newest refusal or hold note, unless work was
+/// submitted after it (that work answered it).
+fn sent_back(show: &Value) -> Option<String> {
+    show["notes"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|n| n["body"].as_str())
-        .rfind(|b| b.starts_with("finish refused") || b.starts_with("finish held"))
-    else {
-        return Ok(None);
+        .rfind(|b| is_sent_back(b) || crate::proof::submission(b).is_some())
+        .filter(|b| is_sent_back(b))
+        .map(|note| format!("your work was sent back: {note}"))
+}
+
+/// Every test that failed in the red gate that `sent` (the refusal in the
+/// brief) is about, one per line (the refusal's text names five): empty
+/// when five or fewer. aiq records a refusal right after its note, so an
+/// older record is another refusal's, whatever its text: then empty too.
+pub fn failed_tests(repo: &Repo, id: &str, show: &Value, sent: &str) -> Result<String> {
+    /// Names a brief lists before it only counts the rest.
+    const MOST: usize = 100;
+    let noted = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rfind(|n| {
+            n["body"]
+                .as_str()
+                .is_some_and(|b| is_sent_back(b) && sent.contains(b))
+        })
+        .and_then(|n| n["at_ms"].as_i64());
+    let Some(noted) = noted else {
+        return Ok(String::new());
     };
-    Ok(Some(Resume {
-        engine_session: d["engine_session"].as_str().unwrap_or("").to_string(),
-        attempt: attempt + 1,
-        stops: 0,
-        from: Some(job),
-        why: format!("your work was sent back: {note}"),
-        minutes: None,
-    }))
+    let c = db::open()?;
+    let list: Option<String> = c
+        .query_row(
+            "SELECT json_extract(data, '$.failed') FROM events WHERE project = ?1 AND issue = ?2
+             AND kind = 'integrate' AND to_state = 'refused'
+             AND at_ms >= ?3 AND instr(?4, '[gate-red]: ' || json_extract(data, '$.reason')) > 0
+             ORDER BY seq LIMIT 1",
+            params![repo.project, id, noted, sent],
+            |r| r.get(0),
+        )
+        .optional()
+        .db()?
+        .flatten();
+    let failed: Vec<String> = list
+        .and_then(|l| serde_json::from_str(&l).ok())
+        .unwrap_or_default();
+    if failed.len() <= 5 {
+        return Ok(String::new());
+    }
+    let mut t: String = failed
+        .iter()
+        .take(MOST)
+        .map(|f| format!("- {f}\n"))
+        .collect();
+    if failed.len() > MOST {
+        t.push_str(&format!("- and {} more\n", failed.len() - MOST));
+    }
+    Ok(t)
 }
 
 /// Resume the earlier session (`true`) or start a fresh one, and why.
@@ -277,6 +343,21 @@ pub fn build_attempts(all: &[Job]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_counts_until_work_is_submitted_after_it() {
+        let show = |notes: &[&str]| json!({"notes": notes.iter().map(|b| json!({"body": b})).collect::<Vec<_>>()});
+        let why = |n: &[&str]| sent_back(&show(n));
+        let red = "finish refused [gate-red]: T";
+        let first = format!("submitted {}", "a".repeat(40));
+        let second = format!("submitted {}", "b".repeat(40));
+        assert!(
+            why(&[&first, red, "submitted logs to the maintainer"])
+                .is_some_and(|w| w.ends_with(red))
+        );
+        assert_eq!(why(&[&first, red, &second]), None);
+        assert!(why(&[red, &second, "finish held: X"]).is_some_and(|w| w.ends_with("X")));
+    }
 
     #[test]
     fn a_large_session_is_not_resumed() {

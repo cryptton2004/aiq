@@ -267,7 +267,7 @@ ${linkPanel(d)}
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
 <div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>
 <div style="margin-top:8px;font-size:12px;font-weight:600;color:${tone(m.tone)}">${esc(m.status)}</div><div class="sub" style="font-size:11px;margin-top:2px">was ${esc(m.was)}</div></div>`).join("")}</div>
-${d.owner_touches ? `<p class="sub" style="margin:10px 0 0" aria-label="Your touches by cause">Your touches: ${d.owner_touches.total}${d.owner_touches.per_publish == null ? " (nothing published)" : ` (${d.owner_touches.per_publish} per publish)`}${d.owner_touches.by_cause.map(c => ` · ${esc(c.cause)} ${c.n}`).join("")}. Not measured: ${esc(d.owner_touches.unmeasured)}.</p>` : ""}</section>
+${d.owner_touches ? `<p class="sub" style="margin:10px 0 0" aria-label="Your touches by cause">Your touches: ${d.owner_touches.total}${d.owner_touches.per_publish == null ? " (nothing published)" : ` (${d.owner_touches.per_publish} per publish)`}${d.owner_touches.by_cause.map(c => ` · ${esc(c.cause)} ${c.n}`).join("")}. Not measured: ${esc(d.owner_touches.unmeasured)}. Review remarks put to you: ${+d.owner_touches.remarks}${d.owner_touches.remarks_per_100 == null ? "" : ` (${d.owner_touches.remarks_per_100} per 100 publishes)`}.</p>` : ""}</section>
 ${lanesPanel(d)}
 <section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time</h2>
 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">${ranges()}<input type="text" id="mname" aria-label="Marker name" placeholder="marker name" style="width:150px;padding:6px 10px"><button class="pill" style="border-style:dashed" data-do="marker">+ Marker</button></div></div>
@@ -361,16 +361,22 @@ ${decided(d)}
 ${d.answered.map(e => `<div class="line" style="grid-template-columns:110px minmax(0,1fr)"><span class="sub mono">${esc(when(e.at_ms))}</span><span style="color:#C9D1D9">${esc(e.text)}</span></div>`).join("") || '<div class="sub">None yet.</div>'}</section>`;
 }
 
-// Review points left for later, one at a time (not counted as open).
+// One review point with its own answers.
+function point(p) {
+  return `<div style="display:grid;gap:6px"><div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span style="font-weight:600">${esc(p.headline)}</span>${p.says ? `<span class="chip">${esc(p.says)}</span>` : ""}<span class="sub" style="margin-left:auto">${esc(when(p.at_ms))}</span></div>
+<div class="sub mono">${esc(p.point)}</div>${p.why ? `<div class="sub">${esc(p.why)}</div>` : ""}
+<div style="display:flex;flex-wrap:wrap;gap:8px">${p.options.map(o => `<button class="opt" data-do="${esc(o.do)}" data-id="${esc(o.id)}" data-label="${esc(o.label)}">${esc(o.label)}</button>`).join("")}</div></div>`;
+}
+// Review points: those about one issue and file together (not counted as open).
 function points(d) {
   const p = d.points || {};
   const noted = (p.noted || []).length ? `<div class="sub">Noted for aiq (yours to take to aiq):</div>${p.noted.map(x => `<div class="sub mono">${esc(x.point)}</div>`).join("")}` : "";
   if (!p.waiting) return noted ? `<section class="panel" aria-label="Noted for aiq" style="display:grid;gap:8px"><div class="ph"><h2>Noted for aiq</h2></div>${noted}</section>` : "";
-  return `<section class="panel" aria-label="Review points" style="display:grid;gap:12px"><div class="ph"><h2>Review points</h2><span class="sub">one at a time; not counted as open, never pause builds</span></div>
-<article class="card" style="display:grid;gap:8px"><div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span class="tag">Point 1 of ${+p.waiting}</span><span class="mono" style="color:${C.blue}">${esc(p.id)}</span><span class="sub" style="margin-left:auto">${esc(when(p.at_ms))}</span></div>
-<div style="font-weight:600">${esc(p.headline)}</div><div class="sub mono">${esc(p.point)}</div>
-<div class="sub">${p.kind === "aiq" ? `A planning or retro job says aiq itself should do this${p.id ? " (while planning " + esc(p.id) + ")" : ""}; nothing was filed in the project. Noted: you take it to aiq; Later asks again after the others; Drop forgets it.` : `The review did not block ${esc(p.id)} for it. File it and it becomes an idea discovered from ${esc(p.id)}; Later asks again after the others; Drop forgets it.`}</div>${noted}
-<div style="display:flex;flex-wrap:wrap;gap:8px">${p.options.map(o => `<button class="opt" data-do="${esc(o.do)}" data-id="${esc(o.id)}" data-label="${esc(o.label)}">${esc(o.label)}</button>`).join("")}</div></article></section>`;
+  return `<section class="panel" aria-label="Review points" style="display:grid;gap:12px"><div class="ph"><h2>Review points</h2><span class="sub">wrong behaviour and broken promises only; not counted as open, never pause builds</span></div>
+<article class="card" style="display:grid;gap:8px"><div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center"><span class="tag">${p.group && p.group.length > 1 ? `${p.group.length} of ${+p.waiting}, same file` : `Point 1 of ${+p.waiting}`}</span><span class="mono" style="color:${C.blue}">${esc(p.id)}</span></div>
+${(p.group || [p]).map(point).join("")}
+<div class="sub">${p.kind === "aiq" ? `A planning or retro job says aiq itself should do this${p.id ? " (while planning " + esc(p.id) + ")" : ""}; nothing was filed in the project. Noted: you take it to aiq; Later asks again after the others; Drop forgets it.` : `The review did not block ${esc(p.id)} for this. File it and it becomes an idea discovered from ${esc(p.id)}; Later asks again after the others; Drop forgets it.`}</div>${noted}
+${p.file_group ? `<div><button class="opt" data-do="${esc(p.file_group.do)}" data-id="${esc(p.file_group.id)}" data-label="${esc(p.file_group.label)}">${esc(p.file_group.label)}</button></div>` : ""}</article></section>`;
 }
 
 // Triage's rulings (not counted as open), and decisions-file lines from
@@ -409,8 +415,8 @@ ${filters.map(([k, l]) => `<button class="pill${workFilter === k ? " on" : ""}" 
 ${issues || '<div class="sub" style="padding:14px 20px">No open issue in this view.</div>'}</div></div></section>
 <aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
 <section class="panel" aria-label="Your queue"><h2 style="margin-bottom:6px">Your queue</h2>
-<p class="sub" style="margin:0 0 14px;font-size:13px;line-height:1.5">Delegated issues start first, in this order, as soon as one of the ${d.workers} worker(s) is free. Nothing is claimed until a worker starts it.</p>
-${(d.queue || []).map(q => `<div class="mono" style="padding:3px 0">${esc(q.issue)}${q.now ? ' <span class="sub">--now</span>' : ""}</div>`).join("") || '<div class="sub">Nothing queued.</div>'}
+<p class="sub" style="margin:0 0 14px;font-size:13px;line-height:1.5">Delegated issues are considered before ordinary builds, in this order; each shows the reason the last scheduling tick gave for it. This project may use ${d.workers} worker slot(s) now${d.limit ? " (" + esc(d.limit) + ")" : ""}. Nothing is claimed until a worker starts it.</p>
+${(d.queue || []).map(q => `<div style="padding:3px 0"><span class="mono">${esc(q.issue)}</span>${q.now ? ' <span class="sub mono">--now</span>' : ""}${q.reason ? '<div class="sub" style="font-size:12px">' + esc(q.reason) + "</div>" : ""}</div>`).join("") || '<div class="sub">Nothing queued.</div>'}
 <div class="sub" style="margin-top:10px">${d.running} job(s) of this project run now${d.paused ? "; paused: " + esc(d.paused) : ""}${d.peak ? "; peak hours " + esc(d.peak) : ""}.</div>
 <label style="display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;cursor:pointer"><input type="checkbox" id="now" ${delegateNow ? "checked" : ""} style="width:18px;height:18px;accent-color:#F0B44C">Run now, even in peak hours or paused (--now)</label>
 <div class="sub mono" style="margin-top:10px">aiq delegate &lt;ID&gt;${delegateNow ? " --now" : ""}</div></section>
@@ -461,7 +467,8 @@ function settings(d) {
 <p class="sub" style="margin:0 0 4px">Every switch here writes an event and a marker on the Bridge charts, so you can compare before and after.</p>
 <div class="row">${sw(d.clean_room, "clean_room", "Clean room launch")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Clean room launch <span style="font-size:12px;color:${d.clean_room ? C.ok : "#9AA6B2"};margin-left:6px">${d.clean_room ? "ON" : "OFF"}</span></div>
 <div class="sub" style="font-size:13px;margin-top:3px;line-height:1.5">Workers load only the brief, this project's rules file and the job's pack. Nothing else from your user settings.</div></div></div>
-<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Every job of this project, your delegations included, uses one of these workers (0 to 32). Raising it is enough; aiq warns if ait's WIP limit is lower.</div>${field("workers", d.workers)}</div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
+<div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Workers and lanes</div><div class="sub" style="font-size:13px;margin-top:3px">Every job of this project, your delegations included, uses one of these workers (0 to 32), within the machine-wide cap over every project; aiq warns if that cap or ait's WIP limit is lower.</div>${field("workers", d.workers)}${d.workers_warning ? '<div role="alert" style="margin:8px 0;color:' + C.warn + '">' + esc(d.workers_warning) + "</div>" : ""}
+<div class="sub" style="font-size:13px;margin-top:10px">Machine-wide cap: one number for every project on this PC, not only this one (empty or off: none; same as aiq workers &lt;n&gt;|off)</div><div class="field" style="margin-top:6px"><input type="text" id="set-machine_workers" aria-label="machine-wide workers cap" value="${esc(d.machine_cap == null ? "" : d.machine_cap)}" placeholder="off"><button class="opt" style="min-height:34px;padding:6px 12px" data-set="machine_workers">Save</button></div></div><div style="display:flex;gap:8px;flex-wrap:wrap">${lanes}</div></div>
 <div class="row">${sw(d.frame_when_idle, "frame_when_idle", "Frame when idle")}<div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Frame when idle</div>
 <div class="sub" style="font-size:13px;margin-top:3px">A worker with nothing ready to build frames the next idea or feature ait offers for framing. Building always comes first.</div></div></div>
 <div class="row"><div style="flex:1 1 280px;min-width:0"><div style="font-weight:600">Peak hours</div><div class="sub" style="font-size:13px;margin-top:3px">No scheduled work starts inside the window. Empty means nothing is held back.</div>${field("peak_hours", d.peak_hours, "local time, for example 14:00-20:00 Mon-Fri")}</div></div>
@@ -534,7 +541,7 @@ document.addEventListener("click", async e => {
   try {
     if (ds.set || ds.reset) {
       const k = ds.set || ds.reset, v = ds.set ? $("#set-" + k).value.trim() : "";
-      await act({do: "set", key: k, value: v});
+      await act(k === "machine_workers" ? {do: "machine_workers", value: v || "off"} : {do: "set", key: k, value: v});
       toast(ds.set ? k + " saved" : k + ": back to the config file");
       delete cache[key("measures")];
     } else if (ds.switch) {

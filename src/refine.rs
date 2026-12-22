@@ -27,6 +27,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+mod broken;
+
 fn jobs_of(repo: &Repo, id: &str) -> Result<Vec<(String, Value)>> {
     let c = db::open()?;
     let mut st = c
@@ -218,8 +220,9 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, paths: &[String]) -> String {
          commit: aiq commits the merge. If you can see that the merged result does \
          not build (a call that no longer matches what main changed, in a file \
          outside the markers too), do not fix it: end your answer with one line \
-         `BROKEN: <file>: <error>`, and aiq sends it back to the builder instead of \
-         gating it. Then stop.\n",
+         `BROKEN: <file>: <error>`, naming the file and the error you saw, and aiq sends \
+         it back to the builder instead of gating it. Write no such line otherwise: the \
+         gate builds the merge. Then stop.\n",
     );
     if let Some(file) = cfg.values.get("prompt.refine")
         && let Ok(text) = std::fs::read_to_string(repo.root.join(file))
@@ -454,10 +457,18 @@ fn finish(
         ));
     }
     let wider = outside(&dir, d["marked"].as_str().unwrap_or(""), &merged, &paths)?;
-    if let Some(said) = says_broken(d["engine_result"]["result"].as_str().unwrap_or("")) {
-        // The refine job saw the merged result fail to build: no gate run
-        // is needed to learn that (APP-6-10, 2026-12-01). The merge stays
-        // on the branch, and the builder gets the job's own words.
+    let result = d["engine_result"]["result"].as_str().unwrap_or("");
+    // A file, not a folder (an empty path is the root folder).
+    let in_a_tree = |file: &str| {
+        [merged.as_str(), tip, main].iter().any(|c| {
+            git::ok(&repo.root, &["cat-file", "-t", &format!("{c}:{file}")])
+                .is_ok_and(|t| t.trim() == "blob")
+        })
+    };
+    if let Some(said) = broken::proven(result, in_a_tree) {
+        // The refine job named the file and its error: no gate run is
+        // needed to learn that. The merge stays on the branch, and the
+        // builder gets the job's own words.
         events::append(
             repo,
             Some(id),
@@ -510,7 +521,8 @@ fn finish(
         Some(id),
         "refine",
         "resolved",
-        json!({"job": job, "sha": merged, "paths": paths, "outside": wider}),
+        json!({"job": job, "sha": merged, "paths": paths, "outside": wider,
+            "unproven": broken::lines(result).next().map(|l| crate::output::line(l, 300))}),
     )?;
     Ok(Ok(
         json!({"issue": id, "kind": "refine", "job": job, "state": "refined",
@@ -518,54 +530,9 @@ fn finish(
     ))
 }
 
-/// What a refine job said about a merge that does not build: its
-/// `BROKEN:` line, or the sentence where it says the build fails.
-pub fn says_broken(text: &str) -> Option<String> {
-    if let Some(l) = text.lines().find_map(|l| l.trim().strip_prefix("BROKEN:")) {
-        return Some(crate::output::line(l.trim(), 300));
-    }
-    const SAYS: [&str; 10] = [
-        "build fails",
-        "build failed",
-        "does not build",
-        "doesn't build",
-        "does not compile",
-        "doesn't compile",
-        "fails to build",
-        "fails to compile",
-        "build is broken",
-        "build breaks",
-    ];
-    let low = text.to_lowercase();
-    let at = SAYS.iter().filter_map(|p| low.find(p)).min()?;
-    let start = low[..at].rfind(". ").map_or(0, |i| i + 2);
-    let end = low[at..].find(". ").map_or(text.len(), |i| at + i + 1);
-    Some(crate::output::line(text.get(start..end)?.trim(), 300))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{keeps_outside, says_broken};
-
-    #[test]
-    fn a_refine_job_that_saw_a_broken_build_is_heard() {
-        // Job 68's words for APP-6-10 (2026-12-01).
-        let said = "Three of the five files are resolved. The other two are not, and the build fails on a file outside the conflict regions. Details follow.";
-        assert_eq!(
-            says_broken(said).as_deref(),
-            Some(
-                "The other two are not, and the build fails on a file outside the conflict regions."
-            )
-        );
-        assert_eq!(
-            says_broken("Done.\nBROKEN: src/F.cs: CS1503 argument 5").as_deref(),
-            Some("src/F.cs: CS1503 argument 5")
-        );
-        assert_eq!(
-            says_broken("All conflicts resolved; the build passes."),
-            None
-        );
-    }
+    use super::keeps_outside;
 
     #[test]
     fn only_the_conflict_may_change() {

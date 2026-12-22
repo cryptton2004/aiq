@@ -299,24 +299,28 @@ fn checks(host: &Host, slots: u64, lan_port: u16) -> Result<(Vec<Value>, Vec<Str
 }
 
 fn text(list: &[Value]) -> String {
-    let mut t = String::new();
+    lines(list).into_iter().map(|(_, l)| l + "\n").collect()
+}
+
+fn lines(list: &[Value]) -> Vec<crate::console::Line> {
+    use crate::console::Tone;
+    let mut t = Vec::new();
     for c in list {
-        let mark = if c["ok"] == true {
-            "[ok]     "
+        let (mark, tone) = if c["ok"] == true {
+            ("[ok]     ", Tone::Plain)
         } else if c["warn"] == true {
-            "[note]   "
+            ("[note]   ", Tone::Plain)
         } else {
-            "[MISSING]"
+            ("[MISSING]", Tone::Bad)
         };
-        t.push_str(&format!(
-            "{mark} {}: {}\n",
-            c["name"].as_str().unwrap_or(""),
-            c["detail"].as_str().unwrap_or("")
-        ));
+        let (name, detail) = (&c["name"], c["detail"].as_str().unwrap_or(""));
+        let head = format!("{mark} {}: {detail}", name.as_str().unwrap_or(""));
+        t.extend(crate::console::lines(tone, &head));
         if c["ok"] != true
             && let Some(f) = c["fix"].as_str().filter(|f| !f.is_empty())
         {
-            t.push_str(&format!("          to fix: {f}\n"));
+            let fix = format!("          to fix: {f}");
+            t.extend(crate::console::lines(Tone::Plain, &fix));
         }
     }
     t
@@ -361,7 +365,7 @@ pub fn cmd_agent(o: &Opts) -> Result<Output> {
         }
         return Ok(Output::new(summary, t));
     }
-    eprint!("{}", text(&list));
+    crate::console::err(&lines(&list));
     run(&host, slots, lan_port, &ok)
 }
 
@@ -369,10 +373,13 @@ pub fn cmd_agent(o: &Opts) -> Result<Output> {
 /// as the host). The machine's run lock is held while it serves, so this
 /// PC never runs `aiq run` and `aiq agent` at once.
 pub fn run(host: &Host, slots: u64, lan_port: u16, ok: &[String]) -> Result<Output> {
-    eprintln!(
-        "aiq agent: serving {} for {} ({slots} slots)",
-        ok.join(", "),
-        host.addr
+    crate::console::say(
+        crate::console::Tone::Plain,
+        &format!(
+            "aiq agent: serving {} for {} ({slots} slots)",
+            ok.join(", "),
+            host.addr
+        ),
     );
     {
         let _lock =
@@ -396,7 +403,7 @@ pub fn join(host: &Host, slots: u64, lan_port: u16) -> Result<Output> {
             Err(e) => return Err(e),
         }
     };
-    eprint!("{}", text(&list));
+    crate::console::err(&lines(&list));
     if ok.is_empty() {
         return Err(
             AiqError::new("CHECK_FAILED", "this PC cannot serve the new host")
@@ -427,14 +434,20 @@ fn serve(host: &Host, slots: u64, lan_port: u16) -> Result<()> {
         let answer = match host.json("POST", "/agent/poll", &json!({"running": ids})) {
             Ok(v) => {
                 if warned {
-                    eprintln!("aiq agent: the host answers again");
+                    crate::console::say(
+                        crate::console::Tone::Plain,
+                        "aiq agent: the host answers again",
+                    );
                     warned = false;
                 }
                 v
             }
             Err(e) => {
                 if !warned {
-                    eprintln!("aiq agent: {} (retrying)", e.message);
+                    crate::console::say(
+                        crate::console::Tone::Bad,
+                        &format!("aiq agent: {} (retrying)", e.message),
+                    );
                     warned = true;
                 }
                 std::thread::sleep(Duration::from_secs(3));

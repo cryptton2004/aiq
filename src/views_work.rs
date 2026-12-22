@@ -56,6 +56,16 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         "--limit",
         "500",
     ])?;
+    let cap = crate::project::capacity::of_cfg(repo, cfg)?;
+    let said = crate::project::capacity::decided::current(repo, &cap);
+    let in_review = |id: &Value| {
+        list["issues"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|p| p["id"] == *id && p["state"] == "in_review")
+    };
+    let holding = crate::points::gaps::holding(repo)?;
     let mut issues = Vec::new();
     for i in list["issues"].as_array().into_iter().flatten() {
         let id = i["id"].as_str().unwrap_or("");
@@ -63,6 +73,14 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         let job = open.iter().find(|(o, _, _)| o == id);
         let will = match (job, state) {
             (Some((_, n, k)), _) => format!("already running: job {n}, {k}"),
+            (None, "ready" | "planned") if i["type"] == "review" && i["claim"].is_null() => {
+                if in_review(&i["parent"]) {
+                    let why = crate::project::capacity::decided::review_reason(&said, id);
+                    format!("review it; not started yet: {why}")
+                } else {
+                    "nothing until its issue is in review again".to_string()
+                }
+            }
             (None, "idea" | "planned") => "frame it into child issues".to_string(),
             (None, "ready") if i["claim"]["status"] == "live" => format!(
                 "nothing: {} holds it",
@@ -93,6 +111,9 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
                 i["claim"]["session"].as_str().unwrap_or("someone")
             ));
         }
+        if let Some(n) = holding.get(id) {
+            chips.push(format!("kept open: {n} promise(s) to check"));
+        }
         let shown = if job.is_some() { "running" } else { state };
         issues.push(json!({"id": id, "title": i["title"], "state": shown, "chips": chips,
             "priority": i["priority"], "type": i["type"], "will": will, "group": board_column(shown),
@@ -121,7 +142,7 @@ pub fn work(repo: &Repo, cfg: &Config) -> Result<Value> {
         .db()?;
     Ok(
         json!({"project": repo.project, "issues": issues, "jobs": jobs,
-        "queue": crate::delegate::queue(repo)?, "workers": cfg.num("workers")?, "running": open.len(),
+        "queue": queue_with_reasons(repo, &cap)?, "workers": cap.slots, "limit": cap.limit_text(), "capacity": cap.json(), "running": open.len(),
         "peak": cfg.values.get("peak_hours"), "paused": crate::peak::paused(repo)?}),
     )
 }
@@ -146,6 +167,8 @@ pub fn settings(repo: &Repo, cfg: &Config) -> Result<Value> {
         "auto_promote": cfg.on("auto_promote"),
         "frame_when_idle": crate::frame::idle_enabled(cfg),
         "workers": cfg.num("workers")?,
+        "machine_cap": crate::project::machine_cap()?,
+        "workers_warning": cap_warning(cfg)?,
         "lanes": cfg.values.get("lanes"), "lane_list": lanes,
         "peak_hours": cfg.values.get("peak_hours"),
         "paused": crate::peak::paused(repo)?,
@@ -169,6 +192,40 @@ fn s<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
         .as_str()
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| AiqError::usage(format!("missing \"{key}\"")))
+}
+
+/// The delegation queue, each entry with the reason the last scheduling
+/// tick gave for it, or why that decision no longer applies.
+fn queue_with_reasons(repo: &Repo, cap: &crate::project::capacity::Capacity) -> Result<Vec<Value>> {
+    let said = crate::project::capacity::decided::current(repo, cap);
+    Ok(crate::delegate::queue(repo)?
+        .into_iter()
+        .map(|mut e| {
+            let r = match (&said, e["issue"].as_str()) {
+                (Ok(d), Some(i)) => d["queued"][i].clone(),
+                (Err(stale), _) => json!(stale),
+                _ => Value::Null,
+            };
+            if !r.is_null() {
+                e["reason"] = r;
+            }
+            e
+        })
+        .collect())
+}
+
+/// A warning while this project's `workers` is above the machine-wide cap:
+/// raising `workers` alone then starts nothing more.
+pub fn cap_warning(cfg: &Config) -> Result<Option<String>> {
+    let own = cfg.num("workers")?;
+    Ok(crate::project::machine_cap()?
+        .filter(|cap| own > *cap as u64)
+        .map(|cap| {
+            format!(
+                "workers is {own} but the machine-wide cap is {cap}: at most {cap} job(s) run on this PC \
+                 over every project. Raise the cap here (or aiq workers {own}), or set it off."
+            )
+        }))
 }
 
 /// A switch on the page: the same as saving the key in All settings.
@@ -202,6 +259,10 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
             setting(repo, cfg, k, if on { "on" } else { "off" })?;
             Ok(json!({k: on}))
         }
+        "machine_workers" => {
+            crate::project::set_machine_cap(s(body, "value")?, Some(repo))?;
+            Ok(json!({"machine_cap": crate::project::machine_cap()?}))
+        }
         "clean_room" => {
             Ok(crate::launch::cmd_clean_room(repo, Some(if on { "on" } else { "off" }))?.json)
         }
@@ -214,6 +275,7 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
                 .map_err(|_| AiqError::usage("\"id\" must be the triage job's number"))?;
             crate::triage_apply::overrule(repo, cfg, job)
         }
+        "point_file_group" => crate::points::file_group(&ait, repo, s(body, "id")?),
         k @ ("point_file" | "point_later" | "point_drop" | "point_noted") => {
             crate::points::answer(&ait, repo, s(body, "id")?, &k["point_".len()..])
         }
@@ -279,6 +341,14 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
         "drop" => {
             let id = s(body, "id")?;
             let why = body["text"].as_str().unwrap_or("dropped by the owner");
+            crate::points::gaps::before_close(&ait, repo, id).map_err(|mut e| {
+                e.message = format!(
+                    "{id} is not dropped: aiq could not first file what its parent still misses \
+                     ({}). Drop it again",
+                    e.message
+                );
+                e
+            })?;
             me.call(&["state", id, "dropped", "--reason", why, "--force"])?;
             crate::claims::release_dropped(&ait, repo, cfg, id)?;
             owner(repo, id, "dropped", why)?;

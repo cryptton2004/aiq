@@ -104,4 +104,12 @@ pub const FEATURES: &[&str] = &[
     "flake-regate",
     "crash-at-peak",
     "planner-child-tier",
+    "capacity-shown",
+    "broken-merge-proof",
+    "unproven-main",
+    "refusal-in-brief",
+    "review-wait-reason",
+    "flaky-bug",
+    "console-colours",
+    "review-kinds",
 ];

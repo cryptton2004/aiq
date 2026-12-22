@@ -10,12 +10,12 @@
 //! runs. `aiq tick` runs both halves in turn.
 
 use crate::config::{Config, Repo};
+use crate::console::{Tone, say};
 use crate::error::{AiqError, Result};
-use crate::output::{Output, line};
-use crate::tick_text::{empty, text};
+use crate::output::Output;
+use crate::tick_text::{empty, lines};
 use crate::{integrate, queue};
 use serde_json::{Value, json};
-use std::io::Write;
 use std::time::Duration;
 
 /// Integration runs when the repository has an ait tracker (its default
@@ -117,9 +117,8 @@ fn scheduling(repo: &Repo, cfg: &Config) -> Result<Value> {
     })?);
     let workers = crate::steps::time("dispatch", || crate::dispatch::pass(repo, cfg))?;
     let out = json!({"issues": rows, "workers": workers});
-    if let Ok(c) = crate::db::open() {
-        let _ = crate::db::kv_set(&c, &repo.project, START_REASONS, &reasons(&out));
-    }
+    // What it decided, for the dashboard to show as said (crate::decided).
+    let _ = crate::project::capacity::decided::record(repo, cfg, &out);
     Ok(out)
 }
 
@@ -154,49 +153,8 @@ pub fn cmd_tick(repo: &Repo, cfg: &Config) -> Result<Output> {
             format!("the queue is empty and no issue is in review{idle}{skipped}"),
         ));
     }
-    let t = text(&p);
-    Ok(Output::new(p, t))
-}
-
-const START_REASONS: &str = "start_reasons";
-
-/// Why the scheduling half started no build: its idle, skipped, waiting
-/// and note rows, kept so the dashboard can say why ready work waits.
-fn reasons(p: &Value) -> String {
-    let started = p["workers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|w| matches!(w["state"].as_str(), Some("started" | "rework" | "resumed")));
-    if started {
-        return String::new();
-    }
-    let parts: Vec<String> = p["workers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|w| {
-            matches!(
-                w["state"].as_str(),
-                Some("idle" | "skipped" | "waiting" | "note")
-            )
-        })
-        .take(6)
-        .map(|w| match w["issue"].as_str() {
-            Some(i) => format!("{i}: {}", line(w["reason"].as_str().unwrap_or(""), 160)),
-            None => line(w["reason"].as_str().unwrap_or(""), 200),
-        })
-        .collect();
-    parts.join("; ")
-}
-
-/// The last scheduling tick's reasons for starting nothing, if any.
-pub fn start_reasons(repo: &Repo) -> Option<String> {
-    let c = crate::db::open().ok()?;
-    crate::db::kv_get(&c, &repo.project, START_REASONS)
-        .ok()
-        .flatten()
-        .filter(|r| !r.is_empty())
+    let t = lines(&p);
+    Ok(Output::toned(p, t))
 }
 
 /// One half of a pass of one project in `aiq run`: printed as it ends
@@ -264,24 +222,7 @@ pub fn one(repo: &Repo, cfg: &Config, n: u64, json_mode: bool, gate_half: bool) 
     } else if row.get("error").is_some() || !empty(&row) {
         crate::runlog::write(&repo.project, half_name, &row);
     }
-    let mut out = std::io::stdout().lock();
-    if json_mode {
-        let _ = writeln!(
-            out,
-            "{}",
-            json!({"tick": n, "project": repo.project, "pass": row})
-        );
-    } else if row.get("error").is_some() {
-        let _ = writeln!(
-            out,
-            "tick {n} {}: error: {}",
-            repo.project,
-            row["error"]["message"].as_str().unwrap_or("")
-        );
-    } else if !empty(&row) {
-        let _ = write!(out, "tick {n} {}:\n{}", repo.project, text(&row));
-    }
-    let _ = out.flush();
+    crate::tick_text::print(&repo.project, n, &row, json_mode);
 }
 
 /// Runs a pass over every project every `interval` seconds until stopped,
@@ -408,7 +349,7 @@ pub fn cmd_run(
                     Ok(false) => {}
                     Err(e) => {
                         if said.is_none_or(|t| t.elapsed() >= Duration::from_secs(900)) {
-                            eprintln!("aiq run: sample failed: {}", e.message);
+                            say(Tone::Bad, &format!("aiq run: sample failed: {}", e.message));
                             said = Some(std::time::Instant::now());
                         }
                     }
@@ -449,10 +390,8 @@ pub fn cmd_run(
     let moved = match crate::migrate::moved() {
         Ok(m) => m,
         Err(e) if stopping => {
-            eprintln!(
-                "aiq run: restarting without the host-role check: {}",
-                e.message
-            );
+            let why = format!("restarting without the host-role check: {}", e.message);
+            say(Tone::Bad, &format!("aiq run: {why}"));
             None
         }
         Err(e) => return Err(e),
@@ -460,7 +399,10 @@ pub fn cmd_run(
     if let Some((addr, token, fp)) = moved {
         // The host role went to another PC: this one becomes its agent.
         drop(run);
-        eprintln!("aiq run: the host role moved to {addr}; this PC joins it as an agent");
+        say(
+            Tone::Plain,
+            &format!("aiq run: the host role moved to {addr}; this PC joins it as an agent"),
+        );
         let host = crate::client::Host::new(&addr, &token, &fp)?;
         return crate::agent::join(&host, 2, 7421);
     }

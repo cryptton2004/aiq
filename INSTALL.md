@@ -76,6 +76,11 @@ src/Shop/Cart.cs has 1, the allowlist 0`). aiq then charges the red to the
 branch that changed that file at once, instead of gating it again and
 flagging the test as possibly flaky.
 
+A known-flaky test that turns the gates of `flaky_bug_reds` separate changes
+red in 7 days (3 by default, 0 for off) gets one urgent bug in your tracker,
+under `bug_prefix`. To have your own bug for it raised instead, name the test
+in that bug's title.
+
 If your gate can, let it also write `test-times.txt` to `GATE_RESULTS_DIR`:
 one line per test, its key (as in `passed-tests.txt`), a tab, and the
 seconds it took (`CartTotalsTests.AddsTax<TAB>1.5`). It is optional. With
@@ -328,10 +333,13 @@ model and an effort: once an engine is set, a tier that names an engine
 you have not set is refused on the dashboard, and one in the config file
 waits for you on Waits on me until you fix it. An issue's second failed review waits for you on Waits on me
 (`review_rounds`, 2 by default; triage never takes it), instead of being
-built a third time. Minor points a review leaves for later never block a
-merge: Waits on me shows them under "Review points", one at a time, with
-File it as an issue, Later and Drop it. They never count toward
-`needs_you_max`.
+built a third time. What a review notices beyond that never blocks a
+merge: wrong behaviour shows on Waits on me under "Review points", with
+File it as an issue, Later and Drop it; a missing promise keeps the parent
+issue open; tidying is only stored. They never count toward
+`needs_you_max`. If your `prompt.verify` tells reviewers to write
+`followup:` lines, change it to `bug:`, `gap:` and `tidy:`: every
+`followup:` still goes to you.
 
 To have reviews hold every change to your project's own rules, write them
 in a file in the repository and set `review_rules = <that file>`. To give
@@ -547,7 +555,7 @@ not the one `build.ps1` leaves in this repository.
 | `aiq allow <ID>` | lets an issue's change to protected paths land, as that change is now |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
 | `aiq unpark <ID>` | integrates again an issue parked because its green gate did not publish (see `AIQ_HOME/logs/run.log` for what `aiq run` saw) |
-| `aiq workers <n>\|off` | caps workers across every project on this PC |
+| `aiq workers <n>\|off` | caps workers across every project on this PC (also on Project settings, which warns while a project's `workers` is above it) |
 | `aiq start\|submit\|release <ID> --as <s>` | work an issue by hand through the same checks |
 | `aiq delegate <ID>...` | queues issues for the next free workers, ahead of the rest |
 | `aiq pause` / `aiq resume` | stops / restarts new workers (integration keeps going) |

@@ -79,7 +79,10 @@ fn count(
 pub fn bridge(project: &str, from: i64, until: i64, published: i64) -> Result<Value> {
     let by = by_cause(project, from, until)?;
     let total: i64 = by.values().sum();
+    let asked = crate::points::asked(project, from, until)?;
     Ok(json!({
+        "remarks": asked,
+        "remarks_per_100": (published > 0).then(|| (asked as f64 * 100.0 / published as f64).round()),
         "total": total,
         "published": published,
         "per_publish": (published > 0).then(|| (total as f64 / published as f64 * 10.0).round() / 10.0),

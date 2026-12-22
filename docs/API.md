@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown", "broken-merge-proof", "unproven-main", "refusal-in-brief", "review-wait-reason", "flaky-bug", "console-colours"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -99,6 +99,13 @@ listed:
 | `ait-backoff` | a project whose ait timed out is not asked again for 10 minutes, doubling up to 2 hours (`AIT_BACKOFF`), and shows on Waits on me |
 | `codex-usage` | a job run by `codex exec --json` records its tokens like a Claude job (`tokens_in`/`tokens_out`, `engine_result.usage` in the same four keys: Codex's cache reads and writes taken out of its input; `engine_result.engine` `codex`, `session_id` its thread id, `stretches` its turns, `result`/`is_error` its last message or failure, `terminal_reason` `prompt_too_long` when it ran out of context) and is priced by `aiq price` for its model; `unpriced_jobs` in the numbers (`aiq stats`, Measures); a running Codex command gets the longer quiet time |
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
+| `capacity-shown` | the dashboard shows the slots a project may use now (its `workers` lowered by the machine-wide cap, fair share and agents' slots) and the scheduler's own reasons: Builders tile note names the binding limit, `/work` has `capacity` and queue entries carry the last tick's `reason`, `/settings` has `machine_cap` and `workers_warning`, action `machine_workers` |
+| `broken-merge-proof` | cause `broken-merge` needs a `BROKEN: <file>: <error>` line naming an existing file; any other such line is `unproven` in the `refine` `resolved` event, and the merge is gated |
+| `unproven-main` | a red that would be charged while main's tree has no green gate gates main first; only a main that fails one of the same tests takes a red, and machine trouble in main's gate charges nobody |
+| `refusal-in-brief` | a build brief carries the refusal however old the last build is and whoever did it, and every failed test when there are more than five; a refusal that later work answered is left out |
+| `review-wait-reason` | an unclaimed review's `will` in `/work`, and its `STALLED` line, say why it had not started at the last scheduling tick |
+| `flaky-bug` | `flaky_bug_reds`: one P1 bug per known-flaky test that keeps turning the gates of separate changes red (event `flaky-bug` `filed` or `raised`: `test`, `reds`, `days`) |
+| `console-colours` | text output on a terminal is coloured by what a row means: red failed, yellow waits for the owner, green published, plain the rest; `NO_COLOR` turns the colours off, `CLICOLOR_FORCE=1` colours text sent to a pipe or file too, but nothing of a `--json` command; `run.log` never carries colour codes |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -121,8 +128,8 @@ ISO strings come from ait unchanged.
 Row states the tests assert: `published`, `held`, `behind`, `queued`,
 `dropped`, `waiting`, `refused`, `submitted`, `interrupted`, `released`,
 `conflict`, `paused`, `error`. A `refused` or `waiting` row may carry
-`cause`: `gate-red`, `conflict`, `review`, `broken-merge` (a refine job saw
-the merged result fail to build), `held-twice`, or `gate-environment` (a red
+`cause`: `gate-red`, `conflict`, `review`, `broken-merge` (a refine job named
+the file and error that stop the merged result building), `held-twice`, or `gate-environment` (a red
 that was not the change's: it waits in review, not charged). A row in state `error` also has `next` when aiq knows
 what to run.
 
@@ -248,7 +255,9 @@ included; a value it refuses (also one that does not fit the rest, such as
 a tier naming an engine that is not set), a missing or non-text value, or a timed
 `identity`/`restart` key answers `USAGE`; an `identity` key while a job of
 the project runs answers `REFUSED`), `stop` (`id`: a job;
-only a running build, else `REFUSED`), `unqueue` (`id`: a commit or its
+only a running build, else `REFUSED`), `machine_workers` (`value`: a whole number or `off`; sets the
+machine-wide cap like `aiq workers`, answers `{"machine_cap"}`; allowed
+over the LAN like other limits), `unqueue` (`id`: a commit or its
 start; 404 when not queued), `push` (`id`: a commit on main, or empty), and
 the delegation actions the pages use. `POST /api/update` (`{}`: the latest
 release; `{"rollback": true}`) and `POST /api/update/upload` (the exe or
@@ -292,7 +301,62 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-21, api 1 (latest)**: the planner picks each child's build
+- **2026-12-22, api 1 (latest)**: fixes to blame and waiting.
+  `broken-merge` needs a named file and error; the `refine` `resolved` event
+  gains `unproven` (text or null) (feature `broken-merge-proof`).
+  Main is gated before a branch is charged when main's tree was never gated
+  green (`unproven-main`).
+  A build brief always has the refusal, and all the failed tests when more
+  than five (`refusal-in-brief`).
+  An unclaimed review's `will` in `/work` and its `STALLED` line give the
+  reason, and an idle row of `workers` may have `stage` `review` or `all`
+  (`review-wait-reason`).
+  New config key `flaky_bug_reds` (3) and event kind `flaky-bug`
+  (`flaky-bug`).
+  Text output on a terminal is coloured by row state, and every line there
+  starts and ends with a reset code. `--json`, pipes, files and `run.log`
+  are unchanged unless `CLICOLOR_FORCE` is set, which colours text sent to
+  a pipe or file but nothing of a `--json` command (`console-colours`).
+  A review verdict's remarks have kinds: `bug:`, `gap:` and `tidy:` lines
+  (feature `review-kinds`). The `review` `point` event gains `class`
+  (`bug`, `gap` or `tidy`; absent on older ones) and, for a gap that keeps
+  its parent open, `holds` (the parent's id); it is also recorded for a
+  verdict that cannot be used. `followups` on `verify` events holds the
+  text of every remark. `waits.points` lists no `tidy` and no held gap; an
+  item gains `class`, `says` and `why` (texts, may be empty), and `points`
+  gains `group` (the points on the same issue and file, the first one
+  included) and, for two or more, `file_group` (`label`, `do`, `id`). New
+  action `point_file_group` (`id`: numbers with commas; answers `{"points",
+  "state": "filed", "issue"}`). New event kind `gap`: `filed` (`issue`,
+  `gaps`), `owner` (`reason`, `gaps`) and `kept` (`job`, `main`). An issue
+  in `/work` may have the chip `kept open: <n> promise(s) to check`. A
+  build of aiq's own check issue may end `done` with no commit. The action
+  `drop` fails, and drops nothing, while that check issue cannot be filed.
+  `owner_touches` gains `remarks` and `remarks_per_100` (null when nothing
+  was published).
+- **2026-12-21, api 1**: the dashboard shows the scheduler's own
+  capacity and reasons (feature `capacity-shown`). The Builders tile's
+  value is builds over the slots the project may use now (its `workers`
+  lowered by the machine-wide cap, fair share and agents' slots), and its
+  note names the binding limit. `bridge_ait` `idle` reads `N of M worker
+  slot(s) idle: <why>`, M being those slots and every running job but
+  gates taking one; `<why>` is the last scheduling tick's own reason, or
+  says the next scheduling tick decides when that decision no longer
+  applies. `/work` gains `limit` (text or null), `capacity`
+  (`{"own", "machine_cap", "local", "remote", "kept", "slots", "limit":
+  "own"|"machine"|"fair share", "limit_text"}`) and a `reason` on each
+  `queue` entry; its `workers` is now the slots the project may use.
+  `/settings` gains `machine_cap` (number or null) and `workers_warning`
+  (text while `workers` is above the cap, else null). `settings_changed`
+  lists a machine-wide cap as `machine-wide workers cap`. New action
+  `machine_workers` (`value`: a number or `off`; allowed over the LAN like
+  other limits);
+  setting the cap writes a `setting` event `machine_workers` in every
+  registered project. Charts gain `slots`; machine samples gain `slots`
+  and `occupied` (`cap` keeps meaning the project's `workers`). The idle
+  row for a cap that leaves enough physical slots but keeps some for other
+  projects now says `fair share: ...` (it said the machine was busy).
+- **2026-12-21, api 1**: the planner picks each child's build
   tier and risk (feature `planner-child-tier`). A planner's `child:` line
   may carry `| tier: light|standard|deep` (filed as ait `--agent`) and
   `| risk: low|standard|high` (filed as the label `risk-<x>`) beside

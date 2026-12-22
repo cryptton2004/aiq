@@ -214,6 +214,8 @@ pub fn sample(
                 )
                 .db()?;
             Ok(json!({"builds": builds, "cap": cfg.num("workers")?,
+                "slots": crate::project::capacity::of_cfg(repo, cfg)?.slots,
+                "occupied": crate::project::capacity::occupied(&repo.project)?,
                 "paused": crate::peak::paused(repo)?.is_some(),
                 "peak": crate::peak::hold(repo, cfg, 0)?.is_some(),
                 "breaker": crate::breaker::open(repo, cfg)?.is_some()}))
