@@ -126,7 +126,8 @@ fn the_check_holds_no_worker_slot() {
             .iter()
             .any(|c| c.starts_with(&format!("issue={b} ")))
     });
-    assert!(said(&t, &a).is_empty(), "{}", o.stdout);
+    let ended = t.events(&a, "build", "prechecked");
+    assert!(ended.is_empty(), "{ended:?} {}", o.stdout);
     std::fs::write(&go, "").unwrap();
     done(&t, &a);
     done(&t, &b);
