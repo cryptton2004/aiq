@@ -1781,8 +1781,10 @@ issue is in review is reviewed by a headless worker:
   remarks are left the verdict is `pass` (a `fail` that names no finding,
   or only `none`, is no verdict, and the review runs again). `none`,
   `n/a`, `-` and an empty text are no remark. aiq records the remarks of
-  every verdict file once, also when the verdict itself cannot be used,
-  and tells the next review of the issue not to repeat them. The brief
+  every verdict file once, also when the verdict itself cannot be used or
+  the reviewer's process died (a half-written last line is left out), and
+  tells the next review of the issue not to repeat them. The same words
+  count again only under a weightier kind (`tidy`, then `bug`, then `gap`). The brief
   names the project's own checks (`check.<name>`), so that nobody remarks
   on what they cover.
 
@@ -1800,7 +1802,8 @@ issue is in review is reviewed by a headless worker:
   on <ID>: <what>`, state `idea`, discovered from the reviewed issue,
   `--group auto` on an ait that has it), **Later** (asked again after
   those waiting then) and **Drop it**. **File these together** makes one
-  issue of the ones shown. Points are not open items: they never count
+  issue of the ones shown. One whose filing was cut off by a crash is shown
+  again; filing it again finds the issue made the first time. Points are not open items: they never count
   toward `needs_you_max` or hold builds. The Bridge counts the remarks put
   to the owner, per 100 publishes.
 - **A parent never closes quietly over a missing promise.** The review
@@ -1811,11 +1814,14 @@ issue is in review is reviewed by a headless worker:
   once and holds the parent open. A worker that finds every promise kept
   already cites the tests and commits nothing: aiq closes the issue when
   the green gate of main as it is now passed every cited test (`holds on
-  main at <commit>`); any other proof counts as no commit, as before. A
+  main at <commit>`); any other proof counts as no commit, as before. Only
+  the issue aiq recorded as the parent's check may close this way. A
   gap goes to the owner instead, as "promise not kept", when the reviewed
-  issue has no parent, the parent's check was filed before, the parent was
+  issue has no parent, the parent's check does not ask about it, the parent was
   closed anyway (seen on the next scheduling tick), or ait refused the
-  filing three times (its last child then closes). The gaps of a dropped
+  filing three times (its last child then closes, and a check issue that
+  could not be made ready is dropped). Until then a drop on the dashboard
+  is refused with the reason. The gaps of a dropped
   parent are dropped with it. The Work page shows `kept open: <n>
   promise(s) to check` on the parent.
 - **When a failed review waits for the owner.** A second failed review is

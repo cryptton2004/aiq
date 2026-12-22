@@ -330,7 +330,8 @@ part of the contract yet.
   "state": "filed", "issue"}`). New event kind `gap`: `filed` (`issue`,
   `gaps`), `owner` (`reason`, `gaps`) and `kept` (`job`, `main`). An issue
   in `/work` may have the chip `kept open: <n> promise(s) to check`. A
-  build of aiq's own check issue may end `done` with no commit.
+  build of aiq's own check issue may end `done` with no commit. The action
+  `drop` fails, and drops nothing, while that check issue cannot be filed.
   `owner_touches` gains `remarks` and `remarks_per_100` (null when nothing
   was published).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
