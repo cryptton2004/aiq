@@ -17,11 +17,8 @@ pub struct Submitted {
 /// The commit a `submitted <sha>` note names; any other note is not one.
 pub fn submission(note: &str) -> Option<&str> {
     let sha = note.strip_prefix("submitted ")?;
-    let hex = (40..=64).contains(&sha.len())
-        && sha
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    hex.then_some(sha)
+    let hex = sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (hex && (40..=64).contains(&sha.len())).then_some(sha)
 }
 
 /// From `ait show <ID> --notes N`: the last `submitted <sha>` note written
