@@ -296,7 +296,7 @@ fn watch(
         } else if moved.elapsed() > silence {
             Some(format!(
                 "stopped: no new output for {} min (no progress{running})",
-                silence.as_secs() / 60
+                silence.as_millis() / u128::from(minute_ms())
             ))
         } else {
             None

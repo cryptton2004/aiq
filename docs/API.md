@@ -316,7 +316,8 @@ part of the contract yet.
 - **2026-12-22, api 1 (latest)**: a build that waits on a command or
   subagent it left in the background gets `stall_tool_minutes` of silence,
   not `stall_minutes`; stopped after that, its reason says `with background
-  work still running` (feature `background-work`).
+  work still running` (feature `background-work`). An agent PC now uses its
+  own `stall_tool_minutes`, as documented; it always used 90.
 - **2026-12-22, api 1**: fixes to blame and waiting.
   `broken-merge` needs a named file and error; the `refine` `resolved` event
   gains `unproven` (text or null) (feature `broken-merge-proof`).

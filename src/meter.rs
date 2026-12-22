@@ -38,10 +38,10 @@ pub struct Meter {
     pub looped: Option<String>,
     /// Tool calls started and not yet answered (their `tool_use` ids).
     pub open: std::collections::HashSet<String>,
-    /// Commands and subagents the session left running in the background,
-    /// as the engine last listed them. Their tool calls are answered at
-    /// once, so `open` does not hold them.
-    pub background: usize,
+    /// Whether commands or subagents the session left in the background
+    /// still run, by the engine's last list of them. Their tool calls are
+    /// answered at once, so `open` does not hold them.
+    pub background: bool,
 }
 
 impl Meter {
@@ -77,12 +77,14 @@ impl Meter {
                 }
                 continue;
             }
-            // The engine lists all of them again at every start and end.
+            // The engine lists all of them again at every start and end, so
+            // each list replaces the one before. An unreadable list changes
+            // nothing: the time limits still end the wait.
             if v["type"] == "system"
                 && v["subtype"] == "background_tasks_changed"
                 && let Some(tasks) = v["tasks"].as_array()
             {
-                self.background = tasks.len();
+                self.background = !tasks.is_empty();
             }
             if v["type"] == "user" {
                 for t in v["message"]["content"].as_array().into_iter().flatten() {
@@ -175,7 +177,7 @@ impl Meter {
 pub fn quiet(meter: &Meter, stall: Duration, tool_stall: Duration) -> (Duration, &'static str) {
     if !meter.open.is_empty() {
         (tool_stall, ", with a tool call still running")
-    } else if meter.background > 0 {
+    } else if meter.background {
         (tool_stall, ", with background work still running")
     } else {
         (stall, "")
@@ -229,6 +231,37 @@ mod tests {
         m.feed(&log);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(quiet(&m, stall, tool).0, stall);
+    }
+
+    #[test]
+    fn background_work_gets_the_longer_quiet_time_until_the_last_one_ends() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-quiet-background-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("engine.log");
+        let list = |tasks: &str| {
+            format!(r#"{{"type":"system","subtype":"background_tasks_changed","tasks":{tasks}}}"#)
+                + "\n"
+        };
+        let (stall, tool) = (Duration::from_secs(20), Duration::from_secs(90));
+        let mut m = Meter::default();
+        let mut text = String::new();
+        let mut after = |more: &str| {
+            text.push_str(more);
+            std::fs::write(&log, &text).unwrap();
+            m.feed(&log);
+            quiet(&m, stall, tool).0
+        };
+        assert_eq!(after(&list(r#"[{"task_id":"a"},{"task_id":"b"}]"#)), tool);
+        assert_eq!(after(&list(r#"[{"task_id":"b"}]"#)), tool);
+        assert_eq!(after(&list(r#""unreadable""#)), tool);
+        // The last list arrives in two writes.
+        let none = list("[]");
+        let (first, rest) = none.split_at(40);
+        assert_eq!(after(first), tool);
+        assert_eq!(after(rest), stall);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

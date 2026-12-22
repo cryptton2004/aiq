@@ -253,7 +253,8 @@ fn job(host: &Host, t: &Value) -> Result<Value> {
     let log = here.join("engine.log");
     let d = json!({
         "words": words, "dir": dir, "env": env, "brief": brief, "log": log,
-        "timeout_min": spec["timeout_min"], "stall_min": spec["stall_min"], "budget": spec["budget"],
+        "timeout_min": spec["timeout_min"], "stall_min": spec["stall_min"],
+        "tool_stall_min": cfg.num("stall_tool_minutes")?, "budget": spec["budget"],
         "ceiling": spec["ceiling"], "ceiling_why": spec["ceiling_why"],
         "brief_room": spec["brief_room"], "cpu": spec["cpu"],
     });
