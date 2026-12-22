@@ -10,10 +10,9 @@
 //! it, and so does a new tree (a rework, or main moving).
 
 use crate::config::Repo;
-use crate::db::{self, Db};
+use crate::db;
 use crate::error::Result;
 use crate::events;
-use rusqlite::params;
 use serde_json::{Value, json};
 
 fn key(id: &str) -> String {
@@ -61,12 +60,7 @@ pub fn retry(
             &json!({"tree": tree, "limit": limit}).to_string(),
         )?;
         // The cached red would come back at once: the next gate runs afresh.
-        c.execute(
-            "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
-            params![repo.project, tree],
-        )
-        .db()?;
-        Ok(())
+        crate::jobs::forget(c, &repo.project, tree)
     })?;
     let why = format!(
         "the gate ran out of time ({limit} minutes) with nothing named as failing, so it is gated once more, alone, before it is charged"

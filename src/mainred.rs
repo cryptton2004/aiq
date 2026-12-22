@@ -85,13 +85,6 @@ pub fn touches(t: &str, paths: &[String]) -> bool {
     })
 }
 
-fn failed_of(repo: &Repo, tree: &str) -> Result<Vec<String>> {
-    let c = db::open()?;
-    Ok(db::gate_get(&c, &repo.project, tree)?
-        .map(|g| g.failed)
-        .unwrap_or_default())
-}
-
 /// Main's tree.
 pub fn tree_of(repo: &Repo, main: &str) -> Result<String> {
     Ok(
@@ -101,7 +94,7 @@ pub fn tree_of(repo: &Repo, main: &str) -> Result<String> {
     )
 }
 
-/// Whether main's tree has a green gate on record.
+/// Whether main's tree has a full green gate on record.
 fn was_green(repo: &Repo, tree: &str) -> Result<bool> {
     let c = db::open()?;
     Ok(db::gate_get(&c, &repo.project, tree)?.is_some_and(|g| g.result == "green"))
@@ -127,6 +120,7 @@ pub fn gate_main(
         tree: &tree,
         merge: main,
         cited,
+        scope: jobs::Scope::Full,
         fresh,
     };
     Ok(match jobs::gate_tree(repo, cfg, &t)? {
@@ -152,7 +146,7 @@ pub fn gate_main(
 pub struct MainRed {
     pub tests: Vec<String>,
     sig: String,
-    class: Class,
+    pub class: Class,
 }
 
 impl MainRed {
@@ -163,8 +157,17 @@ impl MainRed {
             || (failed.is_empty() && self.tests.is_empty() && !sig.is_empty() && self.sig == sig)
     }
 
+    /// What failed, for people: its tests, else its step and first error.
+    pub fn names(&self) -> Vec<String> {
+        if self.tests.is_empty() {
+            vec![crate::output::line(&self.sig.replace('\n', ": "), 160)]
+        } else {
+            self.tests.clone()
+        }
+    }
+
     /// The machine failed, so the red says nothing about main's code.
-    fn machine(&self) -> bool {
+    pub fn machine(&self) -> bool {
         matches!(
             self.class,
             Class::Environment(_) | Class::Hung | Class::TimedOut(_) | Class::Others(_)
@@ -193,7 +196,7 @@ fn fresh(v: &Value, tree: &str, ms: i64) -> bool {
 /// publishes only gated trees, so someone else moved main and may have
 /// broken it.
 fn unproven(repo: &Repo, tree: &str) -> Result<bool> {
-    if kv(repo, TRIED)?["tree"] == tree || was_green(repo, tree)? {
+    if kv(repo, TRIED)?["tree"] == tree || was_green(repo, tree)? || jobs::any_green(repo, tree)? {
         return Ok(false);
     }
     let c = db::open()?;
@@ -237,7 +240,7 @@ pub fn after_red(
     let failed = if explained {
         Vec::new()
     } else {
-        failed_of(repo, tree)?
+        jobs::failed_of(repo, tree)?
     };
     // A red with no error words matches any other at its step: not compared.
     let silent = sig
@@ -368,6 +371,19 @@ pub fn after_red(
         (true, false) => shared,
         (true, true) => vec![what],
     };
+    file(ait, repo, cfg, Some(id), main, &tests).map(Some)
+}
+
+/// Main itself is red in `tests`: files the bug its fix is built from and
+/// pauses integration for everything else. Returns why the rest waits.
+pub fn file(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    met_by: Option<&str>,
+    main: &str,
+    tests: &[String],
+) -> Result<String> {
     let list = tests.join(", ");
     let prefix = cfg.get("bug_prefix", "BUG");
     let bug = ait.call(&[
@@ -399,12 +415,12 @@ pub fn after_red(
     )?;
     events::append(
         repo,
-        Some(id),
+        met_by,
         "main",
         "red",
         json!({"sha": main, "tests": tests, "bug": bug_id}),
     )?;
-    Ok(Some(why(&json!({"tests": tests, "bug": bug_id}))))
+    Ok(why(&json!({"tests": tests, "bug": bug_id})))
 }
 
 fn why(red: &Value) -> String {

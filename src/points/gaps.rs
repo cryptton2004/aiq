@@ -405,10 +405,17 @@ pub fn finish(
 
 /// For a check issue built with no commit: the main commit that already
 /// keeps every promise, or why that is not proven. Each criterion must cite
-/// a test, and the green gate of main's own tree must have passed it.
+/// a test, and the full green gate of main's tree must have passed it.
 fn kept(repo: &Repo, cfg: &Config, show: &Value) -> Result<std::result::Result<String, String>> {
-    let main = crate::publish::main_sha(repo, cfg)?;
-    let tree = crate::mainred::tree_of(repo, &main)?;
+    let mut main = crate::publish::main_sha(repo, cfg)?;
+    let mut tree = crate::mainred::tree_of(repo, &main)?;
+    // Between two full runs, main's last fully gated commit answers.
+    if !crate::jobs::proven(repo, cfg, &tree)?
+        && let Some(v) = crate::fullrun::verified(repo, &main)?
+    {
+        tree = crate::mainred::tree_of(repo, &v)?;
+        main = v;
+    }
     let c = db::open()?;
     let Some(gate) = db::gate_get(&c, &repo.project, &tree)?.filter(|g| g.result == "green") else {
         return Ok(Err(

@@ -57,26 +57,7 @@ fn tried(repo: &Repo, id: &str, hold: &str) -> Result<bool> {
 /// The tests the last green gate of `id` passed, and those it names as
 /// failed (none, for a green gate).
 pub(crate) fn passed(repo: &Repo, id: &str) -> Result<(Vec<String>, Vec<String>)> {
-    let c = db::open()?;
-    let keys: Option<(String, String)> = c
-        .query_row(
-            "SELECT passed_keys, failed_tests FROM gates WHERE project = ?1 AND result = 'green'
-             AND EXISTS (SELECT 1 FROM json_each(gates.members) WHERE value = ?2)
-             ORDER BY finished DESC LIMIT 1",
-            params![repo.project, id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .map(Some)
-        .or_else(|e| match e {
-            rusqlite::Error::QueryReturnedNoRows => Ok(None),
-            e => Err(e),
-        })
-        .db()?;
-    let list = |k: &str| serde_json::from_str::<Vec<String>>(k).unwrap_or_default();
-    match keys {
-        Some((p, f)) => Ok((crate::passed::decode(&c, &repo.project, &p)?, list(&f))),
-        None => Ok(Default::default()),
-    }
+    Ok((crate::jobs::passed_for(repo, id)?, Vec::new()))
 }
 
 /// The keys of the criteria that do not hold against `passed`.

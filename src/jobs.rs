@@ -13,6 +13,9 @@
 
 mod rerun;
 pub use rerun::cleared;
+mod runs;
+pub use runs::{Scope, any_green, charged, failed_of, forget, passed_for, proven};
+pub mod scope;
 mod verdict;
 
 use crate::config::{Config, Repo};
@@ -89,6 +92,8 @@ pub struct Tree<'a> {
     pub tree: &'a str,
     pub merge: &'a str,
     pub cited: &'a [String],
+    /// The proof asked for: a full request is met only by a full run.
+    pub scope: Scope,
     /// Run the gate even when a result for this tree is kept: what the
     /// cache says is what is in doubt (main proven afresh).
     pub fresh: bool,
@@ -115,9 +120,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // A result counts only under the referee it was earned under: the
     // gate, evidence and holdout commands (the dashboard may change them).
     let fair = referee(cfg);
-    let mark = format!("gate_referee:{}", t.tree);
-    let same = db::kv_get(&c, &repo.project, &mark)?.is_none_or(|r| r == fair);
-    if let Some(g) = db::gate_get(&c, &repo.project, t.tree)?.filter(|_| same && !t.fresh) {
+    let kept = if t.fresh {
+        None
+    } else {
+        runs::cached(&c, repo, t, &fair)?
+    };
+    if let Some(g) = kept {
         // With `test_keys` set, reuse holds only for exact names (a pass of
         // one row is not another's): a miss runs the gate.
         let exact = crate::listkeys::command(cfg).is_some();
@@ -150,6 +158,11 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                 && std::fs::read_to_string(log).is_ok_and(|l| l.contains(crate::gate::HUNG));
             return verdict::red(repo, cfg, t, g.code, hung, &g.failed, log);
         }
+    }
+    if t.scope == Scope::Full
+        && let Some(why) = runs::partial_lately(repo, &fair)?
+    {
+        return Ok(Outcome::Waiting(why));
     }
     let place = crate::machines::place_gate(repo, cfg)?;
     // A gate on this PC waits for memory headroom, before any lock is
@@ -283,34 +296,11 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             ran.log = h.log;
         }
     }
+    let scope = runs::ran_scope(t.scope, &dir.join("results"), &tok, t.tree);
     let green = ran.code == Some(0);
     let log = ran.log.to_string_lossy().to_string();
     db::write(&c, |c| {
-        c.execute(
-            "INSERT INTO gates(project, tree, base_main, members, result, passed_keys, failed_tests,
-                               code, seconds, finished, log, charged)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0)
-             ON CONFLICT(project, tree) DO UPDATE SET base_main = excluded.base_main,
-               members = excluded.members, result = excluded.result,
-               passed_keys = excluded.passed_keys, failed_tests = excluded.failed_tests,
-               code = excluded.code, seconds = excluded.seconds, finished = excluded.finished,
-               log = excluded.log, charged = 0",
-            params![
-                repo.project,
-                t.tree,
-                t.main,
-                db::json_list(t.members),
-                if green { "green" } else { "red" },
-                crate::passed::encode(c, &repo.project, &ran.passed)?,
-                db::json_list(&ran.failed),
-                ran.code,
-                i64::try_from(ran.seconds).unwrap_or(0),
-                now_i64(),
-                log,
-            ],
-        )
-        .db()?;
-        db::kv_set(c, &repo.project, &mark, &fair)?;
+        runs::put(c, repo, t, &ran, scope, &fair, holdout_seconds.is_some())?;
         c.execute(
             "UPDATE jobs SET state = ?1, ended = ?2, log = ?3 WHERE id = ?4",
             params![if green { "ok" } else { "failed" }, now_i64(), log, job],
@@ -318,7 +308,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         .db()?;
         Ok(())
     })?;
-    let mut ev = json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job, "failed": ran.failed});
+    let mut ev = json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job, "failed": ran.failed, "scope": scope.word()});
     if let Some(h) = holdout_seconds {
         ev["holdout_seconds"] = json!(h);
     }
@@ -340,7 +330,10 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ev["memory_error"] = json!(e.message);
     }
     let out = if green {
-        crate::redgate::env_clear(repo, cfg)?;
+        // A run of some tests says nothing about what the others need.
+        if scope == Scope::Full {
+            crate::redgate::env_clear(repo, cfg)?;
+        }
         Outcome::Green {
             passed: ran.passed,
             flaky: rerun::cleared(again.as_ref()),
@@ -357,19 +350,11 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     events::append(repo, issue, "gate", if green { "green" } else { "red" }, ev)?;
     if green {
         fault("after_gate");
+        if t.scope == Scope::Full && scope != Scope::Full {
+            return Ok(Outcome::Waiting(runs::partial(repo, &fair)?));
+        }
     }
     Ok(out)
-}
-
-/// Records that the red gate of `tree` was written to ait as a refusal.
-pub fn charged(repo: &Repo, tree: &str) -> Result<()> {
-    let c = db::open()?;
-    c.execute(
-        "UPDATE gates SET charged = 1 WHERE project = ?1 AND tree = ?2",
-        params![repo.project, tree],
-    )
-    .db()?;
-    Ok(())
 }
 
 /// After a crash: jobs this project left `running` become `interrupted`, and

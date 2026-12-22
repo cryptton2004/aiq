@@ -7,7 +7,7 @@
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
-use crate::db::{self, Db};
+use crate::db;
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use serde_json::{Value, json};
@@ -98,12 +98,7 @@ fn hold(repo: &Repo, tree: &str, h: &Value) -> Result<()> {
     let c = db::open()?;
     db::write(&c, |c| {
         db::kv_set(c, &repo.project, KEY, &h.to_string())?;
-        c.execute(
-            "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
-            rusqlite::params![repo.project, tree],
-        )
-        .db()?;
-        Ok(())
+        crate::jobs::forget(c, &repo.project, tree)
     })
 }
 

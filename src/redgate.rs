@@ -39,11 +39,10 @@
 //!   running out of time again is the branch's ([`crate::timeout`]).
 
 use crate::config::Repo;
-use crate::db::{self, Db};
+use crate::db;
 pub use crate::diagnose::{Diagnosis, diagnose};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use rusqlite::params;
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -317,12 +316,7 @@ pub fn not_charged(
     db::write(&c, |c| {
         db::kv_set(c, &repo.project, &env_key(id), &pending.to_string())?;
         // The cached red would come back at once: the next gate runs afresh.
-        c.execute(
-            "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
-            params![repo.project, tree],
-        )
-        .db()?;
-        Ok(())
+        crate::jobs::forget(c, &repo.project, tree)
     })?;
     let why = match class {
         Class::Environment(w) => format!("the gate's environment failed, not {id} ({w})"),

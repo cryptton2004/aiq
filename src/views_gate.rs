@@ -144,6 +144,15 @@ pub fn page(repo: &Repo, cfg: &Config, from: i64, now: i64) -> Result<Page> {
             json!({"name": format!("gate minutes per landed issue, per {per}"), "unit": "min/issue", "values": bars("per_landed")}),
         ],
     );
+    if let Ok(v) = crate::fullrun::view(repo, cfg)
+        && !v.is_null()
+    {
+        cards.push(card(
+            "Commits since the full run on main",
+            v["pending"].to_string(),
+            crate::fullrun::words(&v),
+        ));
+    }
     let mut tables = in_review(repo, cfg);
     tables.push(table(
         "Gate time per day (UTC)",

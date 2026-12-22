@@ -140,6 +140,12 @@ issue whose own gate went red, before the review, so a rework that still
 fails goes straight back to its builder instead of costing a review and a
 full gate (docs/COMMANDS.md, "Recheck"). aiq also uses it inside a red gate:
 the failed tests are run again on the spot, so a flaky test blames nobody.
+Once the gate can run only the tests a change can reach, let it read
+`GATE_SCOPE` (`full` or `affected`) and set `gate_scope = affected`: gates
+before merging get much shorter, and aiq runs everything on main after at
+most 10 landings or 3 hours (docs/COMMANDS.md, "Affected-only gates"). Until
+the script reads it, leave this off.
+
 Let the gate write `gate-result.json` as well (the same section shows it),
 and such a gate turns green instead of being run a second time.
 

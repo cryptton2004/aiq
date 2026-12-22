@@ -47,12 +47,26 @@ pub fn drain(repo: &Repo, cfg: &Config, _held: &Lock, by: &str) -> Result<Value>
     finish_pending(repo, cfg)?;
     let mut results = Vec::new();
     let mut blocked_by: Option<String> = None;
-    for e in queue::list(repo)? {
+    let entries = queue::list(repo)?;
+    let owed = if entries.is_empty() {
+        None
+    } else {
+        crate::fullrun::barrier(repo, cfg)?
+    };
+    for e in entries {
         let subject = git::subject(&repo.root, &e.sha).unwrap_or_default();
         let mut row = json!({"sha": e.sha, "subject": subject, "ref": e.refname});
         if let Some(b) = &blocked_by {
             row["state"] = json!("behind");
             row["behind"] = json!(b);
+            results.push(row);
+            continue;
+        }
+        if let Some(why) = &owed {
+            row["state"] = json!("held");
+            row["cause"] = json!("full-run");
+            row["reason"] = json!(why);
+            blocked_by = Some(e.sha.clone());
             results.push(row);
             continue;
         }
@@ -267,9 +281,11 @@ pub fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
                     line(p.as_str().unwrap_or(""), 200)
                 ));
             }
-            t.push_str(
-                "\nIt stays queued and publishes on the next tick once those paths are clean.",
-            );
+            t.push_str(if row["cause"] == "full-run" {
+                "\nIt stays queued and publishes by itself after that run."
+            } else {
+                "\nIt stays queued and publishes on the next tick once those paths are clean."
+            });
             t.push_str("\nNEXT: aiq tick");
             t
         }

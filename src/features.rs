@@ -118,4 +118,6 @@ pub const FEATURES: &[&str] = &[
     "gate-tries",
     "batch-culprit",
     "gate-next",
+    "gate-scope",
+    "full-run",
 ];

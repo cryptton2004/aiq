@@ -153,6 +153,9 @@ gate, workers, and a smoke test.
   under `AIQ_HOME`, never in the repository. The backlog stays in ait.
 - The publish queue is git refs, so a crash loses nothing. A crash loses at
   most one gate run.
+- Gates can run only the tests a change can reach (`gate_scope = affected`,
+  off by default). Main then gets its full run after at most 10 landings or
+  3 hours, before anything else is gated or published.
 - Something urgent? **Gate next** (a button on the Gate page, or
   `aiq gate-next <ID>`) gates one reviewed issue before the others, with
   every check it would have had anyway.

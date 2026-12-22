@@ -112,6 +112,8 @@ listed:
 | `gate-tries` | `gate_tries` red gates charged to an issue since the owner last answered block it for the owner; failed reviews do not count |
 | `batch-culprit` | after a red batch, the member the failure points at is gated alone first: event `batch` `split` keeps `first` (`issue`, `tip`, `by`: `file` or `tests`, `ran`) or null; event `batch` `culprit` (`by`, `right`) once that member's own gate answers |
 | `gate-next` | `aiq gate-next <ID> [--off]` and the actions `gate_next`, `gate_next_off`: that issue is gated before the others, alone; events `gate-next` `on`, `off`, `ended`; the Gate page's first table is "In review", with the button |
+| `gate-scope` | keys `gate_scope` (`full`, `affected`) and `gate_full_paths`; the gate gets `GATE_SCOPE`, and may say in `gate-result.json` what ran (`scope`); `gate` events gain `scope`; aiq.db schema 5 keeps every run (`gate_runs`), and `gates` holds full results only |
+| `full-run` | keys `full_run_landings`, `full_run_hours`; `refs/aiq/verified` is main's newest commit with a full green run; `status` gains `full_run` (`verified`, `pending`, `owed`; null for a project that never needs one); event `main` `verified`; a publish row held for it has `cause: "full-run"` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -354,6 +356,12 @@ part of the contract yet.
   first (`batch-culprit`).
   New command `aiq gate-next <ID> [--off]` with its actions, and the Gate
   page's table "In review" (`gate-next`).
+  Affected-only gates before merging, off by default: new keys
+  `gate_scope`, `gate_full_paths`, `full_run_landings` (10) and
+  `full_run_hours` (3), `GATE_SCOPE` for the gate, `scope` in
+  `gate-result.json` and in `gate` events, `full_run` in `status`, event
+  `main` `verified`, publish cause `full-run` (`gate-scope`, `full-run`).
+  aiq.db schema 5: an older aiq does not open it.
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

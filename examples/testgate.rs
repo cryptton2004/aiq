@@ -61,6 +61,15 @@ fn main() {
     {
         let _ = writeln!(f, "head={head} cited={cited}");
     }
+    let mut scopes = ctl.clone().into_os_string();
+    scopes.push(".scopes");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(PathBuf::from(scopes))
+    {
+        let _ = writeln!(f, "{}", std::env::var("GATE_SCOPE").unwrap_or_default());
+    }
     let mut cpu_path = ctl.clone().into_os_string();
     cpu_path.push(".cpu");
     let _ = std::fs::write(PathBuf::from(cpu_path), priority::line());
@@ -74,6 +83,7 @@ fn main() {
     let mut code = 0;
     let mut pass = true;
     let mut report: Option<String> = None;
+    let mut scope = String::new();
     let mut failed = Vec::new();
     let mut extra: Vec<String> = Vec::new();
     for l in script.lines() {
@@ -170,6 +180,17 @@ fn main() {
                     failed.push(w.next().unwrap_or("Some.Test").to_string());
                 }
             }
+            // `redfull <path> <key>`: red, failing the key, when that file is
+            // in the tree and every test is asked for (GATE_SCOPE).
+            (Some("redfull"), Some(p)) => {
+                let all = std::env::var("GATE_SCOPE").is_ok_and(|s| s == "full");
+                if all && std::path::Path::new(p).exists() {
+                    code = 1;
+                    failed.push(w.next().unwrap_or(p).to_string());
+                }
+            }
+            // `ranscope <scope>`: gate-result.json says this ran.
+            (Some("ranscope"), Some(s)) => scope = format!("\"scope\":\"{s}\","),
             // `redpair <a> <b> <key>`: red, failing the key, with both files.
             (Some("redpair"), Some(a)) => {
                 let b = w.next().unwrap_or("");
@@ -234,7 +255,7 @@ fn main() {
         let _ = std::fs::write(
             results.join("gate-result.json"),
             format!(
-                "{{\"run\":\"{run}\",\"tree\":\"{}\",\"failed_tests\":{},\"not_run\":[],\"other_failures\":{other}}}",
+                "{{{scope}\"run\":\"{run}\",\"tree\":\"{}\",\"failed_tests\":{},\"not_run\":[],\"other_failures\":{other}}}",
                 var("AIQ_TREE"),
                 quoted(&failed)
             ),

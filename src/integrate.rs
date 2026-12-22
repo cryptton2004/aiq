@@ -32,7 +32,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let ait = Ait::new(repo, cfg)?;
     let issues = ait.in_review()?;
     batch::next::sweep(repo, &issues)?;
-    if issues.is_empty() {
+    if issues.is_empty() && !crate::fullrun::wanted(repo, cfg)? {
         return Ok(Vec::new());
     }
     let _gate = queue::file_lock(
@@ -43,6 +43,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let max = cfg.num("batch_max")?.max(1) as usize;
     let queued = reconcile::queued_ids(repo, cfg)?;
     let mut rows = jobs::recover(repo)?;
+    let first = crate::fullrun::pass(&ait, repo, cfg)?;
     let mut members: Vec<Member> = Vec::new();
     for issue in issues {
         let Some(id) = issue["id"].as_str() else {
@@ -63,6 +64,10 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
                 rows.push(r);
             }
         }
+    }
+    if let Some(why) = &first {
+        // Main's full run goes before every other gate.
+        rows.extend(members.drain(..).map(|m| waiting(&m.id, "waiting", why)));
     }
     if !members.is_empty()
         && let Some((why, bug)) =

@@ -57,6 +57,7 @@ mod features;
 mod flaky;
 mod frame;
 mod frame_plan;
+mod fullrun;
 mod gate;
 mod gate_times;
 mod gatemem;

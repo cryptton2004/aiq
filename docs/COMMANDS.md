@@ -84,6 +84,8 @@ own config.
 | `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and the gate's (and holdout's) script are always added when they are in the repository, whether the command names the script by a relative path or an absolute one |
 | `protected_land_lines` | `20`; Waits on me recommends "Land it" for a protected change only when it changes at most this many lines (added plus removed, a binary file counts as more) and leaves the referee alone |
 | `stale_tick_minutes` | `5` |
+| `gate_scope` / `gate_full_paths` | `full` / none; `affected`: a gate before merging runs only the tests the change can reach, and full runs on main follow (see "Affected-only gates"). A change to a `gate_full_paths` glob, or to a protected path, still gets every test |
+| `full_run_landings` / `full_run_hours` | `10` / `3`; with `gate_scope = affected`: a full run on main is owed after this many commits, or this many hours after the first commit it has not seen |
 | `batch_max` | `5` (most issues in one gate; aiq never waits to fill one) |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
@@ -910,6 +912,34 @@ in ait's order, up to `batch_max`:
 - An issue whose own gate (of itself alone) went red and was charged is
   gated alone, in its turn, until a gate of it goes green (a cached green
   counts); the other members batch without it. A batch red marks nobody.
+
+### Affected-only gates
+
+With `gate_scope = affected`, the gate of a change (or a batch) gets
+`GATE_SCOPE=affected`: its script runs the tests that the diff from
+`AIQ_BASE` can reach, every test in `GATE_CITED_TESTS`, and its other steps.
+All other gates get `GATE_SCOPE=full` and must run everything. aiq picks no
+tests: the script does. Turn it on only once the script reads `GATE_SCOPE`.
+
+- **What counts as proof.** Every run is kept with its scope. An affected
+  green lands its members and proves nothing more: whether main is green,
+  whether a broken test is fixed and whether the gate's environment works
+  again are answered by full runs only. A gate may write `"scope": "full"`
+  or `"affected"` in `gate-result.json` (with `run` and `tree`); one that
+  ran some tests when all were asked for proves nothing, and its issues
+  wait with that reason.
+- **The full run on main.** The newest commit of main with a full green run
+  is `refs/aiq/verified`. The first full run is made before any affected
+  gate. After `full_run_landings` commits or `full_run_hours` the next one
+  is owed: it goes before every other gate, also with nothing in review, and
+  nothing is published until it has passed (rows `held`, cause `full-run`).
+  A full gate of a change that lands counts too. A verified main is not run
+  again until it moves.
+- **It is red:** machine trouble is tried again after 15 minutes, and a red
+  on known-flaky tests only is run again, up to three times. Otherwise main
+  is red (below): only its fix may land.
+- `aiq status` and the Gate page say how many commits the last full run is
+  behind and whether one is owed.
 
 ### Main red
 

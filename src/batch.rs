@@ -42,8 +42,8 @@ pub fn red_alone(repo: &Repo, id: &str) -> Result<bool> {
     let solo = json!([id]).to_string();
     let red: Option<i64> = c
         .query_row(
-            "SELECT MAX(finished) FROM gates
-             WHERE project = ?1 AND members = ?2 AND result = 'red' AND charged = 1",
+            "SELECT MAX(finished) FROM gate_runs
+             WHERE project = ?1 AND members = ?2 AND result = 'red' AND charged = 1 AND void = 0",
             params![repo.project, solo],
             |r| r.get(0),
         )
@@ -111,11 +111,7 @@ fn flake_regate(repo: &Repo, ids: &[String], tree: &str, tests: &[String]) -> Re
             .db()?
             == 1;
         if first {
-            c.execute(
-                "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
-                params![repo.project, tree],
-            )
-            .db()?;
+            jobs::forget(c, &repo.project, tree)?;
             let data = json!({"members": ids, "tree": tree, "tests": tests});
             events::append_on(c, repo, None, "batch", "flake-regate", data)?;
         }
@@ -231,6 +227,7 @@ fn rounds(
             tree: &last.tree,
             merge: &last.merge,
             cited: &cited,
+            scope: jobs::scope::wanted(repo, cfg, &main, &last.merge)?,
             fresh: false,
         };
         let outcome = jobs::gate_tree(repo, cfg, &t)?;
