@@ -105,4 +105,5 @@ pub const FEATURES: &[&str] = &[
     "crash-at-peak",
     "planner-child-tier",
     "capacity-shown",
+    "broken-merge-proof",
 ];

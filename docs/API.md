@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown", "broken-merge-proof"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -100,6 +100,7 @@ listed:
 | `codex-usage` | a job run by `codex exec --json` records its tokens like a Claude job (`tokens_in`/`tokens_out`, `engine_result.usage` in the same four keys: Codex's cache reads and writes taken out of its input; `engine_result.engine` `codex`, `session_id` its thread id, `stretches` its turns, `result`/`is_error` its last message or failure, `terminal_reason` `prompt_too_long` when it ran out of context) and is priced by `aiq price` for its model; `unpriced_jobs` in the numbers (`aiq stats`, Measures); a running Codex command gets the longer quiet time |
 | `brief-fits` | `context_tokens` (and `context_tokens.<model>`) and `context_margin_tokens`; a job whose brief cannot fit is never started, or one the engine refused as too long (`terminal_reason` `prompt_too_long`), ends in job state `unfit` and its issue is parked as an aiq fault (`its <kind> job <n> was not run: not started: its brief (...) does not fit the engine's context ...`), event `parked` with `unfit: true`; `brief_room` in job data; review briefs list deleted files by name ("Files deleted") and never require reading them; a review round's `supplied`, `supply_asked`, `supplied_before` and `read_before`; an engine's own error text after `; engine said: ` |
 | `capacity-shown` | the dashboard shows the slots a project may use now (its `workers` lowered by the machine-wide cap, fair share and agents' slots) and the scheduler's own reasons: Builders tile note names the binding limit, `/work` has `capacity` and queue entries carry the last tick's `reason`, `/settings` has `machine_cap` and `workers_warning`, action `machine_workers` |
+| `broken-merge-proof` | cause `broken-merge` needs a `BROKEN: <file>: <error>` line naming an existing file; any other such line is `unproven` in the `refine` `resolved` event, and the merge is gated |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -122,8 +123,8 @@ ISO strings come from ait unchanged.
 Row states the tests assert: `published`, `held`, `behind`, `queued`,
 `dropped`, `waiting`, `refused`, `submitted`, `interrupted`, `released`,
 `conflict`, `paused`, `error`. A `refused` or `waiting` row may carry
-`cause`: `gate-red`, `conflict`, `review`, `broken-merge` (a refine job saw
-the merged result fail to build), `held-twice`, or `gate-environment` (a red
+`cause`: `gate-red`, `conflict`, `review`, `broken-merge` (a refine job named
+the file and error that stop the merged result building), `held-twice`, or `gate-environment` (a red
 that was not the change's: it waits in review, not charged). A row in state `error` also has `next` when aiq knows
 what to run.
 
@@ -295,7 +296,10 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-21, api 1 (latest)**: the dashboard shows the scheduler's own
+- **2026-12-22, api 1 (latest)**: fixes to blame and waiting.
+  `broken-merge` needs a named file and error; the `refine` `resolved` event
+  gains `unproven` (text or null) (feature `broken-merge-proof`).
+- **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`
   lowered by the machine-wide cap, fair share and agents' slots), and its

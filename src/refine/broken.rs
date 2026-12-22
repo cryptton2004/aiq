@@ -1,0 +1,84 @@
+//! When a refine job's word that the merge does not build counts.
+
+/// A refine job's proof that the merge does not build: its first
+/// `BROKEN: <file>: <error>` line whose file `exists`, with an error after
+/// it. Words alone prove nothing (a job that wrote it saw nothing "that
+/// fails to build", or `BROKEN: none`, was refused for them): the gate
+/// builds the merge anyway.
+pub fn proven(text: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    lines(text)
+        .find(|l| file_and_error(l).is_some_and(|(file, error)| !error.is_empty() && exists(&file)))
+        .map(|l| crate::output::line(l, 300))
+}
+
+/// What follows `BROKEN:` on each line that starts with it.
+pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("BROKEN:"))
+        .map(str::trim)
+}
+
+/// `src/F.cs(60,70): error CS1503: ...` as its file (with `/`, without the
+/// position) and its error.
+fn file_and_error(line: &str) -> Option<(String, &str)> {
+    let (at, error) = line.split_once(": ")?;
+    let mut file = at.trim_matches('`');
+    let position = |c: char| c.is_ascii_digit() || matches!(c, ',' | '-' | ' ');
+    if let Some((f, p)) = file.strip_suffix(')').and_then(|f| f.rsplit_once('('))
+        && p.chars().all(position)
+    {
+        file = f;
+    }
+    while let Some((f, n)) = file.rsplit_once(':')
+        && n.chars().all(position)
+    {
+        file = f;
+    }
+    let file = file.trim().replace('\\', "/");
+    Some((file.trim_start_matches("./").to_string(), error.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::proven;
+
+    #[test]
+    fn only_a_file_and_an_error_prove_a_broken_merge() {
+        let there = |f: &str| f == "src/F.cs";
+        let heard = |t: &str| proven(t, there);
+        for (said, want) in [
+            (
+                "Done.\nBROKEN: src/F.cs: CS1503 argument 5",
+                "src/F.cs: CS1503 argument 5",
+            ),
+            (
+                "BROKEN: src/F.cs(60,70): error CS1503: Argument 3",
+                "src/F.cs(60,70): error CS1503: Argument 3",
+            ),
+            (
+                "BROKEN: src/F.cs:12: no such name",
+                "src/F.cs:12: no such name",
+            ),
+            (
+                "BROKEN: `src\\F.cs`: no such name",
+                "`src\\F.cs`: no such name",
+            ),
+            ("BROKEN: none\nBROKEN: src/F.cs: CS1", "src/F.cs: CS1"),
+        ] {
+            assert_eq!(heard(said).as_deref(), Some(want), "{said}");
+        }
+        // What jobs wrote when they saw nothing broken (2026-12-04 to 22):
+        // each was refused for its words.
+        for said in [
+            "BROKEN: none",
+            "BROKEN: not determined (build not run; a test may still pass the old parameters)",
+            "BROKEN: none found by reading the merged files. I did not check the build.",
+            "I found nothing that shows the merge fails to build, so there is no `BROKEN:` line.",
+            "The first build failed only on a missing restore; then it succeeded.",
+            "BROKEN: src/Gone.cs: CS1503 argument 5",
+            "BROKEN: src/F.cs: ",
+        ] {
+            assert_eq!(heard(said), None, "{said}");
+        }
+    }
+}

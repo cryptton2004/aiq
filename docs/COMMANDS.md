@@ -1559,9 +1559,11 @@ does not commit. Then aiq:
 - charges the normal `conflict` rework when markers remain, the merge is
   no longer in progress, or the issue was submitted again;
 - sends it back without a gate (cause `broken-merge`, `ready`) when the job
-  says the merged result does not build (a last line `BROKEN: <file>:
-  <error>`, which its brief asks for, or words like "the build fails"):
-  the merge stays on the branch and the builder gets the job's words.
+  proves that the merged result does not build: a line `BROKEN: <file>:
+  <error>` that names a file of the merge, the branch or main, and an
+  error. The merge stays on the branch and the builder gets the job's
+  words. Any other claim (`BROKEN: none`, "the build fails") is only kept
+  in the `resolved` event (`unproven`), and the gate builds the merge.
 
 One refine job per submitted commit: a second conflict at the same commit
 is the normal rework. Without an engine, conflicts are charged as before.
@@ -2532,6 +2534,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |
 | `src/refine.rs` | the refinery for small conflicts |
+| `src/refine/broken.rs` | when a refine job's `BROKEN:` line counts |
 | `src/regate.rs` | `aiq regate`: gate a falsely red issue again, no rebuild |
 | `src/retro.rs` | the retrospective |
 | `src/repairs.rs` | verified-repair memory |

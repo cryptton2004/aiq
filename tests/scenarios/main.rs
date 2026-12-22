@@ -8,6 +8,7 @@ mod common;
 mod approve;
 mod batch;
 mod broken;
+mod broken_merge;
 mod capacity;
 mod codex;
 mod comment_round;
