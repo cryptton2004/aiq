@@ -14,6 +14,7 @@ mod codex;
 mod comment_round;
 mod commit_floor;
 mod console;
+mod cpu;
 mod dashboard;
 mod deps_start;
 mod effort;

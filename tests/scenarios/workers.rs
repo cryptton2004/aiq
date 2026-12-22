@@ -421,6 +421,10 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
         "built on the laptop"
     );
     assert!(wts.join("gate").is_dir(), "gated on the laptop");
+    // There too the builder ran low and the gate at normal priority.
+    let how = |f: &str| std::fs::read_to_string(t.dir.join(f)).unwrap();
+    assert!(how("engine.ctl.cpu.build").starts_with("lowered=1 "));
+    assert!(how("gate.ctl.cpu").starts_with("lowered=0 "));
     // The laptop's build ran under the token ceiling too (0.8.6 dropped it
     // on the way to an agent, rework included).
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();

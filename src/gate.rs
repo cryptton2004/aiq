@@ -239,7 +239,7 @@ pub fn run(
     let _ = std::fs::remove_file(results.join(TIMES));
     let _ = std::fs::remove_file(results.join(RETRIED));
     let _ = std::fs::remove_file(results.join(ENVIRONMENT));
-    let mut c = proc::command(&words, gate)?;
+    let mut c = crate::proc::cpu::gate(&words, gate)?;
     c.env("GATE_RESULTS_DIR", &results);
     if let Some(ait) = crate::ait::program(repo, cfg) {
         c.env("AIT_EXE", ait);

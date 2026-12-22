@@ -25,6 +25,8 @@
 
 #![forbid(unsafe_code)]
 
+mod priority;
+
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
@@ -56,6 +58,9 @@ fn main() {
     {
         let _ = writeln!(f, "head={head} cited={cited}");
     }
+    let mut cpu_path = ctl.clone().into_os_string();
+    cpu_path.push(".cpu");
+    let _ = std::fs::write(PathBuf::from(cpu_path), priority::line());
     let mut ait_path = ctl.clone().into_os_string();
     ait_path.push(".ait");
     let _ = std::fs::write(

@@ -5,6 +5,8 @@
 //! spaces. No shell runs it. A relative program path that names a folder
 //! (`tools/x.exe`) is taken from the folder the command runs in.
 
+pub mod cpu;
+
 use crate::error::{AiqError, Result};
 use std::fs::File;
 use std::path::{Path, PathBuf};

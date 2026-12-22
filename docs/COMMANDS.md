@@ -100,6 +100,8 @@ own config.
 | `tier.light` / `tier.standard` / `tier.deep` | `claude:haiku` / `claude:sonnet` / `claude:opus` (`engine:model`). While any `engine.<name>` is set, a tier must name one of them: the dashboard refuses another, and one in the config file is a Needs-you item ("a setting does not fit the rest of the config") until fixed |
 | `effort.<tier>` | `medium` for every tier (`light`, `standard`, `deep`, `frame`, `triage`, any `tier.<name>`); one of `low`, `medium`, `high`, `xhigh`, `max`, or `engine`. aiq sets it on every job so no worker takes the effort from its user's own settings: it fills `{effort}` in the command; for Claude Code it also sets `CLAUDE_CODE_EFFORT_LEVEL` (which wins over the flag); for `codex exec` it adds or replaces `-c model_reasoning_effort=<level>` (`max` is `xhigh` there). Any other engine without `{effort}` keeps its own setting, and `aiq status` says so. `engine` sets nothing. Each job records `effort` and how it was passed |
 | `workers` | `2` (builds at once in this project) |
+| `worker_cores` | `0`; the cores each worker is told to use, as `AIQ_CORES` and `{cores}` in `worker_env`. `0`: half the logical cores of the PC it runs on, shared by that PC's worker slots, at least 1. A hint: aiq stops no tool from using more. A gate, holdout or evidence check gets `AIQ_CORES` = every logical core |
+| `worker_env` | none; variables workers get, as `NAME=value` words (double quotes around one with spaces), with `{cores}` filled in: `worker_env = DOTNET_PROCESSOR_COUNT={cores} MSBUILDDISABLENODEREUSE=1`. A name starting `AIQ_`, `AIT_` or `GATE_` is refused (in the file: one `config` alarm, and workers run without the whole line) |
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
 | `timeout.build` | `150` minutes |
 | `stall_minutes` | `20` (no new engine output that long stops it) |
@@ -201,7 +203,9 @@ changes nothing. Refuses (4) when that folder exists and is not a worktree.
 
 It also prints the one PowerShell line that registers `aiq run` in Task
 Scheduler (at log on, never a second instance, restarted on failure, no time
-limit).
+limit, normal priority). A task registered by an older aiq keeps Windows'
+default, below normal: aiq then schedules a little slower on a busy PC, and
+gates still run at normal. Run the line again with `-Force` to change it.
 
 JSON: `{"gate_worktree", "created", "config", "config_keys", "main", "project",
 "scheduled_task"}`.

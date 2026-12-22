@@ -112,4 +112,5 @@ pub const FEATURES: &[&str] = &[
     "flaky-bug",
     "console-colours",
     "review-kinds",
+    "gate-cpu-first",
 ];

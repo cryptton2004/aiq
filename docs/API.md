@@ -106,6 +106,7 @@ listed:
 | `review-wait-reason` | an unclaimed review's `will` in `/work`, and its `STALLED` line, say why it had not started at the last scheduling tick |
 | `flaky-bug` | `flaky_bug_reds`: one P1 bug per known-flaky test that keeps turning the gates of separate changes red (event `flaky-bug` `filed` or `raised`: `test`, `reds`, `days`) |
 | `console-colours` | text output on a terminal is coloured by what a row means: red failed, yellow waits for the owner, green published, plain the rest; `NO_COLOR` turns the colours off, `CLICOLOR_FORCE=1` colours text sent to a pipe or file too, but nothing of a `--json` command; `run.log` never carries colour codes |
+| `gate-cpu-first` | worker engines and the recheck run below normal priority, the gate, holdout and evidence check at normal, on this PC and on agents; `AIQ_CORES` in both; keys `worker_cores` and `worker_env`; a job's data keeps `cpu` (`slots`, `cores`, `env`); `scheduled_task` of `aiq install` sets priority 5 |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -333,6 +334,9 @@ part of the contract yet.
   build of aiq's own check issue may end `done` with no commit.
   `owner_touches` gains `remarks` and `remarks_per_100` (null when nothing
   was published).
+  Workers run below normal priority and gates at normal, each told its
+  cores in `AIQ_CORES`; new config keys `worker_cores` (0) and `worker_env`
+  (`gate-cpu-first`).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

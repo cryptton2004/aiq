@@ -31,7 +31,7 @@ fn install_adds_the_gate_worktree_once_and_status_shows_it() {
         o.json["scheduled_task"]
             .as_str()
             .unwrap()
-            .contains("-AtLogOn")
+            .contains("-Priority 5")
     );
     let gate = t.dir.join("demo.worktrees").join("gate");
     assert!(gate.join("a.txt").exists());

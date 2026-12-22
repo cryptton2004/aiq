@@ -255,7 +255,7 @@ fn job(host: &Host, t: &Value) -> Result<Value> {
         "words": words, "dir": dir, "env": env, "brief": brief, "log": log,
         "timeout_min": spec["timeout_min"], "stall_min": spec["stall_min"], "budget": spec["budget"],
         "ceiling": spec["ceiling"], "ceiling_why": spec["ceiling_why"],
-        "brief_room": spec["brief_room"],
+        "brief_room": spec["brief_room"], "cpu": spec["cpu"],
     });
     // The brief as this PC has it (its paths may be longer) must fit too.
     let ran = match crate::context::unfit(&d) {

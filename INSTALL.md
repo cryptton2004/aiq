@@ -69,6 +69,20 @@ also gets `AIQ_GATE_WAITED_MS` (how long aiq waited for free memory before
 it) and, once past gates were measured, `AIQ_GATE_NEED_MB`: aiq's own wait
 covers the test steps, so the gate needs no memory wait of its own.
 
+Builders and the gate share one PC. aiq runs workers below normal priority
+and the gate at normal, so the gate gets the processor first. It also tells
+each how many cores to use, in `AIQ_CORES`: all of them for the gate, a small
+share for a worker. Most test runners take every core unless told, so pass it
+on: let your scripts use `AIQ_CORES`, and set the variables your tools read in
+`worker_env`, where `{cores}` is the worker's share:
+
+```
+worker_env = DOTNET_PROCESSOR_COUNT={cores} MSBUILDDISABLENODEREUSE=1 UseSharedCompilation=false
+```
+
+The last two keep build servers from being shared: one started by a worker
+keeps its low priority, and would slow a gate that used it.
+
 When a test fails because of a file (a rules or allowlist test that scans
 the whole tree), let its failing line name that file by its path from the
 repository root, with `error:` or `violation` on the line (`new violation:
