@@ -101,16 +101,19 @@ fn separate(runs: &[Vec<String>]) -> usize {
     n
 }
 
-/// The real red gates since `from` that failed `test` and were not blamed
-/// on the change or the machine.
+/// The real gates since `from` that failed `test` and did not blame the
+/// change or the machine for it: a red, or a rerun that passed it.
 fn reds(repo: &Repo, test: &str, from: i64) -> Result<Vec<Vec<String>>> {
     let c = db::open()?;
     let mut st = c
         .prepare(
             "SELECT json_extract(data, '$.members') FROM events WHERE project = ?1
-             AND kind = 'gate' AND to_state = 'red' AND at_ms > ?2
-             AND json_extract(data, '$.class') IN ('flake', 'broken', 'suspect')
-             AND EXISTS (SELECT 1 FROM json_each(events.data, '$.failed') WHERE value = ?3)",
+             AND kind = 'gate' AND to_state IN ('red', 'green') AND at_ms > ?2
+             AND ((to_state = 'red'
+                   AND json_extract(data, '$.class') IN ('flake', 'broken', 'suspect')
+                   AND EXISTS (SELECT 1 FROM json_each(events.data, '$.failed') WHERE value = ?3))
+                  OR EXISTS (SELECT 1 FROM json_each(events.data, '$.rerun.cleared')
+                             WHERE value = ?3))",
         )
         .db()?;
     let rows: Vec<Option<String>> = st

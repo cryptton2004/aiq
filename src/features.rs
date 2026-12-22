@@ -113,4 +113,5 @@ pub const FEATURES: &[&str] = &[
     "console-colours",
     "review-kinds",
     "gate-cpu-first",
+    "gate-rerun",
 ];

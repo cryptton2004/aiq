@@ -11,6 +11,10 @@
 //! - killed after the publish: the `Issue-ID` merge on main is found and the
 //!   issue is closed (reconcile).
 
+mod rerun;
+pub use rerun::cleared;
+mod verdict;
+
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
@@ -26,6 +30,8 @@ type Running = (i64, Option<String>, Option<u32>, String, Option<String>);
 pub enum Outcome {
     Green {
         passed: Vec<String>,
+        /// Tests that failed in this gate and passed when run again.
+        flaky: Vec<String>,
     },
     Red {
         msg: String,
@@ -131,7 +137,10 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                 "cached",
                 json!({"tree": t.tree, "merge": t.merge, "members": t.members}),
             )?;
-            return Ok(Outcome::Green { passed: g.passed });
+            return Ok(Outcome::Green {
+                passed: g.passed,
+                flaky: Vec::new(),
+            });
         }
         if g.result == "red" && !g.charged {
             // A cached red keeps no stop reason of its own: the line aiq
@@ -139,7 +148,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
             let log = std::path::Path::new(&g.log);
             let hung = g.code.is_none()
                 && std::fs::read_to_string(log).is_ok_and(|l| l.contains(crate::gate::HUNG));
-            return red(repo, cfg, t, g.code, hung, &g.failed, log);
+            return verdict::red(repo, cfg, t, g.code, hung, &g.failed, log);
         }
     }
     let place = crate::machines::place_gate(repo, cfg)?;
@@ -245,6 +254,10 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                 .next("set `gate = <command>` in tools/aiq/default.cfg"),
         );
     };
+    // The failed tests again, before anything reads this run as red.
+    let again = rerun::settle(repo, cfg, t, &tok, &dir, &mut ran, &mut |d, env| {
+        step("recheck", d, env, &mut |_| Ok(()))
+    })?;
     // Holdout checks (design §16, items 13 and 18): a command whose checks
     // workers never see, run after a green gate on the same tree.
     std::fs::create_dir_all(dir.join("holdout").join("results"))?;
@@ -309,6 +322,10 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     if let Some(h) = holdout_seconds {
         ev["holdout_seconds"] = json!(h);
     }
+    if let Some(r) = &again {
+        ev["rerun"] = r.clone();
+        crate::flaky::rerun(repo, t.id, &cleared(Some(r)), "", job)?;
+    }
     if !ran.retried.is_empty() {
         ev["gate_flaky"] = json!(ran.retried.iter().take(50).collect::<Vec<_>>());
     }
@@ -324,9 +341,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     }
     let out = if green {
         crate::redgate::env_clear(repo, cfg)?;
-        Outcome::Green { passed: ran.passed }
+        Outcome::Green {
+            passed: ran.passed,
+            flaky: rerun::cleared(again.as_ref()),
+        }
     } else {
-        let o = red(repo, cfg, t, ran.code, ran.hung, &ran.failed, &ran.log)?;
+        let o = verdict::red(repo, cfg, t, ran.code, ran.hung, &ran.failed, &ran.log)?;
         if let Outcome::Red { diag, class, .. } = &o {
             ev["step"] = json!(diag.step);
             ev["errors"] = json!(diag.errors);
@@ -339,158 +359,6 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         fault("after_gate");
     }
     Ok(out)
-}
-
-/// Whether the gate of `tree` ran on this PC (an agent's is named).
-fn local_gate(repo: &Repo, tree: &str) -> Result<bool> {
-    let c = db::open()?;
-    Ok(db::kv_get(&c, &repo.project, &format!("gate_place:{tree}"))?.is_none_or(|m| m.is_empty()))
-}
-
-/// A red gate as integration reads it: the reason with the failing step and
-/// its first error, and whose fault it was (`redgate`).
-fn red(
-    repo: &Repo,
-    cfg: &Config,
-    t: &Tree,
-    code: Option<i32>,
-    hung: bool,
-    failed: &[String],
-    log: &std::path::Path,
-) -> Result<Outcome> {
-    let minutes = cfg.num("gate_timeout_minutes")?;
-    let results = log.parent().map(|d| d.join("results"));
-    let strip = repo.gate_worktree(cfg).to_string_lossy().to_string();
-    let diag = crate::redgate::diagnose(log, results.as_deref(), &strip);
-    let flaky = crate::measures::flaky_tests(&repo.project)?;
-    let hung = hung && code.is_none();
-    let mut class = if hung {
-        crate::redgate::Class::Hung
-    } else {
-        let words = crate::redwords::configured(&cfg.get("environment_words", ""));
-        let reported = crate::diagnose::reported(results.as_deref());
-        crate::redgate::classify_with(
-            &diag,
-            failed,
-            &flaky,
-            code.is_none(),
-            &words,
-            reported.as_deref(),
-        )
-    };
-    let changed = changed_paths(repo, t);
-    // The failure names a file this change touched (a test whose input is
-    // the whole tree, 2026-12-07): the branch's, never a flake.
-    let named = crate::redgate::names_changed(&diag.evidence, &changed);
-    if matches!(class, crate::redgate::Class::Flake(..)) && named.is_some() {
-        class = crate::redgate::Class::Branch;
-    }
-    if let Some(b) = crate::broken::class(repo, cfg, t, failed, named.is_some(), &class)? {
-        class = b;
-    }
-    // The gate ran through a memory peak on this PC: the machine's, once
-    // per tip (crate::crashpeak).
-    if class == crate::redgate::Class::Branch
-        && named.is_none()
-        && local_gate(repo, t.tree)?
-        && let Some(why) = crate::crashpeak::machine(
-            repo,
-            t,
-            failed,
-            &diag,
-            crate::gatemem::floor_mb(cfg)?,
-            || passing_on_main(repo, cfg, failed, &changed),
-        )?
-    {
-        class = crate::redgate::Class::Environment(why);
-    }
-    if class == crate::redgate::Class::Branch {
-        if let Some(why) = crate::redgate::others(&diag, t.members) {
-            class = crate::redgate::Class::Others(why);
-        } else if named.is_none()
-            && crate::redgate::suspect(
-                failed,
-                &passing_on_main(repo, cfg, failed, &changed)?,
-                code.is_none(),
-            )
-        {
-            class = crate::redgate::Class::Suspect(
-                failed.to_vec(),
-                crate::redgate::signature(&diag.errors),
-            );
-        } else if code.is_none() && failed.is_empty() && diag.step.is_none() {
-            // Stopped at the time limit with nothing else wrong: slow, not
-            // yet the branch's (gated once more, alone, before a charge).
-            class = crate::redgate::Class::TimedOut(minutes);
-        }
-    }
-    let head = if hung {
-        let m = cfg.num("gate_hang_minutes")?;
-        format!("the gate hung (no CPU use for {m} minutes) and aiq stopped it")
-    } else {
-        crate::redgate::red_text(&diag, code, failed, minutes)
-    };
-    let msg = format!(
-        "{head}; main is unchanged; the gate's log is {}",
-        log.display()
-    );
-    Ok(Outcome::Red {
-        msg,
-        diag,
-        class,
-        failed: failed.to_vec(),
-        explained: named.is_some(),
-    })
-}
-
-/// The paths the gated change touches (main to the merged tree).
-fn changed_paths(repo: &Repo, t: &Tree) -> Vec<String> {
-    let range = format!("{}..{}", t.main, t.merge);
-    crate::git::run(
-        &repo.root,
-        &["diff", "--name-only", "-z", "--no-renames", &range],
-    )
-    .ok()
-    .filter(|r| r.ok)
-    .map(|r| crate::git::split_z(&r.stdout))
-    .unwrap_or_default()
-}
-
-/// Of the `failed` tests, those that passed on one of main's last
-/// `flaky_main_gates` green gates and that name no file the gated change
-/// touches (`changed`).
-fn passing_on_main(
-    repo: &Repo,
-    cfg: &Config,
-    failed: &[String],
-    changed: &[String],
-) -> Result<Vec<String>> {
-    let gates = cfg.num("flaky_main_gates")?;
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT passed_keys FROM gates WHERE project = ?1 AND result = 'green'
-             ORDER BY finished DESC LIMIT ?2",
-        )
-        .db()?;
-    let passed: Vec<String> = st
-        .query_map(params![repo.project, gates as i64], |r| {
-            r.get::<_, String>(0)
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?
-        .iter()
-        .map(|p| crate::passed::decode(&c, &repo.project, p))
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect();
-    Ok(failed
-        .iter()
-        .filter(|f| passed.contains(f) && !crate::mainred::touches(f, changed))
-        .cloned()
-        .collect())
 }
 
 /// Records that the red gate of `tree` was written to ait as a refusal.

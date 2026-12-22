@@ -133,7 +133,10 @@ Optionally, set `recheck` to a command that runs only the tests named in
 `GATE_RESULTS_DIR`, as the gate does. aiq then runs it on the rework of an
 issue whose own gate went red, before the review, so a rework that still
 fails goes straight back to its builder instead of costing a review and a
-full gate (docs/COMMANDS.md, "Recheck").
+full gate (docs/COMMANDS.md, "Recheck"). aiq also uses it inside a red gate:
+the failed tests are run again on the spot, so a flaky test blames nobody.
+Let the gate write `gate-result.json` as well (the same section shows it),
+and such a gate turns green instead of being run a second time.
 
 Under `aiq run` the gate runs beside the scheduling loop, so workers keep
 starting while it runs. A gate whose processes all sit at zero CPU for

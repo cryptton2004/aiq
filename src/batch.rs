@@ -384,8 +384,9 @@ fn rounds(
                 jobs::charged(repo, &last.tree)?;
                 rows.push(row);
             }
-            jobs::Outcome::Green { passed } => {
+            jobs::Outcome::Green { passed, flaky } => {
                 cur.green = true;
+                crate::flaky::bug::after_red(ait, repo, cfg, &flaky)?;
                 crate::outcome::green(repo, &ids, &cand, &last.merge, &main)?;
                 let tips: Vec<(String, String)> = links
                     .iter()

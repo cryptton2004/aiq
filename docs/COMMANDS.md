@@ -139,6 +139,7 @@ own config.
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
+| `gate_rerun` | `on`; with `recheck` set, a red gate's failed tests are run again on the same tree before anyone is blamed (see "Recheck") |
 | `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
 | `submit_key_check` | `on`; without `test_keys`, a cited test that no green gate passed and whose name the submitted tree never writes (word for word, or all its words in one file) goes back to the builder at submit (`off`: only the land check) |
 | `test_keys` | none; a command that prints, one per line, the names of the project's tests exactly as the gate's `passed-tests.txt` writes them. Builders cite `test:` keys as it prints them, and aiq runs it at submit: a key that is not a printed name (or a whole class of one) goes back to the builder at once, and after the gate names are matched exactly, never guessed. Without it the briefs say "as the gate's passed list names them" and show one line of the project's last green gate |
@@ -1961,6 +1962,41 @@ with `GATE_CITED_TESTS` (the failing tests, never a holdout check's),
 
 A relative script path for `recheck` is protected, like the gate's. The
 project writes the script; aiq only runs it.
+
+**In a red gate.** With `gate_rerun` on, a red gate that names 1 to 20
+failed tests, and reports no machine fault, has those tests run again by the
+same command at once: in the gate's worktree on the same tree, at normal
+priority, up to three times (only the tests still open each time).
+
+- A test that fails all three times is real. The red names only such tests,
+  and no flaky-test rule excuses it, also when it was flaky before. Main is
+  still checked first where main may be the one that is red.
+- A test the change touches or cites must pass all three times. For any
+  other, one pass shows that it varies.
+- All pass, the first time: the gate is **green** if it wrote
+  `gate-result.json` for this run (below). The holdout then runs as after any
+  green gate, and is never run again itself.
+- All pass otherwise: nobody is charged and the same tree is gated once
+  more; a batch is not split.
+- No clear answer (the command failed, or did not report a test): the red is
+  read as without a rerun.
+
+`gate-result.json`, written to `GATE_RESULTS_DIR` by the gate after its last
+step, is its word that nothing else was wrong:
+
+```
+{"run": "<AIQ_GATE_RUN>", "tree": "<AIQ_TREE>",
+ "failed_tests": ["CartTotalsTests.AddsTax"], "not_run": [], "other_failures": []}
+```
+
+`failed_tests` must list the same tests as `failed-tests.txt`, `not_run` the
+steps skipped or cancelled, `other_failures` every step that failed for any
+other reason. A missing field, another run or tree, or a non-empty second or
+third list is no proof. `AIQ_TREE` is the tree being gated.
+
+The `gate` event keeps `rerun`: `rounds`, `still`, `cleared`, `result`
+(`green`, `flaky`, `failed` or `undecided`) and `why`. Each test that passed
+again counts as a confirmed flaky pair and towards `flaky_bug_reds`.
 
 ### Holdout checks and evidence jobs
 

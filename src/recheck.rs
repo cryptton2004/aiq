@@ -170,7 +170,7 @@ fn attempt(s: &Value, cpu: &Value, root: &Path, wt: &Path) -> Result<Value> {
     )
 }
 
-fn same_test(named: &str, reported: &str) -> bool {
+pub fn same_test(named: &str, reported: &str) -> bool {
     named == reported || proof::test_refusal(named, &[reported.to_string()]).is_none()
 }
 

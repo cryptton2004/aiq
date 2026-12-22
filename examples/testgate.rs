@@ -20,6 +20,9 @@
 //! written to passed-tests.txt. `<control-file>.ait` gets the `AIT_EXE` it
 //! was given.
 //!
+//! `report [old|step]` writes gate-result.json: this run's, one of an
+//! earlier run, or one that names another failed step.
+//!
 //! `testgate --list <file>` stands in for a project's `test_keys`: it
 //! prints the file and exits 0, or exits 1 when there is no such file.
 
@@ -70,6 +73,7 @@ fn main() {
     let script = std::fs::read_to_string(&ctl).unwrap_or_default();
     let mut code = 0;
     let mut pass = true;
+    let mut report: Option<String> = None;
     let mut failed = Vec::new();
     let mut extra: Vec<String> = Vec::new();
     for l in script.lines() {
@@ -99,6 +103,7 @@ fn main() {
             (Some("exit"), Some(n)) => code = n.parse().unwrap_or(1),
             (Some("fail"), Some(k)) => failed.push(k.to_string()),
             (Some("nopass"), _) => pass = false,
+            (Some("report"), how) => report = Some(how.unwrap_or("whole").to_string()),
             (Some("passkey"), Some(k)) => extra.push(k.to_string()),
             (Some("times"), Some(n)) => {
                 let mut t: Vec<String> = (1..=n.parse::<u32>().unwrap_or(0))
@@ -156,6 +161,16 @@ fn main() {
                     failed.push(w.next().unwrap_or("Flaky.Test").to_string());
                 }
             }
+            // `redafter <n> <key>`: red, failing the key, after n good runs.
+            (Some("redafter"), Some(n)) => {
+                let mut f = ctl.clone().into_os_string();
+                f.push(".calls");
+                let runs = std::fs::read_to_string(&f).unwrap_or_default();
+                if runs.lines().count() > n.parse::<usize>().unwrap_or(0) {
+                    code = 1;
+                    failed.push(w.next().unwrap_or("Flaky.Test").to_string());
+                }
+            }
             (Some("redunless"), Some(p)) if !std::path::Path::new(p).exists() => {
                 code = 1;
                 failed.push(w.next().unwrap_or(p).to_string());
@@ -176,6 +191,27 @@ fn main() {
     let _ = std::fs::write(results.join("passed-tests.txt"), passed.join("\n"));
     if !failed.is_empty() {
         let _ = std::fs::write(results.join("failed-tests.txt"), failed.join("\n"));
+    }
+    if let Some(how) = report {
+        let var = |k: &str| std::env::var(k).unwrap_or_default();
+        let quoted = |l: &[String]| -> String {
+            let l: Vec<String> = l.iter().map(|x| format!("\"{x}\"")).collect();
+            format!("[{}]", l.join(","))
+        };
+        let other = if how == "step" { "[\"Package\"]" } else { "[]" };
+        let run = if how == "old" {
+            "an-earlier-run".to_string()
+        } else {
+            var("AIQ_GATE_RUN")
+        };
+        let _ = std::fs::write(
+            results.join("gate-result.json"),
+            format!(
+                "{{\"run\":\"{run}\",\"tree\":\"{}\",\"failed_tests\":{},\"not_run\":[],\"other_failures\":{other}}}",
+                var("AIQ_TREE"),
+                quoted(&failed)
+            ),
+        );
     }
     println!("testgate: exit {code}");
     std::process::exit(code);

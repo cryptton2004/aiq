@@ -117,6 +117,7 @@ pub const ALL: &[Setting] = &[
     s("evidence_check", GATE, Command, "", Local, "Checks each issue's proof before its gate. Unset: none."),
     s("holdout", GATE, Command, "", Local, "Checks run after a green gate that workers never see. Unset: none."),
     s("recheck", GATE, Command, "", Local, "After rework of a red gate, runs only the failed tests first. Unset: off."),
+    s("gate_rerun", GATE, Switch, "on", Live, "With recheck set: a red gate's failed tests (up to 20) are run again on the same tree before anyone is blamed."),
     s("batch_max", GATE, Num(1, 50), "3", Live, "How many reviewed changes one gate may test together."),
     s("refuse_blocked_same", GATE, Num(1, 100), "2", Live, "Red gates on the same test before an issue is blocked."),
     s("refuse_blocked_total", GATE, Num(1, 100), "3", Live, "Red gates in all before an issue is blocked."),

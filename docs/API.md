@@ -107,6 +107,7 @@ listed:
 | `flaky-bug` | `flaky_bug_reds`: one P1 bug per known-flaky test that keeps turning the gates of separate changes red (event `flaky-bug` `filed` or `raised`: `test`, `reds`, `days`) |
 | `console-colours` | text output on a terminal is coloured by what a row means: red failed, yellow waits for the owner, green published, plain the rest; `NO_COLOR` turns the colours off, `CLICOLOR_FORCE=1` colours text sent to a pipe or file too, but nothing of a `--json` command; `run.log` never carries colour codes |
 | `gate-cpu-first` | worker engines and the recheck run below normal priority, the gate, holdout and evidence check at normal, on this PC and on agents; `AIQ_CORES` in both; keys `worker_cores` and `worker_env`; a job's data keeps `cpu` (`slots`, `cores`, `env`); `scheduled_task` of `aiq install` sets priority 5 |
+| `gate-rerun` | a red gate's 1 to 20 failed tests are run again with `recheck` on the same tree (key `gate_rerun`); the `gate` event gains `rerun` (`rounds`, `still`, `cleared`, `result`: `green`, `flaky`, `failed`, `undecided`; `why`); the gate gets `AIQ_GATE_RUN` and `AIQ_TREE` and may write `gate-result.json`, without which a passing rerun never turns it green |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -337,6 +338,9 @@ part of the contract yet.
   Workers run below normal priority and gates at normal, each told its
   cores in `AIQ_CORES`; new config keys `worker_cores` (0) and `worker_env`
   (`gate-cpu-first`).
+  A red gate's failed tests are run again before anyone is blamed: new key
+  `gate_rerun` (on, needs `recheck`), `gate` event field `rerun`, and the
+  gate's optional `gate-result.json` (`gate-rerun`).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`
