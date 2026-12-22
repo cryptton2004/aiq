@@ -237,7 +237,10 @@ pub fn discover<'scope, 'env>(
                 }
                 Err(e) if !said.contains(&p.name) => {
                     said.push(p.name.clone());
-                    eprintln!("aiq run: cannot serve {} yet: {}", p.name, e.message);
+                    crate::console::say(
+                        crate::console::Tone::Bad,
+                        &format!("aiq run: cannot serve {} yet: {}", p.name, e.message),
+                    );
                 }
                 Err(_) => {}
             }

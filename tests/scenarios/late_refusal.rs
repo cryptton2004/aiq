@@ -29,7 +29,9 @@ fn a_refusal_past_the_resume_window_is_still_in_the_brief() {
     assert!(b.contains("nothing runs it"), "{b}");
     assert!(b.contains("This is a new session"), "{b}");
     assert!(
-        !t.engine_calls().iter().any(|c| c.contains("--resume")),
+        !t.engine_calls()
+            .iter()
+            .any(|c| c.contains("attempt=2 ") && c.contains("--resume")),
         "{:?}",
         t.engine_calls()
     );

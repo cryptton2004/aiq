@@ -305,7 +305,10 @@ pub fn host_route(
 /// The agent's half: takes aiq.db, the branches and the device list, then
 /// becomes the host. A failure is reported, and the old host carries on.
 pub fn take_over(host: &Host, lan_port: u16) -> Result<Output> {
-    eprintln!("aiq agent: taking over the host role from {}", host.addr);
+    crate::console::say(
+        crate::console::Tone::Plain,
+        &format!("aiq agent: taking over the host role from {}", host.addr),
+    );
     match receive(host) {
         Ok(()) => {}
         Err(e) => {
@@ -416,7 +419,10 @@ fn become_host(lan_port: u16) -> Result<Output> {
     let here = crate::config::Repo::discover(&first.path)?;
     let port = lan_port.saturating_sub(1).to_string();
     let lp = lan_port.to_string();
-    eprintln!("aiq agent: this PC is the host now (dashboard on port {port}, LAN {lp})");
+    crate::console::say(
+        crate::console::Tone::Plain,
+        &format!("aiq agent: this PC is the host now (dashboard on port {port}, LAN {lp})"),
+    );
     std::thread::spawn(move || {
         let lan = crate::serve::LanOpts {
             lan: true,
@@ -425,7 +431,10 @@ fn become_host(lan_port: u16) -> Result<Output> {
             follow: false,
         };
         if let Err(e) = crate::serve::cmd_serve(&here, None, Some(&port), &lan) {
-            eprintln!("aiq agent: the dashboard did not start: {}", e.message);
+            crate::console::say(
+                crate::console::Tone::Bad,
+                &format!("aiq agent: the dashboard did not start: {}", e.message),
+            );
         }
     });
     let mut projects = Vec::new();

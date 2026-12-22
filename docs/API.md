@@ -30,7 +30,7 @@ Check compatibility at start-up with `aiq version --json`:
 
 ```json
 {"version": "0.1.0", "schema": 9, "api": 1,
- "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown", "broken-merge-proof", "unproven-main", "refusal-in-brief", "review-wait-reason", "flaky-bug"]}
+ "features": ["serve", "dashboard-controls", "workers", "delegate", "trials", "replay", "fair-share", "update", "regate", "readable-waits", "gate-diagnosis", "usage-limit-hold", "lan", "project-ait", "machines", "delegate-queue", "frame-when-idle", "issue-waits", "content-allow", "red-triage", "review-lenses", "gate-beside-scheduling", "hung-gate", "aiq-errors", "review-lane-hold", "project-remove", "review-read-check", "recheck", "all-settings", "gate-times", "capacity-shown", "broken-merge-proof", "unproven-main", "refusal-in-brief", "review-wait-reason", "flaky-bug", "console-colours"]}
 ```
 
 `features` names optional abilities, so a client uses one only when it is
@@ -105,6 +105,7 @@ listed:
 | `refusal-in-brief` | a build brief carries the refusal however old the last build is and whoever did it, and every failed test when there are more than five; a refusal that later work answered is left out |
 | `review-wait-reason` | an unclaimed review's `will` in `/work`, and its `STALLED` line, say why it had not started at the last scheduling tick |
 | `flaky-bug` | `flaky_bug_reds`: one P1 bug per known-flaky test that keeps turning the gates of separate changes red (event `flaky-bug` `filed` or `raised`: `test`, `reds`, `days`) |
+| `console-colours` | text output on a terminal is coloured by what a row means: red failed, yellow waits for the owner, green published, plain the rest; `NO_COLOR` turns the colours off, `CLICOLOR_FORCE=1` colours piped text too; `--json` and `run.log` never carry colour codes |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -312,6 +313,10 @@ part of the contract yet.
   (`review-wait-reason`).
   New config key `flaky_bug_reds` (3) and event kind `flaky-bug`
   (`flaky-bug`).
+  Text output on a terminal is coloured by row state, and every line there
+  starts and ends with a reset code. `--json`, pipes, files and `run.log`
+  are unchanged unless `CLICOLOR_FORCE` is set, which colours piped text
+  but never `--json` (`console-colours`).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

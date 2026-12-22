@@ -36,7 +36,10 @@ pub fn run(host: &Host, t: &Value) {
     let body = match result {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("aiq agent: task {id} failed: {}", e.message);
+            crate::console::say(
+                crate::console::Tone::Bad,
+                &format!("aiq agent: task {id} failed: {}", e.message),
+            );
             json!({"code": null, "why": format!("the agent could not run it: {}", e.message),
                    "error": e.message})
         }

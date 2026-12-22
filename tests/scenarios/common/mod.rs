@@ -249,6 +249,24 @@ impl T {
         self.exe_cmd(Path::new(BIN), dir, args, env)
     }
 
+    /// `aiq <args> --config <dir>/aiq.cfg` as a person runs it: its text,
+    /// not `--json`.
+    pub fn aiq_text(&self, args: &[&str], env: &[(&str, &str)]) -> Out {
+        let mut c = Command::new(BIN);
+        c.args(args)
+            .arg("--config")
+            .arg(self.cfg())
+            .current_dir(&self.repo)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_remove("NO_COLOR")
+            .env_remove("CLICOLOR_FORCE");
+        git_env(&mut c, &self.dir);
+        c.envs(env.iter().copied());
+        wait(c.spawn().unwrap())
+    }
+
     /// The same, for a copy of aiq at `exe` (the update tests swap copies).
     pub fn exe_cmd(&self, exe: &Path, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
         let mut c = Command::new(exe);
