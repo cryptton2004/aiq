@@ -70,6 +70,10 @@ pub fn rework(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<R
     }))
 }
 
+fn is_sent_back(note: &str) -> bool {
+    note.starts_with("finish refused") || note.starts_with("finish held")
+}
+
 /// Why the issue came back: its newest refusal or hold note, unless work was
 /// submitted after it (that work answered it).
 fn sent_back(show: &Value) -> Option<String> {
@@ -78,29 +82,39 @@ fn sent_back(show: &Value) -> Option<String> {
         .into_iter()
         .flatten()
         .filter_map(|n| n["body"].as_str())
-        .rfind(|b| {
-            ["finish refused", "finish held", "submitted "]
-                .iter()
-                .any(|p| b.starts_with(p))
-        })
-        .filter(|b| !b.starts_with("submitted "))
+        .rfind(|b| is_sent_back(b) || crate::proof::submission(b).is_some())
+        .filter(|b| is_sent_back(b))
         .map(|note| format!("your work was sent back: {note}"))
 }
 
 /// Every test that failed in the red gate that `sent` (the refusal in the
 /// brief) is about, one per line (the refusal's text names five): empty
-/// when five or fewer, or when no recorded refusal has that text.
-pub fn failed_tests(repo: &Repo, id: &str, sent: &str) -> Result<String> {
+/// when five or fewer. aiq records a refusal right after its note, so an
+/// older record is another refusal's, whatever its text: then empty too.
+pub fn failed_tests(repo: &Repo, id: &str, show: &Value, sent: &str) -> Result<String> {
     /// Names a brief lists before it only counts the rest.
     const MOST: usize = 100;
+    let noted = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rfind(|n| {
+            n["body"]
+                .as_str()
+                .is_some_and(|b| is_sent_back(b) && sent.contains(b))
+        })
+        .and_then(|n| n["at_ms"].as_i64());
+    let Some(noted) = noted else {
+        return Ok(String::new());
+    };
     let c = db::open()?;
     let list: Option<String> = c
         .query_row(
             "SELECT json_extract(data, '$.failed') FROM events WHERE project = ?1 AND issue = ?2
              AND kind = 'integrate' AND to_state = 'refused'
-             AND instr(?3, '[gate-red]: ' || json_extract(data, '$.reason')) > 0
-             ORDER BY seq DESC LIMIT 1",
-            params![repo.project, id, sent],
+             AND at_ms >= ?3 AND instr(?4, '[gate-red]: ' || json_extract(data, '$.reason')) > 0
+             ORDER BY seq LIMIT 1",
+            params![repo.project, id, noted, sent],
             |r| r.get(0),
         )
         .optional()
@@ -335,9 +349,14 @@ mod tests {
         let show = |notes: &[&str]| json!({"notes": notes.iter().map(|b| json!({"body": b})).collect::<Vec<_>>()});
         let why = |n: &[&str]| sent_back(&show(n));
         let red = "finish refused [gate-red]: T";
-        assert!(why(&["submitted a", red, "just a note"]).is_some_and(|w| w.ends_with(red)));
-        assert_eq!(why(&["submitted a", red, "submitted b"]), None);
-        assert!(why(&[red, "submitted b", "finish held: X"]).is_some_and(|w| w.ends_with("X")));
+        let first = format!("submitted {}", "a".repeat(40));
+        let second = format!("submitted {}", "b".repeat(40));
+        assert!(
+            why(&[&first, red, "submitted logs to the maintainer"])
+                .is_some_and(|w| w.ends_with(red))
+        );
+        assert_eq!(why(&[&first, red, &second]), None);
+        assert!(why(&[red, &second, "finish held: X"]).is_some_and(|w| w.ends_with("X")));
     }
 
     #[test]

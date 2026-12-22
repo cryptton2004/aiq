@@ -289,7 +289,7 @@ fn rounds(
                     .iter()
                     .map(|l| (l.m.id.clone(), l.m.auth.tip.clone()))
                     .collect();
-                crate::repro::seen(repo, &tips, failed, class)?;
+                crate::repro::seen(repo, &tips, failed, class, crate::repro::job(repo)?)?;
             }
             // Split: the likely culprit alone, else the oldest; then the rest.
             let pick = match &outcome {
@@ -365,6 +365,7 @@ fn rounds(
                     );
                     class = crate::redgate::Class::Branch;
                 }
+                let run = crate::repro::job(repo)?;
                 if let Some(why) = crate::mainred::after_red(
                     ait,
                     repo,
@@ -388,7 +389,7 @@ fn rounds(
                 // Main is not to blame, so a flaky test here is a flake.
                 crate::flaky::bug::after_red(ait, repo, cfg, &failed)?;
                 let tip = [(m.id.clone(), m.auth.tip.clone())];
-                crate::repro::seen(repo, &tip, &failed, &class)?;
+                crate::repro::seen(repo, &tip, &failed, &class, run)?;
                 if class != crate::redgate::Class::Branch
                     && let Some(row) = crate::redgate::not_charged(
                         repo,

@@ -60,6 +60,13 @@ fn open_reviews(ait: &Ait) -> Result<Vec<Value>> {
 /// (an engine's setting, say), and trying every other one only costs time.
 const FAILED_STARTS: usize = 10;
 
+/// `reviews` with those that failed to start in the last tick at the end,
+/// so they never keep the others from being tried.
+fn last_failed_last(mut reviews: Vec<Value>, failed: &[String]) -> Vec<Value> {
+    reviews.sort_by_key(|r| failed.iter().any(|f| r["id"] == f.as_str()));
+    reviews
+}
+
 /// Starts up to `slots` reviews. One that fails to start takes no slot,
 /// unless its worker did start; a row says so when reviews wait only for a
 /// slot.
@@ -67,7 +74,8 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
     let mut rows: Vec<Value> = Vec::new();
     let from = crate::events::now_i64();
     let (mut started, mut failed) = (0, 0);
-    for rev in open_reviews(ait)? {
+    let failed_before = crate::project::capacity::decided::failed_starts(repo)?;
+    for rev in last_failed_last(open_reviews(ait)?, &failed_before) {
         if started >= slots {
             rows.push(json!({"state": "idle", "stage": "review",
                 "reason": "no worker slot is free for a review; reviews start first when one is"}));
@@ -95,8 +103,8 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
                 failed += 1;
                 started = crate::isolate::started_since(repo, "verify", from)?;
             }
-            Some(false) => started += 1,
-            None => {}
+            _ if row.as_ref().is_some_and(|r| r["state"] == "started") => started += 1,
+            _ => {}
         }
         rows.extend(row);
     }
@@ -407,4 +415,20 @@ pub fn refute_brief(
         verdict.display()
     ));
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn reviews_that_failed_last_time_are_tried_last() {
+        let all = ["R1", "R2", "R3"].map(|i| json!({"id": i})).to_vec();
+        let order: Vec<String> =
+            super::last_failed_last(all, &["R1".to_string(), "R2".to_string()])
+                .iter()
+                .map(|r| r["id"].as_str().unwrap_or("").to_string())
+                .collect();
+        assert_eq!(order, ["R3", "R1", "R2"]);
+    }
 }

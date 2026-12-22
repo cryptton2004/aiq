@@ -729,8 +729,8 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    reviews with who closed them), the last paragraph `Issue-ID: <ID>`. The
    task branch is not changed.
 3. The gate worktree is put on that commit (`checkout --detach --force`,
-   `clean -ffd`; ignored build output is kept). `evidence_check`, if set,
-   then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
+   `clean -ffd`; ignored build output is kept). `evidence_check`, if set
+   (not for a gate of main itself, which has no evidence), then `gate` run there with `GATE_RESULTS_DIR` (a fresh folder; the gate
    writes `passed-tests.txt`, optionally `failed-tests.txt`,
    `test-times.txt` and `flaky-tests.txt`: one test key per line, tests
    that failed and passed on the gate's own retry, kept on the `gate`
@@ -1022,9 +1022,12 @@ aiq). The second case costs nothing while only aiq moves main. Either way
 main takes the red only when it fails one of the same tests (or, with no
 test named, at the same step with the same error). A main that is green,
 red in another way, or red only on a known flaky test leaves the red with
-its branch, and is not asked again for two hours. When machine trouble
-stops main's gate, nobody is charged and main is gated again after 15
-minutes. A failure of the branch's own beside main's is charged once main
+its branch, and is not asked again for two hours, unless a later branch
+fails what main failed then. When the machine fails during main's gate,
+nobody is charged and main is gated again after 15 minutes; at the third
+time in a row (the first, for a main that passed before) every gate waits,
+with one item on Waits on me, until main can be gated. A repaired main is
+checked the same way, so machine trouble never leaves it red. A failure of the branch's own beside main's is charged once main
 is repaired and the branch is gated again.
 
 If main is red and its tree never passed:
@@ -1702,7 +1705,7 @@ does not commit. Then aiq:
 - charges the normal `conflict` rework when markers remain, the merge is
   no longer in progress, or the issue was submitted again;
 - sends it back without a gate (cause `broken-merge`, `ready`) when the job
-  proves that the merged result does not build: a line `BROKEN: <file>:
+  says clearly that the merged result does not build: a line `BROKEN: <file>:
   <error>` that names a file (not a folder) of the merge, the branch or
   main, and an error that does not start by denying one. The merge stays on the branch and the builder gets the job's
   words. Any other `BROKEN:` line (`BROKEN: none`) is only kept in the
@@ -1892,8 +1895,10 @@ issue is in review is reviewed by a headless worker:
   remarks are left the verdict is `pass` (a `fail` that names no finding,
   or only `none`, is no verdict, and the review runs again). `none`,
   `n/a`, `-` and an empty text are no remark. aiq records the remarks of
-  every verdict file once, also when the verdict itself cannot be used,
-  and tells the next review of the issue not to repeat them. The brief
+  every verdict file once, also when the verdict itself cannot be used or
+  the reviewer's process died (a half-written last line is left out), and
+  tells the next review of the issue not to repeat them. The same words
+  count again only under a weightier kind (`tidy`, then `bug`, then `gap`). The brief
   names the project's own checks (`check.<name>`), so that nobody remarks
   on what they cover.
 
@@ -1911,7 +1916,8 @@ issue is in review is reviewed by a headless worker:
   on <ID>: <what>`, state `idea`, discovered from the reviewed issue,
   `--group auto` on an ait that has it), **Later** (asked again after
   those waiting then) and **Drop it**. **File these together** makes one
-  issue of the ones shown. Points are not open items: they never count
+  issue of the ones shown. One whose filing was cut off by a crash is shown
+  again; filing it again finds the issue made the first time. Points are not open items: they never count
   toward `needs_you_max` or hold builds. The Bridge counts the remarks put
   to the owner, per 100 publishes.
 - **A parent never closes quietly over a missing promise.** The review
@@ -1922,11 +1928,14 @@ issue is in review is reviewed by a headless worker:
   once and holds the parent open. A worker that finds every promise kept
   already cites the tests and commits nothing: aiq closes the issue when
   the green gate of main as it is now passed every cited test (`holds on
-  main at <commit>`); any other proof counts as no commit, as before. A
+  main at <commit>`); any other proof counts as no commit, as before. Only
+  the issue aiq recorded as the parent's check may close this way. A
   gap goes to the owner instead, as "promise not kept", when the reviewed
-  issue has no parent, the parent's check was filed before, the parent was
+  issue has no parent, the parent's check does not ask about it, the parent was
   closed anyway (seen on the next scheduling tick), or ait refused the
-  filing three times (its last child then closes). The gaps of a dropped
+  filing three times (its last child then closes, and a check issue that
+  could not be made ready is dropped). Until then a drop on the dashboard
+  is refused with the reason. The gaps of a dropped
   parent are dropped with it. The Work page shows `kept open: <n>
   promise(s) to check` on the parent.
 - **When a failed review waits for the owner.** A second failed review is
@@ -2739,6 +2748,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/reconcile.rs` | what git already says about an issue |
 | `src/proof.rs` | the rules an integration reads from ait (pure functions) |
 | `src/mainred.rs` | main red: the bug aiq files, and waiting for its fix |
+| `src/mainred/probe.rs` | gating main itself, and what its answers prove |
 | `src/canary.rs` | the gate canary |
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |

@@ -158,7 +158,7 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
             ));
         }
         if sent.contains("finish refused [gate-red]") {
-            let failed = crate::rework::failed_tests(repo, b.id, sent)?;
+            let failed = crate::rework::failed_tests(repo, b.id, b.show, sent)?;
             if !failed.is_empty() {
                 t.push_str(&format!(
                     "\n## The tests that failed\n\nEvery one the red gate named:\n{failed}"

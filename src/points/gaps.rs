@@ -8,8 +8,8 @@ use super::kv_point;
 use crate::ait::{self, Ait};
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
-use crate::error::{AiqError, Result};
-use crate::{events, git, proof};
+use crate::error::Result;
+use crate::{ait_limits, events, git, proof};
 use rusqlite::params;
 use serde_json::{Value, json};
 
@@ -18,8 +18,8 @@ use serde_json::{Value, json};
 const MARK: &str = "aiq check: promises reviews said are missing from ";
 /// Filings ait may refuse before the gaps go to the owner instead.
 const TRIES: i64 = 3;
-/// How long a filing in progress keeps another from starting.
-const FILING_MS: i64 = 5 * 60 * 1000;
+/// How long closing a check issue waits for a publication to end.
+const PUBLISH_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A gap held against a parent, not yet settled.
 struct Gap {
@@ -167,120 +167,109 @@ pub fn sweep(ait: &Ait, repo: &Repo, _: &Config) -> Result<Vec<Value>> {
 }
 
 /// Files the check issue of `parent`, unless a child other than `closing`
-/// is still open.
+/// is still open. One pass at a time, in any process: everything is read
+/// under the lock, which a crash releases.
 fn check(ait: &Ait, repo: &Repo, parent: &str, closing: Option<&str>) -> Result<()> {
-    let kids = children(ait, parent)?;
-    let title = title(parent);
-    // Filed by a tick that stopped before it was recorded.
-    let mut found = None;
-    for k in &kids {
-        let id = k["id"].as_str().unwrap_or("");
-        if k["title"] == title.as_str() && is_check(&ait.show(id)?) {
-            found = Some((id.to_string(), k["state"] == "planned"));
-        } else if !closed(k) && Some(id) != closing {
-            return Ok(());
-        }
-    }
-    let c = db::open()?;
-    if let Some(id) = db::kv_get(&c, &repo.project, &check_key(parent))?
-        && !id.starts_with("filing ")
-    {
-        return to_owner(
-            repo,
-            parent,
-            &format!("reported after {id} was filed to check {parent}"),
-        );
-    }
-    if !claim(repo, parent)? {
-        return Err(AiqError::new(
-            "BUSY",
-            format!("the check issue of {parent} is being filed by another aiq pass"),
-        )
-        .next("the next aiq tick carries on"));
-    }
+    let _one = super::lock(repo, "gaps.lock", "the check issue of a parent")?;
     let gaps: Vec<Gap> = pending(repo, Some(parent))?
         .into_iter()
         .map(|(_, g)| g)
         .collect();
     if gaps.is_empty() {
-        return unclaim(repo, parent);
+        return Ok(());
     }
-    match file(ait, parent, &title, &gaps, found) {
-        Ok(id) => settle(repo, parent, &id, &gaps),
-        Err(e) => {
-            unclaim(repo, parent)?;
-            // A tracker that is busy or away refuses everything: wait.
-            if e.retryable {
-                return Err(e);
-            }
-            let c = db::open()?;
-            let key = format!("gap_tries:{parent}");
-            let n = db::kv_get(&c, &repo.project, &key)?
-                .and_then(|v| v.parse::<i64>().ok())
-                .unwrap_or(0)
-                + 1;
-            db::kv_set(&c, &repo.project, &key, &n.to_string())?;
-            if n < TRIES {
-                return Err(e);
-            }
-            to_owner(
-                repo,
-                parent,
-                &format!("ait refused the check issue under {parent}: {}", e.message),
-            )
+    let kids = children(ait, parent)?;
+    let found = half_filed(ait, parent, &kids)?;
+    let mine = found.as_ref().map(|(id, _)| id.as_str());
+    if kids.iter().any(|k| {
+        let id = k["id"].as_str();
+        !closed(k) && id != closing && id != mine
+    }) {
+        return Ok(());
+    }
+    let c = db::open()?;
+    if let Some(id) = db::kv_get(&c, &repo.project, &check_key(parent))? {
+        return late(repo, parent, &id);
+    }
+    let e = match file(ait, parent, &gaps, found) {
+        Ok(id) => {
+            // One found half filed may be older than some of the gaps.
+            let crit = ait.fresh(&["show", &id])?["criteria"].clone();
+            let asked = |g: &Gap| {
+                let line = criterion(g);
+                crit.as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|k| k["text"] == line.as_str())
+            };
+            let (covered, rest): (Vec<Gap>, Vec<Gap>) = gaps.into_iter().partition(asked);
+            settle(repo, parent, &id, &covered)?;
+            return if rest.is_empty() {
+                Ok(())
+            } else {
+                late(repo, parent, &id)
+            };
+        }
+        // A tracker that is busy or away refuses everything: wait.
+        Err(e) if e.retryable => return Err(e),
+        Err(e) => e,
+    };
+    let key = format!("gap_tries:{parent}");
+    let n = db::kv_get(&c, &repo.project, &key)?
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0)
+        + 1;
+    db::kv_set(&c, &repo.project, &key, &n.to_string())?;
+    if n < TRIES {
+        return Err(e);
+    }
+    let mut why = format!("ait refused the check issue under {parent}: {}", e.message);
+    // One that was filed but never got ready would hold the parent for ever.
+    if let Some((id, _)) = half_filed(ait, parent, &children(ait, parent)?)? {
+        let reason = "aiq could not make it ready: its gaps went to the owner";
+        if ait
+            .call(&["state", &id, "dropped", "--reason", reason, "--force"])
+            .is_err()
+        {
+            why.push_str(&format!("; {id} is still open and holds {parent}: drop it"));
         }
     }
+    to_owner(repo, parent, &why)
+}
+
+/// Puts gaps the check issue `id` does not ask about to the owner.
+fn late(repo: &Repo, parent: &str, id: &str) -> Result<()> {
+    let why = format!("reported after {id} was filed to check {parent}");
+    to_owner(repo, parent, &why)
+}
+
+/// The check issue among `kids` that an earlier pass filed and may not have
+/// recorded, and whether it still has to be made ready.
+fn half_filed(ait: &Ait, parent: &str, kids: &[Value]) -> Result<Option<(String, bool)>> {
+    let title = title(parent);
+    for k in kids {
+        let id = k["id"].as_str().unwrap_or("");
+        if k["title"] == title.as_str() && k["state"] != "dropped" && marked(&ait.show(id)?, parent)
+        {
+            return Ok(Some((id.to_string(), k["state"] == "planned")));
+        }
+    }
+    Ok(None)
 }
 
 fn title(parent: &str) -> String {
     format!("Check what reviews said is still missing from {parent}")
 }
 
-/// Takes the filing for `parent`; false while another pass has it.
-fn claim(repo: &Repo, parent: &str) -> Result<bool> {
-    let c = db::open()?;
-    let now = events::now_i64();
-    db::write(&c, |c| {
-        let key = check_key(parent);
-        let was = db::kv_get(c, &repo.project, &key)?;
-        let free = match was.as_deref().map(|w| w.strip_prefix("filing ")) {
-            None => true,
-            Some(Some(at)) => at.parse::<i64>().map_or(true, |at| now - at > FILING_MS),
-            // Filed already: nothing new holds this parent.
-            Some(None) => false,
-        };
-        if free {
-            db::kv_set(c, &repo.project, &key, &format!("filing {now}"))?;
-        }
-        Ok(free)
-    })
-}
-
-fn unclaim(repo: &Repo, parent: &str) -> Result<()> {
-    let c = db::open()?;
-    c.execute(
-        "DELETE FROM kv WHERE project = ?1 AND key = ?2 AND value LIKE 'filing %'",
-        params![repo.project, check_key(parent)],
-    )
-    .db()?;
-    Ok(())
-}
-
 /// Files the check issue, planned first and ready last, or finishes one
 /// `found` half filed. Returns its id.
-fn file(
-    ait: &Ait,
-    parent: &str,
-    title: &str,
-    gaps: &[Gap],
-    found: Option<(String, bool)>,
-) -> Result<String> {
+fn file(ait: &Ait, parent: &str, gaps: &[Gap], found: Option<(String, bool)>) -> Result<String> {
     let (id, planned) = match found {
         Some(f) => f,
         None => {
             let mut crit: Vec<String> = Vec::new();
             for g in gaps {
-                let line = format!("Holds on main, proved by a test: {}", one_line(&g.text));
+                let line = criterion(g);
                 if !crit.contains(&line) {
                     crit.push(line);
                 }
@@ -303,7 +292,7 @@ fn file(
             if let Some(n) = &needs {
                 more.extend(["--needs", n.as_str()]);
             }
-            let v = ait::add_child(ait, parent, title, &more)?;
+            let v = ait::add_child(ait, parent, &title(parent), &more)?;
             (v["issue"]["id"].as_str().unwrap_or("").to_string(), true)
         }
     };
@@ -312,6 +301,12 @@ fn file(
         ait.state(&id, "ready", "filed by aiq before its parent could close")?;
     }
     Ok(id)
+}
+
+/// The criterion that asks for gap `g`, as ait keeps it.
+fn criterion(g: &Gap) -> String {
+    let line = format!("Holds on main, proved by a test: {}", one_line(&g.text));
+    ait_limits::cut(&line, ait_limits::TEXT_MAX)
 }
 
 fn one_line(s: &str) -> String {
@@ -355,10 +350,25 @@ fn to_owner(repo: &Repo, parent: &str, why: &str) -> Result<()> {
     })
 }
 
-fn is_check(show: &Value) -> bool {
+/// Whether `show`'s body starts with the mark of `parent`'s check issue.
+fn marked(show: &Value, parent: &str) -> bool {
     show["issue"]["body"]
         .as_str()
-        .is_some_and(|b| b.starts_with(MARK))
+        .and_then(|b| b.lines().next())
+        .and_then(|l| l.strip_prefix(MARK))
+        .is_some_and(|p| p.trim() == parent)
+}
+
+/// Whether `show` is the check issue aiq recorded for its parent. The mark
+/// alone proves nothing: any issue can carry the text.
+fn is_check(repo: &Repo, show: &Value) -> Result<bool> {
+    let issue = &show["issue"];
+    let (Some(id), Some(p)) = (issue["id"].as_str(), issue["parent"].as_str()) else {
+        return Ok(false);
+    };
+    let c = db::open()?;
+    let filed = db::kv_get(&c, &repo.project, &check_key(p))?;
+    Ok(filed.as_deref() == Some(id) && marked(show, p))
 }
 
 /// Whether `show` is a check issue whose worker ended well (`job` is its
@@ -367,7 +377,7 @@ pub fn unbuilt(repo: &Repo, cfg: &Config, show: &Value, job: &Value) -> Result<b
     let cut = job["why"]
         .as_str()
         .is_some_and(|w| w.starts_with(crate::worker::SUBAGENT_CUT));
-    if cut || !is_check(show) {
+    if cut || !is_check(repo, show)? {
         return Ok(false);
     }
     let id = show["issue"]["id"].as_str().unwrap_or("");
@@ -387,6 +397,8 @@ pub fn finish(
     job: i64,
     show: &Value,
 ) -> Result<std::result::Result<Value, String>> {
+    // Main cannot move between the proof and the close.
+    let _held = crate::landed::lock_wait(repo, PUBLISH_WAIT)?;
     let main = match kept(repo, cfg, show)? {
         Ok(m) => m,
         Err(w) => return Ok(Err(w)),

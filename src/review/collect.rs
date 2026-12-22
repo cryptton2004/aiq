@@ -120,18 +120,18 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     let rev = ait.show(rid)?;
     let held = rev["claim"]["session"] == j.session.as_str() && rev["claim"]["status"] == "live";
     let stops = j.data["stops"].as_i64().unwrap_or(0);
+    // Whatever becomes of the verdict or its worker: a remark is not lost
+    // with a review that has to run again.
+    let text = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""));
+    let mut said = text.unwrap_or_default();
+    if j.state != "exited" {
+        // A worker that died may have left its last line half written.
+        said.truncate(said.rfind('\n').map_or(0, |n| n + 1));
+    }
+    let points = crate::points::record(ait, repo, parent, rid, j.id, &remarks(&said))?;
     if j.state != "exited" && held {
         return lost(ait, &me, repo, cfg, j, &g);
     }
-    // Whatever becomes of the verdict: a remark is not lost with a review
-    // that has to run again.
-    let points = if j.state == "exited" {
-        let text = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""));
-        let said = remarks(&text.unwrap_or_default());
-        crate::points::record(ait, repo, parent, rid, j.id, &said)?
-    } else {
-        0
-    };
     let why = if j.state != "exited" {
         GONE.to_string()
     } else if !held {

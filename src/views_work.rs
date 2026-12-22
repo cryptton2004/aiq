@@ -341,8 +341,14 @@ pub fn act(repo: &Repo, cfg: &Config, body: &Value, lan: bool) -> Result<Value> 
         "drop" => {
             let id = s(body, "id")?;
             let why = body["text"].as_str().unwrap_or("dropped by the owner");
-            // Best effort: the sweep files the check issue when this cannot.
-            let _ = crate::points::gaps::before_close(&ait, repo, id);
+            crate::points::gaps::before_close(&ait, repo, id).map_err(|mut e| {
+                e.message = format!(
+                    "{id} is not dropped: aiq could not first file what its parent still misses \
+                     ({}). Drop it again",
+                    e.message
+                );
+                e
+            })?;
             me.call(&["state", id, "dropped", "--reason", why, "--force"])?;
             crate::claims::release_dropped(&ait, repo, cfg, id)?;
             owner(repo, id, "dropped", why)?;

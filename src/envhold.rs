@@ -12,7 +12,8 @@ use crate::error::Result;
 use crate::events::{self, now_i64};
 use serde_json::{Value, json};
 
-/// The hold (kv): `{cause, what, tests, ids, mode, since, main, n, next}`.
+/// The hold (kv): `{cause, what, said, unproven, tests, ids, mode, since,
+/// main, n, next}`.
 pub const KEY: &str = "env_broken";
 
 /// The last tracker hold aiq's own check lifted (kv): `{ids, at, n}`.
@@ -46,16 +47,26 @@ fn why(h: &Value) -> String {
         );
     }
     format!(
-        "the gate's environment is broken: main's own tree, which passed before, fails the \
-         same way ({}); nobody is charged, and every gate waits until main passes again \
+        "the gate's environment is broken: {} ({}); nobody is charged, and every gate waits until main passes again \
          (next try after {next})",
+        h["said"].as_str().unwrap_or(SAME_WAY),
         h["what"].as_str().unwrap_or("")
     )
 }
 
-/// Holds every gate: main (`main`) failed the way `id` and another issue
-/// did (`what`; `tests`, the failed tests both shared, cited when main is
-/// proven again). `id`'s red of `tree` is dropped from the cache, so its
+const SAME_WAY: &str = "main's own tree, which passed before, now fails the same way different \
+                        issues did";
+
+/// What main's own gate showed.
+pub enum How {
+    /// It passed before and now fails as the issues did.
+    SameWay,
+    /// The machine failed during it; `proven`: that tree passed before.
+    Machine { proven: bool },
+}
+
+/// Holds every gate: main (`main`) failed as `how` says (`what`; `tests`,
+/// cited when main is proven again). `id`'s red of `tree` is dropped from the cache, so its
 /// next gate runs afresh. Returns the reason `id` waits.
 pub fn start(
     repo: &Repo,
@@ -64,14 +75,19 @@ pub fn start(
     main: &str,
     what: &str,
     tests: &[String],
+    how: How,
 ) -> Result<String> {
     let now = now_i64();
-    let h = json!({"cause": "machine", "what": what, "tests": tests, "since": now,
+    let said = match how {
+        How::SameWay => SAME_WAY,
+        How::Machine { .. } => "the machine failed during main's own gate",
+    };
+    let unproven = matches!(how, How::Machine { proven: false });
+    let h = json!({"cause": "machine", "what": what, "said": said, "unproven": unproven, "tests": tests, "since": now,
         "main": main, "n": 1, "next": now + WAIT_MS});
     hold(repo, tree, &h)?;
     let text = format!(
-        "the gate's environment is broken: main's own tree, which passed before, now fails \
-         the same way different issues did ({what}). Nobody is charged and every gate waits. \
+        "the gate's environment is broken: {said} ({what}). Nobody is charged and every gate waits. \
          NEXT: fix the machine (a service the tests need, disk, memory); aiq proves main \
          again by itself and resumes"
     );
@@ -200,6 +216,13 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
                 json!({"main": main, "since": h["since"]}),
                 true,
             )?;
+            Ok(None)
+        }
+        // A main never seen green that the machine let finish: its red is
+        // its own, and the next red there settles it (crate::mainred).
+        Ok(Some(red)) if h["unproven"] == true && red.machine().is_none() => {
+            let data = json!({"main": main, "since": h["since"]});
+            lift(repo, "env-ok", data, true)?;
             Ok(None)
         }
         Ok(Some(_)) => {

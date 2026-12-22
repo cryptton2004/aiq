@@ -268,6 +268,8 @@ fn a_half_filed_check_is_finished_not_filed_again() {
     let p = parent(&t);
     let a = child(&t, &p, "A", "a1.txt");
     gap(&t, &a, &p, "tax is never added");
+    // Raised after that tick wrote the criteria: the check does not ask it.
+    gap(&t, &a, &p, "tax is not shown");
     let k = add(
         &t,
         &[
@@ -277,7 +279,7 @@ fn a_half_filed_check_is_finished_not_filed_again() {
             "--state",
             "planned",
             "--criteria",
-            "tax is added",
+            "Holds on main, proved by a test: cart.rs:1 | the cart adds tax | tax is never added",
             "--body",
             &format!("aiq check: promises reviews said are missing from {p}\n"),
         ],
@@ -288,11 +290,14 @@ fn a_half_filed_check_is_finished_not_filed_again() {
     assert_eq!(ks.len(), 1, "{ks:?}");
     assert_eq!(ks[0]["id"], k.as_str());
     assert_eq!(ks[0]["state"], "ready");
+    let w = points(&t);
+    assert_eq!(w["waiting"], 1, "{w}");
+    assert_eq!(w["headline"], "tax is not shown", "{w}");
 }
 
-#[test]
-fn a_check_ait_refuses_goes_to_the_owner() {
-    let t = T::tenant("gaprefused");
+/// Lets the tenant's config run the ait stand-in, which refuses each `add`
+/// and `state` call holding `text` when started with the returned environment.
+fn refusing(t: &T, text: &str) -> [(&'static str, String); 2] {
     let cfg = std::fs::read_to_string(t.cfg()).unwrap();
     let cfg = cfg.replacen(
         &common::ait_exe(),
@@ -300,25 +305,120 @@ fn a_check_ait_refuses_goes_to_the_owner() {
         1,
     );
     std::fs::write(t.cfg(), cfg).unwrap();
-    let p = parent(&t);
-    let a = child(&t, &p, "A", "a1.txt");
-    gap(&t, &a, &p, "tax is never added");
-    let real = common::ait_exe();
-    let env = [("SLOWAIT_REAL", real.as_str()), ("SLOWAIT_REFUSE", CHECK)];
+    [
+        ("SLOWAIT_REAL", common::ait_exe()),
+        ("SLOWAIT_REFUSE", text.to_string()),
+    ]
+}
+
+/// Lands the last child of a parent with a gap while ait refuses the calls
+/// that hold `text`. Returns the parent once the owner was told.
+fn refused(t: &T, text: &str) -> String {
+    let env = refusing(t, text);
+    let env = [(env[0].0, env[0].1.as_str()), (env[1].0, env[1].1.as_str())];
+    let p = parent(t);
+    let a = child(t, &p, "A", "a1.txt");
+    gap(t, &a, &p, "tax is never added");
     t.aiq_env(&["tick"], &env);
     t.aiq_env(&["tick"], &env);
-    assert_ne!(state(&t, &a), "done", "held while aiq still tries");
-    t.tick_until(&env, |_| state(&t, &a) == "done");
-    assert!(checks(&t, &p).is_empty());
+    assert_ne!(state(t, &a), "done", "held while aiq still tries");
+    t.tick_until(&env, |_| state(t, &a) == "done");
     let e = t.events(&p, "gap", "owner");
     assert_eq!(e.len(), 1, "{e:?}");
-    assert!(
-        e[0]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("refused by the test"),
-        "{e:?}"
+    let why = e[0]["reason"].as_str().unwrap();
+    assert!(why.contains("refused by the test"), "{why}");
+    p
+}
+
+#[test]
+fn a_check_ait_refuses_goes_to_the_owner() {
+    let t = T::tenant("gaprefused");
+    let p = refused(&t, CHECK);
+    assert!(checks(&t, &p).is_empty());
+}
+
+#[test]
+fn a_check_that_never_gets_ready_does_not_hold_its_parent() {
+    let t = T::tenant("gapunready");
+    let p = refused(&t, "filed by aiq before its parent could close");
+    let ks = checks(&t, &p);
+    assert_eq!(ks.len(), 1, "filed once, then tried again: {ks:?}");
+    assert_eq!(ks[0]["state"], "dropped", "{ks:?}");
+}
+
+#[test]
+fn a_drop_waits_until_the_promise_is_safe() {
+    let t = T::tenant("gapdropwait");
+    let env = refusing(&t, CHECK);
+    let env = [(env[0].0, env[0].1.as_str()), (env[1].0, env[1].1.as_str())];
+    let p = parent(&t);
+    let a = add(&t, &["A", "--parent", &p, "--state", "planned"]);
+    gap(&t, &a, &p, "tax is never added");
+    let srv = t.serve_env(&[], &env);
+    let name = srv.json("/api/projects")["projects"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let drop = format!(r#"{{"do":"drop","id":"{a}"}}"#);
+    for _ in 0..2 {
+        let (code, r) = srv.act(&name, &drop);
+        assert_ne!(code, 200, "{r}");
+        assert!(r.to_string().contains("is not dropped"), "{r}");
+        assert_eq!(state(&t, &a), "planned");
+    }
+    let (code, r) = srv.act(&name, &drop);
+    assert_eq!(code, 200, "the owner has the promise now: {r}");
+    assert_eq!(state(&t, &a), "dropped");
+    assert_eq!(t.events(&p, "gap", "owner").len(), 1);
+}
+
+#[test]
+fn passes_at_the_same_time_file_one_check() {
+    let t = T::tenant("gaprace");
+    let p = parent(&t);
+    let a = add(&t, &["A", "--parent", &p, "--state", "planned"]);
+    gap(&t, &a, &p, "tax is never added");
+    let servers: Vec<_> = (0..3).map(|_| t.serve()).collect();
+    let name = servers[0].json("/api/projects")["projects"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let drop = format!(r#"{{"do":"drop","id":"{a}"}}"#);
+    std::thread::scope(|s| {
+        for srv in &servers {
+            s.spawn(|| srv.act(&name, &drop));
+        }
+    });
+    assert_eq!(state(&t, &a), "dropped");
+    assert_eq!(checks(&t, &p).len(), 1);
+    assert_eq!(t.events(&p, "gap", "filed").len(), 1);
+}
+
+#[test]
+fn an_issue_that_copies_the_mark_still_needs_a_commit() {
+    let t = T::tenant("gapcopy");
+    let (p, _) = held(&t);
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    engine(&t, "build check test:Cart.Works\n");
+    let copy = add(
+        &t,
+        &[
+            "Copy",
+            "--parent",
+            &p,
+            "--priority",
+            "P0",
+            "--criteria",
+            "tax is added",
+            "--body",
+            &format!("aiq check: promises reviews said are missing from {p}\n"),
+        ],
     );
+    t.ait_ok(&["state", &copy, "ready"]);
+    t.tick_until(&[], |o| {
+        job(o, &copy).is_some_and(|w| w["state"] == "resumed" || w["state"] == "blocked")
+    });
+    assert_ne!(state(&t, &copy), "done");
 }
 
 #[test]
@@ -448,4 +548,113 @@ fn remarks_from_before_the_kinds_can_still_be_answered() {
         srv.json(&format!("/api/{name}/waits"))["points"]["waiting"],
         0
     );
+}
+
+#[test]
+fn an_interrupted_filing_is_asked_again_and_not_filed_twice() {
+    let t = T::tenant("kindscrash");
+    let a = add(&t, &["A", "--state", "planned"]);
+    for at in ["a.rs:1", "a.rs:9"] {
+        remark(
+            &t,
+            &a,
+            json!({"point": format!("{at} | always | x is wrong"), "class": "bug"}),
+        );
+    }
+    let srv = t.serve();
+    let name = srv.json("/api/projects")["projects"][0]["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let waits = || srv.json(&format!("/api/{name}/waits"))["points"].clone();
+    let ids = waits()["file_group"]["id"].as_str().unwrap().to_string();
+    let act = format!(r#"{{"do":"point_file_group","id":"{ids}"}}"#);
+    let (code, first) = srv.act(&name, &act);
+    assert_eq!(code, 200, "{first}");
+    assert_eq!(waits()["waiting"], 0);
+    // As aiq leaves them when it stops before the answer is recorded.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let n = db
+        .execute(
+            "UPDATE kv SET value = 'filing' WHERE value = ?1 AND key LIKE 'point:%'",
+            [first["issue"].as_str().unwrap()],
+        )
+        .unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(waits()["waiting"], 2, "asked again");
+    let (code, again) = srv.act(&name, &act);
+    assert_eq!(code, 200, "{again}");
+    assert_eq!(again["issue"], first["issue"], "found, not filed twice");
+    assert_eq!(waits()["waiting"], 0);
+}
+
+#[test]
+fn a_remark_a_later_review_calls_a_bug_reaches_the_owner() {
+    let t = T::tenant("kindsupgrade");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    engine(
+        &t,
+        "build write k.txt k\nbuild commit\nbuild check test:Cart.Works\n\
+         on 1 verify verdict lines tidy: k.txt:1 | always | the total is wrong\n\
+         on 2 verify verdict lines verdict: pass ;; bug: k.txt:1 | always | the total is wrong\n",
+    );
+    let id = t.ready("Build K", "K is built");
+    t.tick_until(&[], |_| state(&t, &id) == "done");
+    let w = points(&t);
+    assert_eq!(w["waiting"], 1, "{w}");
+    assert_eq!(w["says"], "wrong behaviour", "{w}");
+}
+
+#[test]
+fn a_bug_is_kept_when_the_reviewer_dies() {
+    let t = T::tenant("kindsdied");
+    t.with_engine("workers = 1\nneeds_you_max = 100\n");
+    engine(
+        &t,
+        "build write k.txt k\nbuild commit\nbuild check test:Cart.Works\n\
+         on 1 verify verdict lines verdict: pass\non 2 verify verdict pass\n",
+    );
+    let id = t.ready("Build K", "K is built");
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let ended = || {
+        db.query_row(
+            "SELECT id, json_extract(data, '$.verdict') FROM jobs
+             WHERE kind = 'verify' AND state = 'exited'",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .ok()
+    };
+    t.tick_until(&[], |_| {
+        common::agent::wait_for(|| {
+            let open: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM jobs WHERE state IN ('starting', 'running')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            open == 0
+        });
+        ended().is_some()
+    });
+    // As a crash leaves it: no end recorded, the process missed once long
+    // ago, the last line half written.
+    let (n, verdict) = ended().unwrap();
+    std::fs::write(
+        verdict,
+        "bug: k.txt:1 | always | the total is wrong\nbug: k.txt:2 | always | the to",
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE jobs SET state = 'running', code = NULL, pid = NULL, started = 1,
+         data = json_set(data, '$.gone_seen', 1) WHERE id = ?1",
+        [n],
+    )
+    .unwrap();
+    t.tick_until(&[], |_| state(&t, &id) == "done");
+    let w = points(&t);
+    assert_eq!(w["waiting"], 1, "{w}");
+    assert_eq!(w["headline"], "the total is wrong", "{w}");
 }

@@ -222,11 +222,10 @@ pub fn pass(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         Ok(Some(red)) => red,
     };
     let n = last["n"].as_i64().unwrap_or(0) + 1;
-    let again = if red.machine() {
+    let again = if let Some(what) = red.machine() {
         Some((
             format!(
-                "main's full run hit machine trouble ({}) and is tried again in {} min",
-                crate::redgate::class_name(&red.class),
+                "main's full run hit machine trouble ({what}) and is tried again in {} min",
                 RETRY_MS / 60_000
             ),
             RETRY_MS,

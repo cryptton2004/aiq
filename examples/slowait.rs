@@ -4,7 +4,8 @@
 //! first hangs for 60 seconds, the way a stuck tracker call does. With
 //! `SLOWAIT_LOG` set it appends each call's arguments to that file, and
 //! with `SLOWAIT_VERSION` set `version` answers that version itself. An
-//! `add` whose title holds the text `SLOWAIT_REFUSE` is refused for good.
+//! `add` or `state` call whose arguments hold the text `SLOWAIT_REFUSE` is
+//! refused for good.
 
 #![forbid(unsafe_code)]
 
@@ -28,8 +29,8 @@ fn main() {
         return;
     }
     if let Ok(text) = std::env::var("SLOWAIT_REFUSE")
-        && args.first().map(String::as_str) == Some("add")
-        && args.get(2).is_some_and(|t| t.contains(&text))
+        && matches!(args.first().map(String::as_str), Some("add" | "state"))
+        && args.join(" ").contains(&text)
     {
         println!(
             "{{\"error\":{{\"code\":\"INVALID_INPUT\",\"message\":\"refused by the test\",\"retryable\":false}}}}"

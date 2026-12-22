@@ -1,6 +1,6 @@
 //! When a refine job's word that the merge does not build counts.
 
-/// A refine job's proof that the merge does not build: its first
+/// A refine job's clear word that the merge does not build: its first
 /// `BROKEN: <file>: <error>` line whose file `exists`, with an error after
 /// it that does not start by denying one. Anything else proves nothing: the
 /// gate builds the merge anyway.
@@ -29,7 +29,11 @@ fn says_error(error: &str) -> bool {
         first.as_str(),
         "" | "no" | "none" | "nothing" | "not" | "ok" | "n" | "unknown"
     );
-    !denies || error.contains("no such") || error.contains("not found")
+    let low = error.to_lowercase();
+    let fine = ["succe", "zero error", "0 errors"]
+        .iter()
+        .any(|w| low.contains(w));
+    !fine && (!denies || low.contains("no such") || low.contains("not found"))
 }
 
 /// `src/F.cs(60,70): error CS1503: ...` as its file (with `/`, without the
@@ -95,6 +99,8 @@ mod tests {
             "BROKEN: src/F.cs: ",
             "BROKEN: src/F.cs: no errors found",
             "BROKEN: src/F.cs: not determined",
+            "BROKEN: src/F.cs: compilation succeeded",
+            "BROKEN: src/F.cs: builds successfully, zero errors",
             "BROKEN: : CS1503",
         ] {
             assert_eq!(heard(said), None, "{said}");

@@ -14,6 +14,13 @@ pub struct Submitted {
     pub session: String,
 }
 
+/// The commit a `submitted <sha>` note names; any other note is not one.
+pub fn submission(note: &str) -> Option<&str> {
+    let sha = note.strip_prefix("submitted ")?;
+    let hex = sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (hex && (40..=64).contains(&sha.len())).then_some(sha)
+}
+
 /// From `ait show <ID> --notes N`: the last `submitted <sha>` note written
 /// under the issue's current claim generation.
 pub fn submitted(show: &Value) -> Option<Submitted> {
@@ -23,13 +30,8 @@ pub fn submitted(show: &Value) -> Option<Submitted> {
         .iter()
         .filter(|n| n["kind"] == "note" && n["generation"].as_i64() == Some(generation))
         .filter_map(|n| {
-            let sha = n["body"].as_str()?.strip_prefix("submitted ")?;
-            let hex = (40..=64).contains(&sha.len())
-                && sha
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-            hex.then(|| Submitted {
-                sha: sha.to_string(),
+            Some(Submitted {
+                sha: submission(n["body"].as_str()?)?.to_string(),
                 session: n["session"].as_str().unwrap_or("").to_string(),
             })
         })
