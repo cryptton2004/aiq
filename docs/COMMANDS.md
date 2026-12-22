@@ -86,6 +86,7 @@ own config.
 | `stale_tick_minutes` | `5` |
 | `gate_scope` / `gate_full_paths` | `full` / none; `affected`: a gate before merging runs only the tests the change can reach, and full runs on main follow (see "Affected-only gates"). A change to a `gate_full_paths` glob, or to a protected path, still gets every test |
 | `full_run_landings` / `full_run_hours` | `10` / `3`; with `gate_scope = affected`: a full run on main is owed after this many commits, or this many hours after the first commit it has not seen |
+| `auto_revert` | `on`; when main's full run is red and one landed issue clearly broke it, its merge is taken back off main (see "Auto-revert"). Needs `recheck` |
 | `batch_max` | `5` (most issues in one gate; aiq never waits to fill one) |
 | `canary_commit` | none (no canary); a commit or ref the gate must fail |
 | `baseline` | none; the weeks before aiq for the Measures page: `<series> <YYYY-MM-DD> <value>` entries split by `;` (series `lead_h`, `tokens_m`, `money`, `first_pass`, `escape`, `owner`, `publishes`, `risk`; the date is any day of the week) |
@@ -940,6 +941,31 @@ tests: the script does. Turn it on only once the script reads `GATE_SCOPE`.
   is red (below): only its fix may land.
 - `aiq status` and the Gate page say how many commits the last full run is
   behind and whether one is owed.
+
+### Auto-revert
+
+When main's full run is red, aiq looks for the one landed change that broke
+it: it runs the failed tests (`recheck`) at commits since the last full run,
+halving the range, until they pass on one commit and fail on the next. That
+merge is taken back when all of this holds: aiq merged it, no change that
+landed later was built on it, it comes off main cleanly, and the publish
+queue is empty. Then, step by step:
+
+1. Main without the change gets a full gate, holdout included.
+2. Main moves onto exactly that commit (`Revert <ID>: it broke main`), under
+   the publish lock. If your checkout has uncommitted work on a path it
+   changes, it waits; your files are never touched.
+3. The issue is reopened and sent back with the failed tests, as a red gate
+   of its own (it counts for `gate_tries`). `task/<ID>` gets one commit on
+   top of the revert that holds the whole change again, unless someone moved
+   the branch or has it checked out; the refusal says which. Its later gates
+   run every test.
+
+Nothing else is gated or published meanwhile, and a crash at any step is
+picked up by the next tick. Work not landed yet that was built on the change
+waits until it lands again. When the cause is not clear, or main without the
+change is red too, nothing is taken back and main is red as below; event
+`main` `no-revert` or `revert-dropped` says why.
 
 ### Main red
 

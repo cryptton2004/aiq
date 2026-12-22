@@ -119,6 +119,7 @@ mod repairs;
 mod repeat;
 mod repro;
 mod retro;
+mod revert;
 mod review;
 mod review_history;
 mod reviewdiff;

@@ -144,7 +144,8 @@ Once the gate can run only the tests a change can reach, let it read
 `GATE_SCOPE` (`full` or `affected`) and set `gate_scope = affected`: gates
 before merging get much shorter, and aiq runs everything on main after at
 most 10 landings or 3 hours (docs/COMMANDS.md, "Affected-only gates"). Until
-the script reads it, leave this off.
+the script reads it, leave this off. With `recheck` set as well, a landed
+change that breaks the full run is taken back by itself (`auto_revert`).
 
 Let the gate write `gate-result.json` as well (the same section shows it),
 and such a gate turns green instead of being run a second time.

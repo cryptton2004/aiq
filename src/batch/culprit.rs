@@ -127,40 +127,52 @@ fn by_tests(
     }
     let limit = Duration::from_secs(cfg.num("gate_timeout_minutes")?.saturating_mul(60));
     let start = Instant::now();
-    let place = crate::machines::place_gate(repo, cfg)?;
     let mut ran = Vec::new();
     // The whole chain is known to fail: its last merge is not run again.
     for (i, l) in links.iter().enumerate().take(links.len() - 1) {
         if start.elapsed() > limit {
             return Ok(None);
         }
-        let dir = gate::run_dir(repo, &format!("{}-culprit", l.m.id))?;
-        let env = [
-            ("GATE_CITED_TESTS", tests.join(" ")),
-            ("AIQ_ISSUE", l.m.id.clone()),
-            ("AIQ_BASE", main.to_string()),
-            ("AIQ_TIP", l.m.auth.tip.clone()),
-            ("AIQ_TREE", l.tree.clone()),
-            ("AIQ_JOB_TOKEN", jobs::token()),
-        ];
-        let r = match &place {
-            Some(m) => crate::relay::check(repo, cfg, m, "recheck", &l.merge, &dir, &env)?,
-            None => {
-                let wt = gate::worktree(repo, cfg)?;
-                gate::checkout(&wt, &l.merge)?;
-                gate::run(repo, cfg, "recheck", &wt, &dir, &env, &mut |_| Ok(()))?
-            }
-        };
-        let Some(r) = r else { return Ok(None) };
-        if r.code.is_none() {
-            return Ok(None);
-        }
+        let name = format!("{}-culprit", l.m.id);
         // A test an earlier merge does not have yet is no failure there.
-        let word = crate::recheck::judge(r.code, &tests, &r.passed, &r.failed);
+        let Some(word) = probe(repo, cfg, &name, &l.merge, main, &tests)? else {
+            return Ok(None);
+        };
         ran.push(json!({"issue": l.m.id, "result": word}));
         if word == "reproduced" {
             return Ok(Some((i, json!({"by": "tests", "ran": ran}))));
         }
     }
     Ok(Some((links.len() - 1, json!({"by": "tests", "ran": ran}))))
+}
+
+/// Runs `tests` (`recheck`) on `commit`, in the gate's place: the word of
+/// [`crate::recheck::judge`], `None` when it gave no result.
+pub fn probe(
+    repo: &Repo,
+    cfg: &Config,
+    name: &str,
+    commit: &str,
+    base: &str,
+    tests: &[String],
+) -> Result<Option<&'static str>> {
+    let dir = gate::run_dir(repo, name)?;
+    let tree = git::ok(&repo.root, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+    let env = [
+        ("GATE_CITED_TESTS", tests.join(" ")),
+        ("AIQ_BASE", base.to_string()),
+        ("AIQ_TIP", commit.to_string()),
+        ("AIQ_TREE", tree.trim().to_string()),
+        ("AIQ_JOB_TOKEN", jobs::token()),
+    ];
+    let r = match crate::machines::place_gate(repo, cfg)? {
+        Some(m) => crate::relay::check(repo, cfg, &m, "recheck", commit, &dir, &env)?,
+        None => {
+            let wt = gate::worktree(repo, cfg)?;
+            gate::checkout(&wt, commit)?;
+            gate::run(repo, cfg, "recheck", &wt, &dir, &env, &mut |_| Ok(()))?
+        }
+    };
+    Ok(r.filter(|r| r.code.is_some())
+        .map(|r| crate::recheck::judge(r.code, tests, &r.passed, &r.failed)))
 }

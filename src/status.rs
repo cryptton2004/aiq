@@ -202,7 +202,7 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
 /// checkout (aiq reads its config and runs the gate from there).
 fn warnings(repo: &Repo, cfg: &Config, checkout: Option<&std::path::Path>) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(Err(p)) = crate::integrate::referee_script(cfg, "gate", &repo.root) {
+    if let Some(Err(p)) = crate::protected::referee_script(cfg, "gate", &repo.root) {
         out.push(format!(
             "the gate runs {p}, outside this repository, so aiq cannot protect it from workers; \
              keep it in the repository and name it by a relative path"

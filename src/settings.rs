@@ -122,6 +122,7 @@ pub const ALL: &[Setting] = &[
     s("gate_full_paths", GATE, Paths, "", Local, "With gate_scope affected: a change to one of these paths still gets every test. The protected paths always do."),
     s("full_run_landings", GATE, Num(1, 1_000), "10", Live, "With gate_scope affected: a full run on main is owed after this many commits land."),
     s("full_run_hours", GATE, Num(1, 168), "3", Live, "With gate_scope affected: a full run on main is owed this many hours after the first commit it has not seen."),
+    s("auto_revert", GATE, Switch, "on", Live, "When main's full run is red and one landed issue clearly broke it (recheck finds it), its merge is taken back and the issue goes back to its builder."),
     s("batch_max", GATE, Num(1, 50), "5", Live, "How many reviewed changes one gate may test together."),
     s("refuse_blocked_same", GATE, Num(1, 100), "2", Live, "Red gates on the same test before an issue is blocked."),
     s("refuse_blocked_total", GATE, Num(1, 100), "3", Live, "Red gates in all before an issue is blocked."),

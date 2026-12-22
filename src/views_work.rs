@@ -174,7 +174,7 @@ pub fn settings(repo: &Repo, cfg: &Config) -> Result<Value> {
         "paused": crate::peak::paused(repo)?,
         "needs_you_max": cfg.num("needs_you_max")?,
         "gate": cfg.values.get("gate"), "gate_timeout_minutes": cfg.num("gate_timeout_minutes")?,
-        "protected": crate::integrate::protected_globs(cfg, &repo.root),
+        "protected": crate::protected::protected_globs(cfg, &repo.root),
         "protected_paths": cfg.values.get("protected_paths"), "baseline": cfg.values.get("baseline"),
         "canary": {"last": db::kv_get(&c, &repo.project, "canary_last")?,
             "alarm": db::kv_get(&c, &repo.project, "canary_alarm")?.filter(|a| !a.is_empty())},

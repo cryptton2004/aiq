@@ -17,7 +17,7 @@
 //!   charged is gated alone until it goes green; the rest batch without it.
 //! - **Publishing:** all or nothing, as one move of main onto the chain.
 
-mod culprit;
+pub mod culprit;
 pub mod next;
 
 use crate::ait::Ait;
@@ -227,7 +227,7 @@ fn rounds(
             tree: &last.tree,
             merge: &last.merge,
             cited: &cited,
-            scope: jobs::scope::wanted(repo, cfg, &main, &last.merge)?,
+            scope: jobs::scope::wanted(repo, cfg, &ids, &main, &last.merge)?,
             fresh: false,
         };
         let outcome = jobs::gate_tree(repo, cfg, &t)?;

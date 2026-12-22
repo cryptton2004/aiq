@@ -8,11 +8,17 @@ use crate::error::Result;
 use crate::{git, glob};
 
 /// The scope of the gate of `merge` onto `main`.
-pub fn wanted(repo: &Repo, cfg: &Config, main: &str, merge: &str) -> Result<Scope> {
+pub fn wanted(repo: &Repo, cfg: &Config, ids: &[String], main: &str, merge: &str) -> Result<Scope> {
     if cfg.get("gate_scope", "full") != "affected"
         || crate::fullrun::verified(repo, main)?.is_none()
     {
         return Ok(Scope::Full);
+    }
+    // Affected tests missed what it broke once.
+    for id in ids {
+        if crate::revert::was(repo, id)? {
+            return Ok(Scope::Full);
+        }
     }
     let r = git::run(
         &repo.root,
@@ -32,7 +38,7 @@ pub fn wanted(repo: &Repo, cfg: &Config, main: &str, merge: &str) -> Result<Scop
 /// Paths whose change needs every test: `gate_full_paths`, and the
 /// protected paths (aiq's config, the gate's own scripts).
 fn wide(repo: &Repo, cfg: &Config) -> Vec<String> {
-    let mut globs = crate::integrate::protected_globs(cfg, &repo.root);
+    let mut globs = crate::protected::protected_globs(cfg, &repo.root);
     globs.extend(
         cfg.get("gate_full_paths", "")
             .split(',')

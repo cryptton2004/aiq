@@ -97,6 +97,9 @@ pub fn state(repo: &Repo, cfg: &Config, main: &str) -> Result<State> {
 /// Why nothing may be published now: a full run on main is owed. Once that
 /// run has found main red, the fix must land, so nothing is held for it.
 pub fn barrier(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
+    if let Some(why) = crate::revert::active(repo)? {
+        return Ok(Some(why));
+    }
     if mainred::current(repo)?.is_some() {
         return Ok(None);
     }
@@ -143,6 +146,9 @@ fn mark(repo: &Repo, main: &str) -> Result<()> {
 
 /// Whether an integration pass has work here though nothing is in review.
 pub fn wanted(repo: &Repo, cfg: &Config) -> Result<bool> {
+    if crate::revert::active(repo)?.is_some() {
+        return Ok(true);
+    }
     let main = publish::main_sha(repo, cfg)?;
     Ok(!clear(repo, cfg, &main)? && state(repo, cfg, &main)?.owed.is_some())
 }
@@ -150,12 +156,16 @@ pub fn wanted(repo: &Repo, cfg: &Config) -> Result<bool> {
 /// Runs the full run main owes, under the gate lock. `Some(why)`: every
 /// gate waits.
 pub fn pass(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Option<String>> {
+    if let Some(why) = crate::revert::resume(ait, repo, cfg)? {
+        return Ok(Some(why));
+    }
     let main = publish::main_sha(repo, cfg)?;
     // A red main, or a broken gate environment, has its own checks.
     if clear(repo, cfg, &main)? || mainred::check(ait, repo, cfg, &main)?.is_some() {
         return Ok(None);
     }
-    let Some(why) = state(repo, cfg, &main)?.owed else {
+    let now = state(repo, cfg, &main)?;
+    let Some(why) = now.owed else {
         return Ok(None);
     };
     let last: Value = kept(repo, RETRY)?
@@ -196,6 +206,12 @@ pub fn pass(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         let v = json!({"main": main, "n": n, "next": now_i64() + wait, "why": why});
         db::kv_set(&c, &repo.project, RETRY, &v.to_string())?;
         return Ok(Some(held(&why)));
+    }
+    if crate::revert::start(repo, cfg, &main, &now.pending, &red.tests)? {
+        let wait = crate::revert::resume(ait, repo, cfg)?;
+        // Taken back already: its gate was main's full run.
+        clear(repo, cfg, &publish::main_sha(repo, cfg)?)?;
+        return Ok(wait);
     }
     mainred::file(ait, repo, cfg, None, &main, &red.names())?;
     Ok(None)
