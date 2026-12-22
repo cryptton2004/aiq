@@ -32,6 +32,7 @@ use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::launch::{Resume, launch};
 use crate::points::gaps;
+use crate::recheck::prequeue;
 use crate::worker;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -502,7 +503,13 @@ fn submittable(
     }
     let dir = PathBuf::from(j.data["dir"].as_str().unwrap_or("."));
     let green = crate::recheck::green(&j.data);
-    crate::launch::submit_checks(repo, cfg, id, show, &dir, green)
+    let checked = crate::launch::submit_checks(repo, cfg, id, show, &dir, green)?;
+    Ok(
+        checked.and_then(|tip| match prequeue::refusal(cfg, &j.data, &tip) {
+            Some(why) => Err(why),
+            None => Ok(tip),
+        }),
+    )
 }
 
 /// The service submits (design §3): the note, `in_review`, a review child.
@@ -521,6 +528,9 @@ fn submit(
 ) -> Result<Value> {
     let id = j.issue.as_str();
     let moved = show["issue"]["state"] == "in_review";
+    if !moved && let Some(r) = prequeue::hold(repo, cfg, j.id, id, &j.data, sha, show)? {
+        return Ok(r);
+    }
     if !moved && let Some(why) = crate::backpressure::review_lane_full(ait, cfg)? {
         return crate::backpressure::hold(repo, j.id, id, sha, &j.data, &why);
     }
@@ -569,27 +579,6 @@ fn submit(
         json!({"issue": id, "job": j.id, "state": "submitted", "sha": sha,
         "review": rev["issue"]["id"], "risk_low": low}),
     )
-}
-
-/// Owner-facing items that stop new builds at `needs_you_max` (§14.5).
-/// The start-up cost alarm is shown but not counted: it is a cost warning,
-/// not a decision, and only a new build can clear it (on 2026-12-02 it
-/// and four waits held both slots idle for 2.5 hours).
-pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
-    let blocked = ait
-        .list("blocked")?
-        .iter()
-        .filter(|i| {
-            i["reason"]
-                .as_str()
-                .is_some_and(|r| r.trim_end().ends_with("wake: owner"))
-        })
-        .count();
-    let alarms = crate::canary::standing(repo)?
-        .iter()
-        .filter(|(kind, _)| *kind != "boot")
-        .count();
-    Ok(blocked + alarms)
 }
 
 pub fn risk_low(show: &Value) -> bool {

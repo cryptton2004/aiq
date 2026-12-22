@@ -21,6 +21,8 @@
 //!   conflicts, or the job ran on another PC; `error`: it failed without
 //!   naming a test, or ran out of time. Both go on to review as before.
 
+pub mod prequeue;
+
 use crate::config::{Config, Repo};
 use crate::error::Result;
 use crate::{gate, git, proc, proof, repeat};

@@ -114,4 +114,6 @@ pub const FEATURES: &[&str] = &[
     "review-kinds",
     "gate-cpu-first",
     "gate-rerun",
+    "pre-queue-check",
+    "gate-tries",
 ];

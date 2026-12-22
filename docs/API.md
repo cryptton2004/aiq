@@ -108,6 +108,8 @@ listed:
 | `console-colours` | text output on a terminal is coloured by what a row means: red failed, yellow waits for the owner, green published, plain the rest; `NO_COLOR` turns the colours off, `CLICOLOR_FORCE=1` colours text sent to a pipe or file too, but nothing of a `--json` command; `run.log` never carries colour codes |
 | `gate-cpu-first` | worker engines and the recheck run below normal priority, the gate, holdout and evidence check at normal, on this PC and on agents; `AIQ_CORES` in both; keys `worker_cores` and `worker_env`; a job's data keeps `cpu` (`slots`, `cores`, `env`); `scheduled_task` of `aiq install` sets priority 5 |
 | `gate-rerun` | a red gate's 1 to 20 failed tests are run again with `recheck` on the same tree (key `gate_rerun`); the `gate` event gains `rerun` (`rounds`, `still`, `cleared`, `result`: `green`, `flaky`, `failed`, `undecided`; `why`); the gate gets `AIQ_GATE_RUN` and `AIQ_TREE` and may write `gate-result.json`, without which a passing rerun never turns it green |
+| `pre-queue-check` | aiq runs `pregate` itself on a finished build merged with main, before its review (keys `pregate_run`, `pregate_minutes`, `burn_in`): the build's row is `held` meanwhile and takes no worker slot; its job data keeps `precheck` (`state`, `tip`, `base`, `result`: `passed`, `change fails`, `undecided`; `why`, `log`, `burn_in`); event `build` `prechecked` |
+| `gate-tries` | `gate_tries` red gates charged to an issue since the owner last answered block it for the owner; failed reviews do not count |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -341,6 +343,10 @@ part of the contract yet.
   A red gate's failed tests are run again before anyone is blamed: new key
   `gate_rerun` (on, needs `recheck`), `gate` event field `rerun`, and the
   gate's optional `gate-result.json` (`gate-rerun`).
+  Finished builds are checked with `pregate` by aiq before their review:
+  new keys `pregate_run` (on), `pregate_minutes` (20) and `burn_in` (5),
+  event `build` `prechecked` (`pre-queue-check`). New key `gate_tries` (2):
+  an issue's second charged red gate waits for the owner (`gate-tries`).
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

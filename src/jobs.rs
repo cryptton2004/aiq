@@ -71,7 +71,7 @@ pub fn fail(point: &str) -> crate::error::Result<()> {
     Ok(())
 }
 
-fn token() -> String {
+pub fn token() -> String {
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())

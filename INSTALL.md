@@ -128,6 +128,11 @@ Its change still waits for `aiq allow` after its gate. A need that is not
 specific to your project (rechecks, flaky tests, review inputs, gate time)
 is better asked for as an aiq feature than built in the project.
 
+Optionally, set `pregate` to a quick check (a build, the size and lint
+checks; a few minutes at most). aiq runs it on each finished build, merged
+with main, before the review, and sends the build back only when main passes
+the same check (docs/COMMANDS.md, "Pre-queue check").
+
 Optionally, set `recheck` to a command that runs only the tests named in
 `GATE_CITED_TESTS` and writes `passed-tests.txt` / `failed-tests.txt` to
 `GATE_RESULTS_DIR`, as the gate does. aiq then runs it on the rework of an
@@ -181,8 +186,7 @@ words with `environment_words` (comma-separated), or have the gate itself
 write the reason to `environment.txt` in `GATE_RESULTS_DIR` when it knows
 the machine failed: that red is not charged and is gated again. Write that
 file only from the gate's own script, never from code a change can edit. Optionally set
-`pregate` to a quick check (a build and a size check) for builders to run
-before they stop, and `test_keys` to a command that prints the test keys
+`test_keys` to a command that prints the test keys
 (as your gate's `passed-tests.txt` writes them) for builders to cite. aiq
 runs it at each submit and refuses any cited test that is not on its list
 (or a whole class of one), so set it: a wrong name then costs seconds, not

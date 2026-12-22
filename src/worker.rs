@@ -34,13 +34,16 @@ pub fn minute_ms() -> u64 {
 
 pub fn cmd_worker(job: i64) -> Result<Output> {
     let c = db::open()?;
-    let (state, data): (String, String) = c
+    let (state, data, project): (String, String, String) = c
         .query_row(
-            "SELECT state, data FROM jobs WHERE id = ?1",
+            "SELECT state, data, project FROM jobs WHERE id = ?1",
             params![job],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .db()?;
+    if state == "exited" {
+        return crate::recheck::prequeue::worker(&project, job, &data);
+    }
     if state != "starting" {
         return Err(AiqError::new(
             "REFUSED",

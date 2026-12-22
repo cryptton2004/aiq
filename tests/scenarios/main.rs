@@ -35,6 +35,7 @@ mod memo;
 mod outside_push;
 mod pinned_ait;
 mod prepare;
+mod prequeue;
 mod proof_rules;
 mod publish;
 mod red_main_slot;

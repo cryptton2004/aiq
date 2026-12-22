@@ -161,6 +161,25 @@ fn main() {
                     failed.push(w.next().unwrap_or("Flaky.Test").to_string());
                 }
             }
+            // `redwithout <a> <b> <key>`: red, failing the key, when file a
+            // is in the tree and b is not.
+            (Some("redwithout"), Some(a)) => {
+                let b = w.next().unwrap_or("");
+                if std::path::Path::new(a).exists() && !std::path::Path::new(b).exists() {
+                    code = 1;
+                    failed.push(w.next().unwrap_or("Some.Test").to_string());
+                }
+            }
+            // `redonrun <n> <key>`: red, failing the key, on the nth run only.
+            (Some("redonrun"), Some(n)) => {
+                let mut f = ctl.clone().into_os_string();
+                f.push(".calls");
+                let runs = std::fs::read_to_string(&f).unwrap_or_default();
+                if runs.lines().count() == n.parse::<usize>().unwrap_or(0) {
+                    code = 1;
+                    failed.push(w.next().unwrap_or("Flaky.Test").to_string());
+                }
+            }
             // `redafter <n> <key>`: red, failing the key, after n good runs.
             (Some("redafter"), Some(n)) => {
                 let mut f = ctl.clone().into_os_string();

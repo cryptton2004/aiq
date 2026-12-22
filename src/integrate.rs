@@ -536,6 +536,13 @@ fn refuse(
         let (s, i) = proof::rework_state(&notes, cause, msg, &tests, same, total);
         (s, i, false)
     };
+    let tries = cfg.num("gate_tries")? as usize;
+    let reds = proof::counted(&notes)
+        .iter()
+        .filter(|(c, _)| c == "gate-red")
+        .count();
+    let spent = cause == "gate-red" && reds + 1 >= tries && state != "blocked";
+    let state = if spent { "blocked" } else { state };
     // The extra round's words stay only on a refusal that got it.
     let mut full = if extra {
         msg.to_string()
@@ -546,6 +553,12 @@ fn refuse(
         && is_same
     {
         full.push_str(&crate::repeat::block_text(repo, &notes, msg, r, &known)?);
+    }
+    if spent {
+        full.push_str(&format!(
+            "; its {} red gates (gate_tries) are used up",
+            reds + 1
+        ));
     }
     let msg = full.as_str();
     let wake = if state == "blocked" {

@@ -140,7 +140,9 @@ own config.
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
 | `gate_rerun` | `on`; with `recheck` set, a red gate's failed tests are run again on the same tree before anyone is blamed (see "Recheck") |
-| `pregate` | none; a quick check (a build and a size check, say) the build brief asks the builder to run on its branch, with main merged in, before it stops |
+| `pregate` | none; a quick check (a build, the size and lint checks, say) of finished work before its review (see "Pre-queue check") |
+| `pregate_run` / `pregate_minutes` / `burn_in` | `on` / `20` / `5`; aiq runs `pregate` itself, within that many minutes of waiting and running, and the tests in newly added files that many times (needs `recheck`; `0` off). `pregate_run = off`: the build brief asks the builder to run `pregate` on its branch, with main merged in, before it stops |
+| `gate_tries` | `2`; red gates charged to one issue since the owner last answered before it waits for the owner, whatever failed. Failed reviews do not count |
 | `submit_key_check` | `on`; without `test_keys`, a cited test that no green gate passed and whose name the submitted tree never writes (word for word, or all its words in one file) goes back to the builder at submit (`off`: only the land check) |
 | `test_keys` | none; a command that prints, one per line, the names of the project's tests exactly as the gate's `passed-tests.txt` writes them. Builders cite `test:` keys as it prints them, and aiq runs it at submit: a key that is not a printed name (or a whole class of one) goes back to the builder at once, and after the gate names are matched exactly, never guessed. Without it the briefs say "as the gate's passed list names them" and show one line of the project's last green gate |
 | `timeout.evidence` / `budget.evidence` / `prompt.evidence` / `pack.evidence` | `20` / `0` / none / none (evidence jobs) |
@@ -1315,8 +1317,9 @@ workers; nobody needs to be at the PC.
   named none), then resumed. While the engine's last usage report says a
   window is used up, no job of any kind starts; `aiq status` says until
   when.
-- **Pre-gate check.** With `pregate` set, the build brief asks the builder
-  to merge main into its branch and run that command before it stops.
+- **Pre-gate check.** With `pregate` set, aiq checks a finished build before
+  its review ("Pre-queue check"); with `pregate_run = off` the build brief
+  asks the builder to run it instead.
 - **Test keys.** The format of a `test:` key belongs to the project's gate
   (its `passed-tests.txt`); aiq knows no language's naming. The build
   brief says how to cite one: as `test_keys` prints it, or as the gate's
@@ -1997,6 +2000,28 @@ third list is no proof. `AIQ_TREE` is the tree being gated.
 The `gate` event keeps `rerun`: `rounds`, `still`, `cleared`, `result`
 (`green`, `flaky`, `failed` or `undecided`) and `why`. Each test that passed
 again counts as a confirmed flaky pair and towards `flaky_bug_reds`.
+
+### Pre-queue check
+
+With `pregate` set, a build that finished with every criterion proven is
+checked before it goes to review. The check runs in a process of its own at
+worker priority, on the tip merged with current main, in the worktree
+`recheck-<ID>`; at most two run on the PC at once. Its worker slot is free
+meanwhile (row `held`, `its pre-queue check runs`). `pregate` gets the
+variables `recheck` gets and may write the same result files.
+
+- **It fails, and main passes it:** the build goes back to its builder with
+  the step, the error and the log's last lines, as a stop. No review or gate
+  is spent. Main's own result is kept per main commit.
+- **Main fails it too, the machine failed** (`environment.txt`, or the words
+  a red gate is read by)**, it conflicts with main, or `pregate_minutes` are
+  over:** nobody is charged and the build goes on to review.
+- **It passes:** with `recheck` set, the tests that belong to test files the
+  change adds (by name, from the cited and the passed tests) run `burn_in`
+  more times. One failure sends the build back, naming the test.
+
+The result is kept for the commit and the command, so an unchanged commit is
+not checked twice.
 
 ### Holdout checks and evidence jobs
 

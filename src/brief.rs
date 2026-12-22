@@ -82,7 +82,12 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
         keys = key_line(repo, cfg)? + &crate::checks::brief_line(cfg)
     ));
     t.push_str(crate::proofkinds::RULES);
-    if let Some(check) = cfg.values.get("pregate").filter(|c| !c.trim().is_empty()) {
+    if crate::recheck::prequeue::on(cfg) {
+        t.push_str(
+            "- After you stop, aiq merges your work with main and runs the project's quick \
+             pre-gate check on it; a failure there comes back to you. You need not run it.\n",
+        );
+    } else if let Some(check) = cfg.values.get("pregate").filter(|c| !c.trim().is_empty()) {
         t.push_str(&format!(
             "- Before you stop, merge main into your branch and run the quick pre-gate check \
              `{check}` in this folder; fix what it reports. The gate runs the same checks after \
