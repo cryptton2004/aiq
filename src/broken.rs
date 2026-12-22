@@ -70,6 +70,8 @@ fn runs(project: &str, n: usize) -> Result<Vec<(String, Run)>> {
     Ok(rows
         .iter()
         .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+        // A green run of some tests may not have run the one asked about.
+        .filter(|v| v["scope"] != "affected" || v["code"] != 0)
         .map(|v| {
             let tree = v["tree"].as_str().unwrap_or("").to_string();
             (tree, (list(&v, "members"), list(&v, "failed")))

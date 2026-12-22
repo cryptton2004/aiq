@@ -186,6 +186,15 @@ pub(crate) fn serving(project: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// How many worker slots the agent `name` offers.
+pub fn slots_of(name: &str) -> Result<u64> {
+    Ok(agents()?
+        .iter()
+        .find(|m| m["name"] == name)
+        .and_then(|m| m["slots"].as_u64())
+        .unwrap_or(1))
+}
+
 fn free(m: &Value) -> usize {
     let slots = m["slots"].as_u64().unwrap_or(0) as usize;
     slots.saturating_sub(m["busy"].as_u64().unwrap_or(0) as usize)

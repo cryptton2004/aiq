@@ -564,7 +564,7 @@ document.addEventListener("click", async e => {
     } else if (ds.do) {
       const t = ds.text && $("#" + ds.text) ? $("#" + ds.text).value.trim() : "";
       if ((ds.do === "answer" || ds.do === "refuse") && !t) { toast("Write the answer first.", true); $("#" + ds.text).focus(); return; }
-      if (["drop", "stop", "push", "unqueue", "overrule"].includes(ds.do) && !confirmDrop(b)) return;
+      if (["drop", "stop", "push", "unqueue", "overrule", "land_now"].includes(ds.do) && !confirmDrop(b)) return;
       const r = await act({do: ds.do, id: ds.id, text: t || undefined});
       toast((ds.label || ds.do) + (ds.id ? " " + ds.id : "") + ": done" + (r && r.reason ? " (" + r.reason + ")" : ""));
       if (picked && ds.do === "stop") picked = await get("/api/" + encodeURIComponent(project) + "/job/" + picked.job).catch(() => picked);

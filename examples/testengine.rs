@@ -23,6 +23,8 @@
 
 #![forbid(unsafe_code)]
 
+mod priority;
+
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
@@ -64,6 +66,8 @@ fn main() {
             args[1..].join(" ")
         );
     }
+    // How it was started: its priority and the core variables.
+    let _ = std::fs::write(path(&format!(".cpu.{kind}")), priority::line());
     // The effort Claude Code would run at (`-` when none was set).
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)

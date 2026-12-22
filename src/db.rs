@@ -109,6 +109,34 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE(project, key)
     );
     ",
+    // 5: every gate run with what it ran; `gates` keeps full results only
+    // (crate::jobs::runs)
+    "
+    CREATE TABLE gate_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project TEXT NOT NULL,
+        tree TEXT NOT NULL,
+        base_main TEXT NOT NULL,
+        members TEXT NOT NULL,
+        scope TEXT NOT NULL,
+        result TEXT NOT NULL,
+        passed_keys TEXT NOT NULL,
+        failed_tests TEXT NOT NULL,
+        code INTEGER,
+        seconds INTEGER NOT NULL,
+        finished INTEGER NOT NULL,
+        log TEXT,
+        referee TEXT NOT NULL,
+        holdout INTEGER NOT NULL DEFAULT 0,
+        charged INTEGER NOT NULL DEFAULT 0,
+        void INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX gate_runs_tree ON gate_runs(project, tree);
+    INSERT INTO gate_runs(project, tree, base_main, members, scope, result, passed_keys,
+                          failed_tests, code, seconds, finished, log, referee, charged)
+        SELECT project, tree, base_main, members, 'full', result, '[]', failed_tests, code,
+               seconds, finished, log, '', charged FROM gates ORDER BY finished;
+    ",
 ];
 
 fn dberr(e: rusqlite::Error) -> AiqError {
@@ -348,7 +376,7 @@ pub struct GateRow {
     pub charged: bool,
 }
 
-fn list(v: &str) -> Vec<String> {
+pub fn list(v: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(v).unwrap_or_default()
 }
 

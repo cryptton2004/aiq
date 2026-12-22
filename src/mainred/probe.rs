@@ -36,6 +36,7 @@ pub fn gate_main(
         tree: &tree,
         merge: main,
         cited,
+        scope: jobs::Scope::Full,
         fresh,
     };
     Ok(match jobs::gate_tree(repo, cfg, &t)? {
@@ -59,7 +60,7 @@ pub fn gate_main(
 pub struct MainRed {
     pub tests: Vec<String>,
     sig: String,
-    class: Class,
+    pub class: Class,
 }
 
 impl MainRed {
@@ -78,6 +79,15 @@ impl MainRed {
         }
     }
 
+    /// What failed, for people: its tests, else its step and first error.
+    pub fn names(&self) -> Vec<String> {
+        if self.tests.is_empty() {
+            vec![crate::output::line(&self.sig.replace('\n', ": "), 160)]
+        } else {
+            self.tests.clone()
+        }
+    }
+
     /// Only known flaky tests failed.
     pub fn flake(&self) -> bool {
         matches!(self.class, Class::Flake(..))
@@ -91,7 +101,7 @@ fn alike(tests: &[String], text: &str, failed: &[String], sig: &str) -> bool {
         || (failed.is_empty() && tests.is_empty() && !sig.is_empty() && text == sig)
 }
 
-/// Whether main's tree has a green gate on record.
+/// Whether main's tree has a full green gate on record.
 pub fn was_green(repo: &Repo, tree: &str) -> Result<bool> {
     let c = db::open()?;
     Ok(db::gate_get(&c, &repo.project, tree)?.is_some_and(|g| g.result == "green"))
@@ -101,7 +111,10 @@ pub fn was_green(repo: &Repo, tree: &str) -> Result<bool> {
 /// published: aiq publishes only gated trees, so someone else moved main
 /// and may have broken it.
 pub fn unproven(repo: &Repo, tree: &str) -> Result<bool> {
-    if kv(repo, tried::KEY)?["tree"] == tree || was_green(repo, tree)? {
+    if kv(repo, tried::KEY)?["tree"] == tree
+        || was_green(repo, tree)?
+        || jobs::any_green(repo, tree)?
+    {
         return Ok(false);
     }
     let c = db::open()?;

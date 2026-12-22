@@ -140,7 +140,7 @@ pub fn build_hold(ait: &Ait, repo: &Repo, cfg: &Config, record: bool) -> Result<
         return Ok(Some(why));
     }
     let max = cfg.num("needs_you_max")? as usize;
-    let n = crate::dispatch::needs_you(ait, repo)?;
+    let n = needs_you(ait, repo)?;
     if n >= max {
         let s = if n == 1 { "item needs" } else { "items need" };
         return Ok(Some(format!("{n} {s} you (needs_you_max = {max})")));
@@ -178,6 +178,27 @@ fn memory_text(last: &[crate::gatemem::Sample], hold: u64, floor: f64, now: i64)
             crate::gatemem::reads(&last[0], floor)
         )
     })
+}
+
+/// Owner-facing items that stop new builds at `needs_you_max` (§14.5).
+/// The start-up cost alarm is shown but not counted: it is a cost warning,
+/// not a decision, and only a new build can clear it (on 2026-12-02 it
+/// and four waits held both slots idle for 2.5 hours).
+pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
+    let blocked = ait
+        .list("blocked")?
+        .iter()
+        .filter(|i| {
+            i["reason"]
+                .as_str()
+                .is_some_and(|r| r.trim_end().ends_with("wake: owner"))
+        })
+        .count();
+    let alarms = crate::canary::standing(repo)?
+        .iter()
+        .filter(|(kind, _)| *kind != "boot")
+        .count();
+    Ok(blocked + alarms)
 }
 
 #[cfg(test)]

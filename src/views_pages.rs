@@ -35,7 +35,7 @@ fn peak_users(samples: &[(i64, Value)]) -> Vec<Value> {
     )]
 }
 
-fn table(title: &str, columns: &[&str], rows: Vec<Vec<Value>>) -> Value {
+pub fn table(title: &str, columns: &[&str], rows: Vec<Vec<Value>>) -> Value {
     json!({"title": title, "columns": columns, "rows": rows})
 }
 
@@ -246,7 +246,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 ],
             )
         }
-        "gate" => crate::views_gate::page(p, cfg, from, now)?,
+        "gate" => crate::views_gate::page(repo, cfg, from, now)?,
         "machines" => {
             let s = measures::samples("*", from)?;
             let last = s.last().map(|(_, d)| d.clone()).unwrap_or(Value::Null);

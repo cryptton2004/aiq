@@ -85,6 +85,6 @@ fn scheduled_task() -> Result<String> {
         "Register-ScheduledTask -TaskName 'aiq run' -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME) \
 -Action (New-ScheduledTaskAction -Execute '{exe}' -Argument 'run') \
 -Settings (New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -RestartCount 999 \
--RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero))"
+-RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 5)"
     ))
 }

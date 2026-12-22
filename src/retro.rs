@@ -123,7 +123,7 @@ fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
     let (gates, red, secs): (i64, i64, i64) = c
         .query_row(
             "SELECT COUNT(*), COALESCE(SUM(result != 'green'), 0), COALESCE(MAX(seconds), 0)
-             FROM gates WHERE project = ?1 AND finished >= ?2",
+             FROM gate_runs WHERE project = ?1 AND finished >= ?2",
             params![p, since],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )

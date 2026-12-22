@@ -31,7 +31,8 @@ use serde_json::{Value, json};
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let ait = Ait::new(repo, cfg)?;
     let issues = ait.in_review()?;
-    if issues.is_empty() {
+    batch::next::sweep(repo, &issues)?;
+    if issues.is_empty() && !crate::fullrun::wanted(repo, cfg)? {
         return Ok(Vec::new());
     }
     let _gate = queue::file_lock(
@@ -42,6 +43,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let max = cfg.num("batch_max")?.max(1) as usize;
     let queued = reconcile::queued_ids(repo, cfg)?;
     let mut rows = jobs::recover(repo)?;
+    let first = crate::fullrun::pass(&ait, repo, cfg)?;
     let mut members: Vec<Member> = Vec::new();
     for issue in issues {
         let Some(id) = issue["id"].as_str() else {
@@ -62,6 +64,10 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
                 rows.push(r);
             }
         }
+    }
+    if let Some(why) = &first {
+        // Main's full run goes before every other gate.
+        rows.extend(members.drain(..).map(|m| waiting(&m.id, "waiting", why)));
     }
     if !members.is_empty()
         && let Some((why, bug)) =
@@ -86,7 +92,7 @@ fn error_row(id: &str, e: &crate::error::AiqError) -> Value {
     json!({"issue": id, "state": "error", "reason": e.message, "next": e.next})
 }
 
-enum Prep {
+pub enum Prep {
     Row(Value),
     Ready(Member),
 }
@@ -99,7 +105,8 @@ pub struct Member {
     pub cited: Vec<String>,
 }
 
-fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
+/// Whether `id` may join a gate now, and its row when not.
+pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
     if let Some(merge) = reconcile::merged_on_main(repo, cfg, id)? {
         let r = reconcile::complete(ait, repo, cfg, id, &merge)?;
         crate::outcome::settled(repo, id)?;
@@ -125,6 +132,9 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
         Ok(a) => a,
     };
     if let Some(why) = crate::redgate::env_wait(repo, id, &auth.tip)? {
+        return Ok(Prep::Row(waiting(id, "waiting", &why)));
+    }
+    if let Some(why) = crate::revert::holds(ait, repo, cfg, id, &auth.tip)? {
         return Ok(Prep::Row(waiting(id, "waiting", &why)));
     }
     if let Some(why) = held_reason(repo, &auth.show)? {
@@ -401,78 +411,6 @@ pub fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Res
     Ok(row)
 }
 
-/// The protected globs: `protected_paths` if set, else aiq's config. In
-/// both cases aiq's config and the referee's own scripts (the gate's and
-/// the holdout's, when they live in the repository, by a relative or an
-/// absolute path) are always added (§16, item 17). Prompts and packs are
-/// not protected.
-pub fn protected_globs(cfg: &Config, root: &std::path::Path) -> Vec<String> {
-    let mut out: Vec<String> = cfg
-        .values
-        .get("protected_paths")
-        .map(|g| {
-            g.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    // aiq's own config stays protected whatever the list says.
-    if !out
-        .iter()
-        .any(|g| crate::glob::matches(g, "tools/aiq/default.cfg"))
-    {
-        out.push("tools/aiq/*.cfg".to_string());
-    }
-    let mut add = |p: String| {
-        if !out.iter().any(|g| crate::glob::matches(g, &p)) {
-            out.push(p);
-        }
-    };
-    for key in ["gate", "holdout", "recheck"] {
-        if let Some(Ok(p)) = referee_script(cfg, key, root) {
-            add(p);
-        }
-    }
-    out
-}
-
-/// The script the gate (or holdout) runs (`pwsh -File scripts/x.ps1`) or
-/// its program, as a path in the repository: `Ok(path)`, or `Err(path)`
-/// when it is outside the repository (aiq cannot protect it), or `None`
-/// when the command names no file.
-pub fn referee_script(
-    cfg: &Config,
-    key: &str,
-    root: &std::path::Path,
-) -> Option<std::result::Result<String, String>> {
-    let words = crate::proc::split(cfg.values.get(key)?).ok()?;
-    let w = words
-        .iter()
-        .rev()
-        .find(|w| w.contains('/') || w.contains('\\'))?;
-    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_string();
-    let p = norm(w);
-    if !std::path::Path::new(w).is_absolute() && !p.starts_with('/') {
-        return Some(Ok(p.trim_start_matches("./").to_string()));
-    }
-    let r = norm(&root.to_string_lossy());
-    let inside = p.len() > r.len()
-        && p.as_bytes().get(r.len()) == Some(&b'/')
-        && p.get(..r.len()).is_some_and(|h| {
-            if cfg!(windows) {
-                h.eq_ignore_ascii_case(&r)
-            } else {
-                h == r
-            }
-        });
-    Some(if inside {
-        Ok(p[r.len() + 1..].to_string())
-    } else {
-        Err(w.clone())
-    })
-}
-
 /// Rework is needed: `ready` with the reason, or `blocked ... wake: owner`
 /// on a repeat (design §3). The state is written before the note, so a
 /// failed state change leaves no note to count.
@@ -536,6 +474,13 @@ fn refuse(
         let (s, i) = proof::rework_state(&notes, cause, msg, &tests, same, total);
         (s, i, false)
     };
+    let tries = cfg.num("gate_tries")? as usize;
+    let reds = proof::counted(&notes)
+        .iter()
+        .filter(|(c, _)| c == "gate-red")
+        .count();
+    let spent = cause == "gate-red" && reds + 1 >= tries && state != "blocked";
+    let state = if spent { "blocked" } else { state };
     // The extra round's words stay only on a refusal that got it.
     let mut full = if extra {
         msg.to_string()
@@ -546,6 +491,12 @@ fn refuse(
         && is_same
     {
         full.push_str(&crate::repeat::block_text(repo, &notes, msg, r, &known)?);
+    }
+    if spent {
+        full.push_str(&format!(
+            "; its {} red gates (gate_tries) are used up",
+            reds + 1
+        ));
     }
     let msg = full.as_str();
     let wake = if state == "blocked" {

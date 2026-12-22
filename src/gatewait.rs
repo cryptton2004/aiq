@@ -33,6 +33,9 @@ pub fn gate_env(
         ("AIQ_BASE", t.main.to_string()),
         ("AIQ_TIP", t.tip.to_string()),
         ("AIQ_JOB_TOKEN", tok.to_string()),
+        ("AIQ_GATE_RUN", tok.to_string()),
+        ("AIQ_TREE", t.tree.to_string()),
+        ("GATE_SCOPE", t.scope.word().to_string()),
     ];
     if let Some(s) = s {
         env.push(("AIQ_GATE_WAITED_MS", s.waited_ms.to_string()));

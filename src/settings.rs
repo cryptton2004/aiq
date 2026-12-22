@@ -117,9 +117,16 @@ pub const ALL: &[Setting] = &[
     s("evidence_check", GATE, Command, "", Local, "Checks each issue's proof before its gate. Unset: none."),
     s("holdout", GATE, Command, "", Local, "Checks run after a green gate that workers never see. Unset: none."),
     s("recheck", GATE, Command, "", Local, "After rework of a red gate, runs only the failed tests first. Unset: off."),
-    s("batch_max", GATE, Num(1, 50), "3", Live, "How many reviewed changes one gate may test together."),
+    s("gate_rerun", GATE, Switch, "on", Live, "With recheck set: a red gate's failed tests (up to 20) are run again on the same tree before anyone is blamed."),
+    s("gate_scope", GATE, Choice(&["full", "affected"]), "full", Live, "affected: a gate before merging runs only the tests the change can reach (GATE_SCOPE tells the gate script), and a full run on main follows. The gate script must support it."),
+    s("gate_full_paths", GATE, Paths, "", Local, "With gate_scope affected: a change to one of these paths still gets every test. The protected paths always do."),
+    s("full_run_landings", GATE, Num(1, 1_000), "10", Live, "With gate_scope affected: a full run on main is owed after this many commits land."),
+    s("full_run_hours", GATE, Num(1, 168), "3", Live, "With gate_scope affected: a full run on main is owed this many hours after the first commit it has not seen."),
+    s("auto_revert", GATE, Switch, "on", Live, "When main's full run is red and one landed issue clearly broke it (recheck finds it), its merge is taken back and the issue goes back to its builder."),
+    s("batch_max", GATE, Num(1, 50), "5", Live, "How many reviewed changes one gate may test together."),
     s("refuse_blocked_same", GATE, Num(1, 100), "2", Live, "Red gates on the same test before an issue is blocked."),
     s("refuse_blocked_total", GATE, Num(1, 100), "3", Live, "Red gates in all before an issue is blocked."),
+    s("gate_tries", GATE, Num(1, 100), "2", Live, "Red gates charged to an issue since you last answered before it waits for you; failed reviews do not count."),
     s("protected_paths", GATE, Paths, "", Local, "Changes to these paths wait for `aiq allow` (aiq's config and the gate script are always protected)."),
     s("protected_land_lines", GATE, Num(0, 100_000), "20", Live, "Waits on me recommends landing a protected change of at most this many lines."),
     s("canary_commit", GATE, Text, "", Local, "A commit or tag the gate must fail, run every canary_hours. Unset: no canary."),
@@ -132,10 +139,15 @@ pub const ALL: &[Setting] = &[
     s("flaky_notice_days", GATE, Num(0, 365), "3", Live, "No longer used: confirmed flaky tests show on the Gate page. Kept so existing configs load."),
     s("gate_resources", GATE, Text, "", Identity, "What the gate holds exclusively: two projects' gates naming one resource never run at once."),
     s("bug_prefix", GATE, Text, "BUG", Live, "Prefix of the P0 bug aiq files when main's own gate fails."),
-    s("pregate", GATE, Command, "", Local, "A quick check builders run before they stop. Unset: none."),
+    s("pregate", GATE, Command, "", Local, "A quick check (a build, the size and lint checks) of finished work before its review. Unset: none."),
+    s("pregate_run", GATE, Switch, "on", Live, "aiq runs pregate itself on a finished build merged with main; off: the brief asks the builder to."),
+    s("pregate_minutes", GATE, POS_MIN, "20", Live, "How long that check may wait and run; past it the build goes on to review."),
+    s("burn_in", GATE, Num(0, 50), "5", Live, "With pregate and recheck set: times the tests in newly added files must pass before review (0: off)."),
     s("submit_key_check", GATE, Switch, "on", Live, "Without test_keys: a cited test no green gate passed and whose name the submitted tree never writes goes back at submit."),
     s("test_keys", GATE, Command, "", Local, "Prints test keys as the gate writes them. aiq runs it at submit and refuses a cited test not on its list. Unset: names are matched loosely."),
     s("workers", WORK, Num(0, 32), "2", Live, "Workers for this project's jobs."),
+    s("worker_cores", WORK, Num(0, 1_024), "0", Live, "Cores each worker is told to use (AIQ_CORES, and {cores} in worker_env). 0: half this PC's logical cores shared by its worker slots, at least 1."),
+    s("worker_env", WORK, Text, "", Local, "Variables workers get, as NAME=value words; {cores} is their core count, e.g. MY_TEST_THREADS={cores}. Unset: none."),
     s("lanes", WORK, Text, "", Identity, "Issue-prefix groups that never build at once in one lane, e.g. APP,WEB | DOC. Unset: one lane."),
     s("peak_hours", WORK, Window, "", Live, "Local time windows in which no worker starts, e.g. 14:00-20:00 Mon-Fri. Unset: none."),
     s("session_prefix", WORK, Text, "aiq-", Identity, "The ait session name prefix of aiq's workers."),
@@ -306,6 +318,9 @@ pub fn fits(
     key: &str,
     value: &str,
 ) -> std::result::Result<(), String> {
+    if key == "worker_env" {
+        return check(key, value);
+    }
     if let Some(tier) = key.strip_prefix("tier.")
         && !value.is_empty()
     {
@@ -357,6 +372,7 @@ pub fn check(key: &str, v: &str) -> std::result::Result<(), String> {
         Switch => Err(format!("{key} is on or off")),
         Choice(words) if words.contains(&v) => Ok(()),
         Choice(words) => Err(format!("{key} is one of {}", words.join(", "))),
+        Text if key == "worker_env" => crate::proc::cpu::pairs(v).map(|_| ()),
         Text => Ok(()),
         Command => match crate::proc::split(v) {
             Ok(w) if !w.is_empty() => Ok(()),

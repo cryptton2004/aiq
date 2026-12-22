@@ -14,7 +14,8 @@ pub fn task_branch(cfg: &Config, id: &str) -> String {
     cfg.get("task_branch", "task/{id}").replace("{id}", id)
 }
 
-/// The sha of `id`'s merge on main's first-parent history, if any.
+/// The sha of `id`'s merge on main's first-parent history, if any that no
+/// later revert there took back.
 pub fn merged_on_main(repo: &Repo, cfg: &Config, id: &str) -> Result<Option<String>> {
     let grep = format!("--grep=Issue-ID: {id}");
     let r = git::run(
@@ -33,11 +34,19 @@ pub fn merged_on_main(repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Stri
     if !r.ok {
         return Err(AiqError::git(format!("git log failed: {}", r.stderr)));
     }
+    let mut gone = None;
     for rec in git::split_z(&r.stdout) {
         if let Some((sha, msg)) = rec.split_once('\n')
             && proof::issue_id(msg).as_deref() == Some(id)
         {
-            return Ok(Some(sha.trim().to_string()));
+            let sha = sha.trim().to_string();
+            // Asked only for an issue that has a merge: most have none.
+            if gone.is_none() {
+                gone = Some(crate::revert::undone(repo, cfg)?);
+            }
+            if !gone.as_ref().is_some_and(|g| g.contains(&sha)) {
+                return Ok(Some(sha));
+            }
         }
     }
     Ok(None)

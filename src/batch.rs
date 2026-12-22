@@ -7,14 +7,18 @@
 //!   conflicts with main is sent back for rework; one that conflicts only
 //!   with an earlier member waits for the next round, and nothing is
 //!   written on it.
-//! - **Splitting:** a batch that is not green is split, not bisected: its
-//!   oldest member is gated alone on main. Green, it is published at once
-//!   and the rest is batched again; red, it is refused and the rest goes on.
+//! - **Splitting:** when a batch is not green, the member the failure points
+//!   at ([`culprit`]), else the oldest, is gated alone on main. Green, it is
+//!   published at once and the rest is batched again; red, it is refused and
+//!   the rest goes on together.
 //!   An issue is charged only for a red gate of itself alone, never for a
 //!   batch's result.
 //! - **Alone after its own red:** an issue whose own gate went red and was
 //!   charged is gated alone until it goes green; the rest batch without it.
 //! - **Publishing:** all or nothing, as one move of main onto the chain.
+
+pub mod culprit;
+pub mod next;
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -38,8 +42,8 @@ pub fn red_alone(repo: &Repo, id: &str) -> Result<bool> {
     let solo = json!([id]).to_string();
     let red: Option<i64> = c
         .query_row(
-            "SELECT MAX(finished) FROM gates
-             WHERE project = ?1 AND members = ?2 AND result = 'red' AND charged = 1",
+            "SELECT MAX(finished) FROM gate_runs
+             WHERE project = ?1 AND members = ?2 AND result = 'red' AND charged = 1 AND void = 0",
             params![repo.project, solo],
             |r| r.get(0),
         )
@@ -107,11 +111,7 @@ fn flake_regate(repo: &Repo, ids: &[String], tree: &str, tests: &[String]) -> Re
             .db()?
             == 1;
         if first {
-            c.execute(
-                "DELETE FROM gates WHERE project = ?1 AND tree = ?2",
-                params![repo.project, tree],
-            )
-            .db()?;
+            jobs::forget(c, &repo.project, tree)?;
             let data = json!({"members": ids, "tree": tree, "tests": tests});
             events::append_on(c, repo, None, "batch", "flake-regate", data)?;
         }
@@ -165,6 +165,8 @@ fn rounds(
     let mut seen = Vec::new();
     let mut moved = 0;
     let mut solo = false;
+    // The member the last split pointed at, until its own gate answers.
+    let mut suspect: Option<(String, Value)> = None;
     // Members whose own gate went red and was charged, with no green since:
     // each is gated alone, in its turn, and the rest batch without it.
     let mut alone: Vec<String> = Vec::new();
@@ -174,14 +176,26 @@ fn rounds(
             alone.push(m.id.clone());
         }
     }
+    let mut gates = 0;
     while !todo.is_empty() {
+        if gates > 0
+            && let Some(id) = next::overtaken(ait, repo, cfg, members)?
+        {
+            let why = format!("{id} is gated next (aiq gate-next): the next tick takes the rest");
+            rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
+            break;
+        }
+        let marks = next::order(repo, &mut todo)?;
         let main = reconcile::read_main(repo, cfg, &mut seen)?;
-        let first_alone = todo.first().is_some_and(|m| alone.contains(&m.id));
+        let first_alone = todo
+            .first()
+            .is_some_and(|m| alone.contains(&m.id) || marks.contains(&m.id));
         let (round, cap): (Vec<&Member>, usize) = if solo || first_alone {
             (todo.drain(..1).collect(), 1)
         } else {
-            let (batch, rest): (Vec<&Member>, Vec<&Member>) =
-                todo.drain(..).partition(|m| !alone.contains(&m.id));
+            let (batch, rest): (Vec<&Member>, Vec<&Member>) = todo
+                .drain(..)
+                .partition(|m| !alone.contains(&m.id) && !marks.contains(&m.id));
             todo = rest;
             (batch, max)
         };
@@ -213,6 +227,7 @@ fn rounds(
             tree: &last.tree,
             merge: &last.merge,
             cited: &cited,
+            scope: jobs::scope::wanted(repo, cfg, &ids, &main, &last.merge)?,
             fresh: false,
         };
         let outcome = jobs::gate_tree(repo, cfg, &t)?;
@@ -222,6 +237,8 @@ fn rounds(
             rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", why)));
             break;
         }
+        gates += 1;
+        next::gated(repo, &ids, &marks)?;
         // The candidate by what was gated, not by its merge's sha.
         let cand = format!("{joined}|{main}|{}", last.tree);
         // This gate is the members' newest word: an older green goes.
@@ -274,7 +291,16 @@ fn rounds(
                     .collect();
                 crate::repro::seen(repo, &tips, failed, class, crate::repro::job(repo)?)?;
             }
-            // Split: the oldest alone, then the rest.
+            // Split: the likely culprit alone, else the oldest; then the rest.
+            let pick = match &outcome {
+                jobs::Outcome::Red {
+                    diag,
+                    class,
+                    failed,
+                    ..
+                } => culprit::find(repo, cfg, &links, &main, diag, class, failed)?,
+                _ => None,
+            };
             let why = match &outcome {
                 jobs::Outcome::Red { msg, .. } | jobs::Outcome::EvidenceFailed(msg) => msg.clone(),
                 jobs::Outcome::Green { .. } | jobs::Outcome::Waiting(_) => String::new(),
@@ -291,12 +317,19 @@ fn rounds(
                     )
                     .db()?;
                 if first == 1 {
-                    let data = json!({"members": ids, "tree": last.tree, "reason": why});
+                    let how = pick.as_ref().map(|p| p.how.clone());
+                    let data = json!({"members": ids, "tree": last.tree, "reason": why,
+                        "first": how});
                     events::append_on(c, repo, None, "batch", "split", data)?;
                 }
                 Ok(())
             })?;
             let mut again: Vec<&Member> = links.iter().map(|l| l.m).collect();
+            if let Some(p) = pick {
+                let m = again.remove(p.at);
+                suspect = Some((m.id.clone(), p.how));
+                again.insert(0, m);
+            }
             again.append(&mut todo);
             todo = again;
             solo = true;
@@ -383,10 +416,13 @@ fn rounds(
                 };
                 let row = integrate::rework_red(ait, repo, cfg, &m.id, &msg, &red)?;
                 jobs::charged(repo, &last.tree)?;
+                culprit::answered(repo, &mut suspect, &ids, true)?;
                 rows.push(row);
             }
-            jobs::Outcome::Green { passed } => {
+            jobs::Outcome::Green { passed, flaky } => {
                 cur.green = true;
+                culprit::answered(repo, &mut suspect, &ids, false)?;
+                crate::flaky::bug::after_red(ait, repo, cfg, &flaky)?;
                 crate::outcome::green(repo, &ids, &cand, &last.merge, &main)?;
                 let tips: Vec<(String, String)> = links
                     .iter()
@@ -432,7 +468,7 @@ fn rounds(
 
 /// The chain of at most `max` merges for `round` on `main`. Members that
 /// cannot join get their row in `rows`.
-fn build<'a>(
+pub fn build<'a>(
     ait: &Ait,
     repo: &Repo,
     cfg: &Config,

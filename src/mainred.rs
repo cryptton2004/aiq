@@ -20,6 +20,7 @@ use crate::db;
 use crate::error::Result;
 use crate::events;
 use crate::git;
+use crate::jobs;
 use serde_json::{Value, json};
 
 mod probe;
@@ -88,13 +89,6 @@ pub fn touches(t: &str, paths: &[String]) -> bool {
     })
 }
 
-fn failed_of(repo: &Repo, tree: &str) -> Result<Vec<String>> {
-    let c = db::open()?;
-    Ok(db::gate_get(&c, &repo.project, tree)?
-        .map(|g| g.failed)
-        .unwrap_or_default())
-}
-
 /// Main's tree.
 pub fn tree_of(repo: &Repo, main: &str) -> Result<String> {
     Ok(
@@ -130,7 +124,7 @@ pub fn after_red(
     let failed = if explained {
         Vec::new()
     } else {
-        failed_of(repo, tree)?
+        jobs::failed_of(repo, tree)?
     };
     // A red with no error words matches any other at its step: not compared.
     let silent = sig
@@ -247,6 +241,19 @@ pub fn after_red(
     } else {
         red.tests
     };
+    file(ait, repo, cfg, Some(id), main, &tests).map(Some)
+}
+
+/// Main itself is red in `tests`: files the bug its fix is built from and
+/// pauses integration for everything else. Returns why the rest waits.
+pub fn file(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    met_by: Option<&str>,
+    main: &str,
+    tests: &[String],
+) -> Result<String> {
     let list = tests.join(", ");
     let prefix = cfg.get("bug_prefix", "BUG");
     let bug = ait.call(&[
@@ -278,12 +285,12 @@ pub fn after_red(
     )?;
     events::append(
         repo,
-        Some(id),
+        met_by,
         "main",
         "red",
         json!({"sha": main, "tests": tests, "bug": bug_id}),
     )?;
-    Ok(Some(why(&json!({"tests": tests, "bug": bug_id}))))
+    Ok(why(&json!({"tests": tests, "bug": bug_id})))
 }
 
 fn why(red: &Value) -> String {

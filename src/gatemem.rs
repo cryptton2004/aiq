@@ -416,7 +416,7 @@ pub const PEAK: f64 = 95.0;
 pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<String>> {
     let c = db::open()?;
     let row: Option<(i64, i64)> = rusqlite::OptionalExtension::optional(c.query_row(
-        "SELECT seconds, finished FROM gates WHERE project = ?1 AND tree = ?2",
+        "SELECT seconds, finished FROM gate_runs WHERE project = ?1 AND tree = ?2 ORDER BY id DESC",
         rusqlite::params![project, tree],
         |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get(1)?)),
     ))

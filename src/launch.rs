@@ -305,7 +305,9 @@ pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
         ],
     )
     .db()?;
-    if let Some(m) = crate::machines::place_job(repo, cfg, job)? {
+    let machine = crate::machines::place_job(repo, cfg, job)?;
+    crate::proc::cpu::stamp(repo, cfg, job, machine.as_deref())?;
+    if let Some(m) = machine {
         let c = db::open()?;
         c.execute(
             "UPDATE jobs SET data = json_set(data, '$.machine', ?1) WHERE id = ?2",

@@ -34,13 +34,16 @@ pub fn minute_ms() -> u64 {
 
 pub fn cmd_worker(job: i64) -> Result<Output> {
     let c = db::open()?;
-    let (state, data): (String, String) = c
+    let (state, data, project): (String, String, String) = c
         .query_row(
-            "SELECT state, data FROM jobs WHERE id = ?1",
+            "SELECT state, data, project FROM jobs WHERE id = ?1",
             params![job],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .db()?;
+    if state == "exited" {
+        return crate::recheck::prequeue::worker(&project, job, &data);
+    }
     if state != "starting" {
         return Err(AiqError::new(
             "REFUSED",
@@ -175,7 +178,7 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
         .filter_map(|w| w.as_str().map(str::to_string))
         .collect();
     let dir = PathBuf::from(d["dir"].as_str().unwrap_or("."));
-    let mut c = crate::proc::command(&words, &dir)?;
+    let mut c = crate::proc::cpu::worker(&words, &dir, &d["cpu"])?;
     for pair in d["env"].as_array().into_iter().flatten() {
         if let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) {
             c.env(k, v);

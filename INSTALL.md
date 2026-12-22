@@ -69,6 +69,20 @@ also gets `AIQ_GATE_WAITED_MS` (how long aiq waited for free memory before
 it) and, once past gates were measured, `AIQ_GATE_NEED_MB`: aiq's own wait
 covers the test steps, so the gate needs no memory wait of its own.
 
+Builders and the gate share one PC. aiq runs workers below normal priority
+and the gate at normal, so the gate gets the processor first. It also tells
+each how many cores to use, in `AIQ_CORES`: all of them for the gate, a small
+share for a worker. Most test runners take every core unless told, so pass it
+on: let your scripts use `AIQ_CORES`, and set the variables your tools read in
+`worker_env`, where `{cores}` is the worker's share:
+
+```
+worker_env = DOTNET_PROCESSOR_COUNT={cores} MSBUILDDISABLENODEREUSE=1 UseSharedCompilation=false
+```
+
+The last two keep build servers from being shared: one started by a worker
+keeps its low priority, and would slow a gate that used it.
+
 When a test fails because of a file (a rules or allowlist test that scans
 the whole tree), let its failing line name that file by its path from the
 repository root, with `error:` or `violation` on the line (`new violation:
@@ -114,12 +128,27 @@ Its change still waits for `aiq allow` after its gate. A need that is not
 specific to your project (rechecks, flaky tests, review inputs, gate time)
 is better asked for as an aiq feature than built in the project.
 
+Optionally, set `pregate` to a quick check (a build, the size and lint
+checks; a few minutes at most). aiq runs it on each finished build, merged
+with main, before the review, and sends the build back only when main passes
+the same check (docs/COMMANDS.md, "Pre-queue check").
+
 Optionally, set `recheck` to a command that runs only the tests named in
 `GATE_CITED_TESTS` and writes `passed-tests.txt` / `failed-tests.txt` to
 `GATE_RESULTS_DIR`, as the gate does. aiq then runs it on the rework of an
 issue whose own gate went red, before the review, so a rework that still
 fails goes straight back to its builder instead of costing a review and a
-full gate (docs/COMMANDS.md, "Recheck").
+full gate (docs/COMMANDS.md, "Recheck"). aiq also uses it inside a red gate:
+the failed tests are run again on the spot, so a flaky test blames nobody.
+Once the gate can run only the tests a change can reach, let it read
+`GATE_SCOPE` (`full` or `affected`) and set `gate_scope = affected`: gates
+before merging get much shorter, and aiq runs everything on main after at
+most 10 landings or 3 hours (docs/COMMANDS.md, "Affected-only gates"). Until
+the script reads it, leave this off. With `recheck` set as well, a landed
+change that breaks the full run is taken back by itself (`auto_revert`).
+
+Let the gate write `gate-result.json` as well (the same section shows it),
+and such a gate turns green instead of being run a second time.
 
 Under `aiq run` the gate runs beside the scheduling loop, so workers keep
 starting while it runs. A gate whose processes all sit at zero CPU for
@@ -164,8 +193,7 @@ words with `environment_words` (comma-separated), or have the gate itself
 write the reason to `environment.txt` in `GATE_RESULTS_DIR` when it knows
 the machine failed: that red is not charged and is gated again. Write that
 file only from the gate's own script, never from code a change can edit. Optionally set
-`pregate` to a quick check (a build and a size check) for builders to run
-before they stop, and `test_keys` to a command that prints the test keys
+`test_keys` to a command that prints the test keys
 (as your gate's `passed-tests.txt` writes them) for builders to cite. aiq
 runs it at each submit and refuses any cited test that is not on its list
 (or a whole class of one), so set it: a wrong name then costs seconds, not
@@ -554,6 +582,8 @@ not the one `build.ps1` leaves in this repository.
 | `aiq approve <ID>` | lets an issue be planned and built, even one the ait approvals file does not cover (tooling work waits for it); says what happens next |
 | `aiq allow <ID>` | lets an issue's change to protected paths land, as that change is now |
 | `aiq regate <ID>` | gates again, with no rebuild, an issue a false red gate sent back |
+| `aiq gate-next <ID> [--off]` | gates a reviewed issue before the others, alone (also a button on the Gate page) |
+| `aiq land-now <ID>` | lands a reviewed issue at once without its gate (a hotfix); main's full run follows (also a button on the Gate page) |
 | `aiq unpark <ID>` | integrates again an issue parked because its green gate did not publish (see `AIQ_HOME/logs/run.log` for what `aiq run` saw) |
 | `aiq workers <n>\|off` | caps workers across every project on this PC (also on Project settings, which warns while a project's `workers` is above it) |
 | `aiq start\|submit\|release <ID> --as <s>` | work an issue by hand through the same checks |

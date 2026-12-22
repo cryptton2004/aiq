@@ -106,6 +106,16 @@ listed:
 | `review-wait-reason` | an unclaimed review's `will` in `/work`, and its `STALLED` line, say why it had not started at the last scheduling tick |
 | `flaky-bug` | `flaky_bug_reds`: one P1 bug per known-flaky test that keeps turning the gates of separate changes red (event `flaky-bug` `filed` or `raised`: `test`, `reds`, `days`) |
 | `console-colours` | text output on a terminal is coloured by what a row means: red failed, yellow waits for the owner, green published, plain the rest; `NO_COLOR` turns the colours off, `CLICOLOR_FORCE=1` colours text sent to a pipe or file too, but nothing of a `--json` command; `run.log` never carries colour codes |
+| `gate-cpu-first` | worker engines and the recheck run below normal priority, the gate, holdout and evidence check at normal, on this PC and on agents; `AIQ_CORES` in both; keys `worker_cores` and `worker_env`; a job's data keeps `cpu` (`slots`, `cores`, `env`); `scheduled_task` of `aiq install` sets priority 5 |
+| `gate-rerun` | a red gate's 1 to 20 failed tests are run again with `recheck` on the same tree (key `gate_rerun`); the `gate` event gains `rerun` (`rounds`, `still`, `cleared`, `result`: `green`, `flaky`, `failed`, `undecided`; `why`); the gate gets `AIQ_GATE_RUN` and `AIQ_TREE` and may write `gate-result.json`, without which a passing rerun never turns it green |
+| `pre-queue-check` | aiq runs `pregate` itself on a finished build merged with main, before its review (keys `pregate_run`, `pregate_minutes`, `burn_in`): the build's row is `held` meanwhile and takes no worker slot; its job data keeps `precheck` (`state`, `tip`, `base`, `result`: `passed`, `change fails`, `undecided`; `why`, `log`, `burn_in`); event `build` `prechecked` |
+| `gate-tries` | `gate_tries` red gates charged to an issue since the owner last answered block it for the owner; failed reviews do not count |
+| `batch-culprit` | after a red batch, the member the failure points at is gated alone first: event `batch` `split` keeps `first` (`issue`, `tip`, `by`: `file` or `tests`, `ran`) or null; event `batch` `culprit` (`by`, `right`) once that member's own gate answers |
+| `gate-next` | `aiq gate-next <ID> [--off]` and the actions `gate_next`, `gate_next_off`: that issue is gated before the others, alone; events `gate-next` `on`, `off`, `ended`; the Gate page's first table is "In review", with the button |
+| `gate-scope` | keys `gate_scope` (`full`, `affected`) and `gate_full_paths`; the gate gets `GATE_SCOPE`, and may say in `gate-result.json` what ran (`scope`); `gate` events gain `scope`; aiq.db schema 5 keeps every run (`gate_runs`), and `gates` holds full results only |
+| `full-run` | keys `full_run_landings`, `full_run_hours`; `refs/aiq/verified` is main's newest commit with a full green run; `status` gains `full_run` (`verified`, `pending`, `owed`; null for a project that never needs one); event `main` `verified`; a publish row held for it has `cause: "full-run"` |
+| `auto-revert` | key `auto_revert` (on; acts only on a red full run on main, and needs `recheck`): events `main` `revert-started`, `reverted` (`merge`, `revert`, `tests`), `revert-dropped`, `no-revert` (`reason`), `branch-kept`, `send-back-failed`; the revert commit's trailer `Reverts-Merge: <sha>` names the merge |
+| `land-now` | `aiq land-now <ID>` and the action `land_now`: one reviewed issue lands without its gate; event `owner` `landed-without-gate` (`merge`, `check`, `protected`), publish `by: "land-now"`; a commit `aiq land` publishes with no green gate gets the event `publish` `without-gate` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -204,6 +214,8 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `replay --policy <p>` | `{"policy", "picks": number, "differ": number, "picked", "alternative"}` |
 | `update` | `{"from", "to", "exe", "previous"}`; with `--check`, or when nothing is newer: `{"version", "api", "schema", "exe", "pid", "previous", "latest", "newer"}`; `--rollback` answers like an update |
 | `regate <ID>` | `{"issue", "state": "in_review", "from", "tip"}`; `REFUSED` or `BUSY` saying why not |
+| `gate-next <ID> [--off]` | `{"issue", "gate_next": bool, "ahead": number}` (`ahead`: older marks before it; absent with `--off`); `REFUSED` when it is not in review or in a worker, `NOTHING_TO_DO` when `--off` finds no mark |
+| `land-now <ID>` | `{"issue", "state": "published", "merge", "check": text, "protected": [paths]}` (`closing`: why the tracker could not be told yet); `REFUSED` or `CHECK_FAILED` with the reason, and then nothing landed |
 | `unpark <ID>` | `{"issue", "parked": false}`; `NOTHING_TO_DO` (exit 6) when it is not parked |
 | `marker add` / `marker list` | `{"markers": [{"name", "at_ms"}]}` |
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
@@ -247,7 +259,7 @@ absent or the server's own `http://127.0.0.1:<port>` / `http://localhost:<port>`
 Anything else answers 403. Actions include `marker` (`text`), `answer`,
 `refuse`, `drop`, `allow`, `promote` (`id`, `text`), `approve` (`id`; answers
 like `aiq approve`), `point_noted` (`id`: a point's number), `regate` (`id`; answers
-like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `overrule` (`id`: a triage job's number), `fix_link`, `set`
+like `aiq regate`), `unpark` (`id`; answers like `aiq unpark`), `gate_next` and `gate_next_off` (`id`; answer like `aiq gate-next`), `land_now` (`id`; answers `{"issue", "state": "landing"}` at once, and the Gate page's "In review" row says how it went; `REFUSED` over the LAN), `overrule` (`id`: a triage job's number), `fix_link`, `set`
 (`key`, `value`: text, a number or true/false, `""` going back to the file;
 optional `for_hours`: 4, 24, 72 or 168, or 0 for until reset; answers
 `{"key", "value", "until_ms"}`; any config key aiq knows, family keys
@@ -334,6 +346,29 @@ part of the contract yet.
   `drop` fails, and drops nothing, while that check issue cannot be filed.
   `owner_touches` gains `remarks` and `remarks_per_100` (null when nothing
   was published).
+  Workers run below normal priority and gates at normal, each told its
+  cores in `AIQ_CORES`; new config keys `worker_cores` (0) and `worker_env`
+  (`gate-cpu-first`).
+  A red gate's failed tests are run again before anyone is blamed: new key
+  `gate_rerun` (on, needs `recheck`), `gate` event field `rerun`, and the
+  gate's optional `gate-result.json` (`gate-rerun`).
+  Finished builds are checked with `pregate` by aiq before their review:
+  new keys `pregate_run` (on), `pregate_minutes` (20) and `burn_in` (5),
+  event `build` `prechecked` (`pre-queue-check`). New key `gate_tries` (2):
+  an issue's second charged red gate waits for the owner (`gate-tries`).
+  `batch_max` is 5 by default (was 3); a red batch gates its likely culprit
+  first (`batch-culprit`).
+  New command `aiq gate-next <ID> [--off]` with its actions, and the Gate
+  page's table "In review" (`gate-next`).
+  Affected-only gates before merging, off by default: new keys
+  `gate_scope`, `gate_full_paths`, `full_run_landings` (10) and
+  `full_run_hours` (3), `GATE_SCOPE` for the gate, `scope` in
+  `gate-result.json` and in `gate` events, `full_run` in `status`, event
+  `main` `verified`, publish cause `full-run` (`gate-scope`, `full-run`).
+  New key `auto_revert` (on): the one landed issue that broke a full run is
+  taken back off main (`auto-revert`).
+  New command `aiq land-now <ID>` and action `land_now` (`land-now`).
+  aiq.db schema 5: an older aiq does not open it.
 - **2026-12-21, api 1**: the dashboard shows the scheduler's own
   capacity and reasons (feature `capacity-shown`). The Builders tile's
   value is builds over the slots the project may use now (its `workers`

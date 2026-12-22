@@ -352,7 +352,7 @@ pub fn slow_tests(gates: &[Gev]) -> Vec<Value> {
 }
 
 /// Gate runs, their durations, and flaky tests: a test that failed on a
-/// tree that later passed on the same tree.
+/// tree that later passed on the same tree, or in the same gate's rerun.
 pub fn gates(project: &str, from: i64) -> Result<Value> {
     let runs = gate_events(project, from)?;
     let mut flaky: BTreeMap<String, i64> = BTreeMap::new();
@@ -360,10 +360,18 @@ pub fn gates(project: &str, from: i64) -> Result<Value> {
     let mut green: BTreeSet<String> = BTreeSet::new();
     for g in runs.iter().rev().filter(|g| g.real()) {
         let tree = g.data["tree"].as_str().unwrap_or("").to_string();
+        // Failed and passed again inside one gate (crate::jobs' rerun).
+        for t in crate::jobs::cleared(Some(&g.data["rerun"])) {
+            *flaky.entry(t).or_default() += 1;
+        }
         if g.state == "green" {
             green.insert(tree);
         } else if !tree.is_empty() && green.contains(&tree) {
+            let again = crate::jobs::cleared(Some(&g.data["rerun"]));
             for t in g.data["failed"].as_array().into_iter().flatten() {
+                if again.iter().any(|a| t == a.as_str()) {
+                    continue;
+                }
                 *flaky
                     .entry(t.as_str().unwrap_or("?").to_string())
                     .or_default() += 1;

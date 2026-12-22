@@ -236,7 +236,7 @@ pub fn sample(
         let t = std::time::Instant::now();
         match crate::ait::Ait::new(repo, cfg).map(|a| a.within(limit())) {
             Ok(ait) => {
-                d["waits"] = json!(crate::dispatch::needs_you(&ait, repo).ok());
+                d["waits"] = json!(crate::holds::needs_you(&ait, repo).ok());
                 let ready = crate::offer::build(&ait, repo, cfg, None, false)
                     .ok()
                     .map(|v| v.iter().filter(|i| i["type"] != "review").count());
