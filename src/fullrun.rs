@@ -135,7 +135,8 @@ pub fn barrier(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     if let Some(why) = crate::revert::active(repo)? {
         return Ok(Some(why));
     }
-    if mainred::current(repo)?.is_some() {
+    let fix = crate::envhold::machine(repo)?.is_some_and(|b| !b.is_empty());
+    if fix || mainred::current(repo)?.is_some() {
         return Ok(None);
     }
     let main = publish::main_sha(repo, cfg)?;
@@ -203,7 +204,13 @@ pub fn pass(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         return Ok(None);
     };
     // A red main, or a broken gate environment, has its own checks.
+    let asked = mainred::current(repo)?.is_some() || crate::envhold::machine(repo)?.is_some();
     if mainred::check(ait, repo, cfg, &main)?.is_some() {
+        return Ok(None);
+    }
+    // That check gated this very main in full just now.
+    if asked && jobs::proven(repo, cfg, &mainred::tree_of(repo, &main)?)? {
+        mark(repo, &main)?;
         return Ok(None);
     }
     let last: Value = kept(repo, RETRY)?

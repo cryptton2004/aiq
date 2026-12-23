@@ -1006,7 +1006,12 @@ on the same main), aiq gates main's own tree afresh, never from the
 cache. A red whose failing lines name a file its branch changed is that
 branch's and is never compared.
 
-If main is red and its tree passed a gate before, nothing in the code
+A green gate speaks only for the tests on its passed list: a test it did not
+run (a gate may skip what a change does not touch) is not known to pass on
+main. So a main that fails only tests its green gate had left out is red, not
+"the environment". A gate that lists no passed tests counts by its colour.
+
+If main is red in a way its tree passed before, nothing in the code
 changed, so the gate's environment is broken (a service the tests need is
 down, a disk is full):
 
@@ -1014,14 +1019,20 @@ down, a disk is full):
   "the gate's environment is broken ...");
 - Waits on me shows one gate alarm naming the failure;
 - every integration pass while it lasts gates main again, afresh, at most
-  every 15 minutes, doubling to an hour; the first green lifts the hold
-  and gating resumes by itself.
+  every 15 minutes, doubling to an hour, and at once when main's tree has
+  changed; the first green lifts the hold and gating resumes by itself;
+- when such a try fails the same tests (at most 20) with no sign of machine
+  trouble, main's code may be the cause: the open bug that names a failing
+  test, or a new one as below, may then pass the hold and be gated.
 
 aiq gates main itself when a red looks like main's: a second issue fails the
 same way, or a red would be charged while main's tree has no green gate of
 its own though aiq has published before (someone pushed to main outside
-aiq). The second case costs nothing while only aiq moves main. Either way
-main takes the red only when it fails one of the same tests (or, with no
+aiq), or its green gate left out a test the red failed, which some gate has
+passed and the branch does not touch. The second case costs nothing while
+only aiq moves main. With `recheck` set, and when the gate's own rerun failed
+the tests again, only those tests (at most 20) are run on main first: when
+all pass there the red is the branch's, with no gate of main. Either way main takes the red only when it fails one of the same tests (or, with no
 test named, at the same step with the same error). A main that is green,
 red in another way, or red only on a known flaky test leaves the red with
 its branch, and is not asked again for two hours, unless a later branch
@@ -1037,7 +1048,8 @@ If main is red and its tree never passed:
 - the issue is not charged: it waits in review (`waiting`, "main is
   red (...)"), and so does every other issue;
 - aiq files one ready P0 bug (`<bug_prefix>-...`, "Main is red: <tests>",
-  note `origin: aiq main-red`); the workers build it first, whatever its
+  note `origin: aiq main-red`), whose text asks for `test:<name>` as proof,
+  or takes an open bug that names a failing test; the workers build it first, whatever its
   lane, and it is the only issue integration takes. Until it has a slot,
   the next free slot is kept for it: no review, evidence, planning,
   triage or retro job, rework or new build takes it (row `idle`, "main is
@@ -1045,8 +1057,9 @@ If main is red and its tree never passed:
   stopped;
 - `aiq status` shows `main_red` (`MAIN RED` in text);
 - no gate runs while main has not moved. Once it moves (the bug's fix, or
-  your own commit), main is gated again; green clears it, and a bug still
-  open is dropped as moot.
+  your own commit), main is gated again (afresh when its kept green did not
+  run the red tests); green clears it, and a bug aiq filed that is still
+  open is dropped as moot. That gate also counts as a full run main owes.
 
 A red that names no failed test but whose output says tests did not run
 (`NotExecuted`, `not executed`, `were not run`) is the environment's: it is
@@ -2133,10 +2146,14 @@ worker priority, on the tip merged with current main, in the worktree
 meanwhile (row `held`, `its pre-queue check runs`). `pregate` gets the
 variables `recheck` gets and may write the same result files.
 
-- **It fails, and main passes it:** the build goes back to its builder with
+- **It fails, and main passes it:** main is asked about the failed tests
+  alone, with `recheck` (a test in a file the change adds is the change's
+  own); without `recheck`, or when no test is named, main runs the whole
+  `pregate`. The build goes back to its builder with
   the step, the error and the log's last lines, as a stop. No review or gate
   is spent. Main's own result is kept per main commit.
-- **Main fails it too, the machine failed** (`environment.txt`, or the words
+- **Main fails it too** (aiq knows so already, or `recheck` says so) **or
+  gives no answer, the machine failed** (`environment.txt`, or the words
   a red gate is read by)**, it conflicts with main, or `pregate_minutes` are
   over:** nobody is charged and the build goes on to review.
 - **It passes:** with `recheck` set, the tests that belong to test files the
@@ -2778,6 +2795,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/reconcile.rs` | what git already says about an issue |
 | `src/proof.rs` | the rules an integration reads from ait (pure functions) |
 | `src/mainred.rs` | main red: the bug aiq files, and waiting for its fix |
+| `src/mainred/known.rs` | what is known about single tests on main, and the open bug that names one |
 | `src/mainred/probe.rs` | gating main itself, and what its answers prove |
 | `src/canary.rs` | the gate canary |
 | `src/dispatch.rs` | building ready issues with workers |

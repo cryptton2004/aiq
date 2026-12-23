@@ -11,7 +11,7 @@
 //! - killed after the publish: the `Issue-ID` merge on main is found and the
 //!   issue is closed (reconcile).
 
-mod rerun;
+pub mod rerun;
 pub use rerun::cleared;
 mod runs;
 pub use runs::{Scope, any_green, charged, failed_of, forget, passed_for, proven};

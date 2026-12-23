@@ -202,6 +202,7 @@ fn new(repo: &Repo, cfg: &Config, id: &str, line: &str, tip: &str, show: &Value)
     Ok(json!({
         "state": "waiting", "asked": now_i64(), "tip": tip, "line": line,
         "words": proc::split(line)?, "burn": burn, "issue": id,
+        "recheck": cfg.values.get("recheck").map(|l| proc::split(l)).transpose()?,
         "minutes": cfg.num("pregate_minutes")?,
         "root": repo.root.to_string_lossy(),
         "main": repo.main_ref(cfg),
@@ -388,11 +389,9 @@ fn check(
     {
         return Ok(("undecided", why));
     }
-    // Before anyone is blamed: does main pass the same check?
-    match main_passes(project, &place, p, &main)? {
-        Some(true) => {}
-        Some(false) => return Ok(("undecided", "main fails the same check".into())),
-        None => return Ok(("undecided", "main's own check did not finish".into())),
+    // Before anyone is blamed: does main pass the same?
+    if let Some(why) = main_fails(project, &place, p, &main, &ran, &diag, &merged)? {
+        return Ok(("undecided", why));
     }
     let text = crate::redgate::red_text(&diag, ran.code, &ran.failed, 0);
     let said = text.strip_prefix("gate red").unwrap_or(&text);
@@ -405,6 +404,77 @@ fn check(
             proc::tail(&ran.log, 5).trim()
         ),
     ))
+}
+
+/// Why the failure is not the change's, `None` when main passes what
+/// failed. What aiq already knows of this main comes first; then main is
+/// asked about the failed tests alone (`recheck`), or, when no test is
+/// named, by the whole check.
+fn main_fails(
+    project: &str,
+    place: &Place,
+    p: &Value,
+    main: &str,
+    ran: &Ran,
+    diag: &crate::redgate::Diagnosis,
+    merged: &str,
+) -> Result<Option<String>> {
+    let root = PathBuf::from(p["root"].as_str().unwrap_or("."));
+    let tree = git::ok(&root, &["rev-parse", &format!("{main}^{{tree}}")])?;
+    let known = crate::mainred::known::failing(project, main, tree.trim())?;
+    let is_known = |t: &str| known.iter().any(|k| super::same_test(t, k));
+    let left: Vec<String> = ran
+        .failed
+        .iter()
+        .filter(|t| !is_known(t))
+        .cloned()
+        .collect();
+    if left.is_empty() && !ran.failed.is_empty() {
+        let names = ran.failed.join(", ");
+        return Ok(Some(format!("main is known to fail {names}")));
+    }
+    let step = diag.step.as_deref().unwrap_or("");
+    if left.is_empty() && !step.is_empty() && known.iter().any(|k| k.starts_with(step)) {
+        return Ok(Some(format!("main is known to fail {step}")));
+    }
+    if left.is_empty() || p["recheck"].is_null() {
+        return Ok(match main_passes(project, place, p, main)? {
+            Some(true) => None,
+            Some(false) => Some("main fails the same check".into()),
+            None => Some("main's own check did not finish".into()),
+        });
+    }
+    // Main cannot run a test the change adds: that one is the change's.
+    let added = added(&root, main, merged);
+    if left.iter().any(|t| crate::mainred::touches(t, &added)) {
+        return Ok(None);
+    }
+    gate::checkout(place.wt, main)?;
+    let r = place.run(&p["recheck"], "main", &left)?;
+    let names = left.join(", ");
+    Ok(match super::judge(r.code, &left, &r.passed, &r.failed) {
+        "green" => None,
+        "reproduced" => Some(format!("main fails {names} too")),
+        word => Some(format!("main gave no answer about {names} ({word})")),
+    })
+}
+
+/// The files the change adds.
+fn added(root: &Path, main: &str, merged: &str) -> Vec<String> {
+    let range = format!("{main}..{merged}");
+    let args = [
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--diff-filter=A",
+        &range,
+    ];
+    git::run(root, &args)
+        .ok()
+        .filter(|r| r.ok)
+        .map(|r| git::split_z(&r.stdout))
+        .unwrap_or_default()
 }
 
 /// Whether main passes the check, kept per main commit and command.
@@ -444,22 +514,7 @@ fn burn_in(
     if burn.is_null() {
         return Ok(("passed", "it passed".into()));
     }
-    let range = format!("{}..{merged}", place.main);
-    let added = git::run(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--diff-filter=A",
-            &range,
-        ],
-    )
-    .ok()
-    .filter(|r| r.ok)
-    .map(|r| git::split_z(&r.stdout))
-    .unwrap_or_default();
+    let added = added(root, &place.main, merged);
     let mut tests: Vec<String> = Vec::new();
     for t in cited.iter().chain(&ran.passed) {
         if crate::mainred::touches(t, &added) && !tests.contains(t) {

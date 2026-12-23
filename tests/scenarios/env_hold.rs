@@ -85,3 +85,73 @@ fn tests_that_never_ran_are_not_the_branchs() {
     assert_eq!(row(&o, &id)["cause"], "gate-environment", "{}", o.stdout);
     assert_eq!(t.issue(&id)["issue"]["state"], "in_review");
 }
+
+fn set_kv(t: &T, sql: &str) {
+    rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db"))
+        .unwrap()
+        .execute(sql, [])
+        .unwrap();
+}
+
+/// A project whose main passed `Db.Works`, which now fails everywhere but
+/// where `repaired.txt` is, so that every gate is held; and a waiting issue.
+fn held(name: &str) -> (T, String) {
+    let t = T::tenant(name);
+    std::fs::write(t.ctl(), "passkey Db.Works\n").unwrap();
+    let (a, _) = t.reviewed("First", &[("first.txt", "f\n")], &["test:A.Works"]);
+    assert_eq!(row(&t.aiq_cfg(&["tick"]), &a)["state"], "published");
+    std::fs::write(t.ctl(), "redunless repaired.txt Db.Works\n").unwrap();
+    for n in ["second", "third"] {
+        t.reviewed(n, &[(&format!("{n}.txt"), "x\n")], &["test:B.Works"]);
+        t.aiq_cfg(&["tick"]);
+    }
+    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
+    assert!(needs.contains("environment is broken"), "{needs}");
+    (t, a)
+}
+
+#[test]
+fn a_hold_is_tried_again_as_soon_as_main_changes() {
+    let (t, _) = held("holdmoved");
+    let gates = t.gate_calls().len();
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(t.gate_calls().len(), gates, "the same main waits its time");
+    t.write("repaired.txt", "r\n");
+    t.git(&["add", "repaired.txt"]);
+    t.git(&["commit", "-qm", "repair by hand"]);
+    let main = format!("head={}", t.main_sha());
+    t.aiq_cfg(&["tick"]);
+    assert!(
+        t.gate_calls()[gates].starts_with(&main),
+        "{:?}",
+        t.gate_calls()
+    );
+    let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
+    assert!(!needs.contains("environment is broken"), "{needs}");
+}
+
+#[test]
+fn a_hold_lets_the_fix_for_main_through_once_a_try_shows_no_machine_cause() {
+    let (t, _) = held("holdfix");
+    let bugs = || t.ait_ok(&["list", "--type", "bug", "--all"])["issues"].clone();
+    assert_eq!(bugs().as_array().unwrap().len(), 0);
+    set_kv(
+        &t,
+        "UPDATE kv SET value = json_set(value, '$.next', 0) WHERE key = 'env_broken'",
+    );
+    t.aiq_cfg(&["tick"]);
+    let bug = bugs()[0]["id"].as_str().unwrap().to_string();
+    let body = t.issue(&bug)["issue"]["body"].to_string();
+    assert!(body.contains("test:Db.Works"), "{body}");
+    let sha = t.branch_commit(&format!("task/{bug}"), &[("repaired.txt", "r\n")]);
+    t.submit(&bug, &sha, &["test:Db.Works"]);
+    t.review_passes(&bug);
+    // Another issue is ready too: only the fix is gated.
+    let (other, _) = t.reviewed("Other", &[("other.txt", "o\n")], &["test:O.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &bug)["state"], "published", "{}", o.stdout);
+    assert_eq!(row(&o, &other)["state"], "waiting", "{}", o.stdout);
+    // Main changed, so it is proven at once and the rest goes on.
+    t.tick_until(&[], |_| t.issue(&other)["issue"]["state"] == "done");
+    assert_eq!(bugs().as_array().unwrap().len(), 1);
+}

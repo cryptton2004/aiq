@@ -124,4 +124,5 @@ pub const FEATURES: &[&str] = &[
     "land-now",
     "background-work",
     "command-health",
+    "main-per-test",
 ];

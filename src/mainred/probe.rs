@@ -101,20 +101,25 @@ fn alike(tests: &[String], text: &str, failed: &[String], sig: &str) -> bool {
         || (failed.is_empty() && tests.is_empty() && !sig.is_empty() && text == sig)
 }
 
-/// Whether main's tree has a full green gate on record.
-pub fn was_green(repo: &Repo, tree: &str) -> Result<bool> {
-    let c = db::open()?;
-    Ok(db::gate_get(&c, &repo.project, tree)?.is_some_and(|g| g.result == "green"))
-}
-
-/// Whether main's tree was never asked nor seen green though aiq has
-/// published: aiq publishes only gated trees, so someone else moved main
-/// and may have broken it.
-pub fn unproven(repo: &Repo, tree: &str) -> Result<bool> {
-    if kv(repo, tried::KEY)?["tree"] == tree
-        || was_green(repo, tree)?
-        || jobs::any_green(repo, tree)?
-    {
+/// Whether nothing says that main passes what a red `failed`: its tree was
+/// never asked, and has no green gate though aiq has published (aiq
+/// publishes only gated trees, so someone else moved main and may have
+/// broken it), or a `green` one that skipped a test the change
+/// (`paths`) does not touch.
+pub fn unproven(
+    repo: &Repo,
+    tree: &str,
+    green: Option<&[String]>,
+    failed: &[String],
+    paths: &[String],
+) -> Result<bool> {
+    if kv(repo, tried::KEY)?["tree"] == tree {
+        return Ok(false);
+    }
+    if let Some(green) = green {
+        return super::known::skipped(repo, green, failed, paths);
+    }
+    if jobs::any_green(repo, tree)? {
         return Ok(false);
     }
     let c = db::open()?;
@@ -125,6 +130,25 @@ pub fn unproven(repo: &Repo, tree: &str) -> Result<bool> {
         |r| r.get(0),
     )
     .db()
+}
+
+/// Whether the tests the red of `tree` failed, and failed again on its
+/// rerun, all pass when run alone on `main` (`recheck`).
+pub fn passes(
+    repo: &Repo,
+    cfg: &Config,
+    tree: &str,
+    main: &str,
+    failed: &[String],
+) -> Result<bool> {
+    let fit = !failed.is_empty()
+        && failed.len() <= jobs::rerun::MOST
+        && !failed.iter().any(|t| t.starts_with("holdout"))
+        && cfg.values.contains_key("recheck")
+        && jobs::rerun::kept(repo, tree)? == jobs::rerun::Word::Failed;
+    Ok(fit
+        && crate::batch::culprit::probe(repo, cfg, "main-tests", main, main, failed)?
+            == Some("green"))
 }
 
 /// Whether kv `v` is about `of` (its `key`) and younger than `ms`.

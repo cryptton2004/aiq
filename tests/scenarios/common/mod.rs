@@ -586,6 +586,12 @@ impl T {
         self.git_in(&wt, &["commit", "-q", "-m", &format!("build {id}")]);
         let sha = self.git_in(&wt, &["rev-parse", "HEAD"]);
         self.submit(&id, &sha, evidence);
+        self.review_passes(&id);
+        (id, sha)
+    }
+
+    /// Session r1 reviews the submitted `id` and finds it right.
+    pub fn review_passes(&self, id: &str) {
         let rev = self.ait_ok(&[
             "add",
             "APP",
@@ -593,7 +599,7 @@ impl T {
             "--type",
             "review",
             "--parent",
-            &id,
+            id,
         ])["issue"]["id"]
             .as_str()
             .unwrap()
@@ -611,7 +617,6 @@ impl T {
             "--as",
             "r1",
         ]);
-        (id, sha)
     }
 
     /// Session w1 claims `id`, checks its criteria and submits `sha`.

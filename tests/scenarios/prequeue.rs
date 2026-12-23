@@ -73,6 +73,8 @@ fn a_check_that_fails_on_main_too_or_on_the_machine_blames_nobody() {
         ("premachine", "exit 1\nmachine no database\n"),
     ] {
         let t = tenant(name, "a1.txt", ctl, "");
+        // Main is asked about the failed tests alone, by `recheck`.
+        std::fs::write(t.dir.join("recheck.ctl"), ctl).unwrap();
         let a = t.ready("Door", "it opens");
         done(&t, &a);
         assert_eq!(said(&t, &a), ["undecided"], "{name}");
@@ -83,6 +85,30 @@ fn a_check_that_fails_on_main_too_or_on_the_machine_blames_nobody() {
             .count();
         assert_eq!(builds, 1, "{name}");
     }
+}
+
+#[test]
+fn a_failure_main_is_known_to_have_blames_nobody() {
+    let t = tenant("preknown", "a1.txt", "exit 1\nfail Old.Break\n", "");
+    // Main failed this test when it was last asked; `recheck` alone would
+    // say it passes there.
+    let tree = t.git(&["rev-parse", "main^{tree}"]);
+    t.aiq_cfg(&["status"]);
+    let known = serde_json::json!({"tree": tree, "at": 1, "tests": ["Old.Break"]});
+    rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO kv (project, key, value) VALUES ('demo', 'main_tried', ?1)",
+            [known.to_string()],
+        )
+        .unwrap();
+    let a = t.ready("Door", "it opens");
+    done(&t, &a);
+    let e = t.events(&a, "build", "prechecked");
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0]["result"], "undecided");
+    let why = e[0]["reason"].as_str().unwrap();
+    assert!(why.contains("main is known to fail Old.Break"), "{why}");
 }
 
 #[test]
