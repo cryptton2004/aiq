@@ -245,13 +245,10 @@ fn a_red_mains_repair_landed_without_a_gate_is_gated_once() {
     assert_eq!(of_main, 1, "{gates:?}");
 }
 
-#[test]
-fn a_main_moved_by_hand_answers_for_the_failed_test_alone() {
-    // The branch fails its test again when that is rerun; main passes it in
-    // the rerun's few seconds, so no whole gate of main is spent.
-    let (t, b) = pushed("pushprobe", "redwith second.txt B.Works\n");
+/// Sets `recheck` to a command that follows `ctl`.
+fn with_recheck(t: &T, ctl: &str) {
     let recheck = t.dir.join("recheck.ctl");
-    std::fs::write(&recheck, "redwith second.txt B.Works\n").unwrap();
+    std::fs::write(&recheck, ctl).unwrap();
     let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
     cfg.push_str(&format!(
         "recheck = \"{}\" \"{}\"\n",
@@ -259,8 +256,69 @@ fn a_main_moved_by_hand_answers_for_the_failed_test_alone() {
         recheck.display()
     ));
     std::fs::write(t.cfg(), cfg).unwrap();
+}
+
+#[test]
+fn a_fresh_green_that_leaves_out_the_red_test_does_not_repair_main() {
+    let (t, _) = pushed("stillred", "redwith pushed.txt Docs.AreSigned\n");
+    t.aiq_cfg(&["tick"]);
+    assert!(!t.aiq_cfg(&["status"]).json["main_red"].is_null());
+    with_recheck(&t, "redwith pushed.txt Docs.AreSigned\n");
+    let hand = |f: &str| {
+        t.write(f, "x\n");
+        t.git(&["add", f]);
+        t.git(&["commit", "-qm", "another change by hand"]);
+    };
+    // The gate now skips the test though it is cited: main still fails it.
+    hand("more.txt");
+    std::fs::write(t.ctl(), "nopass\npasskey Cart.Adds\n").unwrap();
+    t.aiq_cfg(&["tick"]);
+    let red = t.aiq_cfg(&["status"]).json["main_red"].to_string();
+    assert!(red.contains("Docs.AreSigned"), "{red}");
+    // It passes there: repaired.
+    hand("fixed.txt");
+    std::fs::write(t.dir.join("recheck.ctl"), "").unwrap();
+    t.aiq_cfg(&["tick"]);
+    assert!(t.aiq_cfg(&["status"]).json["main_red"].is_null());
+}
+
+#[test]
+fn mains_answer_about_one_test_does_not_settle_another() {
+    let t = T::tenant("othertest");
+    std::fs::write(t.ctl(), "passkey Door.Works\npasskey Win.Works\n").unwrap();
+    let (z, _) = t.reviewed("Zero", &[("zero.txt", "z\n")], &["test:Z.Works"]);
+    assert_eq!(row(&t.aiq_cfg(&["tick"]), &z)["state"], "published");
+    std::fs::write(t.ctl(), "").unwrap();
+    let (a, _) = t.reviewed("First", &[("first.txt", "f\n")], &["test:A.Works"]);
+    assert_eq!(row(&t.aiq_cfg(&["tick"]), &a)["state"], "published");
+    // Main is asked about the door and passes it.
+    std::fs::write(t.ctl(), "redwith second.txt Door.Works\n").unwrap();
+    let (b, _) = t.reviewed("Second", &[("second.txt", "s\n")], &["test:B.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let why = row(&o, &b)["reason"].as_str().unwrap_or("").to_string();
+    assert!(
+        why.contains("Door.Works failed, but passes on main"),
+        "{why}"
+    );
+    // The window is another question.
+    std::fs::write(t.ctl(), "exit 1\nfail Win.Works\n").unwrap();
+    let (c, _) = t.reviewed("Third", &[("third.txt", "t\n")], &["test:C.Works"]);
+    let o = t.aiq_cfg(&["tick"]);
+    let why = row(&o, &c)["reason"].as_str().unwrap_or("").to_string();
+    assert!(why.contains("main is red (Win.Works)"), "{}", o.stdout);
+}
+
+#[test]
+fn a_main_moved_by_hand_answers_for_the_failed_test_alone() {
+    // The branch fails its test again when that is rerun; main passes it in
+    // the rerun's few seconds, so no whole gate of main is spent.
+    let (t, b) = pushed("pushprobe", "redwith second.txt B.Works\n");
+    with_recheck(&t, "redwith second.txt B.Works\n");
     let o = t.aiq_cfg(&["tick"]);
     assert_eq!(row(&o, &b)["cause"], "gate-red", "{}", o.stdout);
     let gates = t.gate_calls();
     assert_eq!(gates.len(), 2, "First, Second: {gates:?}");
+    let asked = std::fs::read_to_string(t.dir.join("recheck.ctl.calls")).unwrap();
+    let of_main = format!("head={} cited=B.Works", t.main_sha());
+    assert!(asked.lines().any(|l| l == of_main), "{asked}");
 }

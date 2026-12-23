@@ -114,6 +114,53 @@ pub fn recent(project: &str, from: i64) -> Result<Value> {
     Ok(json!({"runs": runs, "memory_mb_max": most, "tests": tests}))
 }
 
+/// How many of the newest local gates size the headroom a gate needs.
+pub const HISTORY: usize = 10;
+
+/// The free commit (MB) a gate needs to start: the typical drop in free
+/// commit during the last [`HISTORY`] finished gates on this PC, plus the
+/// floor. A gate counts only when [`drop_in`] can measure it and no other
+/// gate on this PC overlapped it. `None` with no such gate yet.
+pub fn need_mb(floor: f64) -> Result<Option<f64>> {
+    let c = db::open()?;
+    let mut st = c
+        .prepare(
+            "SELECT g.started, g.ended, g.state = 'failed' FROM jobs g WHERE g.kind = 'gate' AND g.ended IS NOT NULL
+             AND json_extract(g.data, '$.machine') IS NULL
+             AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.kind = 'gate' AND o.id <> g.id
+                 AND json_extract(o.data, '$.machine') IS NULL
+                 AND o.started < g.ended AND COALESCE(o.ended, g.ended) > g.started)
+             ORDER BY g.id DESC LIMIT ?1",
+        )
+        .db()?;
+    let gates: Vec<(i64, i64, bool)> = st
+        .query_map([HISTORY as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    let (mut drops, mut crashed) = (Vec::new(), None);
+    for (i, (from, to, red)) in gates.into_iter().enumerate() {
+        let mut st = c
+            .prepare(
+                "SELECT at_ms, json_extract(data, '$.commit_free_mb') FROM samples
+                 WHERE project = '*' AND at_ms BETWEEN ?1 AND ?2 ORDER BY at_ms",
+            )
+            .db()?;
+        let free: Vec<(i64, Option<f64>)> = st
+            .query_map([from - BASELINE_MS, to], |r| Ok((r.get(0)?, r.get(1)?)))
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
+        let drop = drop_in(&free, from, to);
+        let out = |(at, f): &(i64, Option<f64>)| *at > from && f.is_some_and(|f| f < floor);
+        if i == 0 && red && free.iter().any(out) {
+            crashed = drop;
+        }
+        drops.extend(drop);
+    }
+    Ok(needed(drops, crashed).map(|d| d + floor))
+}
+
 /// What a gate usually takes, from the `drops` in free commit during past
 /// ones: their median and a quarter more, never above the largest. The
 /// largest alone would do for a PC of aiq's own, but a program outside aiq that grew during one gate would
@@ -122,6 +169,14 @@ pub fn typical(mut drops: Vec<f64>) -> Option<f64> {
     drops.sort_by(f64::total_cmp);
     let most = *drops.last()?;
     drops.get(drops.len() / 2).map(|d| (d * 1.25).min(most))
+}
+
+/// [`typical`], but not less than the newest gate's own drop (`last`) when
+/// that gate was red and ran out of commit: its retry must not start with
+/// less room than what just failed for lack of it.
+pub fn needed(drops: Vec<f64>, last: Option<f64>) -> Option<f64> {
+    let usual = typical(drops)?;
+    Some(last.map_or(usual, |l| l.max(usual)))
 }
 
 #[cfg(test)]
@@ -135,5 +190,9 @@ mod tests {
         assert_eq!(typical(drops), Some(10_000.0));
         assert_eq!(typical(vec![4_000.0]), Some(4_000.0));
         assert_eq!(typical(Vec::new()), None);
+        // Until the gate that crashed at a peak has had its retry.
+        let mut drops = vec![8_000.0; 9];
+        drops.push(23_000.0);
+        assert_eq!(needed(drops, Some(23_000.0)), Some(23_000.0));
     }
 }

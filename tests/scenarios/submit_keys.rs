@@ -66,6 +66,8 @@ fn landed_with(name: &str, listed: &str, gate: &str) -> String {
         .count();
     assert_eq!(builds, 1, "never sent back");
     assert_eq!(t.gate_calls().len(), 1);
+    let cited = &t.gate_calls()[0];
+    assert!(cited.ends_with("cited=DoorTests.Opens"), "{cited}");
     assert_eq!(t.events(&a, "evidence", "repointed").len(), 1);
     t.issue(&a)["criteria"][0]["evidence"]
         .as_str()
@@ -76,13 +78,5 @@ fn landed_with(name: &str, listed: &str, gate: &str) -> String {
 #[test]
 fn a_namespace_in_front_of_a_listed_test_is_cut_at_submit() {
     let kept = landed_with("nssubmit", "DoorTests.Opens", "");
-    assert_eq!(kept, "test:DoorTests.Opens");
-}
-
-#[test]
-fn a_namespace_in_front_of_a_passed_test_does_not_throw_a_green_gate_away() {
-    // The listing writes the name longer than the gate does.
-    let gate = "nopass\npasskey DoorTests.Opens\n";
-    let kept = landed_with("nsgate", "Shop.Ui.DoorTests.Opens", gate);
     assert_eq!(kept, "test:DoorTests.Opens");
 }

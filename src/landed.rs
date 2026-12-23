@@ -42,7 +42,8 @@ pub fn lock_wait(repo: &Repo, wait: Duration) -> Result<Lock> {
 }
 
 /// One pass over the queue, oldest first, under the held lock. Main is
-/// linear, so a held entry holds every entry behind it.
+/// linear, so a held entry holds every entry behind it, but not the repair
+/// a full run waits for: its merge was made on main as it is.
 pub fn drain(repo: &Repo, cfg: &Config, held: &Lock, by: &str) -> Result<Value> {
     finish_pending(repo, cfg)?;
     let mut results = Vec::new();
@@ -56,13 +57,14 @@ pub fn drain(repo: &Repo, cfg: &Config, held: &Lock, by: &str) -> Result<Value> 
     for e in entries {
         let subject = git::subject(&repo.root, &e.sha).unwrap_or_default();
         let mut row = json!({"sha": e.sha, "subject": subject, "ref": e.refname});
-        if let Some(b) = &blocked_by {
+        let repair = owed.is_some() && crate::fullrun::repairs(repo, &e.sha)?;
+        if let Some(b) = blocked_by.as_ref().filter(|_| !repair) {
             row["state"] = json!("behind");
             row["behind"] = json!(b);
             results.push(row);
             continue;
         }
-        if let Some(why) = &owed {
+        if let Some(why) = owed.as_ref().filter(|_| !repair) {
             row["state"] = json!("held");
             row["cause"] = json!("full-run");
             row["reason"] = json!(why);

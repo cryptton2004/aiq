@@ -41,7 +41,9 @@ pub fn holds(key: &str, names: &[String]) -> bool {
 }
 
 /// The listed name `key` means when it only has more namespace in front:
-/// what is left after cutting at a `.` holds, and no other cut does.
+/// what is left after cutting at a `.` holds, and no other cut does. Never
+/// a class when what was cut ends in a listed class: then the key is a
+/// method of that one, which is not there.
 fn cut(key: &str, names: &[String]) -> Option<String> {
     if holds(key, names) {
         return None;
@@ -52,10 +54,17 @@ fn cut(key: &str, names: &[String]) -> Option<String> {
         .match_indices('.')
         .map(|(i, _)| &key[i + 1..])
         .filter(|t| holds(t, names));
-    match (fits.next(), fits.next()) {
-        (Some(one), None) => Some(one.to_string()),
-        _ => None,
-    }
+    let (Some(one), None) = (fits.next(), fits.next()) else {
+        return None;
+    };
+    let listed = names.iter().any(|p| proof::method(p) == proof::method(one));
+    let front = key[..key.len() - one.len()].trim_end_matches('.');
+    let class = front.rsplit('.').next().unwrap_or(front);
+    let of_class = names.iter().any(|p| {
+        let m = proof::method(p).rsplit_once('.').map(|(c, _)| c);
+        m.is_some_and(|c| c.rsplit('.').next() == Some(class))
+    });
+    (listed || !of_class).then(|| one.to_string())
 }
 
 /// The criteria with every key [`cut`] to its listed name, and what
@@ -405,6 +414,10 @@ mod tests {
         ] {
             assert_eq!(cut(k, &n), None, "{k}");
         }
+        // A method that is not there is no class of the same name.
+        let doors = ["Door.Shuts", "Opens.Closes"].map(String::from);
+        assert_eq!(cut("Shop.Door.Opens", &doors), None);
+        assert_eq!(cut("Shop.Opens", &doors).as_deref(), Some("Opens"));
         // Two listed names fit: which one is meant is the builder's to say.
         n.push("Area.CartTests.AddsFees".into());
         assert_eq!(cut("Ns.Area.CartTests", &n), None);

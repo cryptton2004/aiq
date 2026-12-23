@@ -165,6 +165,10 @@ fn by_tests(
             return Ok(Some((i, json!({"by": "tests", "ran": ran}))));
         }
     }
+    // Not one answer: that the last merge is left over says nothing.
+    if !ran.is_empty() && ran.iter().all(|r| r["result"] == "error") {
+        return Ok(None);
+    }
     Ok(Some((links.len() - 1, json!({"by": "tests", "ran": ran}))))
 }
 
@@ -178,6 +182,19 @@ pub fn probe(
     base: &str,
     tests: &[String],
 ) -> Result<Option<&'static str>> {
+    let ran = rerun(repo, cfg, name, commit, base, tests)?;
+    Ok(ran.map(|r| crate::recheck::judge(r.code, tests, &r.passed, &r.failed)))
+}
+
+/// Runs `tests` (`recheck`) on `commit`; `None` when it gave no result.
+pub fn rerun(
+    repo: &Repo,
+    cfg: &Config,
+    name: &str,
+    commit: &str,
+    base: &str,
+    tests: &[String],
+) -> Result<Option<gate::Ran>> {
     let dir = gate::run_dir(repo, name)?;
     let tree = git::ok(&repo.root, &["rev-parse", &format!("{commit}^{{tree}}")])?;
     let env = [
@@ -195,8 +212,7 @@ pub fn probe(
             gate::run(repo, cfg, "recheck", &wt, &dir, &env, &mut |_| Ok(()))?
         }
     };
-    Ok(r.filter(|r| r.code.is_some())
-        .map(|r| crate::recheck::judge(r.code, tests, &r.passed, &r.failed)))
+    Ok(r.filter(|r| r.code.is_some()))
 }
 
 #[cfg(test)]

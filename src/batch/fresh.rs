@@ -9,7 +9,7 @@ use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::now_i64;
 use crate::integrate::{self, Prep};
-use crate::{git, reconcile};
+use crate::reconcile;
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::rc::Rc;
@@ -36,14 +36,31 @@ pub fn drain(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     crate::fullrun::barrier(repo, cfg)
 }
 
-/// Whether what `m` was read from still stands: the same submission and tip.
+/// Whether what `m` was read from still stands: the same submission and
+/// tip, with its reviews done and nothing in ait against it.
 fn stands(repo: &Repo, cfg: &Config, ait: &Ait, m: &Member) -> Result<bool> {
-    let show = ait.show(&m.id)?;
-    let branch = reconcile::task_branch(cfg, &m.id);
-    let tip = git::commit(&repo.root, &format!("refs/heads/{branch}"))?;
-    Ok(show["issue"]["state"] == "in_review"
-        && integrate::submitted(repo, &show)?.as_ref() == Some(&m.auth.sub)
-        && tip.as_deref() == Some(m.auth.tip.as_str()))
+    Ok(integrate::authority(ait, repo, cfg, &m.id)?
+        .is_ok_and(|a| a.sub == m.auth.sub && a.tip == m.auth.tip))
+}
+
+/// Before `m` is judged by a red: false when it does not stand any more;
+/// what was submitted instead then goes first in `todo`.
+pub fn judged(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    m: &Rc<Member>,
+    todo: &mut Vec<Rc<Member>>,
+    rows: &mut Vec<Value>,
+) -> Result<bool> {
+    let mut now = vec![m.clone()];
+    members(ait, repo, cfg, &mut now, rows)?;
+    if now.first().is_some_and(|n| Rc::ptr_eq(n, m)) {
+        return Ok(true);
+    }
+    now.append(todo);
+    *todo = now;
+    Ok(false)
 }
 
 /// `todo` with every member that was submitted again (or left review) read

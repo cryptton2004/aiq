@@ -8,7 +8,7 @@ use crate::ait::Ait;
 use crate::config::Config;
 use crate::error::Result;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 /// The note prefixes the views look for.
@@ -82,6 +82,30 @@ pub fn noted(ait: &Ait, prefixes: &str) -> Result<Option<HashMap<String, Value>>
             .filter_map(|i| Some((i["id"].as_str()?.to_string(), i)))
             .collect(),
     ))
+}
+
+/// The issues with a child that is not dropped, from one call; `None` when
+/// the list is full and may leave one out.
+pub fn parents(ait: &Ait) -> Result<Option<HashSet<String>>> {
+    let most = crate::ait_snap::MOST;
+    let all = ait.call(&["list", "--all", "--limit", &most.to_string()])?["issues"].take();
+    let all = all.as_array().cloned().unwrap_or_default();
+    Ok((all.len() < most).then(|| all.iter().filter_map(parent).collect()))
+}
+
+fn parent(k: &Value) -> Option<String> {
+    let live = k["state"] != "dropped";
+    live.then(|| k["parent"].as_str().map(str::to_string))?
+}
+
+/// Whether `id` is one of `parents`, asked of ait when those are unknown.
+pub fn is_parent(ait: &Ait, parents: Option<&HashSet<String>>, id: &str) -> Result<bool> {
+    if let Some(p) = parents {
+        return Ok(p.contains(id));
+    }
+    Ok(ait.call(&["list", "--parent", id, "--all"])?["issues"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|k| parent(k).is_some())))
 }
 
 /// Whether the issue may have an open question. Notes of the same second

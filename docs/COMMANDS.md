@@ -114,7 +114,7 @@ own config.
 | `review_lane_hold` | `on` (while ait's `wip.in_review` is full, no new build or rework starts and finished builds are held; `off` turns this off) |
 | `needs_you_max` | `5` (owner items at which no new build starts) |
 | `memory_hold` | `85`; while this PC's last two machine samples, both under 3 minutes old, show memory in use at or above this percent, or less free commit than `gate_commit_floor_mb`, no new build, rework or main-red fix starts (`--now` delegations still do; running jobs, reviews and gates carry on). While a gate runs on this PC, the lower of this and `gate_memory_start` applies. Missing or old samples hold nothing. `0` turns it off |
-| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less free commit than `gate_commit_floor_mb`, or less free commit than past gates here used (the median drop in free commit during the last 10 gates on this PC and a quarter more, at most the largest, plus `gate_commit_floor_mb`), but only while aiq's own jobs (of any project, not on an agent) run on this PC, since only they can free memory aiq controls: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom while K of aiq's jobs run on this PC ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. With nothing of aiq's running it starts at once, and after 30 minutes of waiting it starts anyway; either start is an event `gate` `memory-start` saying why. The gate canary waits the same way. While a gate runs on this PC, is starting, waits for headroom, or the gate canary runs, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or free commit under `gate_commit_floor_mb`) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A red, batch or solo, whose failing lines name a Windows crash code (`-1073740791`/`0xC0000409`, `-1073741819`/`0xC0000005`, `-2147024882`/`0x8007000E`: a test process killed for lack of memory) while the samples show such a peak is the machine's too, even when the test has not passed on main (same once-per-tip rule). A batch's red at a peak is split as any red and spends no member's free retry. The wait covers the gate's test steps, which run inside it: a project's gate scripts need no wait of their own. A local gate gets `AIQ_GATE_WAITED_MS` (how long it waited) and `AIQ_GATE_NEED_MB` (the free commit past gates needed) in its environment, its run folder (beside `gate.log`, which is left as the gate wrote it) gets `memory-wait.txt`: `aiq waited N s for memory before this gate (free commit needed X MB, free at start Y MB)`, and its `gate` event keeps `waited_ms` and `memory_mb` (the free commit it used, when the samples tell). `aiq stats` (`gates`) and the Gate page show the last gates' waits and memory use, and each slow test's spread over its last five runs. `0` turns admission and the build wait off |
+| `gate_memory_start` | `75`; a gate that would run on this PC (not one placed on an agent) waits while its last two fresh samples show memory in use at or above this percent, or less free commit than `gate_commit_floor_mb`, or less free commit than past gates here used (the median drop in free commit during the last 10 gates on this PC and a quarter more, at most the largest, plus `gate_commit_floor_mb`; while the newest gate was red and ran under that floor, no less than it used), but only while aiq's own jobs (of any project, not on an agent) run on this PC, since only they can free memory aiq controls: its issues show `waiting` (`memory in use is N% (gate_memory_start = 75); the gate waits for headroom while K of aiq's jobs run on this PC ...` or `N GB of commit free, and gates here have needed M GB ...`), nothing is charged, a batch stays whole, and a cached result still lands. With nothing of aiq's running it starts at once, and after 30 minutes of waiting it starts anyway; either start is an event `gate` `memory-start` saying why. The gate canary waits the same way. While a gate runs on this PC, is starting, waits for headroom, or the gate canary runs, no new build starts (`a gate is running on this PC ...` / `a gate on this PC waits for memory headroom ...`). Only gates with a sample at or just before their start, at least one during the run and no gap over 3 minutes, that overlapped no other gate here, size that need. A red from a single issue's local gate whose samples show a peak from the minute before it started to its end (memory in use 95% or more, or free commit under `gate_commit_floor_mb`) is the machine's, whatever the output says, unless its failure names a file the change touched or a failed test that has not passed on main: not charged, gated again later, once per tip (kept with the pending retry); a second such red on the same tip is charged. A red, batch or solo, whose failing lines name a Windows crash code (`-1073740791`/`0xC0000409`, `-1073741819`/`0xC0000005`, `-2147024882`/`0x8007000E`: a test process killed for lack of memory) while the samples show such a peak is the machine's too, even when the test has not passed on main (same once-per-tip rule). A batch's red at a peak is split as any red and spends no member's free retry. The wait covers the gate's test steps, which run inside it: a project's gate scripts need no wait of their own. A local gate gets `AIQ_GATE_WAITED_MS` (how long it waited) and `AIQ_GATE_NEED_MB` (the free commit past gates needed) in its environment, its run folder (beside `gate.log`, which is left as the gate wrote it) gets `memory-wait.txt`: `aiq waited N s for memory before this gate (free commit needed X MB, free at start Y MB)`, and its `gate` event keeps `waited_ms` and `memory_mb` (the free commit it used, when the samples tell). `aiq stats` (`gates`) and the Gate page show the last gates' waits and memory use, and each slow test's spread over its last five runs. `0` turns admission and the build wait off |
 | `gate_commit_floor_mb` | `2048`; free commit (MB) under which this PC's memory counts as full, whatever the percentage says: gates wait (`gate_memory_start`), builds hold (`memory_hold`) and a single issue's red at such a reading is the machine's. Commit belongs to the PC, so set the same value in every project on it. `0` turns the floor off; the need learned from past gates still applies. Gates on an agent PC are not held by memory |
 | `stop_advice` | none; the advice a builder stopped twice gets when aiq starts it once more in a fresh session instead of asking you (unset: a second stop waits on you) |
 | `stop_retries` | `1` (fresh sessions with `stop_advice` per issue before a stop waits on you; your answer on the issue starts the count again) |
@@ -1030,7 +1030,8 @@ down, a disk is full):
   changed; the first green lifts the hold and gating resumes by itself;
 - when such a try fails the same tests (at most 20) with no sign of machine
   trouble, main's code may be the cause: the open bug that names a failing
-  test, or a new one as below, may then pass the hold and be gated.
+  test, or a new one as below, may then pass the hold, be gated, and land
+  though main owes a full run; nothing else may. Each try decides this anew.
 
 aiq gates main itself when a red looks like main's: a second issue fails the
 same way, or a red would be charged while main's tree has no green gate of
@@ -1043,7 +1044,11 @@ all pass there the red is the branch's, with no gate of main. Either way main ta
 test named, at the same step with the same error). A main that is green,
 red in another way, or red only on a known flaky test leaves the red with
 its branch, and is not asked again for two hours, unless a later branch
-fails what main failed then. When the machine fails during main's gate,
+fails what main failed then, or a test that main's gate left out and nobody
+asked about. A green gate of main that lists its passed tests without one it
+was asked for does not settle that test: with `recheck` set it is run alone
+on main, and main is red when it fails. Without an answer the gate's colour
+counts. When the machine fails during main's gate,
 nobody is charged and main is gated again after 15 minutes; at the third
 time in a row (the first, for a main that passed before) every gate waits,
 with one item on Waits on me, until main can be gated. A repaired main is
@@ -1477,7 +1482,7 @@ workers; nobody needs to be at the PC.
   the same test when cutting that namespace leaves exactly one listed name or
   class: aiq stores the listed name and notes it on the issue. Anything else
   (two that fit, a namespace above a class, a name cut off, another case or
-  separator) goes straight back to the builder before any
+  separator, a method its class does not have) goes straight back to the builder before any
   review or gate: `criterion 2: test:<key> is not a name `test_keys`
   printed; names like it: ...`. The names like it are only shown, never
   applied. A listing that fails, runs out of time or prints nothing
@@ -1485,7 +1490,7 @@ workers; nobody needs to be at the PC.
   and the gate decides. A listing is not run again for the same tip and
   keys: one that failed is tried once more, after 15 minutes, and a command
   that keeps failing is paused (see "Commands that keep failing"). After the gate the same rule holds against its passed
-  list (and, without the cut, for reusing a cached gate): a key that does
+  list (and for reusing a cached gate), with no cut: a key that does
   not hold goes back to the builder (`finish refused [evidence-keys]`),
   not to an evidence job.
 - **Unknown test names, without `test_keys`.** At submit, each cited
@@ -2158,8 +2163,8 @@ meanwhile (row `held`, `its pre-queue check runs`). `pregate` gets the
 variables `recheck` gets and may write the same result files.
 
 - **It fails, and main passes it:** main is asked about the failed tests
-  alone, with `recheck` (a test in a file the change adds is the change's
-  own); without `recheck`, or when no test is named, main runs the whole
+  alone, with `recheck` (a test main does not have, in a file the change
+  adds, is the change's own); without `recheck`, or when no test is named, main runs the whole
   `pregate`. The build goes back to its builder with
   the step, the error and the log's last lines, as a stop. No review or gate
   is spent. Main's own result is kept per main commit.
@@ -2183,7 +2188,7 @@ and why.
 
 `test_keys` and `pregate` are the project's own programs. When `test_keys`
 fails with the same last error line on three issues, or 3 of the last 5
-`pregate` checks run out of time, the command is the cause, not the changes.
+`pregate` checks run out of time, on more than one issue, the command is the cause, not the changes.
 aiq stops running it for 15 minutes, tries it again, and waits twice as long
 after each failed try, at most an hour. Work goes on without it and the gate
 decides. `aiq status` says so (`NEEDS YOU: The project's `test_keys` command

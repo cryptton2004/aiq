@@ -135,8 +135,7 @@ pub fn barrier(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     if let Some(why) = crate::revert::active(repo)? {
         return Ok(Some(why));
     }
-    let fix = crate::envhold::machine(repo)?.is_some_and(|b| !b.is_empty());
-    if fix || mainred::current(repo)?.is_some() {
+    if mainred::current(repo)?.is_some() {
         return Ok(None);
     }
     let main = publish::main_sha(repo, cfg)?;
@@ -144,6 +143,20 @@ pub fn barrier(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         return Ok(None);
     }
     Ok(state(repo, cfg, &main)?.owed.map(|why| held(&why)))
+}
+
+/// Whether `sha` is the merge of the bug a broken-environment hold lets
+/// through: a full run cannot pass before it has landed, so it alone goes
+/// past the barrier.
+pub fn repairs(repo: &Repo, sha: &str) -> Result<bool> {
+    if crate::revert::active(repo)?.is_some() {
+        return Ok(false);
+    }
+    let Some(bug) = crate::envhold::machine(repo)?.filter(|b| !b.is_empty()) else {
+        return Ok(false);
+    };
+    let text = git::ok(&repo.root, &["log", "-1", "--format=%B", sha])?;
+    Ok(crate::proof::issue_id(&text).as_deref() == Some(bug.as_str()))
 }
 
 fn held(why: &str) -> String {

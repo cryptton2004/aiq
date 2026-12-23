@@ -33,7 +33,7 @@ use crate::frame_plan::{Plan, parse};
 use crate::{git, launch, review};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 fn notes(show: &Value) -> Vec<String> {
@@ -124,14 +124,7 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
     // Framed once (by aiq or by hand): its children carry the work. Told
     // from two calls for all of them, not two per issue.
     let noted = crate::overview::noted(ait, NOTED)?.unwrap_or_default();
-    let most = crate::ait_snap::MOST.to_string();
-    let parents: HashSet<String> = ait.call(&["list", "--all", "--limit", &most])?["issues"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|k| k["state"] != "dropped")
-        .filter_map(|k| k["parent"].as_str().map(str::to_string))
-        .collect();
+    let parents = crate::overview::parents(ait)?;
     for issue in &offered {
         if started(&rows) >= slots {
             break;
@@ -140,7 +133,7 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
             continue;
         };
         if !issue["claim"].is_null()
-            || parents.contains(id)
+            || crate::overview::is_parent(ait, parents.as_ref(), id)?
             || noted
                 .get(id)
                 .is_some_and(|i| !i["notes"]["framed into "].is_null())

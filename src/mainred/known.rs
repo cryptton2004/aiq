@@ -71,6 +71,18 @@ pub fn failing(project: &str, main: &str, tree: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Whether `text` holds the name `t` whole, not as a piece of a longer one.
+fn whole(text: &str, t: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(t).any(|(i, _)| {
+        let mut after = text[i + t.len()..].chars();
+        let next = after.next();
+        !text[..i].ends_with(|c| part(c) || c == '.')
+            && !next.is_some_and(part)
+            && !(next == Some('.') && after.next().is_some_and(part))
+    })
+}
+
 /// An open bug that names one of `tests`, so no second one is filed.
 pub fn open_bug(ait: &Ait, cfg: &Config, tests: &[String]) -> Result<Option<String>> {
     /// Bugs whose text is read, newest first, when no title names a test.
@@ -94,7 +106,7 @@ pub fn open_bug(ait: &Ait, cfg: &Config, tests: &[String]) -> Result<Option<Stri
     let names = |text: &str| {
         tests
             .iter()
-            .any(|t| t.contains('.') && !t.contains(' ') && text.contains(t.as_str()))
+            .any(|t| t.contains('.') && !t.contains(' ') && whole(text, t))
     };
     let id = |b: &Value| b["id"].as_str().map(str::to_string);
     if let Some(b) = bugs
@@ -116,6 +128,15 @@ pub fn open_bug(ait: &Ait, cfg: &Config, tests: &[String]) -> Result<Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bug_names_a_test_only_whole() {
+        assert!(whole("Main is red: Door.Opens, Cart.Adds", "Door.Opens"));
+        assert!(whole("Fix test:Door.Opens.", "Door.Opens"));
+        for text in ["Door.OpensSlowly", "Front.Door.Opens", "Door.Opens.Twice"] {
+            assert!(!whole(text, "Door.Opens"), "{text}");
+        }
+    }
 
     #[test]
     fn a_green_speaks_only_for_tests_it_ran() {

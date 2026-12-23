@@ -242,7 +242,8 @@ fn finish(
     events::append_for(project, Some(id), "build", "prechecked", data)?;
     let ran = match result {
         "undecided" if why.starts_with(LATE) => Some(crate::health::Ran::TimedOut),
-        "passed" => Some(crate::health::Ran::Ok),
+        // In time, whatever it said.
+        "passed" | "change fails" => Some(crate::health::Ran::Ok),
         _ => None,
     };
     if let (Some(ran), Some(line)) = (ran, p["line"].as_str()) {
@@ -444,17 +445,18 @@ fn main_fails(
             None => Some("main's own check did not finish".into()),
         });
     }
-    // Main cannot run a test the change adds: that one is the change's.
-    let added = added(&root, main, merged);
-    if left.iter().any(|t| crate::mainred::touches(t, &added)) {
-        return Ok(None);
-    }
     gate::checkout(place.wt, main)?;
     let r = place.run(&p["recheck"], "main", &left)?;
     let names = left.join(", ");
+    let is_new = || {
+        let added = added(&root, main, merged);
+        r.code.is_some() && left.iter().any(|t| crate::mainred::touches(t, &added))
+    };
     Ok(match super::judge(r.code, &left, &r.passed, &r.failed) {
         "green" => None,
         "reproduced" => Some(format!("main fails {names} too")),
+        // Main has no such test and the change adds its file: it is new.
+        "not run" | "error" if is_new() => None,
         word => Some(format!("main gave no answer about {names} ({word})")),
     })
 }

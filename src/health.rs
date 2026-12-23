@@ -76,25 +76,28 @@ fn next(mut r: Value, issue: &str, ran: &Ran, now: i64, minute: i64) -> Value {
             r["last"] = json!(now);
         }
     }
-    // One entry per issue and way of failing, newest last; a run that ran
-    // out of time always counts on its own.
+    // One entry per issue and way of failing, newest last; a run that ended
+    // well or ran out of time always counts on its own.
+    let each = slow || matches!(ran, Ran::Ok);
     let mut runs: Vec<Value> = runs
         .into_iter()
-        .filter(|x| slow || x["slow"] == true || x["issue"] != issue || x["sign"] != sign.as_str())
+        .filter(|x| each || x["slow"] == true || x["issue"] != issue || x["sign"] != sign.as_str())
         .collect();
     runs.push(json!({"issue": issue, "sign": sign, "slow": slow}));
-    let extra = runs.len().saturating_sub(RECENT * 2);
+    let extra = runs.len().saturating_sub(RECENT * 4);
     runs.drain(..extra);
     let same = runs
         .iter()
         .filter(|x| x["sign"] == sign.as_str() && x["slow"] != true)
         .count();
-    let late = runs
-        .iter()
-        .rev()
-        .take(RECENT)
+    let recent = runs.iter().rev().take(RECENT);
+    let late: Vec<&Value> = recent
         .filter(|x| x["slow"] == true)
-        .count();
+        .map(|x| &x["issue"])
+        .collect();
+    // One issue's own hanging test is that issue's.
+    let several = late.iter().any(|i| *i != late[0]);
+    let late = late.len();
     r["runs"] = json!(runs);
     if matches!(ran, Ran::Ok) {
         // Runs in time again: what was only slow is over.
@@ -108,7 +111,7 @@ fn next(mut r: Value, issue: &str, ran: &Ran, now: i64, minute: i64) -> Value {
     if r["first"].is_null() {
         r["first"] = json!(now);
     }
-    if (slow && late >= SLOW) || (!slow && same >= ISSUES) {
+    if (slow && late >= SLOW && several) || (!slow && same >= ISSUES) {
         let n = r["pauses"].as_i64().unwrap_or(0);
         let wait = (PAUSE_MINUTES << n.clamp(0, 4)).min(PAUSE_MOST);
         r["until"] = json!(now + wait * minute);
@@ -238,6 +241,20 @@ mod tests {
         use Ran::{Ok, TimedOut as T};
         let r = run(&[("A", T), ("B", Ok), ("A", T)]);
         assert!(r["alarm"].is_null(), "{r}");
+        // One issue that hangs is no reason to stop checking the others.
+        let one = run(&[("A", T), ("A", T), ("A", T), ("A", T)]);
+        assert!(one["alarm"].is_null(), "{one}");
+        // Runs in time push old late ones out, also of one issue.
+        let old = run(&[
+            ("A", T),
+            ("B", T),
+            ("C", Ok),
+            ("C", Ok),
+            ("C", Ok),
+            ("C", Ok),
+            ("A", T),
+        ]);
+        assert!(old["alarm"].is_null(), "{old}");
         let r = next(r, "C", &T, 3 * M, M);
         assert_eq!(r["until"], 18 * M);
         let r = next(r, "D", &Ok, 20 * M, M);

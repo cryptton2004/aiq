@@ -107,6 +107,11 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
                 started = crate::isolate::started_since(repo, "verify", from)?;
             }
             _ if row.as_ref().is_some_and(|r| r["state"] == "started") => started += 1,
+            // No claim is free: the other reviews would be refused too.
+            _ if row.as_ref().is_some_and(|r| r["state"] == "queued") => {
+                rows.extend(row);
+                break;
+            }
             _ => {}
         }
         rows.extend(row);

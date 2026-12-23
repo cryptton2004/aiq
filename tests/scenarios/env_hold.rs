@@ -131,6 +131,29 @@ fn a_hold_is_tried_again_as_soon_as_main_changes() {
 }
 
 #[test]
+fn a_hold_lets_only_the_fix_past_an_owed_full_run() {
+    let (t, _) = held("holdowed");
+    // A landing without a gate: main owes a full run.
+    let (hot, _) = t.reviewed("Hot", &[("hot.txt", "h\n")], &["test:H.Works"]);
+    let o = t.aiq_cfg(&["land-now", &hot]);
+    assert_eq!(o.json["state"], "published", "{}", o.stdout);
+    t.aiq_cfg(&["tick"]);
+    let bug = t.ait_ok(&["list", "--type", "bug"])["issues"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let main = t.main_sha();
+    let doc = t.branch_commit("doc", &[("doc.md", "d\n")]);
+    let o = t.aiq_cfg(&["land", &doc]);
+    assert_eq!(t.main_sha(), main, "it waits for the run: {}", o.stdout);
+    let sha = t.branch_commit(&format!("task/{bug}"), &[("repaired.txt", "r\n")]);
+    t.submit(&bug, &sha, &["test:Db.Works"]);
+    t.review_passes(&bug);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &bug)["state"], "published", "{}", o.stdout);
+}
+
+#[test]
 fn a_hold_lets_the_fix_for_main_through_once_a_try_shows_no_machine_cause() {
     let (t, _) = held("holdfix");
     let bugs = || t.ait_ok(&["list", "--type", "bug", "--all"])["issues"].clone();

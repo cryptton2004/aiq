@@ -359,11 +359,7 @@ fn rounds(
                 let m = &last.m;
                 // A commit submitted meanwhile is gated instead: this red
                 // says nothing about it.
-                let mut now = vec![m.clone()];
-                fresh::members(ait, repo, cfg, &mut now, rows)?;
-                if !now.first().is_some_and(|n| Rc::ptr_eq(n, m)) {
-                    now.append(&mut todo);
-                    todo = now;
+                if !fresh::judged(ait, repo, cfg, m, &mut todo, rows)? {
                     continue;
                 }
                 // The same tests failed on an earlier real run of this same
@@ -407,6 +403,10 @@ fn rounds(
                     }
                     rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
                     break;
+                }
+                // Main may have been gated for that: minutes, again.
+                if !fresh::judged(ait, repo, cfg, m, &mut todo, rows)? {
+                    continue;
                 }
                 // Main is not to blame, so a flaky test here is a flake.
                 crate::flaky::bug::after_red(ait, repo, cfg, &failed)?;

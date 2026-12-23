@@ -13,7 +13,7 @@ use crate::events::{self, now_i64};
 use serde_json::{Value, json};
 
 /// The hold (kv): `{cause, what, said, unproven, tests, ids, mode, since,
-/// main, n, next, bug}`.
+/// main, n, next, bug, filed}`.
 pub const KEY: &str = "env_broken";
 
 /// The last tracker hold aiq's own check lifted (kv): `{ids, at, n}`.
@@ -218,7 +218,7 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
     let red = match crate::mainred::gate_main(repo, cfg, main, true, &tests)? {
         Ok(None) => {
             lift(repo, "env-ok", data, true)?;
-            crate::mainred::moot(ait, h["bug"].as_str().unwrap_or(""))?;
+            crate::mainred::moot(ait, h["filed"].as_str().unwrap_or(""))?;
             return Ok(None);
         }
         // No room for a gate now: still held, tried on the next pass.
@@ -242,8 +242,12 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
     h["next"] = json!(now_i64() + (WAIT_MS << (n - 1).clamp(0, 2)));
     let same = tests.iter().any(|t| red.tests.contains(t));
     let few = red.tests.len() <= crate::jobs::rerun::MOST;
-    if clean && same && few && h["bug"].as_str().is_none_or(str::is_empty) {
+    // Told anew by each try: a machine that fails again, other tests or a
+    // closed bug end the exception.
+    h["bug"] = json!("");
+    if clean && same && few {
         h["bug"] = json!(crate::mainred::bug(ait, cfg, main, &red.tests)?);
+        h["filed"] = h["bug"].clone();
     }
     let c = db::open()?;
     db::kv_set(&c, &repo.project, KEY, &h.to_string())?;

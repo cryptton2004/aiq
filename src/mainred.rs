@@ -194,7 +194,9 @@ pub fn after_red(
     // Main gated green afresh lately at this commit, or red another way:
     // not gated again for every red that matches (a flaky test would cost a
     // full gate each).
-    if proven::lately(repo, main)? || (!known && tried::lately(repo, &main_tree)?) {
+    if proven::lately(repo, main, &main_tree, &failed, &paths)?
+        || (!known && tried::lately(repo, &main_tree, &failed, &paths)?)
+    {
         return Ok(None);
     }
     if let Some(why) = trouble::waits(repo, &main_tree)? {
@@ -212,7 +214,7 @@ pub fn after_red(
     let red = match gate_main(repo, cfg, main, true, &failed)? {
         Ok(Some(red)) => red,
         Ok(None) => {
-            proven::mark(repo, main)?;
+            proven::mark(repo, main, &failed)?;
             return Ok(None);
         }
         Err(why) => {
@@ -236,7 +238,7 @@ pub fn after_red(
     trouble::clear(repo)?;
     if red.flake() || !red.same(&failed, sig) {
         // It proves nothing about this red.
-        tried::mark(repo, &main_tree, &red)?;
+        tried::mark(repo, &main_tree, &red, &failed)?;
         return Ok(None);
     }
     let both: Vec<String> = failed

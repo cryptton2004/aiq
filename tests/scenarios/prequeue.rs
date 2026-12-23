@@ -88,6 +88,16 @@ fn a_check_that_fails_on_main_too_or_on_the_machine_blames_nobody() {
 }
 
 #[test]
+fn a_new_file_named_like_an_old_test_does_not_make_mains_failure_the_changes() {
+    let ctl = "exit 1\nfail Door.Shuts\n";
+    let t = tenant("prenamed", "Door.md", ctl, "");
+    std::fs::write(t.dir.join("recheck.ctl"), ctl).unwrap();
+    let a = t.ready("Door", "it opens");
+    done(&t, &a);
+    assert_eq!(said(&t, &a), ["undecided"]);
+}
+
+#[test]
 fn a_failure_main_is_known_to_have_blames_nobody() {
     let t = tenant("preknown", "a1.txt", "exit 1\nfail Old.Break\n", "");
     // Main failed this test when it was last asked; `recheck` alone would

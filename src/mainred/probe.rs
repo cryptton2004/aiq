@@ -19,7 +19,7 @@ const SETTLED_MS: i64 = 2 * 3_600_000;
 /// Gates main's own tree (afresh when `fresh`, citing `cited`, the tests
 /// in question); returns its red, `None` when green, or `Err(why)` when
 /// the gate could not run (main's state is then not known: no bug is
-/// filed).
+/// filed). A green that left out a test of `cited` is asked about it.
 pub fn gate_main(
     repo: &Repo,
     cfg: &Config,
@@ -40,7 +40,7 @@ pub fn gate_main(
         fresh,
     };
     Ok(match jobs::gate_tree(repo, cfg, &t)? {
-        jobs::Outcome::Green { .. } => Ok(None),
+        jobs::Outcome::Green { passed, .. } => Ok(left_out(repo, cfg, main, cited, &passed)?),
         jobs::Outcome::Waiting(why) | jobs::Outcome::EvidenceFailed(why) => Err(why),
         jobs::Outcome::Red {
             diag,
@@ -53,6 +53,40 @@ pub fn gate_main(
             class,
         })),
     })
+}
+
+/// Main's gate is green but lists passed tests without some of `cited`:
+/// those are run alone on main (`recheck`), and the ones that fail make it
+/// red. No answer leaves the gate's word: a fix may have renamed or removed
+/// the test, and main would stay red for good.
+fn left_out(
+    repo: &Repo,
+    cfg: &Config,
+    main: &str,
+    cited: &[String],
+    passed: &[String],
+) -> Result<Option<MainRed>> {
+    let out: Vec<String> = cited
+        .iter()
+        .filter(|t| !t.starts_with("holdout"))
+        .filter(|t| !super::known::speaks_for(passed, std::slice::from_ref(t)))
+        .take(jobs::rerun::MOST)
+        .cloned()
+        .collect();
+    if out.is_empty() || !cfg.values.contains_key("recheck") {
+        return Ok(None);
+    }
+    let ran = crate::batch::culprit::rerun(repo, cfg, "main-tests", main, main, &out)?;
+    let failed = ran.map(|r| r.failed).unwrap_or_default();
+    let tests: Vec<String> = out
+        .into_iter()
+        .filter(|t| failed.iter().any(|f| crate::recheck::same_test(t, f)))
+        .collect();
+    Ok((!tests.is_empty()).then(|| MainRed {
+        tests,
+        sig: String::new(),
+        class: Class::Branch,
+    }))
 }
 
 /// Main's own red: its failed tests, its step and error text folded, and
@@ -101,8 +135,40 @@ fn alike(tests: &[String], text: &str, failed: &[String], sig: &str) -> bool {
         || (failed.is_empty() && tests.is_empty() && !sig.is_empty() && text == sig)
 }
 
+/// Whether an answer of main (kv `v`, for `tree`) speaks for what a red
+/// `failed`: the tests it was `asked` about and those its gate passed. One
+/// main's gate left out is not settled by an answer about another.
+fn covers(repo: &Repo, tree: &str, v: &Value, failed: &[String], paths: &[String]) -> Result<bool> {
+    let c = db::open()?;
+    let mut ran = db::gate_get(&c, &repo.project, tree)?.map_or(Vec::new(), |g| g.passed);
+    if ran.is_empty() {
+        return Ok(true);
+    }
+    ran.extend(serde_json::from_value::<Vec<String>>(v["asked"].clone()).unwrap_or_default());
+    Ok(!super::known::skipped(repo, &ran, failed, paths)?)
+}
+
+/// `v` with `asked` added to what the answer kept in `old` was asked for,
+/// when both are about the same `key`.
+fn asking(mut v: Value, old: &Value, key: &str, asked: &[String]) -> Value {
+    let mut all: Vec<String> = if old[key] == v[key] {
+        serde_json::from_value(old["asked"].clone()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    all.extend(
+        asked
+            .iter()
+            .filter(|t| !all.contains(t))
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    v["asked"] = json!(all);
+    v
+}
+
 /// Whether nothing says that main passes what a red `failed`: its tree was
-/// never asked, and has no green gate though aiq has published (aiq
+/// never asked about it, and has no green gate though aiq has published (aiq
 /// publishes only gated trees, so someone else moved main and may have
 /// broken it), or a `green` one that skipped a test the change
 /// (`paths`) does not touch.
@@ -113,8 +179,9 @@ pub fn unproven(
     failed: &[String],
     paths: &[String],
 ) -> Result<bool> {
-    if kv(repo, tried::KEY)?["tree"] == tree {
-        return Ok(false);
+    let last = kv(repo, tried::KEY)?;
+    if last["tree"] == tree {
+        return Ok(!covers(repo, tree, &last, failed, paths)?);
     }
     if let Some(green) = green {
         return super::known::skipped(repo, green, failed, paths);
@@ -156,28 +223,37 @@ fn young(v: &Value, key: &str, of: &str, ms: i64) -> bool {
     v[key] == of && v["at"].as_i64().is_some_and(|at| now_i64() - at < ms)
 }
 
-/// Main's last fresh green gate: kv `{main, at}`.
+/// Main's last fresh green gate: kv `{main, at, asked}`.
 pub mod proven {
     use super::*;
     const KEY: &str = "main_proven_green";
 
-    pub fn lately(repo: &Repo, main: &str) -> Result<bool> {
-        Ok(young(&kv(repo, KEY)?, "main", main, SETTLED_MS))
+    pub fn lately(
+        repo: &Repo,
+        main: &str,
+        tree: &str,
+        failed: &[String],
+        paths: &[String],
+    ) -> Result<bool> {
+        let v = kv(repo, KEY)?;
+        Ok(young(&v, "main", main, SETTLED_MS) && covers(repo, tree, &v, failed, paths)?)
     }
 
-    pub fn mark(repo: &Repo, main: &str) -> Result<()> {
-        set(repo, KEY, &json!({"main": main, "at": now_i64()}))
+    pub fn mark(repo: &Repo, main: &str, asked: &[String]) -> Result<()> {
+        let v = json!({"main": main, "at": now_i64()});
+        set(repo, KEY, &asking(v, &kv(repo, KEY)?, "main", asked))
     }
 }
 
 /// The main tree last red in another way than the red it was asked for,
-/// and how: kv `{tree, at, tests, sig}`.
+/// and how: kv `{tree, at, tests, sig, asked}`.
 pub mod tried {
     use super::*;
     pub const KEY: &str = "main_tried";
 
-    pub fn lately(repo: &Repo, tree: &str) -> Result<bool> {
-        Ok(young(&kv(repo, KEY)?, "tree", tree, SETTLED_MS))
+    pub fn lately(repo: &Repo, tree: &str, failed: &[String], paths: &[String]) -> Result<bool> {
+        let v = kv(repo, KEY)?;
+        Ok(young(&v, "tree", tree, SETTLED_MS) && covers(repo, tree, &v, failed, paths)?)
     }
 
     /// Whether main failed then as this red does.
@@ -189,13 +265,13 @@ pub mod tried {
 
     /// A known flake's red is kept without its tests: it proves nothing
     /// for a later red either.
-    pub fn mark(repo: &Repo, tree: &str, red: &MainRed) -> Result<()> {
+    pub fn mark(repo: &Repo, tree: &str, red: &MainRed, asked: &[String]) -> Result<()> {
         let mut v = json!({"tree": tree, "at": now_i64()});
         if !red.flake() {
             v["tests"] = json!(red.tests);
             v["sig"] = json!(red.sig);
         }
-        set(repo, KEY, &v)
+        set(repo, KEY, &asking(v, &kv(repo, KEY)?, "tree", asked))
     }
 }
 

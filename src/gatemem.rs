@@ -78,48 +78,6 @@ pub fn reads(s: &Sample, floor: f64) -> String {
     t
 }
 
-/// How many of the newest local gates size the headroom a gate needs.
-pub const HISTORY: usize = 10;
-
-/// The free commit (MB) a gate needs to start: the typical drop in free
-/// commit during the last [`HISTORY`] finished gates on this PC, plus the
-/// floor. A gate counts only when [`drop_in`] can measure it and no other
-/// gate on this PC overlapped it. `None` with no such gate yet.
-pub fn need_mb(floor: f64) -> Result<Option<f64>> {
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT g.started, g.ended FROM jobs g WHERE g.kind = 'gate' AND g.ended IS NOT NULL
-             AND json_extract(g.data, '$.machine') IS NULL
-             AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.kind = 'gate' AND o.id <> g.id
-                 AND json_extract(o.data, '$.machine') IS NULL
-                 AND o.started < g.ended AND COALESCE(o.ended, g.ended) > g.started)
-             ORDER BY g.id DESC LIMIT ?1",
-        )
-        .db()?;
-    let gates: Vec<(i64, i64)> = st
-        .query_map([HISTORY as i64], |r| Ok((r.get(0)?, r.get(1)?)))
-        .db()?
-        .collect::<rusqlite::Result<_>>()
-        .db()?;
-    let mut drops = Vec::new();
-    for (from, to) in gates {
-        let mut st = c
-            .prepare(
-                "SELECT at_ms, json_extract(data, '$.commit_free_mb') FROM samples
-                 WHERE project = '*' AND at_ms BETWEEN ?1 AND ?2 ORDER BY at_ms",
-            )
-            .db()?;
-        let free: Vec<(i64, Option<f64>)> = st
-            .query_map([from - BASELINE_MS, to], |r| Ok((r.get(0)?, r.get(1)?)))
-            .db()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .db()?;
-        drops.extend(drop_in(&free, from, to));
-    }
-    Ok(crate::gatewait::typical(drops).map(|d| d + floor))
-}
-
 /// How far before a gate's start its baseline sample may be (ms).
 pub const BASELINE_MS: i64 = 90_000;
 /// The longest gap between samples a measured gate may have (ms).
@@ -331,7 +289,7 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
     let last = last_two()?;
     let now = now_i64();
     let floor = floor_mb(cfg)?;
-    let need = need_mb(floor)?;
+    let need = crate::gatewait::need_mb(floor)?;
     let low = need.filter(|n| short(&last, *n, now));
     let go = |why: Option<Value>, waited_ms: i64| -> Result<Room> {
         // The starting mark goes in before the wait ends, so builds never
