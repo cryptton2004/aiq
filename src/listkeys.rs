@@ -6,8 +6,10 @@
 //! A key holds when it is, exactly: a listed name; a listed name without a
 //! parameterised row's arguments (`C.M` for `C.M(1,"a")`, the way to cite
 //! a row); or a whole class, the part of a listed test before its last
-//! `.`. A key that holds by none of these goes back to its builder with
-//! the names like it, which are only shown, never applied.
+//! `.`. A key with more namespace in front of exactly one of these is the
+//! same test spelt longer: aiq stores the listed name ([`shorten`]). Any
+//! other key goes back to its builder with the names like it, which are
+//! only shown, never applied.
 //!
 //! A criterion whose test key did not hold keeps a test: aiq remembers it,
 //! and a later submit that cites no test there (a commit instead) is
@@ -36,6 +38,64 @@ pub fn holds(key: &str, names: &[String]) -> bool {
             let m = proof::method(p);
             p == key || m == key || m.rsplit_once('.').is_some_and(|(c, _)| c == key)
         })
+}
+
+/// The listed name `key` means when it only has more namespace in front:
+/// what is left after cutting at a `.` holds, and no other cut does.
+fn cut(key: &str, names: &[String]) -> Option<String> {
+    if holds(key, names) {
+        return None;
+    }
+    // A row's arguments may hold dots of their own.
+    let end = key.find('(').unwrap_or(key.len());
+    let mut fits = key[..end]
+        .match_indices('.')
+        .map(|(i, _)| &key[i + 1..])
+        .filter(|t| holds(t, names));
+    match (fits.next(), fits.next()) {
+        (Some(one), None) => Some(one.to_string()),
+        _ => None,
+    }
+}
+
+/// The criteria with every key [`cut`] to its listed name, and what
+/// changed, by criterion.
+pub fn shorten(
+    criteria: &[Value],
+    names: &[String],
+) -> (Vec<Value>, Vec<(String, testkeys::Resolved)>) {
+    let mut out = criteria.to_vec();
+    let mut fixes = Vec::new();
+    for c in &mut out {
+        let mut evidence = c["evidence"].as_str().unwrap_or("").to_string();
+        let mut repointed = Vec::new();
+        // Last key first, so the places of the others stay right.
+        let keys: Vec<(usize, String)> = proof::keys(&evidence, "test")
+            .iter()
+            .map(|k| {
+                (
+                    k.as_ptr() as usize - evidence.as_ptr() as usize,
+                    k.to_string(),
+                )
+            })
+            .collect();
+        for (at, k) in keys.into_iter().rev() {
+            if let Some(short) = cut(&k, names) {
+                evidence.replace_range(at..at + k.len(), &short);
+                repointed.insert(0, (k, short));
+            }
+        }
+        if !repointed.is_empty() {
+            c["evidence"] = json!(evidence);
+            let fix = testkeys::Resolved {
+                evidence,
+                repointed,
+                unheld: Vec::new(),
+            };
+            fixes.push((c["n"].to_string(), fix));
+        }
+    }
+    (out, fixes)
 }
 
 /// The `test:` keys of the criteria that do not hold against `names`,
@@ -148,7 +208,10 @@ pub fn refusal(
     if cited.is_empty() {
         return Ok(None);
     }
-    let print = crate::sha256::hex(format!("{line}\0{tip}\0{}", cited.join("\0")).as_bytes());
+    let print_of = |cited: &[String]| {
+        crate::sha256::hex(format!("{line}\0{tip}\0{}", cited.join("\0")).as_bytes())
+    };
+    let print = print_of(&cited);
     let mark = format!("test_keys_ok:{id}");
     let c = db::open()?;
     if db::kv_get(&c, &repo.project, &mark)?.as_deref() == Some(print.as_str()) {
@@ -218,8 +281,20 @@ pub fn refusal(
         id,
         &crate::health::Ran::Ok,
     )?;
-    let bad = unheld(criteria, &names, "`test_keys` printed");
+    let (criteria, fixes) = shorten(criteria, &names);
+    let bad = unheld(&criteria, &names, "`test_keys` printed");
     if bad.is_empty() {
+        if !fixes.is_empty() {
+            // The builder's claim is still on it: written as that session.
+            let ait = crate::ait::Ait::new(repo, cfg)?;
+            let show = ait.show(id)?;
+            let ait = match show["claim"]["session"].as_str() {
+                Some(who) => ait.as_session(who),
+                None => ait,
+            };
+            crate::batch_finish::repoint(&ait, repo, id, &fixes)?;
+        }
+        let print = print_of(&proof::cited_tests(&criteria));
         db::kv_set(&c, &repo.project, &mark, &print)?;
         return Ok(None);
     }
@@ -308,6 +383,39 @@ mod tests {
         }
         assert!(!holds("Totals.Sum(1,\"a", &n));
         assert!(holds("Totals.Sum(1,\"a.b\")", &n));
+    }
+
+    #[test]
+    fn only_more_namespace_before_one_listed_name_is_cut() {
+        let mut n = names();
+        assert_eq!(cut("Ns.Area.CartTests", &n).as_deref(), Some("CartTests"));
+        assert_eq!(
+            cut("Ns.CartTests.AddsTaxes", &n).as_deref(),
+            Some("CartTests.AddsTaxes")
+        );
+        assert_eq!(
+            cut("Ns.Totals.Sum(1,\"a.b\")", &n).as_deref(),
+            Some("Totals.Sum(1,\"a.b\")")
+        );
+        for k in [
+            "CartTests",
+            "Ns.CartTests.AddsTax",
+            "Other.PriceTests",
+            "Ns-CartTests",
+        ] {
+            assert_eq!(cut(k, &n), None, "{k}");
+        }
+        // Two listed names fit: which one is meant is the builder's to say.
+        n.push("Area.CartTests.AddsFees".into());
+        assert_eq!(cut("Ns.Area.CartTests", &n), None);
+        let crit =
+            [json!({"n": 1, "evidence": "test:X.CartTests.AddsFees, commit:abc test:Y.Totals"})];
+        let (now, fixes) = shorten(&crit, &names());
+        assert_eq!(
+            now[0]["evidence"],
+            "test:CartTests.AddsFees, commit:abc test:Totals"
+        );
+        assert_eq!(fixes[0].1.repointed.len(), 2);
     }
 
     #[test]

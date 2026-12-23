@@ -126,4 +126,5 @@ pub const FEATURES: &[&str] = &[
     "command-health",
     "main-per-test",
     "pass-rereads",
+    "namespace-cut",
 ];

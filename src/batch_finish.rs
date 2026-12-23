@@ -61,10 +61,11 @@ pub fn finish(
             continue;
         }
         // With `test_keys` set, names were checked exactly at submit: no
-        // guessing here, and a key the gate did not pass goes straight back
+        // guessing here beyond namespace in front of one name, and a key the gate did not pass goes straight back
         // to its builder (no evidence job, which could trade a test for a
         // weaker proof).
         if crate::listkeys::command(cfg).is_some() {
+            let (crit, fixes) = crate::listkeys::shorten(&crit, passed);
             let held = crate::listkeys::unheld(&crit, passed, "this gate passed");
             let ns: Vec<String> = held.iter().map(|(n, _)| n.clone()).collect();
             crate::listkeys::remember(repo, id, &ns)?;
@@ -86,6 +87,8 @@ pub fn finish(
                     true,
                 )?);
                 stopped.push(id.clone());
+            } else if !fixes.is_empty() {
+                repoint(ait, repo, id, &fixes)?;
             }
             continue;
         }
@@ -168,7 +171,7 @@ fn stored_differs(evidence: &str, passed: &[String]) -> Option<String> {
 
 /// Writes the re-pointed evidence (`ait criteria --check --force`) and
 /// notes what changed.
-fn repoint(
+pub fn repoint(
     ait: &Ait,
     repo: &Repo,
     id: &str,

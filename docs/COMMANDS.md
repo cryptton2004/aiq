@@ -1472,9 +1472,12 @@ workers; nobody needs to be at the PC.
   test. Each `test:` key must be, exactly, a name it printed, a printed
   name without a parameterised row's arguments (`C.M` for `C.M(1,"a")`,
   which is how to cite a row), or the whole class of one (everything
-  before the test's last `.`: `Ns.C` for `Ns.C.M`). Anything else (a
-  namespace above a class, more namespace than the list, a name cut off,
-  another case or separator) goes straight back to the builder before any
+  before the test's last `.`: `Ns.C` for `Ns.C.M`). A key with more
+  namespace in front (`Shop.Ui.DoorTests` where the list has `DoorTests`) is
+  the same test when cutting that namespace leaves exactly one listed name or
+  class: aiq stores the listed name and notes it on the issue. Anything else
+  (two that fit, a namespace above a class, a name cut off, another case or
+  separator) goes straight back to the builder before any
   review or gate: `criterion 2: test:<key> is not a name `test_keys`
   printed; names like it: ...`. The names like it are only shown, never
   applied. A listing that fails, runs out of time or prints nothing
@@ -1482,7 +1485,7 @@ workers; nobody needs to be at the PC.
   and the gate decides. A listing is not run again for the same tip and
   keys: one that failed is tried once more, after 15 minutes, and a command
   that keeps failing is paused (see "Commands that keep failing"). After the gate the same rule holds against its passed
-  list (and for reusing a cached gate), with no re-point: a key that does
+  list (and, without the cut, for reusing a cached gate): a key that does
   not hold goes back to the builder (`finish refused [evidence-keys]`),
   not to an evidence job.
 - **Unknown test names, without `test_keys`.** At submit, each cited
