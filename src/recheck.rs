@@ -22,6 +22,7 @@
 //!   naming a test, or ran out of time. Both go on to review as before.
 
 pub mod prequeue;
+pub mod tally;
 
 use crate::config::{Config, Repo};
 use crate::error::Result;

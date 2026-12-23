@@ -38,6 +38,7 @@ mod late_refusal;
 mod machine_red;
 mod memo;
 mod outside_push;
+mod passes;
 mod pinned_ait;
 mod prepare;
 mod prequeue;

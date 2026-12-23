@@ -123,4 +123,5 @@ pub const FEATURES: &[&str] = &[
     "auto-revert",
     "land-now",
     "background-work",
+    "command-health",
 ];

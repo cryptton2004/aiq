@@ -97,6 +97,44 @@ fn a_check_that_never_ends_lets_the_work_go_on() {
 }
 
 #[test]
+fn a_check_that_keeps_running_out_of_time_is_skipped_and_said() {
+    let ctl = "failnow Door.Shuts\nsleep 30\n";
+    let t = tenant("prepause", "a1.txt", ctl, "pregate_minutes = 1\n");
+    let env = [("AIQ_TEST_MINUTE_MS", "2000")];
+    for n in 0..4 {
+        std::fs::write(
+            t.dir.join("engine.ctl"),
+            format!(
+                "build write f{n}.txt x\nbuild commit\nbuild check test:Door.Opens\n\
+                 verify verdict pass\n"
+            ),
+        )
+        .unwrap();
+        let id = t.ready(&format!("Door {n}"), "it opens");
+        t.tick_until(&env, |_| !said(&t, &id).is_empty());
+        let e = t.events(&id, "build", "prechecked").remove(0);
+        let why = e["reason"].as_str().unwrap().to_string();
+        assert_eq!(e["result"], "undecided", "{e}");
+        let skipped = why.starts_with("not run: `pregate` keeps failing");
+        assert_eq!(skipped, n == 3, "{n}: {why}");
+        assert_eq!(
+            why.contains("had failed by then: Door.Shuts"),
+            n < 3,
+            "{why}"
+        );
+        t.tick_until(&env, |_| t.issue(&id)["issue"]["state"] == "done");
+    }
+    let n = t.aiq_cfg(&["stats"]).json["projects"][0]["prechecks"].clone();
+    assert_eq!(
+        (&n["runs"], &n["undecided_by"]["time"], &n["skipped"]),
+        (&3.into(), &3.into(), &1.into()),
+        "{n}"
+    );
+    let s = t.aiq_env(&["status"], &env);
+    assert_eq!(s.json["broken_commands"][0]["command"], "pregate");
+}
+
+#[test]
 fn a_new_test_that_fails_now_and_then_goes_back_before_review() {
     let t = tenant("preburn", "tests/Door.cs", "", "");
     // The new test fails its third run, and passes from then on.

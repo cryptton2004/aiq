@@ -130,7 +130,9 @@ pub fn kept_refusal(repo: &Repo, id: &str, criteria: &[Value]) -> Result<Option<
 /// failed, ran out of time or printed nothing (written as a
 /// `test_keys failed` event with its last error line; the gate decides as
 /// without the command). A pass is remembered for the same tip and keys,
-/// so a build held for a full review lane does not list again each tick.
+/// so a build held for a full review lane does not list again each tick; a
+/// failure too, with one more try after `RETRY_MINUTES`, and a command that
+/// fails for several issues is paused (`health`).
 pub fn refusal(
     repo: &Repo,
     cfg: &Config,
@@ -150,6 +152,18 @@ pub fn refusal(
     let mark = format!("test_keys_ok:{id}");
     let c = db::open()?;
     if db::kv_get(&c, &repo.project, &mark)?.as_deref() == Some(print.as_str()) {
+        return Ok(None);
+    }
+    let bad_mark = format!("test_keys_bad:{id}");
+    let bad: Value = db::kv_get(&c, &repo.project, &bad_mark)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .filter(|v: &Value| v["print"] == print.as_str())
+        .unwrap_or(Value::Null);
+    let again = bad["at"].as_i64().unwrap_or(0)
+        + RETRY_MINUTES * i64::try_from(crate::worker::minute_ms()).unwrap_or(60_000);
+    if !bad.is_null() && (bad["tries"].as_u64() >= Some(2) || events::now_i64() < again)
+        || crate::health::paused(&repo.project, "test_keys", line)?.is_some()
+    {
         return Ok(None);
     }
     let minutes = cfg.num("gate_timeout_minutes")?.min(LIST_MINUTES);
@@ -185,15 +199,25 @@ pub fn refusal(
         Ok(_) => None,
     };
     if let Some(why) = failed {
-        events::append(
-            repo,
-            Some(id),
-            "test_keys",
-            "failed",
-            json!({"why": why, "stderr": err}),
-        )?;
+        let said = if err.is_empty() { &why } else { &err };
+        let ran = crate::health::Ran::Failed(said);
+        crate::health::note(&repo.project, "test_keys", line, id, &ran)?;
+        let tries = bad["tries"].as_u64().unwrap_or(0) + 1;
+        let kept = json!({"print": print, "at": events::now_i64(), "tries": tries});
+        db::kv_set(&c, &repo.project, &bad_mark, &kept.to_string())?;
+        if tries == 1 {
+            let data = json!({"why": why, "stderr": err, "tip": tip});
+            events::append(repo, Some(id), "test_keys", "failed", data)?;
+        }
         return Ok(None);
     }
+    crate::health::note(
+        &repo.project,
+        "test_keys",
+        line,
+        id,
+        &crate::health::Ran::Ok,
+    )?;
     let bad = unheld(criteria, &names, "`test_keys` printed");
     if bad.is_empty() {
         db::kv_set(&c, &repo.project, &mark, &print)?;
@@ -211,6 +235,8 @@ pub fn refusal(
 /// The most minutes a listing may take (or the gate's limit, if lower): it
 /// runs at every submit that cites a test.
 const LIST_MINUTES: u64 = 10;
+/// How long a failed listing stands before its one more try.
+const RETRY_MINUTES: i64 = 15;
 
 /// The criteria that cite a test and that a job's lines leave with none.
 pub fn dropped_tests(crit: &[Value], lines: &[(u64, String)]) -> Vec<String> {

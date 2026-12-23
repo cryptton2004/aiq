@@ -603,11 +603,13 @@ One pass, then exit:
    whose job ended without its collector removing it, and a `task-`
    worktree whose issue is done, dropped or released, back in `idea` or
    `planned`, or `blocked` or `decision` with nothing on its branch that
-   main lacks. A done issue whose branch main has loses its folder with
+   main lacks. Which folders these are is read from the issues' states
+   alone; a folder of an issue still in work costs no git or ait call. A
+   done issue whose branch main has loses its folder with
    whatever the build left in it, as after a landing. A branch goes too
    when main has all its commits. A folder with work in it is kept, looked
-   at again at most once an hour, and said again only when the reason
-   changes (a `cleanup kept` event, and a line in `aiq status`). Records
+   at again at most once an hour (at once when its issue's state changes),
+   and said again only when the reason changes (a `cleanup kept` event, and a line in `aiq status`). Records
    of worktree folders that no longer exist are pruned. One tick's sweep
    works on folders for at most 20 seconds; the rest waits for the next.
 3. Workers (when an `engine.<name>` is set; see Workers): finished build
@@ -1457,8 +1459,9 @@ workers; nobody needs to be at the PC.
   printed; names like it: ...`. The names like it are only shown, never
   applied. A listing that fails, runs out of time or prints nothing
   refuses nothing (event `test_keys` `failed`, with its last error line),
-  and the gate decides. A listing that passed is not run again for the
-  same tip and keys. After the gate the same rule holds against its passed
+  and the gate decides. A listing is not run again for the same tip and
+  keys: one that failed is tried once more, after 15 minutes, and a command
+  that keeps failing is paused (see "Commands that keep failing"). After the gate the same rule holds against its passed
   list (and for reusing a cached gate), with no re-point: a key that does
   not hold goes back to the builder (`finish refused [evidence-keys]`),
   not to an evidence job.
@@ -2142,6 +2145,25 @@ variables `recheck` gets and may write the same result files.
 
 The result is kept for the commit and the command, so an unchanged commit is
 not checked twice.
+When it runs out of time, its reason names the tests that had failed by
+then. When 3 of the last 5 checks ran out of time, the next builds skip the
+check (reason `not run: ...`) until it is tried again. `aiq stats`
+(`prechecks`) shows how many ran, passed, were sent back or decided nothing,
+and why.
+
+### Commands that keep failing
+
+`test_keys` and `pregate` are the project's own programs. When `test_keys`
+fails with the same last error line on three issues, or 3 of the last 5
+`pregate` checks run out of time, the command is the cause, not the changes.
+aiq stops running it for 15 minutes, tries it again, and waits twice as long
+after each failed try, at most an hour. Work goes on without it and the gate
+decides. `aiq status` says so (`NEEDS YOU: The project's `test_keys` command
+keeps failing: ...`), Waits on me has a `Broken command` item with the error,
+how often and since when, and the retro gets a line. The item clears when an
+issue the command had failed on passes, when `pregate` is back in time, when
+its line in the config changes, or a day after the last failure. A success on
+another issue only ends the pause.
 
 ### Holdout checks and evidence jobs
 
@@ -2798,6 +2820,8 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/features.rs` | the API version and the features `aiq version` lists |
 | `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |
 | `src/breaker.rs` | the breaker |
+| `src/health.rs` | project commands that keep failing: paused, and shown to the owner |
+| `src/recheck/tally.rs` | how the pre-queue checks went, for `aiq stats` |
 | `src/holds.rs` | why no job or build may start (shared by dispatch and status); the plan usage limit |
 | `src/diagnose.rs` | a red gate's failing step and the lines that explain it |
 | `src/redgate.rs` | whose fault a red gate was |

@@ -86,6 +86,13 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
     for (_, m) in &alarms {
         t.push_str(&format!("NEEDS YOU: {m}\n"));
     }
+    let broken_commands = crate::health::standing(repo, cfg)?;
+    for b in &broken_commands {
+        t.push_str(&format!(
+            "NEEDS YOU: {}\n",
+            b["reason"].as_str().unwrap_or("")
+        ));
+    }
     let stalled = if stalls {
         crate::stalls::lines(repo, cfg)
     } else {
@@ -183,11 +190,13 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             "run": run,
             "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m}))
                 .chain(idle_alarm.iter().map(|m| json!({"kind": "idle", "reason": m})))
+                .chain(broken_commands.iter().map(|b| json!({"kind": "command", "reason": b["reason"]})))
                 .collect::<Vec<_>>(),
             "clean_room": crate::launch::clean_room(repo)?,
             "paused": paused,
             "main_red": main_red,
             "full_run": full_run,
+            "broken_commands": broken_commands,
             "stalled": stalled,
             "idle": idle,
             "warnings": warnings,

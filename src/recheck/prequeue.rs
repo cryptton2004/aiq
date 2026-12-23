@@ -83,8 +83,11 @@ pub fn hold(
     let minute = i64::try_from(crate::worker::minute_ms()).unwrap_or(60_000);
     let end = p["asked"].as_i64().unwrap_or(0) + p["minutes"].as_i64().unwrap_or(20) * minute;
     if p["state"] == "waiting" {
+        if let Some(why) = crate::health::paused(&repo.project, "pregate", line)? {
+            return give_up(repo, job, id, p, &format!("{NOT_RUN}{why}"));
+        }
         if now_i64() > end {
-            return give_up(repo, job, id, p, "no check slot came free in time");
+            return give_up(repo, job, id, p, NO_SLOT);
         }
         if busy()? >= AT_ONCE {
             keep(job, &p)?;
@@ -127,6 +130,13 @@ fn program() -> String {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default()
 }
+
+/// The reason a check that ran out of its time gives, before any detail.
+pub(super) const LATE: &str = "it ran out of time";
+/// The reason of one that never got a slot.
+pub(super) const NO_SLOT: &str = "no check slot came free in time";
+/// How the reason of one aiq did not start begins.
+pub(super) const NOT_RUN: &str = "not run: ";
 
 /// Ends a check aiq gave up on, unless it finished in the meantime: then
 /// the next tick reads its result.
@@ -229,6 +239,14 @@ fn finish(
     let data =
         json!({"job": job, "result": result, "reason": why, "tip": p["tip"], "log": p["log"]});
     events::append_for(project, Some(id), "build", "prechecked", data)?;
+    let ran = match result {
+        "undecided" if why.starts_with(LATE) => Some(crate::health::Ran::TimedOut),
+        "passed" => Some(crate::health::Ran::Ok),
+        _ => None,
+    };
+    if let (Some(ran), Some(line)) = (ran, p["line"].as_str()) {
+        crate::health::note(project, "pregate", line, id, &ran)?;
+    }
     Ok(true)
 }
 
@@ -354,7 +372,12 @@ fn check(
     p["log"] = json!(ran.log.to_string_lossy());
     match ran.code {
         Some(0) => return burn_in(&place, p, root, &cited, &ran, &merged),
-        None => return Ok(("undecided", "it ran out of time".into())),
+        None if ran.failed.is_empty() => return Ok(("undecided", LATE.into())),
+        None => {
+            let failed = ran.failed.join(", ");
+            let why = format!("{LATE}; these tests had failed by then: {failed}");
+            return Ok(("undecided", why));
+        }
         Some(_) => {}
     }
     let diag = crate::redgate::diagnose(&ran.log, Some(&ran.results), &w);
@@ -481,5 +504,13 @@ fn burn_in(
         }
     }
     p["burn_in"] = json!({"tests": tests, "runs": good});
-    Ok(("passed", format!("it passed, new tests {good} times")))
+    let short = if good < runs {
+        "; the time or the command did not allow the rest"
+    } else {
+        ""
+    };
+    Ok((
+        "passed",
+        format!("it passed; its new tests were repeated {good} of {runs} times{short}"),
+    ))
 }

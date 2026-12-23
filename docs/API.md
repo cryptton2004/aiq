@@ -116,6 +116,7 @@ listed:
 | `full-run` | keys `full_run_landings`, `full_run_hours`; `refs/aiq/verified` is main's newest commit with a full green run; `status` gains `full_run` (`verified`, `pending`, `owed`; null for a project that never needs one); event `main` `verified`; a publish row held for it has `cause: "full-run"` |
 | `auto-revert` | key `auto_revert` (on; acts only on a red full run on main, and needs `recheck`): events `main` `revert-started`, `reverted` (`merge`, `revert`, `tests`), `revert-dropped`, `no-revert` (`reason`), `branch-kept`, `send-back-failed`; the revert commit's trailer `Reverts-Merge: <sha>` names the merge |
 | `land-now` | `aiq land-now <ID>` and the action `land_now`: one reviewed issue lands without its gate; event `owner` `landed-without-gate` (`merge`, `check`, `protected`), publish `by: "land-now"`; a commit `aiq land` publishes with no green gate gets the event `publish` `without-gate` |
+| `command-health` | a project's `test_keys` or `pregate` that keeps failing is paused: `status` gains `broken_commands` (`command`, `error`, `count`, `since`, `paused_until`, `reason`) and a `needs_you` row of kind `command`; Waits on me item `Broken command`; `aiq stats` gains `prechecks` (`runs`, `passed`, `failed`, `undecided`, `undecided_by`, `skipped`, `median_min`) |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -313,7 +314,14 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-22, api 1 (latest)**: a build that waits on a command or
+- **2026-12-23, api 1 (latest)**: a project command that keeps failing is
+  paused and shown to the owner (feature `command-health`). The event
+  `test_keys` `failed` is written once per commit and cited tests, and gains
+  `tip`; a listing that failed is tried once more after 15 minutes. A
+  `prechecked` reason may start with `not run: `, names the tests that had
+  failed when the time ran out, and says how many of the `burn_in` runs of
+  the new tests were done.
+- **2026-12-22, api 1**: a build that waits on a command or
   subagent it left in the background gets `stall_tool_minutes` of silence,
   not `stall_minutes`; stopped after that, its reason says `with background
   work still running` (feature `background-work`). An agent PC now uses its

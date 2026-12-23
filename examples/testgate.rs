@@ -4,7 +4,8 @@
 //! It appends one line to `<control-file>.calls`: the commit it ran on and
 //! the cited tests. Then it follows the control file, if present:
 //! `exit N` (the exit code, default 0), `fail <key>` (written to
-//! failed-tests.txt), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
+//! failed-tests.txt), `failnow <key>` (written there at once, before the
+//! next line), `nopass` (pass no cited test), `passkey <key>` (also pass that key), `redif <path>` (exit 1
 //! and fail `<path>` when that file is in the tree it runs on), `redunless
 //! <path> <key>` (exit 1 and fail `<key>` unless that file is in the tree),
 //! `redwith <path> <key>` (exit 1 and fail `<key>` when that file is in the tree), `redtimes <n> <key>`
@@ -112,6 +113,10 @@ fn main() {
         match (w.next(), w.next()) {
             (Some("exit"), Some(n)) => code = n.parse().unwrap_or(1),
             (Some("fail"), Some(k)) => failed.push(k.to_string()),
+            (Some("failnow"), Some(k)) => {
+                let _ = std::fs::create_dir_all(&results);
+                let _ = std::fs::write(results.join("failed-tests.txt"), format!("{k}\n"));
+            }
             (Some("nopass"), _) => pass = false,
             (Some("report"), how) => report = Some(how.unwrap_or("whole").to_string()),
             (Some("passkey"), Some(k)) => extra.push(k.to_string()),

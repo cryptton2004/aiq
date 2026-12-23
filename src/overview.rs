@@ -68,6 +68,33 @@ pub fn get(ait: &Ait) -> Result<Value> {
     fallback(ait)
 }
 
+/// Every open issue with its newest notes that begin with `prefixes`, by id,
+/// from one call; `None` when this ait has no overview.
+pub fn noted(ait: &Ait, prefixes: &str) -> Result<Option<HashMap<String, Value>>> {
+    if !has(ait, "overview") {
+        return Ok(None);
+    }
+    let most = crate::ait_snap::MOST.to_string();
+    let ov = ait.call(&["overview", "--limit", &most, "--notes-match", prefixes])?;
+    let rows = ov["issues"].as_array().cloned().unwrap_or_default();
+    Ok(Some(
+        rows.into_iter()
+            .filter_map(|i| Some((i["id"].as_str()?.to_string(), i)))
+            .collect(),
+    ))
+}
+
+/// Whether the issue may have an open question. Notes of the same second
+/// have no order here, so a tie says yes and the reader looks at the notes.
+pub fn may_ask(i: &Value) -> bool {
+    let at = |k: &str| i["notes"][k]["at"].as_str().map(str::to_string);
+    match (at("question:"), at("answer:")) {
+        (None, _) => false,
+        (_, None) => true,
+        (Some(q), Some(a)) => a <= q,
+    }
+}
+
 /// The issues of the overview in `state`, in ait's order.
 pub fn issues<'a>(ov: &'a Value, state: &'a str) -> impl Iterator<Item = &'a Value> {
     ov["issues"]
@@ -196,5 +223,10 @@ mod tests {
         assert!(open_question(&i("2026-12-01T10:00:00Z", Some("2026-12-01T09:00:00Z"))).is_some());
         assert!(open_question(&i("2026-12-01T10:00:00Z", Some("2026-12-01T10:05:00Z"))).is_none());
         assert!(open_question(&json!({"notes": {}})).is_none());
+        // Asked again in the second of the last answer: looked at, not lost.
+        let same = "2026-12-01T10:00:00Z";
+        assert!(may_ask(&i(same, Some(same))) && may_ask(&i(same, None)));
+        assert!(!may_ask(&i(same, Some("2026-12-01T10:05:00Z"))));
+        assert!(!may_ask(&json!({"notes": {}})));
     }
 }

@@ -131,7 +131,9 @@ gate, workers, and a smoke test.
    candidates, and a repair never swaps a test for weaker proof. Set
    `test_keys` and none of this guessing happens: aiq lists your tests at
    submit and sends back any cited name that is not on the list (or the
-   whole class of one) before a review or gate is spent on it. Even
+   whole class of one) before a review or gate is spent on it. If that
+   command (or your `pregate`) keeps failing, aiq pauses it and tells you
+   instead of blaming the work. Even
    without it, a cited test that no gate ever passed and whose name your
    code never writes goes back at submit. Work no test can prove (a document, a setting, a check
    that already holds) is proven by `file:<path>`, a file the change

@@ -33,6 +33,7 @@ use crate::frame_plan::{Plan, parse};
 use crate::{git, launch, review};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 fn notes(show: &Value) -> Vec<String> {
@@ -61,15 +62,21 @@ pub fn idle_enabled(cfg: &Config) -> bool {
     cfg.on("frame_when_idle")
 }
 
+/// The notes one overview call reads for this module.
+const NOTED: &str = "question:,answer:,framed into ";
+
 /// Ready issues waiting on an answer: framed (or blocked for the owner when
 /// frame jobs are off), up to `slots`.
 pub fn questions(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
+    // One call names the issues with a question; only those are read.
+    let noted = crate::overview::noted(ait, NOTED)?;
     for issue in ait.list("ready")? {
         let Some(id) = issue["id"].as_str() else {
             continue;
         };
-        if !issue["claim"].is_null() {
+        let asks = |m: &HashMap<String, Value>| m.get(id).is_none_or(crate::overview::may_ask);
+        if !issue["claim"].is_null() || !noted.as_ref().is_none_or(asks) {
             continue;
         }
         let show = ait.show(id)?;
@@ -110,14 +117,35 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
     if !idle_enabled(cfg) || slots == 0 {
         return Ok(rows);
     }
-    for issue in &crate::offer::frame(ait, repo, cfg, true)? {
+    let offered = crate::offer::frame(ait, repo, cfg, true)?;
+    if offered.is_empty() {
+        return Ok(rows);
+    }
+    // Framed once (by aiq or by hand): its children carry the work. Told
+    // from two calls for all of them, not two per issue.
+    let noted = crate::overview::noted(ait, NOTED)?.unwrap_or_default();
+    let most = crate::ait_snap::MOST.to_string();
+    let parents: HashSet<String> = ait.call(&["list", "--all", "--limit", &most])?["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|k| k["state"] != "dropped")
+        .filter_map(|k| k["parent"].as_str().map(str::to_string))
+        .collect();
+    for issue in &offered {
         if started(&rows) >= slots {
             break;
         }
         let Some(id) = issue["id"].as_str() else {
             continue;
         };
-        if !issue["claim"].is_null() || crate::tooling::held_idea(ait, repo, cfg, id)? {
+        if !issue["claim"].is_null()
+            || parents.contains(id)
+            || noted
+                .get(id)
+                .is_some_and(|i| !i["notes"]["framed into "].is_null())
+            || crate::tooling::held_idea(ait, repo, cfg, id)?
+        {
             continue;
         }
         let show = ait.show(id)?;
@@ -127,12 +155,7 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
         {
             continue;
         }
-        // Framed once (by aiq or by hand): its children carry the work.
-        if notes(&show).iter().any(|n| n.starts_with("framed into "))
-            || ait.call(&["list", "--parent", id, "--all"])?["issues"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|k| k["state"] != "dropped"))
-        {
+        if notes(&show).iter().any(|n| n.starts_with("framed into ")) {
             continue;
         }
         match launch_one(ait, repo, cfg, &show, "plan") {
