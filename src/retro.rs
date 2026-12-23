@@ -59,7 +59,7 @@ fn published(repo: &Repo, since: i64) -> Result<i64> {
 }
 
 /// The digest a retro reads: computed here, in code, never a raw log.
-fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
+fn digest(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<String> {
     let c = db::open()?;
     let p = repo.project.as_str();
     let mut t = String::new();
@@ -129,6 +129,13 @@ fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
         )
         .db()?;
     let _ = writeln!(t, "- gates: {gates} run, {red} not green, longest {secs} s");
+    for b in crate::health::standing(repo, cfg)? {
+        let _ = writeln!(
+            t,
+            "- broken command: {}",
+            b["reason"].as_str().unwrap_or("")
+        );
+    }
     let blocked = ait.list("blocked")?;
     let _ = writeln!(t, "- blocked now: {}", blocked.len());
     for b in blocked.iter().take(10) {
@@ -229,7 +236,7 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
-        brief(repo, cfg, &digest(ait, repo, since)?, &out)
+        brief(repo, cfg, &digest(ait, repo, cfg, since)?, &out)
             + &crate::skills::section("retro", &pack, &words),
     )?;
     let mut data = json!({

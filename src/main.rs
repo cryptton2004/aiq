@@ -65,6 +65,7 @@ mod gatewait;
 mod git;
 mod glob;
 mod guard;
+mod health;
 mod help;
 mod holds;
 mod home;

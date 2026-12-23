@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 /// More failed tests than this are no flake: nothing is run again.
-const MOST: usize = 20;
+pub const MOST: usize = 20;
 /// Runs a test gets at most, and needs when the change is close to it.
 const ROUNDS: u32 = 3;
 /// The gate's own account of a red run, in `GATE_RESULTS_DIR`.

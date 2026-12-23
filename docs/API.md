@@ -116,6 +116,10 @@ listed:
 | `full-run` | keys `full_run_landings`, `full_run_hours`; `refs/aiq/verified` is main's newest commit with a full green run; `status` gains `full_run` (`verified`, `pending`, `owed`; null for a project that never needs one); event `main` `verified`; a publish row held for it has `cause: "full-run"` |
 | `auto-revert` | key `auto_revert` (on; acts only on a red full run on main, and needs `recheck`): events `main` `revert-started`, `reverted` (`merge`, `revert`, `tests`), `revert-dropped`, `no-revert` (`reason`), `branch-kept`, `send-back-failed`; the revert commit's trailer `Reverts-Merge: <sha>` names the merge |
 | `land-now` | `aiq land-now <ID>` and the action `land_now`: one reviewed issue lands without its gate; event `owner` `landed-without-gate` (`merge`, `check`, `protected`), publish `by: "land-now"`; a commit `aiq land` publishes with no green gate gets the event `publish` `without-gate` |
+| `command-health` | a project's `test_keys` or `pregate` that keeps failing is paused: `status` gains `broken_commands` (`command`, `error`, `count`, `since`, `paused_until`, `reason`) and a `needs_you` row of kind `command`; Waits on me item `Broken command`; `aiq stats` gains `prechecks` (`runs`, `passed`, `failed`, `undecided`, `undecided_by`, `skipped`, `median_min`) |
+| `main-per-test` | a green gate of main counts only for the tests it ran: main failing others is `main_red`, not a broken environment; a broken-environment hold tries again when main changes, and its `waiting` reason names the one issue that may be gated (`only <ID> may be gated`); a pre-queue check asks main about the failed tests alone |
+| `pass-rereads` | between the gates of one integration pass the publish queue is drained and every member read again; the healthy members of a green batch that another one stopped are gated again in the same pass; a member with an uncharged red of its own is gated alone; ait's claim limit holds no finished work, and a review it refuses is a `queued` row |
+| `namespace-cut` | with `test_keys`, a cited name that only has more namespace in front of exactly one listed test or class is stored as the listed name at submit: event `evidence` `repointed`, `by` `aiq` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -313,7 +317,24 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-22, api 1 (latest)**: a build that waits on a command or
+- **2026-12-23, api 1 (latest)**: a project command that keeps failing is
+  paused and shown to the owner (feature `command-health`). The event
+  `test_keys` `failed` is written once per commit and cited tests, and gains
+  `tip`; a listing that failed is tried once more after 15 minutes. A
+  `prechecked` reason may start with `not run: `, names the tests that had
+  failed when the time ran out, and says how many of the `burn_in` runs of
+  the new tests were done.
+  Blame on main is decided per test (feature `main-per-test`). A main-red
+  bug may be an open one that already named the test; only a bug with the
+  note `origin: aiq main-red` is dropped when main is green again.
+  With `test_keys`, extra namespace in front of one listed test no longer
+  sends work back (feature `namespace-cut`).
+  Finished work moves on within one pass (feature `pass-rereads`). The
+  `first` of a `split` event may come from a sample of one failed test per
+  class. The free commit a gate is said to need is the median of past gates
+  and a quarter more, at most the largest, and no less than the newest gate
+  used when that one was red and ran out of commit.
+- **2026-12-22, api 1**: a build that waits on a command or
   subagent it left in the background gets `stall_tool_minutes` of silence,
   not `stall_minutes`; stopped after that, its reason says `with background
   work still running` (feature `background-work`). An agent PC now uses its

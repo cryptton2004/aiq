@@ -83,8 +83,11 @@ pub fn hold(
     let minute = i64::try_from(crate::worker::minute_ms()).unwrap_or(60_000);
     let end = p["asked"].as_i64().unwrap_or(0) + p["minutes"].as_i64().unwrap_or(20) * minute;
     if p["state"] == "waiting" {
+        if let Some(why) = crate::health::paused(&repo.project, "pregate", line)? {
+            return give_up(repo, job, id, p, &format!("{NOT_RUN}{why}"));
+        }
         if now_i64() > end {
-            return give_up(repo, job, id, p, "no check slot came free in time");
+            return give_up(repo, job, id, p, NO_SLOT);
         }
         if busy()? >= AT_ONCE {
             keep(job, &p)?;
@@ -127,6 +130,13 @@ fn program() -> String {
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default()
 }
+
+/// The reason a check that ran out of its time gives, before any detail.
+pub(super) const LATE: &str = "it ran out of time";
+/// The reason of one that never got a slot.
+pub(super) const NO_SLOT: &str = "no check slot came free in time";
+/// How the reason of one aiq did not start begins.
+pub(super) const NOT_RUN: &str = "not run: ";
 
 /// Ends a check aiq gave up on, unless it finished in the meantime: then
 /// the next tick reads its result.
@@ -192,6 +202,7 @@ fn new(repo: &Repo, cfg: &Config, id: &str, line: &str, tip: &str, show: &Value)
     Ok(json!({
         "state": "waiting", "asked": now_i64(), "tip": tip, "line": line,
         "words": proc::split(line)?, "burn": burn, "issue": id,
+        "recheck": cfg.values.get("recheck").map(|l| proc::split(l)).transpose()?,
         "minutes": cfg.num("pregate_minutes")?,
         "root": repo.root.to_string_lossy(),
         "main": repo.main_ref(cfg),
@@ -229,6 +240,15 @@ fn finish(
     let data =
         json!({"job": job, "result": result, "reason": why, "tip": p["tip"], "log": p["log"]});
     events::append_for(project, Some(id), "build", "prechecked", data)?;
+    let ran = match result {
+        "undecided" if why.starts_with(LATE) => Some(crate::health::Ran::TimedOut),
+        // In time, whatever it said.
+        "passed" | "change fails" => Some(crate::health::Ran::Ok),
+        _ => None,
+    };
+    if let (Some(ran), Some(line)) = (ran, p["line"].as_str()) {
+        crate::health::note(project, "pregate", line, id, &ran)?;
+    }
     Ok(true)
 }
 
@@ -354,7 +374,12 @@ fn check(
     p["log"] = json!(ran.log.to_string_lossy());
     match ran.code {
         Some(0) => return burn_in(&place, p, root, &cited, &ran, &merged),
-        None => return Ok(("undecided", "it ran out of time".into())),
+        None if ran.failed.is_empty() => return Ok(("undecided", LATE.into())),
+        None => {
+            let failed = ran.failed.join(", ");
+            let why = format!("{LATE}; these tests had failed by then: {failed}");
+            return Ok(("undecided", why));
+        }
         Some(_) => {}
     }
     let diag = crate::redgate::diagnose(&ran.log, Some(&ran.results), &w);
@@ -365,11 +390,9 @@ fn check(
     {
         return Ok(("undecided", why));
     }
-    // Before anyone is blamed: does main pass the same check?
-    match main_passes(project, &place, p, &main)? {
-        Some(true) => {}
-        Some(false) => return Ok(("undecided", "main fails the same check".into())),
-        None => return Ok(("undecided", "main's own check did not finish".into())),
+    // Before anyone is blamed: does main pass the same?
+    if let Some(why) = main_fails(project, &place, p, &main, &ran, &diag, &merged)? {
+        return Ok(("undecided", why));
     }
     let text = crate::redgate::red_text(&diag, ran.code, &ran.failed, 0);
     let said = text.strip_prefix("gate red").unwrap_or(&text);
@@ -382,6 +405,78 @@ fn check(
             proc::tail(&ran.log, 5).trim()
         ),
     ))
+}
+
+/// Why the failure is not the change's, `None` when main passes what
+/// failed. What aiq already knows of this main comes first; then main is
+/// asked about the failed tests alone (`recheck`), or, when no test is
+/// named, by the whole check.
+fn main_fails(
+    project: &str,
+    place: &Place,
+    p: &Value,
+    main: &str,
+    ran: &Ran,
+    diag: &crate::redgate::Diagnosis,
+    merged: &str,
+) -> Result<Option<String>> {
+    let root = PathBuf::from(p["root"].as_str().unwrap_or("."));
+    let tree = git::ok(&root, &["rev-parse", &format!("{main}^{{tree}}")])?;
+    let known = crate::mainred::known::failing(project, main, tree.trim())?;
+    let is_known = |t: &str| known.iter().any(|k| super::same_test(t, k));
+    let left: Vec<String> = ran
+        .failed
+        .iter()
+        .filter(|t| !is_known(t))
+        .cloned()
+        .collect();
+    if left.is_empty() && !ran.failed.is_empty() {
+        let names = ran.failed.join(", ");
+        return Ok(Some(format!("main is known to fail {names}")));
+    }
+    let step = diag.step.as_deref().unwrap_or("");
+    if left.is_empty() && !step.is_empty() && known.iter().any(|k| k.starts_with(step)) {
+        return Ok(Some(format!("main is known to fail {step}")));
+    }
+    if left.is_empty() || p["recheck"].is_null() {
+        return Ok(match main_passes(project, place, p, main)? {
+            Some(true) => None,
+            Some(false) => Some("main fails the same check".into()),
+            None => Some("main's own check did not finish".into()),
+        });
+    }
+    gate::checkout(place.wt, main)?;
+    let r = place.run(&p["recheck"], "main", &left)?;
+    let names = left.join(", ");
+    let is_new = || {
+        let added = added(&root, main, merged);
+        r.code.is_some() && left.iter().any(|t| crate::mainred::touches(t, &added))
+    };
+    Ok(match super::judge(r.code, &left, &r.passed, &r.failed) {
+        "green" => None,
+        "reproduced" => Some(format!("main fails {names} too")),
+        // Main has no such test and the change adds its file: it is new.
+        "not run" | "error" if is_new() => None,
+        word => Some(format!("main gave no answer about {names} ({word})")),
+    })
+}
+
+/// The files the change adds.
+fn added(root: &Path, main: &str, merged: &str) -> Vec<String> {
+    let range = format!("{main}..{merged}");
+    let args = [
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--diff-filter=A",
+        &range,
+    ];
+    git::run(root, &args)
+        .ok()
+        .filter(|r| r.ok)
+        .map(|r| git::split_z(&r.stdout))
+        .unwrap_or_default()
 }
 
 /// Whether main passes the check, kept per main commit and command.
@@ -421,22 +516,7 @@ fn burn_in(
     if burn.is_null() {
         return Ok(("passed", "it passed".into()));
     }
-    let range = format!("{}..{merged}", place.main);
-    let added = git::run(
-        root,
-        &[
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--diff-filter=A",
-            &range,
-        ],
-    )
-    .ok()
-    .filter(|r| r.ok)
-    .map(|r| git::split_z(&r.stdout))
-    .unwrap_or_default();
+    let added = added(root, &place.main, merged);
     let mut tests: Vec<String> = Vec::new();
     for t in cited.iter().chain(&ran.passed) {
         if crate::mainred::touches(t, &added) && !tests.contains(t) {
@@ -481,5 +561,13 @@ fn burn_in(
         }
     }
     p["burn_in"] = json!({"tests": tests, "runs": good});
-    Ok(("passed", format!("it passed, new tests {good} times")))
+    let short = if good < runs {
+        "; the time or the command did not allow the rest"
+    } else {
+        ""
+    };
+    Ok((
+        "passed",
+        format!("it passed; its new tests were repeated {good} of {runs} times{short}"),
+    ))
 }

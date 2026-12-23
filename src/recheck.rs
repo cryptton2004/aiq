@@ -22,6 +22,7 @@
 //!   naming a test, or ran out of time. Both go on to review as before.
 
 pub mod prequeue;
+pub mod tally;
 
 use crate::config::{Config, Repo};
 use crate::error::Result;
@@ -172,8 +173,15 @@ fn attempt(s: &Value, cpu: &Value, root: &Path, wt: &Path) -> Result<Value> {
     )
 }
 
+/// Whether `reported` is the test `named`: evidence may spell the class path
+/// shorter, but another row of a parameterised test is another test.
 pub fn same_test(named: &str, reported: &str) -> bool {
-    named == reported || proof::test_refusal(named, &[reported.to_string()]).is_none()
+    let row = |t: &str| t.find('(').map(|i| t[i..].to_string());
+    let rows = match (row(named), row(reported)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    };
+    named == reported || (rows && proof::test_refusal(named, &[reported.to_string()]).is_none())
 }
 
 /// `reproduced`, `green`, `not run` or `error`, from the exit code and
@@ -187,9 +195,9 @@ pub fn judge(
     if tests.iter().any(|t| failed.iter().any(|f| same_test(t, f))) {
         "reproduced"
     } else if code == Some(0)
-        && tests
-            .iter()
-            .all(|t| proof::test_refusal(t, passed).is_none())
+        && tests.iter().all(|t| {
+            proof::test_refusal(t, passed).is_none() && passed.iter().any(|p| same_test(t, p))
+        })
     {
         "green"
     } else if code == Some(0) {
@@ -245,6 +253,11 @@ mod tests {
         assert_eq!(judge(Some(0), &named, &t(&["Other.Test"]), &[]), "not run");
         assert_eq!(judge(Some(1), &named, &[], &[]), "error");
         assert_eq!(judge(None, &named, &[], &[]), "error");
+        // One row of a parameterised test says nothing about another.
+        let (one, two) = (t(&["Cart.Total(1)"]), t(&["Cart.Total(2)"]));
+        assert_eq!(judge(Some(0), &two, &one, &[]), "not run");
+        assert_eq!(judge(Some(1), &two, &[], &one), "error");
+        assert_eq!(judge(Some(0), &two, &t(&["Cart.Total"]), &[]), "green");
         let d = json!({"recheck_result": {"outcome": "reproduced",
             "still_failing": ["Demo.Cart.Adds"], "log": "x.log", "tail": "FAIL"}});
         let why = reproduced(&d).unwrap();

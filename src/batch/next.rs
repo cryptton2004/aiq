@@ -14,6 +14,7 @@ use crate::integrate::{self, Prep};
 use crate::output::Output;
 use rusqlite::params;
 use serde_json::{Value, json};
+use std::rc::Rc;
 
 const MARK: &str = "gate_next:";
 const STREAK: &str = "gate_next_in_a_row";
@@ -67,9 +68,9 @@ fn unmark(repo: &Repo, id: &str, to: &str, why: &str) -> Result<bool> {
 
 /// Puts the round's first issue at the front of `todo`: the oldest mark, or
 /// an ordinary one when marked gates had their turns. Returns the marks.
-pub fn order(repo: &Repo, todo: &mut Vec<&Member>) -> Result<Vec<String>> {
+pub fn order(repo: &Repo, todo: &mut Vec<Rc<Member>>) -> Result<Vec<String>> {
     let marks = marks(repo)?;
-    let marked = |m: &&Member| marks.contains(&m.id);
+    let marked = |m: &Rc<Member>| marks.contains(&m.id);
     if marks.is_empty() || !todo.iter().any(marked) {
         return Ok(marks);
     }
@@ -114,10 +115,10 @@ pub fn overtaken(
     ait: &Ait,
     repo: &Repo,
     cfg: &Config,
-    members: &[Member],
+    members: &[String],
 ) -> Result<Option<String>> {
     for id in marks(repo)? {
-        if members.iter().any(|m| m.id == id) {
+        if members.contains(&id) {
             continue;
         }
         let queued = crate::reconcile::queued_ids(repo, cfg)?;

@@ -17,8 +17,10 @@
 //!   branch. A done issue whose branch main has goes with what the build
 //!   left there, as after a landing. An issue ait does not know: kept.
 //!
-//! One that is kept is looked at again at most once an hour and said again
-//! only when the reason changes. The branch goes only when main has all its
+//! Which folders could go is read from the issue's state alone, before any
+//! git or ait call per folder. One that is kept is looked at again at most
+//! once an hour, or when its issue's state changes, and said again only when
+//! the reason changes. The branch goes only when main has all its
 //! commits ([`crate::reconcile::cleanup`]).
 
 use crate::ait::Ait;
@@ -167,9 +169,6 @@ fn sweep_now(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         let was: Value = db::kv_get(&c, &repo.project, &key)?
             .and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or(Value::Null);
-        if now_i64() - was["at"].as_i64().unwrap_or(0) < AGAIN_MS {
-            continue;
-        }
         if issues.is_none() {
             issues = Some(issue_states(ait)?);
         }
@@ -177,6 +176,21 @@ fn sweep_now(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             continue;
         };
         if live {
+            continue;
+        }
+        let plan = plan(&name, Some(&state));
+        let same = was["state"].is_null() || was["state"] == state.as_str();
+        if plan == Plan::Keep || (same && now_i64() - was["at"].as_i64().unwrap_or(0) < AGAIN_MS) {
+            continue;
+        }
+        let mark = |why: &Value, branch: &Value| {
+            let v = json!({"at": now_i64(), "why": why, "branch": branch, "state": state});
+            db::kv_set(&c, &repo.project, &key, &v.to_string())
+        };
+        if matches!(plan, Plan::Task { empty: true, .. })
+            && !crate::reconcile::merged(repo, cfg, id)
+        {
+            mark(&was["why"], &was["branch"])?;
             continue;
         }
         // The states are the pass's list (crate::ait_snap): ask ait again
@@ -187,9 +201,7 @@ fn sweep_now(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         }
         let path = w.path.to_string_lossy().to_string();
         let clean = clean_but_eol(&w.path);
-        let (removed, branch) = match plan(&name, Some(&state)) {
-            Plan::Keep => continue,
-            Plan::Task { empty: true, .. } if !crate::reconcile::merged(repo, cfg, id) => continue,
+        let (removed, branch) = match plan {
             Plan::Scratch if clean => (remove(repo, &path), Vec::new()),
             Plan::Task { id, landed, .. }
                 if clean || (landed && crate::reconcile::merged(repo, cfg, &id)) =>
@@ -214,11 +226,19 @@ fn sweep_now(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         };
         // A branch kept for commits main lacks is expected; another reason
         // (git refused) is said, apart from the folder.
-        for b in branch
-            .iter()
+        let branch: Vec<String> = branch
+            .into_iter()
             .filter(|b| !b.ends_with("it has commits main lacks"))
-        {
-            events::append(repo, Some(id), "cleanup", "branch-kept", json!({"kept": b}))?;
+            .collect();
+        let branch = json!(branch.join("; "));
+        if branch != "" && was["branch"] != branch {
+            events::append(
+                repo,
+                Some(id),
+                "cleanup",
+                "branch-kept",
+                json!({"kept": branch}),
+            )?;
         }
         match removed {
             Ok(()) => {
@@ -242,8 +262,7 @@ fn sweep_now(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
                         json!({"worktree": path, "kept": [why]}),
                     )?;
                 }
-                let now = json!({"at": now_i64(), "why": why});
-                db::kv_set(&c, &repo.project, &key, &now.to_string())?;
+                mark(&json!(why), &branch)?;
             }
         }
     }

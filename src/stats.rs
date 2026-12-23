@@ -27,6 +27,14 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
                 .unwrap_or_default()
         ));
         crate::failcause::add(&repo.project, from, &mut n, &mut text)?;
+        let checks = crate::recheck::tally::numbers(&repo.project, from)?;
+        if checks["runs"].as_i64() > Some(0) {
+            text.push_str(&format!(
+                "  pre-queue checks: {} run, {} passed, {} sent back, {} undecided\n",
+                checks["runs"], checks["passed"], checks["failed"], checks["undecided"]
+            ));
+        }
+        n["prechecks"] = checks;
         n["gates"] = crate::gatewait::recent(&repo.project, from)?;
         if let Some(m) = n["gates"]["memory_mb_max"].as_f64() {
             text.push_str(&format!("  gates used up to {m:.0} MB of free commit\n"));

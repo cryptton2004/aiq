@@ -145,6 +145,20 @@ pub fn barrier(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     Ok(state(repo, cfg, &main)?.owed.map(|why| held(&why)))
 }
 
+/// Whether `sha` is the merge of the bug a broken-environment hold lets
+/// through: a full run cannot pass before it has landed, so it alone goes
+/// past the barrier.
+pub fn repairs(repo: &Repo, sha: &str) -> Result<bool> {
+    if crate::revert::active(repo)?.is_some() {
+        return Ok(false);
+    }
+    let Some(bug) = crate::envhold::machine(repo)?.filter(|b| !b.is_empty()) else {
+        return Ok(false);
+    };
+    let text = git::ok(&repo.root, &["log", "-1", "--format=%B", sha])?;
+    Ok(crate::proof::issue_id(&text).as_deref() == Some(bug.as_str()))
+}
+
 fn held(why: &str) -> String {
     format!("{why}: the full run on main goes first, and nothing is published until it has passed")
 }
@@ -203,7 +217,13 @@ pub fn pass(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Option<String>> {
         return Ok(None);
     };
     // A red main, or a broken gate environment, has its own checks.
+    let asked = mainred::current(repo)?.is_some() || crate::envhold::machine(repo)?.is_some();
     if mainred::check(ait, repo, cfg, &main)?.is_some() {
+        return Ok(None);
+    }
+    // That check gated this very main in full just now.
+    if asked && jobs::proven(repo, cfg, &mainred::tree_of(repo, &main)?)? {
+        mark(repo, &main)?;
         return Ok(None);
     }
     let last: Value = kept(repo, RETRY)?

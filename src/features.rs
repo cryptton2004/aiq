@@ -123,4 +123,8 @@ pub const FEATURES: &[&str] = &[
     "auto-revert",
     "land-now",
     "background-work",
+    "command-health",
+    "main-per-test",
+    "pass-rereads",
+    "namespace-cut",
 ];

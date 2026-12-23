@@ -18,6 +18,7 @@
 //! - **Publishing:** all or nothing, as one move of main onto the chain.
 
 pub mod culprit;
+pub mod fresh;
 pub mod next;
 
 use crate::ait::Ait;
@@ -30,6 +31,7 @@ use crate::reconcile;
 use crate::{events, git, jobs, proof};
 use rusqlite::params;
 use serde_json::{Value, json};
+use std::rc::Rc;
 
 /// Whether `id`'s last gate of itself alone went red and was charged to
 /// it, with no green gate (or cached green) of it since. Such an issue is
@@ -51,21 +53,12 @@ pub fn red_alone(repo: &Repo, id: &str) -> Result<bool> {
     let Some(at) = red else {
         return Ok(false);
     };
-    let green: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM events WHERE project = ?1 AND kind = 'gate'
-             AND to_state IN ('green', 'cached') AND at_ms > ?2
-             AND EXISTS (SELECT 1 FROM json_each(events.data, '$.members') WHERE value = ?3)",
-            params![repo.project, at, id],
-            |r| r.get(0),
-        )
-        .db()?;
-    Ok(green == 0)
+    Ok(!fresh::green_since(&c, repo, id, at)?)
 }
 
 /// One member's merge in the chain.
-pub struct Link<'a> {
-    pub m: &'a Member,
+pub struct Link {
+    pub m: Rc<Member>,
     pub tree: String,
     pub merge: String,
 }
@@ -78,7 +71,7 @@ pub fn land(
     ait: &Ait,
     repo: &Repo,
     cfg: &Config,
-    members: &[Member],
+    members: Vec<Member>,
     max: usize,
 ) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
@@ -156,44 +149,55 @@ fn rounds(
     ait: &Ait,
     repo: &Repo,
     cfg: &Config,
-    members: &[Member],
+    members: Vec<Member>,
     max: usize,
     rows: &mut Vec<Value>,
     cur: &mut Round,
 ) -> Result<()> {
-    let mut todo: Vec<&Member> = members.iter().collect();
+    let first: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+    let mut todo: Vec<Rc<Member>> = members.into_iter().map(Rc::new).collect();
     let mut seen = Vec::new();
     let mut moved = 0;
     let mut solo = false;
     // The member the last split pointed at, until its own gate answers.
     let mut suspect: Option<(String, Value)> = None;
-    // Members whose own gate went red and was charged, with no green since:
-    // each is gated alone, in its turn, and the rest batch without it.
-    let mut alone: Vec<String> = Vec::new();
-    for m in members {
-        // A suspect red's retry runs alone, so it confirms what it ran.
-        if red_alone(repo, &m.id)? || crate::flaky::pending(repo, &m.id)? {
-            alone.push(m.id.clone());
-        }
-    }
     let mut gates = 0;
+    let mut later = false;
     while !todo.is_empty() {
         if gates > 0
-            && let Some(id) = next::overtaken(ait, repo, cfg, members)?
+            && let Some(id) = next::overtaken(ait, repo, cfg, &first)?
         {
             let why = format!("{id} is gated next (aiq gate-next): the next tick takes the rest");
             rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
             break;
+        }
+        let wait = fresh::drain(repo, cfg)?;
+        if later || todo.iter().any(|m| m.read.elapsed() > fresh::STALE) {
+            fresh::members(ait, repo, cfg, &mut todo, rows)?;
+        }
+        later = true;
+        if let Some(why) = wait {
+            rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
+        }
+        if todo.is_empty() {
+            break;
+        }
+        // Each of these is gated alone, in its turn; the rest batch without.
+        let mut alone: Vec<String> = Vec::new();
+        for m in &todo {
+            if fresh::alone(repo, m)? {
+                alone.push(m.id.clone());
+            }
         }
         let marks = next::order(repo, &mut todo)?;
         let main = reconcile::read_main(repo, cfg, &mut seen)?;
         let first_alone = todo
             .first()
             .is_some_and(|m| alone.contains(&m.id) || marks.contains(&m.id));
-        let (round, cap): (Vec<&Member>, usize) = if solo || first_alone {
+        let (round, cap): (Vec<Rc<Member>>, usize) = if solo || first_alone {
             (todo.drain(..1).collect(), 1)
         } else {
-            let (batch, rest): (Vec<&Member>, Vec<&Member>) = todo
+            let (batch, rest): (Vec<Rc<Member>>, Vec<Rc<Member>>) = todo
                 .drain(..)
                 .partition(|m| !alone.contains(&m.id) && !marks.contains(&m.id));
             todo = rest;
@@ -273,7 +277,7 @@ fn rounds(
                 && flake_regate(repo, &ids, &last.tree, tests)?
             {
                 crate::flaky::bug::after_red(ait, repo, cfg, tests)?;
-                let mut again: Vec<&Member> = links.iter().map(|l| l.m).collect();
+                let mut again: Vec<Rc<Member>> = links.iter().map(|l| l.m.clone()).collect();
                 again.append(&mut todo);
                 todo = again;
                 solo = false;
@@ -324,9 +328,12 @@ fn rounds(
                 }
                 Ok(())
             })?;
-            let mut again: Vec<&Member> = links.iter().map(|l| l.m).collect();
+            let mut again: Vec<Rc<Member>> = links.iter().map(|l| l.m.clone()).collect();
             if let Some(p) = pick {
                 let m = again.remove(p.at);
+                if p.how["by"] == "tests" {
+                    fresh::mark_alone(repo, &m)?;
+                }
                 suspect = Some((m.id.clone(), p.how));
                 again.insert(0, m);
             }
@@ -349,7 +356,12 @@ fn rounds(
                 explained,
                 diag,
             } => {
-                let m = last.m;
+                let m = &last.m;
+                // A commit submitted meanwhile is gated instead: this red
+                // says nothing about it.
+                if !fresh::judged(ait, repo, cfg, m, &mut todo, rows)? {
+                    continue;
+                }
                 // The same tests failed on an earlier real run of this same
                 // change: no second free retry (crate::repro).
                 let one = [m.id.clone()];
@@ -381,10 +393,20 @@ fn rounds(
                     ),
                     &red_sig(&diag),
                 )? {
-                    // Main itself is red: nobody is charged, and the rest waits.
+                    // Nobody is charged. Main itself is red: the rest waits
+                    // too. Main not asked yet: the red may be this one's,
+                    // which is gated alone from now on, and the rest goes on.
                     rows.push(waiting(&m.id, "waiting", &why));
+                    if !crate::mainred::settled(repo)? {
+                        fresh::mark_alone(repo, m)?;
+                        continue;
+                    }
                     rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
                     break;
+                }
+                // Main may have been gated for that: minutes, again.
+                if !fresh::judged(ait, repo, cfg, m, &mut todo, rows)? {
+                    continue;
                 }
                 // Main is not to blame, so a flaky test here is a flake.
                 crate::flaky::bug::after_red(ait, repo, cfg, &failed)?;
@@ -434,11 +456,22 @@ fn rounds(
                 )? {
                     Some(r) => {
                         note(repo, cfg, &r)?;
-                        rows.extend(r);
+                        // The healthy members of a batch another one stopped
+                        // are gated again at once, without it.
+                        let (back, done): (Vec<Value>, Vec<Value>) =
+                            r.into_iter().partition(|r| r["again"] == true);
+                        rows.extend(done);
+                        let mut again: Vec<Rc<Member>> = links
+                            .iter()
+                            .filter(|l| back.iter().any(|r| r["issue"] == l.m.id.as_str()))
+                            .map(|l| l.m.clone())
+                            .collect();
+                        again.append(&mut todo);
+                        todo = again;
                     }
                     None => {
                         moved += 1;
-                        let back: Vec<&Member> = links.iter().map(|l| l.m).collect();
+                        let back: Vec<Rc<Member>> = links.iter().map(|l| l.m.clone()).collect();
                         if moved >= 3 {
                             let r: Vec<Value> = back
                                 .iter()
@@ -468,15 +501,15 @@ fn rounds(
 
 /// The chain of at most `max` merges for `round` on `main`. Members that
 /// cannot join get their row in `rows`.
-pub fn build<'a>(
+pub fn build(
     ait: &Ait,
     repo: &Repo,
     cfg: &Config,
     main: &str,
-    round: &[&'a Member],
+    round: &[Rc<Member>],
     max: usize,
     rows: &mut Vec<Value>,
-) -> Result<Vec<Link<'a>>> {
+) -> Result<Vec<Link>> {
     let mut links: Vec<Link> = Vec::new();
     for m in round {
         if links.len() >= max {
@@ -543,7 +576,11 @@ pub fn build<'a>(
         let subject = format!("Merge {}: {title}", m.id);
         let trailer = format!("Issue-ID: {}", m.id);
         let merge = gate::commit(&repo.root, &tree, base, tip, [&subject, &body, &trailer])?;
-        links.push(Link { m, tree, merge });
+        links.push(Link {
+            m: m.clone(),
+            tree,
+            merge,
+        });
     }
     Ok(links)
 }

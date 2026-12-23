@@ -13,7 +13,7 @@ use crate::events::{self, now_i64};
 use serde_json::{Value, json};
 
 /// The hold (kv): `{cause, what, said, unproven, tests, ids, mode, since,
-/// main, n, next}`.
+/// main, n, next, bug, filed}`.
 pub const KEY: &str = "env_broken";
 
 /// The last tracker hold aiq's own check lifted (kv): `{ids, at, n}`.
@@ -195,47 +195,89 @@ pub fn tracker(
 
 /// While the hold lasts: why every gate waits. When its time is due, the
 /// cause is checked again: main gated afresh (machine), or aiq's own
-/// tracker check (tracker); gone lifts the hold (`None`).
-pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<String>> {
+/// tracker check (tracker); gone lifts the hold (`None`). Main is also tried
+/// at once when its tree is another one. Comes with the bug whose fix may
+/// pass the hold (empty: none): once a try shows no machine cause and the
+/// same tests fail, main's code may be what is broken, and then only a fix
+/// ends it. The hold stays, since a repaired machine ends it too.
+pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<(String, String)>> {
     let c = db::open()?;
     let Some(mut h) = read(&c, &repo.project)? else {
         return Ok(None);
     };
-    if now_i64() < h["next"].as_i64().unwrap_or(0) {
-        return Ok(Some(why(&h)));
+    let machine = h["cause"] == "machine";
+    let moved = machine && moved(repo, h["main"].as_str().unwrap_or(""), main)?;
+    if now_i64() < h["next"].as_i64().unwrap_or(0) && !moved {
+        return Ok(Some(told(&h)));
     }
-    if h["cause"] == "tracker" {
-        return tracker_due(ait, repo, h);
+    if !machine {
+        return Ok(tracker_due(ait, repo, h)?.map(|why| (why, String::new())));
     }
     let tests: Vec<String> = serde_json::from_value(h["tests"].clone()).unwrap_or_default();
-    match crate::mainred::gate_main(repo, cfg, main, true, &tests)? {
+    let data = json!({"main": main, "since": h["since"]});
+    let red = match crate::mainred::gate_main(repo, cfg, main, true, &tests)? {
         Ok(None) => {
-            lift(
-                repo,
-                "env-ok",
-                json!({"main": main, "since": h["since"]}),
-                true,
-            )?;
-            Ok(None)
-        }
-        // A main never seen green that the machine let finish: its red is
-        // its own, and the next red there settles it (crate::mainred).
-        Ok(Some(red)) if h["unproven"] == true && red.machine().is_none() => {
-            let data = json!({"main": main, "since": h["since"]});
             lift(repo, "env-ok", data, true)?;
-            Ok(None)
-        }
-        Ok(Some(_)) => {
-            let n = h["n"].as_i64().unwrap_or(1) + 1;
-            h["n"] = json!(n);
-            h["next"] = json!(now_i64() + (WAIT_MS << (n - 1).min(2)));
-            let c = db::open()?;
-            db::kv_set(&c, &repo.project, KEY, &h.to_string())?;
-            Ok(Some(why(&h)))
+            crate::mainred::moot(ait, h["filed"].as_str().unwrap_or(""))?;
+            return Ok(None);
         }
         // No room for a gate now: still held, tried on the next pass.
-        Err(_) => Ok(Some(why(&h))),
+        Err(_) => return Ok(Some(told(&h))),
+        Ok(Some(red)) => red,
+    };
+    let clean = red.machine().is_none();
+    if clean && h["unproven"] == true {
+        // A main never seen green that the machine let finish: its red is
+        // its own, and the next red there settles it (crate::mainred).
+        lift(repo, "env-ok", data, true)?;
+        return Ok(None);
     }
+    let n = if moved {
+        1
+    } else {
+        h["n"].as_i64().unwrap_or(1) + 1
+    };
+    h["n"] = json!(n);
+    h["main"] = json!(main);
+    h["next"] = json!(now_i64() + (WAIT_MS << (n - 1).clamp(0, 2)));
+    let same = tests.iter().any(|t| red.tests.contains(t));
+    let few = red.tests.len() <= crate::jobs::rerun::MOST;
+    // Told anew by each try: a machine that fails again, other tests or a
+    // closed bug end the exception.
+    h["bug"] = json!("");
+    if clean && same && few {
+        h["bug"] = json!(crate::mainred::bug(ait, cfg, main, &red.tests)?);
+        h["filed"] = h["bug"].clone();
+    }
+    let c = db::open()?;
+    db::kv_set(&c, &repo.project, KEY, &h.to_string())?;
+    Ok(Some(told(&h)))
+}
+
+/// Why every gate waits, and the bug whose fix need not.
+fn told(h: &Value) -> (String, String) {
+    let bug = h["bug"].as_str().unwrap_or("").to_string();
+    let why = why(h);
+    if bug.is_empty() {
+        return (why, bug);
+    }
+    (format!("{why}; only {bug} may be gated"), bug)
+}
+
+/// Whether main's tree is another one than when the hold was last tried.
+fn moved(repo: &Repo, then: &str, main: &str) -> Result<bool> {
+    if then == main || crate::git::commit(&repo.root, then)?.is_none() {
+        return Ok(false);
+    }
+    Ok(crate::mainred::tree_of(repo, then)? != crate::mainred::tree_of(repo, main)?)
+}
+
+/// Whether a machine hold is on, and the bug whose fix may pass it.
+pub fn machine(repo: &Repo) -> Result<Option<String>> {
+    let c = db::open()?;
+    Ok(read(&c, &repo.project)?
+        .filter(|h| h["cause"] == "machine")
+        .map(|h| h["bug"].as_str().unwrap_or("").to_string()))
 }
 
 /// A tracker hold whose time is due: by time, the gate is tried again; by

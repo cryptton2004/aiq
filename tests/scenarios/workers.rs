@@ -1440,8 +1440,7 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 
     // With `test_keys` set, a cited test must be a name it prints, exactly
-    // (a project's builders cited namespace + class, or a name cut off,
-    // 2026-12-13): refused at submit with the names like it, before any
+    // (a project's builders cited names cut off, 2026-12-13): refused at submit with the names like it, before any
     // review or gate, and never guessed. The listing runs in the build's
     // folder, so a test only the branch has is listed.
     let set_keys = |list: &str| {
@@ -1461,7 +1460,7 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
     std::fs::write(
         t.dir.join("engine.ctl"),
         "on 1 build write keys.txt Listed.Works\non 1 build commit\n\
-         on 1 build check test:Ns.Listed.Works\n\
+         on 1 build check test:Listed-Works\n\
          on 2 build check commit:HEAD\n",
     )
     .unwrap();
@@ -1470,7 +1469,7 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
     let o = t.tick_until(&[], |o| state(o, &l) == "resumed");
     let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
     assert!(
-        why.contains("criterion 1: test:Ns.Listed.Works is not a name `test_keys` printed")
+        why.contains("criterion 1: test:Listed-Works is not a name `test_keys` printed")
             && why.contains("names like it: Listed.Works"),
         "{why}"
     );

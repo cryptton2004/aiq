@@ -17,7 +17,8 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// After a green gate: every member's authority and evidence are read again
 /// against this gate's results, then the chain is published. `None` when
-/// main moved first, so the caller gates again.
+/// main moved first, so the caller gates again. A row with `again` is of a
+/// member that held while another did not: the caller gates it again.
 pub fn finish(
     ait: &Ait,
     repo: &Repo,
@@ -122,11 +123,13 @@ pub fn finish(
     if !stopped.is_empty() {
         // All or nothing: the others are gated again without those.
         let why = format!(
-            "the batch did not publish because {} changed or did not hold; it is gated again next tick",
+            "the batch did not publish because {} changed or did not hold; it is gated again without them",
             stopped.join(", ")
         );
         for l in links.iter().filter(|l| !stopped.contains(&l.m.id)) {
-            rows.push(gated(waiting(&l.m.id, "waiting", &why)));
+            let mut r = gated(waiting(&l.m.id, "waiting", &why));
+            r["again"] = json!(true);
+            rows.push(r);
         }
         return Ok(Some(rows));
     }
@@ -165,7 +168,7 @@ fn stored_differs(evidence: &str, passed: &[String]) -> Option<String> {
 
 /// Writes the re-pointed evidence (`ait criteria --check --force`) and
 /// notes what changed.
-fn repoint(
+pub fn repoint(
     ait: &Ait,
     repo: &Repo,
     id: &str,

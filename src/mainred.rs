@@ -23,12 +23,15 @@ use crate::git;
 use crate::jobs;
 use serde_json::{Value, json};
 
+pub mod known;
 mod probe;
 
 pub use probe::gate_main;
-use probe::{MainRed, proven, tried, trouble, unproven, was_green};
+use probe::{MainRed, proven, tried, trouble, unproven};
 
 const RED: &str = "main_red";
+/// The note on a bug aiq filed for a red main.
+const ORIGIN: &str = "origin: aiq main-red";
 const LAST: &str = "last_solo_red";
 
 fn kv(repo: &Repo, key: &str) -> Result<Value> {
@@ -52,6 +55,11 @@ fn set(repo: &Repo, key: &str, v: &Value) -> Result<()> {
 pub fn current(repo: &Repo) -> Result<Option<Value>> {
     let v = kv(repo, RED)?;
     Ok((!v.is_null()).then_some(v))
+}
+
+/// Whether main's own fault (or the machine's) is what everyone waits for.
+pub fn settled(repo: &Repo) -> Result<bool> {
+    Ok(current(repo)?.is_some() || crate::envhold::machine(repo)?.is_some())
 }
 
 /// Does test key `t` name one of the changed paths? A part of the key
@@ -175,26 +183,38 @@ pub fn after_red(
     // What main failed when it was last asked: a red like it is asked again.
     let known = tried::like(repo, &main_tree, &failed, sig)?;
     let comparable = !failed.is_empty() || !sig.is_empty();
-    if !matched && !(charged && comparable && (known || unproven(repo, &main_tree)?)) {
+    let green = known::green(repo, &main_tree)?;
+    if !matched
+        && !(charged
+            && comparable
+            && (known || unproven(repo, &main_tree, green.as_deref(), &failed, &paths)?))
+    {
         return Ok(None);
     }
     // Main gated green afresh lately at this commit, or red another way:
     // not gated again for every red that matches (a flaky test would cost a
     // full gate each).
-    if proven::lately(repo, main)? || (!known && tried::lately(repo, &main_tree)?) {
+    if proven::lately(repo, main, &main_tree, &failed, &paths)?
+        || (!known && tried::lately(repo, &main_tree, &failed, &paths)?)
+    {
         return Ok(None);
     }
     if let Some(why) = trouble::waits(repo, &main_tree)? {
         set(repo, LAST, &before)?;
         return Ok(Some(why));
     }
-    let green_before = was_green(repo, &main_tree)?;
+    // Only an unproven main asks: its failed tests alone, run on it, answer
+    // in seconds what a whole gate would. A gate decides everything else.
+    if !matched && !known && probe::passes(repo, cfg, tree, main, &failed)? {
+        return Ok(None);
+    }
+    let green_before = green.is_some();
     // Earlier issues only decide that main is asked. Its answer is compared
     // with all this red failed.
     let red = match gate_main(repo, cfg, main, true, &failed)? {
         Ok(Some(red)) => red,
         Ok(None) => {
-            proven::mark(repo, main)?;
+            proven::mark(repo, main, &failed)?;
             return Ok(None);
         }
         Err(why) => {
@@ -218,7 +238,7 @@ pub fn after_red(
     trouble::clear(repo)?;
     if red.flake() || !red.same(&failed, sig) {
         // It proves nothing about this red.
-        tried::mark(repo, &main_tree, &red)?;
+        tried::mark(repo, &main_tree, &red, &failed)?;
         return Ok(None);
     }
     let both: Vec<String> = failed
@@ -231,8 +251,8 @@ pub fn after_red(
     } else {
         both.join(", ")
     };
-    if green_before {
-        // The same tree passed before: the machine changed, not the code.
+    if green.is_some_and(|g| known::speaks_for(&g, &both)) {
+        // The same tree passed these before: the machine changed, not the code.
         let how = crate::envhold::How::SameWay;
         return crate::envhold::start(repo, id, tree, main, &what, &both, how).map(Some);
     }
@@ -254,30 +274,7 @@ pub fn file(
     main: &str,
     tests: &[String],
 ) -> Result<String> {
-    let list = tests.join(", ");
-    let prefix = cfg.get("bug_prefix", "BUG");
-    let bug = ait.call(&[
-        "add",
-        &prefix,
-        &format!("Main is red: {list}"),
-        "--type",
-        "bug",
-        "--priority",
-        "P0",
-        "--body",
-        &format!(
-            "The gate fails on main ({}) itself: {list}. Integration waits until main is green.",
-            &main[..main.len().min(10)]
-        ),
-        "--criteria",
-        &format!("The gate passes on main ({list} pass)"),
-        "--state",
-        "ready",
-    ])?;
-    let bug_id = bug["issue"]["id"].as_str().unwrap_or("").to_string();
-    if !bug_id.is_empty() {
-        ait.note(&bug_id, "origin: aiq main-red")?;
-    }
+    let bug_id = bug(ait, cfg, main, tests)?;
     set(
         repo,
         RED,
@@ -291,6 +288,52 @@ pub fn file(
         json!({"sha": main, "tests": tests, "bug": bug_id}),
     )?;
     Ok(why(&json!({"tests": tests, "bug": bug_id})))
+}
+
+/// The bug the fix of main is built from: an open one that names a failing
+/// test, else a new one.
+pub fn bug(ait: &Ait, cfg: &Config, main: &str, tests: &[String]) -> Result<String> {
+    if let Some(id) = known::open_bug(ait, cfg, tests)? {
+        return Ok(id);
+    }
+    let list = tests.join(", ");
+    let cite: Vec<String> = tests
+        .iter()
+        .filter(|t| !t.contains(' ') && !t.starts_with("holdout"))
+        .map(|t| format!("test:{t}"))
+        .collect();
+    let cite = if cite.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Cite {} as the proof, so the gate must run what failed.",
+            cite.join(", ")
+        )
+    };
+    let prefix = cfg.get("bug_prefix", "BUG");
+    let bug = ait.call(&[
+        "add",
+        &prefix,
+        &format!("Main is red: {list}"),
+        "--type",
+        "bug",
+        "--priority",
+        "P0",
+        "--body",
+        &format!(
+            "The gate fails on main ({}) itself: {list}. Integration waits until main is green.{cite}",
+            &main[..main.len().min(10)]
+        ),
+        "--criteria",
+        &format!("The gate passes on main ({list} pass)"),
+        "--state",
+        "ready",
+    ])?;
+    let bug_id = bug["issue"]["id"].as_str().unwrap_or("").to_string();
+    if !bug_id.is_empty() {
+        ait.note(&bug_id, ORIGIN)?;
+    }
+    Ok(bug_id)
 }
 
 fn why(red: &Value) -> String {
@@ -310,9 +353,9 @@ fn why(red: &Value) -> String {
 /// At the start of integration: if main was red and has moved, gate it
 /// again. Returns `(reason, bug)` while it is still red.
 pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<(String, String)>> {
-    // A broken gate environment holds every gate, fixes too.
-    if let Some(why) = crate::envhold::check(ait, repo, cfg, main)? {
-        return Ok(Some((why, String::new())));
+    // A broken gate environment holds every gate but a known fix's.
+    if let Some(held) = crate::envhold::check(ait, repo, cfg, main)? {
+        return Ok(Some(held));
     }
     let Some(mut red) = current(repo)? else {
         return Ok(None);
@@ -324,21 +367,19 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
     if let Some(trouble) = trouble::waits(repo, &tree)? {
         return Ok(waits(format!("{}; {trouble}", why(&red)), &red));
     }
-    // After an answer that settled nothing, never the cached one.
+    // After an answer that settled nothing, never the cached one; nor one
+    // that did not run what was red.
     let n = trouble::count(repo, &tree)?;
-    let now: MainRed = match gate_main(repo, cfg, main, n > 1, &[])? {
+    let was: Vec<String> = serde_json::from_value(red["tests"].clone()).unwrap_or_default();
+    let told = known::green(repo, &tree)?.is_none_or(|g| known::speaks_for(&g, &was));
+    let now: MainRed = match gate_main(repo, cfg, main, n > 1 || !told, &was)? {
         // No room to gate main yet: it stays red until it is gated.
         Err(_) => return Ok(waits(why(&red), &red)),
         Ok(None) => {
             trouble::clear(repo)?;
             set(repo, RED, &Value::Null)?;
             set(repo, LAST, &Value::Null)?;
-            // Fixed another way: its bug is moot.
-            if let Some(b) = red["bug"].as_str().filter(|b| !b.is_empty())
-                && !crate::ait::finished(&ait.show(b)?["issue"])
-            {
-                ait.state(b, "dropped", "main is green again")?;
-            }
+            moot(ait, red["bug"].as_str().unwrap_or(""))?;
             events::append(repo, None, "main", "green", json!({"sha": main}))?;
             return Ok(None);
         }
@@ -366,6 +407,24 @@ pub fn check(ait: &Ait, repo: &Repo, cfg: &Config, main: &str) -> Result<Option<
     }
     set(repo, RED, &red)?;
     Ok(waits(why(&red), &red))
+}
+
+/// Main passes: the bug aiq filed for its red is dropped when it is still
+/// open (main was fixed another way). A bug someone else filed stays.
+pub fn moot(ait: &Ait, bug: &str) -> Result<()> {
+    if bug.is_empty() {
+        return Ok(());
+    }
+    let show = ait.show(bug)?;
+    let ours = show["notes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|n| n["body"] == ORIGIN);
+    if ours && !crate::ait::finished(&show["issue"]) {
+        ait.state(bug, "dropped", "main is green again")?;
+    }
+    Ok(())
 }
 
 fn waits(why: String, red: &Value) -> Option<(String, String)> {
