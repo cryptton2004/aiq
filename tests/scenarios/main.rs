@@ -37,6 +37,7 @@ mod land_now;
 mod late_refusal;
 mod machine_red;
 mod memo;
+mod moves_on;
 mod outside_push;
 mod passes;
 mod pinned_ait;

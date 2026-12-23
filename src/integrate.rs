@@ -41,9 +41,13 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         "another aiq is integrating in this repository",
     )?;
     let max = cfg.num("batch_max")?.max(1) as usize;
-    let queued = reconcile::queued_ids(repo, cfg)?;
     let mut rows = jobs::recover(repo)?;
-    let first = crate::fullrun::pass(&ait, repo, cfg)?;
+    let mut first = crate::fullrun::pass(&ait, repo, cfg)?;
+    if first.is_none() {
+        // What waited for that run lands before the next gate.
+        first = batch::fresh::drain(repo, cfg)?;
+    }
+    let queued = reconcile::queued_ids(repo, cfg)?;
     let mut members: Vec<Member> = Vec::new();
     for issue in issues {
         let Some(id) = issue["id"].as_str() else {
@@ -80,9 +84,10 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         members = fix;
     }
     if !members.is_empty() {
-        match batch::land(&ait, repo, cfg, &members, max) {
+        let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        match batch::land(&ait, repo, cfg, members, max) {
             Ok(r) => rows.extend(r),
-            Err(e) => rows.extend(members.iter().map(|m| error_row(&m.id, &e))),
+            Err(e) => rows.extend(ids.iter().map(|id| error_row(id, &e))),
         }
     }
     Ok(rows)
@@ -103,6 +108,8 @@ pub struct Member {
     pub id: String,
     pub auth: Auth,
     pub cited: Vec<String>,
+    /// When it was read.
+    pub read: std::time::Instant,
 }
 
 /// Whether `id` may join a gate now, and its row when not.
@@ -127,6 +134,7 @@ pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]
     if let Some(r) = missing_review(ait, repo, cfg, id)? {
         return Ok(Prep::Row(r));
     }
+    let read = std::time::Instant::now();
     let auth = match authority(ait, repo, cfg, id)? {
         Err(why) => return Ok(Prep::Row(waiting(id, "waiting", &why))),
         Ok(a) => a,
@@ -176,6 +184,7 @@ pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]
         id: id.to_string(),
         cited,
         auth,
+        read,
     }))
 }
 
@@ -232,7 +241,9 @@ pub fn authority(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|b| b["code"] != "STATE")
+        // Neither is about landing it: the state is read above, and a limit
+        // on claims holds new work, not finished work.
+        .filter(|b| b["code"] != "STATE" && b["code"] != "WIP_LIMIT")
         .filter_map(|b| b["message"].as_str().map(str::to_string))
         .collect();
     if !blockers.is_empty() {

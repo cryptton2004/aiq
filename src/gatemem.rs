@@ -7,7 +7,7 @@
 //! - **Admission.** A gate that would run on this PC waits while its last
 //!   two fresh samples read memory at or above `gate_memory_start`
 //!   percent, or less free commit (what Windows may still promise to
-//!   programs) than past gates here used: the largest drop in free commit
+//!   programs) than past gates here used: the typical drop in free commit
 //!   during the last [`HISTORY`] local gates, plus the commit floor. It waits only
 //!   while aiq's own jobs run on this PC, since only they can free memory
 //!   aiq controls: with none running it starts at once (every gate waited
@@ -81,7 +81,7 @@ pub fn reads(s: &Sample, floor: f64) -> String {
 /// How many of the newest local gates size the headroom a gate needs.
 pub const HISTORY: usize = 10;
 
-/// The free commit (MB) a gate needs to start: the largest drop in free
+/// The free commit (MB) a gate needs to start: the typical drop in free
 /// commit during the last [`HISTORY`] finished gates on this PC, plus the
 /// floor. A gate counts only when [`drop_in`] can measure it and no other
 /// gate on this PC overlapped it. `None` with no such gate yet.
@@ -117,7 +117,7 @@ pub fn need_mb(floor: f64) -> Result<Option<f64>> {
             .db()?;
         drops.extend(drop_in(&free, from, to));
     }
-    Ok(drops.into_iter().reduce(f64::max).map(|d| d + floor))
+    Ok(crate::gatewait::typical(drops).map(|d| d + floor))
 }
 
 /// How far before a gate's start its baseline sample may be (ms).

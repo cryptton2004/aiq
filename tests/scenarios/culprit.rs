@@ -107,3 +107,21 @@ fn a_change_the_search_points_at_wrongly_lands_uncharged() {
     assert_eq!(t.events(&b, "batch", "culprit")[0]["right"], false);
     assert_eq!(t.events(&a, "batch", "culprit")[0]["right"], true);
 }
+
+#[test]
+fn many_failed_tests_still_find_the_change_to_gate_first() {
+    let red: String = (0..22)
+        .map(|n| format!("redwith c1.txt Class{}.T{n}\n", n % 3))
+        .collect();
+    let t = tenant("culpritmany", &red, Some(&red));
+    let main = t.main_sha();
+    t.reviewed("A", &[("a1.txt", "a\n")], &["test:A.Ok"]);
+    t.reviewed("B", &[("b1.txt", "b\n")], &["test:B.Ok"]);
+    let (c, _) = t.reviewed("C", &[("c1.txt", "c\n")], &["test:C.Ok"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(gates(&t, &main)[1], "C.Ok", "{}", o.stdout);
+    assert_eq!(state(&o, &c), "refused", "{}", o.stdout);
+    let ran = std::fs::read_to_string(t.dir.join("recheck.ctl.calls")).unwrap();
+    let first = ran.lines().next().unwrap().split("cited=").nth(1).unwrap();
+    assert_eq!(first.split(' ').count(), 3, "one test per class: {first}");
+}

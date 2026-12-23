@@ -107,7 +107,7 @@ fn checkers(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<()> {
 fn checked(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, hits: &[String]) -> Result<Value> {
     let queued = reconcile::queued_ids(repo, cfg)?;
     let m = match integrate::prepare(ait, repo, cfg, id, &queued)? {
-        Prep::Ready(m) => m,
+        Prep::Ready(m) => std::rc::Rc::new(m),
         Prep::Row(r) => {
             let why = r["reason"].as_str().or(r["state"].as_str()).unwrap_or("");
             return Err(refused(id, why));
@@ -119,7 +119,15 @@ fn checked(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, hits: &[String]) -> R
         return Err(refused(id, why));
     }
     let mut rows = Vec::new();
-    let links = batch::build(ait, repo, cfg, &main, &[&m], 1, &mut rows)?;
+    let links = batch::build(
+        ait,
+        repo,
+        cfg,
+        &main,
+        std::slice::from_ref(&m),
+        1,
+        &mut rows,
+    )?;
     let Some(link) = links.first() else {
         let why = rows.first().and_then(|r| r["reason"].as_str());
         return Err(refused(id, why.unwrap_or("it has nothing to merge")));

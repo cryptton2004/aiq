@@ -118,6 +118,7 @@ listed:
 | `land-now` | `aiq land-now <ID>` and the action `land_now`: one reviewed issue lands without its gate; event `owner` `landed-without-gate` (`merge`, `check`, `protected`), publish `by: "land-now"`; a commit `aiq land` publishes with no green gate gets the event `publish` `without-gate` |
 | `command-health` | a project's `test_keys` or `pregate` that keeps failing is paused: `status` gains `broken_commands` (`command`, `error`, `count`, `since`, `paused_until`, `reason`) and a `needs_you` row of kind `command`; Waits on me item `Broken command`; `aiq stats` gains `prechecks` (`runs`, `passed`, `failed`, `undecided`, `undecided_by`, `skipped`, `median_min`) |
 | `main-per-test` | a green gate of main counts only for the tests it ran: main failing others is `main_red`, not a broken environment; a broken-environment hold tries again when main changes, and its `waiting` reason names the one issue that may be gated (`only <ID> may be gated`); a pre-queue check asks main about the failed tests alone |
+| `pass-rereads` | between the gates of one integration pass the publish queue is drained and every member read again; the healthy members of a green batch that another one stopped are gated again in the same pass; a member with an uncharged red of its own is gated alone; ait's claim limit holds no finished work, and a review it refuses is a `queued` row |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -325,6 +326,10 @@ part of the contract yet.
   Blame on main is decided per test (feature `main-per-test`). A main-red
   bug may be an open one that already named the test; only a bug with the
   note `origin: aiq main-red` is dropped when main is green again.
+  Finished work moves on within one pass (feature `pass-rereads`). The
+  `first` of a `split` event may come from a sample of one failed test per
+  class. The free commit a gate is said to need is the median of past gates
+  and a quarter more, at most the largest.
 - **2026-12-22, api 1**: a build that waits on a command or
   subagent it left in the background gets `stall_tool_minutes` of silence,
   not `stall_minutes`; stopped after that, its reason says `with background

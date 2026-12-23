@@ -95,7 +95,10 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             if ait.show(parent)?["issue"]["state"] != "in_review" {
                 return Ok(None);
             }
-            launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()).map(Some)
+            match launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()) {
+                Err(e) if crate::ait::is_wip_limit(&e) => Ok(Some(crate::frame::wip_row(rid, &e))),
+                r => r.map(Some),
+            }
         })?;
         match row.as_ref().map(|r| r["state"] == "error") {
             Some(true) => {

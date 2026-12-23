@@ -113,3 +113,27 @@ pub fn recent(project: &str, from: i64) -> Result<Value> {
         .collect();
     Ok(json!({"runs": runs, "memory_mb_max": most, "tests": tests}))
 }
+
+/// What a gate usually takes, from the `drops` in free commit during past
+/// ones: their median and a quarter more, never above the largest. The
+/// largest alone would do for a PC of aiq's own, but a program outside aiq that grew during one gate would
+/// then set what every later gate waits for.
+pub fn typical(mut drops: Vec<f64>) -> Option<f64> {
+    drops.sort_by(f64::total_cmp);
+    let most = *drops.last()?;
+    drops.get(drops.len() / 2).map(|d| (d * 1.25).min(most))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_gate_beside_a_growing_program_does_not_set_the_need() {
+        let mut drops = vec![8_000.0; 9];
+        drops.push(23_000.0);
+        assert_eq!(typical(drops), Some(10_000.0));
+        assert_eq!(typical(vec![4_000.0]), Some(4_000.0));
+        assert_eq!(typical(Vec::new()), None);
+    }
+}

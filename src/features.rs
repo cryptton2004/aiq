@@ -125,4 +125,5 @@ pub const FEATURES: &[&str] = &[
     "background-work",
     "command-health",
     "main-per-test",
+    "pass-rereads",
 ];

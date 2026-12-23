@@ -1,0 +1,112 @@
+//! What a landing pass reads again between its rounds: minutes of gates lie
+//! between them, and meanwhile a commit may wait to land, a member may be
+//! submitted again, or a red may have pointed at one member.
+
+use super::Member;
+use crate::ait::Ait;
+use crate::config::{Config, Repo};
+use crate::db::{self, Db};
+use crate::error::Result;
+use crate::events::now_i64;
+use crate::integrate::{self, Prep};
+use crate::{git, reconcile};
+use rusqlite::params;
+use serde_json::{Value, json};
+use std::rc::Rc;
+
+/// How long what a member was read from is taken as current.
+pub const STALE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Publishes what waits in aiq's own queue, so the next gate runs on the
+/// main it will land on. Another drain at work is no error: it does the
+/// same. `Some(why)`: what landed makes a full run on main due first.
+pub fn drain(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
+    let done = match crate::queue::tick(repo, cfg) {
+        Ok(v) => v,
+        Err(e) if e.code == "BUSY" => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let landed = done["results"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|r| r["state"] == "published"));
+    if !landed {
+        return Ok(None);
+    }
+    crate::memo::forget();
+    crate::fullrun::barrier(repo, cfg)
+}
+
+/// Whether what `m` was read from still stands: the same submission and tip.
+fn stands(repo: &Repo, cfg: &Config, ait: &Ait, m: &Member) -> Result<bool> {
+    let show = ait.show(&m.id)?;
+    let branch = reconcile::task_branch(cfg, &m.id);
+    let tip = git::commit(&repo.root, &format!("refs/heads/{branch}"))?;
+    Ok(show["issue"]["state"] == "in_review"
+        && integrate::submitted(repo, &show)?.as_ref() == Some(&m.auth.sub)
+        && tip.as_deref() == Some(m.auth.tip.as_str()))
+}
+
+/// `todo` with every member that was submitted again (or left review) read
+/// anew; one that may not be gated now leaves with its row.
+pub fn members(
+    ait: &Ait,
+    repo: &Repo,
+    cfg: &Config,
+    todo: &mut Vec<Rc<Member>>,
+    rows: &mut Vec<Value>,
+) -> Result<()> {
+    crate::memo::forget();
+    let mut out = Vec::new();
+    for m in todo.drain(..) {
+        if stands(repo, cfg, ait, &m)? {
+            out.push(m);
+            continue;
+        }
+        let queued = reconcile::queued_ids(repo, cfg)?;
+        match integrate::prepare(ait, repo, cfg, &m.id, &queued)? {
+            Prep::Ready(m) => out.push(Rc::new(m)),
+            Prep::Row(r) => rows.push(r),
+        }
+    }
+    *todo = out;
+    Ok(())
+}
+
+fn key(id: &str) -> String {
+    format!("gate_alone:{id}")
+}
+
+/// `m` is gated alone, at this commit, until a gate is green with it: a
+/// red pointed at it, but it could not be charged yet.
+pub fn mark_alone(repo: &Repo, m: &Member) -> Result<()> {
+    let c = db::open()?;
+    let v = json!({"tip": m.auth.tip, "at": now_i64()});
+    db::kv_set(&c, &repo.project, &key(&m.id), &v.to_string())
+}
+
+/// Whether `m` goes into its gate alone: marked at this commit, or its own
+/// charged red, with no green since; or a suspect red's retry, which must
+/// confirm what it ran.
+pub fn alone(repo: &Repo, m: &Member) -> Result<bool> {
+    if super::red_alone(repo, &m.id)? || crate::flaky::pending(repo, &m.id)? {
+        return Ok(true);
+    }
+    let c = db::open()?;
+    let v: Value = db::kv_get(&c, &repo.project, &key(&m.id))?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or(Value::Null);
+    Ok(v["tip"] == m.auth.tip.as_str()
+        && !green_since(&c, repo, &m.id, v["at"].as_i64().unwrap_or(0))?)
+}
+
+/// Whether a gate with `id` in it was green after `at`.
+pub fn green_since(c: &rusqlite::Connection, repo: &Repo, id: &str, at: i64) -> Result<bool> {
+    c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM events WHERE project = ?1 AND kind = 'gate'
+         AND to_state IN ('green', 'cached') AND at_ms > ?2
+         AND EXISTS (SELECT 1 FROM json_each(events.data, '$.members') WHERE value = ?3))",
+        params![repo.project, at, id],
+        |r| r.get(0),
+    )
+    .db()
+}

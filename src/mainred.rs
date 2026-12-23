@@ -57,6 +57,11 @@ pub fn current(repo: &Repo) -> Result<Option<Value>> {
     Ok((!v.is_null()).then_some(v))
 }
 
+/// Whether main's own fault (or the machine's) is what everyone waits for.
+pub fn settled(repo: &Repo) -> Result<bool> {
+    Ok(current(repo)?.is_some() || crate::envhold::machine(repo)?.is_some())
+}
+
 /// Does test key `t` name one of the changed paths? A part of the key
 /// (split at `.`, `:`, `/`, `\\`, `#`) must equal the file's stem, or a run
 /// of two or more of the stem's dotted pieces written together:
