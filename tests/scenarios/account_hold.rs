@@ -27,6 +27,24 @@ fn count(t: &T, sql: &str) -> i64 {
     db(t).query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
+/// Ticks at a minute's real length until no job runs and the next test is
+/// minutes away. A worker started under `FAST` leaves one due at once.
+fn held(t: &T) {
+    t.tick_until(&[], |_| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let far = format!(
+            "SELECT COUNT(*) FROM kv WHERE key = 'account_hold' AND value != ''
+             AND json_extract(value, '$.next') > {}",
+            now + 120_000
+        );
+        let busy = "SELECT COUNT(*) FROM jobs WHERE state IN ('starting', 'running')";
+        count(t, busy) == 0 && count(t, &far) == 1
+    });
+}
+
 fn account_items(t: &T) -> Vec<Value> {
     let o = t.aiq_cfg(&["status"]);
     let needs = o.json["needs_you"].as_array().cloned().unwrap_or_default();
@@ -74,10 +92,9 @@ fn builds_wait_uncharged_while_signed_out_and_all_go_on_after_it() {
     );
     // At a minute's real length no test is due: nothing starts, and the
     // idle row says why.
-    t.tick_until(&[], |o| {
-        o.json["workers"].to_string().contains("signed out")
-    });
-    let calls = t.engine_calls().len();
+    held(&t);
+    let jobs = "SELECT COUNT(*) FROM jobs WHERE kind != 'gate'";
+    let before = count(&t, jobs);
     let o = t.aiq_cfg(&["tick"]);
     assert!(
         o.json["workers"].to_string().contains("signed out"),
@@ -87,7 +104,7 @@ fn builds_wait_uncharged_while_signed_out_and_all_go_on_after_it() {
     // `--now` passes the owner's own holds, not this one.
     t.aiq_cfg(&["delegate", &third, "--now"]);
     t.aiq_cfg(&["tick"]);
-    assert_eq!(t.engine_calls().len(), calls, "a job started while held");
+    assert_eq!(count(&t, jobs), before, "a job started while held");
     // Signed in again; `aiq resume` tests at once, and all of them land.
     std::fs::remove_file(off).unwrap();
     assert_eq!(t.aiq_cfg(&["resume"]).code, 0);
