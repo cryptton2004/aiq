@@ -22,7 +22,14 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
-const KEYS: [&str; 4] = ["impact", "impact_trial", "decisions", "policy"];
+const KEYS: [&str; 6] = [
+    "impact",
+    "impact_trial",
+    "decisions",
+    "policy",
+    "lead_trial",
+    "lead_when",
+];
 const IMPACT_LINES: usize = 60;
 
 /// Writes a `setting` event when a trial key changed since the last pass.

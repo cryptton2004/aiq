@@ -317,7 +317,25 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-23, api 1 (latest)**: a project command that keeps failing is
+- **2026-12-28, api 1 (latest)**: the delegation pilot (feature
+  `lead-trial`). New settings `lead_trial` (`off`, `pilot`, `on`),
+  `lead_when` (`deep` or `label:<name>`), `lead_max_delegations` (4) and
+  `prompt.lead`. New command `aiq trial lead` (`trial`, `lead_when`,
+  `arms[]` with `arm`, `enrolled`, `landed`, `open`, `spend`,
+  `spend_per_landed`, `interval_90`, `jobs`, `unknown_cost_jobs`,
+  `landed_without_owner`, `owner_actions_per_landed`,
+  `review_refusals_per_issue`, `gate_reds_per_issue`, `ceiling_stops`,
+  `cut_offs`, `recoveries`, `delegations`, `over_budget_jobs`,
+  `median_hours_to_main`; `verdict`; `pilot_size`). New event `lead` /
+  `enrolled` (`arm`, `reason`, `at`, `phase`). Build job data gains `lead`
+  (`arm`, `reason`, `phase`, `enrolled_at`, `offered`, `recovering`,
+  `max_delegations`); claude jobs' `engine_result` gains `run`
+  (`delegations`, `child_models`, `peak_context`, `engine_version`) and
+  `subagent_tokens.models` (usage per subagent model, which then prices
+  them). A build of an enrolled issue with `subagents = on`, or whose
+  command forbids `Agent` or `Task`, is refused before its claim (CONFIG).
+
+- **2026-12-23, api 1**: a project command that keeps failing is
   paused and shown to the owner (feature `command-health`). The event
   `test_keys` `failed` is written once per commit and cited tests, and gains
   `tip`; a listing that failed is tried once more after 15 minutes. A

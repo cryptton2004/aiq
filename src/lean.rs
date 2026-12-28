@@ -184,7 +184,7 @@ fn edit_tools(words: Vec<String>, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
 
 /// The words of a command as written (quotes kept), split on spaces
 /// outside quotes.
-fn words(line: &str) -> Vec<String> {
+pub(crate) fn words(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;

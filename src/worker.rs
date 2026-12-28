@@ -406,6 +406,9 @@ fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     {
         u.2["model"] = json!(m);
     }
+    if u.2.is_object() && u.2["engine"] != "codex" {
+        u.2["run"] = crate::lead::facts(&text);
+    }
     u
 }
 

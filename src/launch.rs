@@ -95,7 +95,9 @@ pub fn launch(
     let clean = clean_room(repo)?;
     // A tier whose engine is not set fails here, before the claim, so it
     // holds no claim for hours.
-    template(cfg, engine, tier, clean, false)?;
+    let first = template(cfg, engine, tier, clean, false)?.0;
+    let enrolled =
+        crate::lead::before_claim(repo, cfg, id, &show, &with_tools(cfg, "build", &first))?;
     let claim = me.claim(id, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
     let branch = reconcile::task_branch(cfg, id);
@@ -154,7 +156,15 @@ pub fn launch(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = pack(repo, cfg, "build", id, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&with_tools(cfg, "build", &template))?
+    let why = resume.map(|r| r.why.as_str());
+    let lead = crate::lead::for_build(
+        repo,
+        cfg,
+        enrolled.as_ref(),
+        why,
+        with_tools(cfg, "build", &template),
+    )?;
+    let mut words: Vec<String> = crate::proc::split(&lead.line)?
         .into_iter()
         .map(|w| {
             w.replace("{model}", model)
@@ -177,7 +187,9 @@ pub fn launch(
         work: work.as_deref(),
         fresh: resume.is_some() && reused.is_none(),
     };
-    let text = brief::build(repo, cfg, &b)? + &crate::skills::section("build", &pack, &words);
+    let text = brief::build(repo, cfg, &b)?
+        + &lead.section
+        + &crate::skills::section("build", &pack, &words);
     let brief_path = logs.join("brief.md");
     std::fs::write(&brief_path, &text)?;
     let ait_line = ait
@@ -244,6 +256,7 @@ pub fn launch(
         "resumed_session": reused.is_some(),
         "lane": lane,
         "arm": crate::prompts::arm(cfg, id),
+        "lead": lead.data,
         "stops": resume.map_or(0, |r| r.stops),
         "resume_why": resume.map(|r| r.why.as_str()),
         "work_why": work,
