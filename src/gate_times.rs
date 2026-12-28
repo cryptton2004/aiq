@@ -290,7 +290,7 @@ fn span_stats(gates: &[Gev], pubs: &[Pub], a: i64, b: i64) -> Value {
     json!({
         "runs": real.len(), "cached": mine.len() - real.len(),
         "minutes": secs / 60.0, "red_minutes": red / 60.0, "landed": landed,
-        "per_landed": (landed > 0).then(|| secs / 60.0 / landed as f64),
+        "per_landed": (landed > 0).then_some(secs / 60.0 / landed as f64),
         "median_minutes": med.map(|s| s as f64 / 60.0),
     })
 }
@@ -434,8 +434,8 @@ pub fn report(project: &str, from: i64, now: i64) -> Result<Value> {
     Ok(json!({
         "seconds": secs, "runs": real.len(), "cached": win.len() - real.len(),
         "landed": landed.len(),
-        "per_landed_minutes": (!landed.is_empty()).then(|| secs / 60.0 / landed.len() as f64),
-        "red_share": (secs > 0.0).then(|| red * 100.0 / secs),
+        "per_landed_minutes": (!landed.is_empty()).then_some(secs / 60.0 / landed.len() as f64),
+        "red_share": (secs > 0.0).then_some(red * 100.0 / secs),
         "red_causes": red_causes(&win).into_iter()
             .map(|(c, n, s)| json!({"cause": c, "runs": n, "minutes": s / 60.0})).collect::<Vec<_>>(),
         "days": days(&win, &landed, from, now),
