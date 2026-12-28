@@ -17,6 +17,8 @@ pub struct Sub {
     pub cache_write: i64,
     pub cache_read: i64,
     pub out: i64,
+    /// The same four counts per model the subagents ran.
+    pub models: std::collections::BTreeMap<String, [i64; 4]>,
 }
 
 impl Sub {
@@ -27,8 +29,17 @@ impl Sub {
 
     /// The form kept in a job's `engine_result.subagent_tokens`.
     pub fn json(&self) -> Value {
-        json!({"in": self.tokens_in(), "out": self.out, "input": self.input,
-            "cache_write": self.cache_write, "cache_read": self.cache_read})
+        let mut v = json!({"in": self.tokens_in(), "out": self.out, "input": self.input,
+            "cache_write": self.cache_write, "cache_read": self.cache_read});
+        if !self.models.is_empty() {
+            v["models"] = self
+                .models
+                .iter()
+                .map(|(m, n)| (m.clone(), usage_of_counts(n)))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+        }
+        v
     }
 }
 
@@ -52,8 +63,21 @@ pub fn subagents(text: &str) -> Sub {
         s.cache_write += n("cache_creation_input_tokens");
         s.cache_read += n("cache_read_input_tokens");
         s.out += n("output_tokens");
+        if let Some(m) = v["message"]["model"].as_str() {
+            let e = s.models.entry(m.to_string()).or_default();
+            e[0] += n("input_tokens");
+            e[1] += n("cache_creation_input_tokens");
+            e[2] += n("cache_read_input_tokens");
+            e[3] += n("output_tokens");
+        }
     }
     s
+}
+
+/// Four counts as the engine's usage object names them.
+fn usage_of_counts(n: &[i64; 4]) -> Value {
+    json!({"input_tokens": n[0], "cache_creation_input_tokens": n[1],
+        "cache_read_input_tokens": n[2], "output_tokens": n[3]})
 }
 
 /// Each job's own engine cost, from (job id, engine session, the cost the
@@ -127,6 +151,16 @@ pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
     let sub = &er["subagent_tokens"];
     if sub["in"].as_i64().unwrap_or(0) + sub["out"].as_i64().unwrap_or(0) == 0 {
         return Some(main);
+    }
+    // Subagents that named their models are priced by their own: a cheaper
+    // child model must not be charged at the job's. One unpriced model
+    // leaves the job's money unknown, never counted as nothing.
+    if let Some(models) = sub["models"].as_object().filter(|m| !m.is_empty()) {
+        let mut total = main;
+        for (m, usage) in models {
+            total += crate::telemetry::job_cost(prices, m, usage)?;
+        }
+        return Some(total);
     }
     if sub["cache_read"].is_i64() {
         let usage = json!({"input_tokens": sub["input"], "cache_creation_input_tokens": sub["cache_write"],
@@ -407,7 +441,8 @@ mod tests {
                 input: 5,
                 cache_write: 1000,
                 cache_read: 300_000,
-                out: 20
+                out: 20,
+                models: Default::default(),
             }
         );
         assert_eq!(s.json()["in"], 301_005);
@@ -434,5 +469,37 @@ mod tests {
         // Without one: the engine's figure misses the tail, so unknown.
         assert_eq!(money(&[], &job(false)), None);
         assert_eq!(money(&[], &job(true)), Some(0.5));
+    }
+
+    #[test]
+    fn subagents_are_priced_by_their_own_model_or_left_unknown() {
+        let lines = [
+            r#"{"type":"assistant","parent_tool_use_id":"t1","message":{"id":"a","model":"haiku","usage":{"cache_read_input_tokens":1000000}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t1","message":{"id":"a","model":"haiku","usage":{"cache_read_input_tokens":1000000}}}"#,
+        ];
+        let sub = subagents(&lines.join("\n")).json();
+        assert_eq!(sub["models"]["haiku"]["cache_read_input_tokens"], 1_000_000);
+        let job = Job {
+            id: 1,
+            kind: "build".into(),
+            issue: None,
+            started: 0,
+            ended: None,
+            code: None,
+            tokens: 0,
+            attempt: 1,
+            data: json!({"model": "sonnet", "engine_result": {"complete": true, "subagent_tokens": sub,
+                "usage": {"input_tokens": 0, "cache_read_input_tokens": 1_000_000, "output_tokens": 0}}}),
+            own_cost: None,
+        };
+        let both = [
+            json!({"model": "sonnet", "cache_read": 0.3}),
+            json!({"model": "haiku", "cache_read": 0.1}),
+        ];
+        let got = money(&both, &job).unwrap();
+        assert!((got - 0.4).abs() < 1e-9, "{got}");
+        // The child's model has no price: the job's money is not known.
+        let one = [json!({"model": "sonnet", "cache_read": 0.3})];
+        assert_eq!(money(&one, &job), None);
     }
 }
