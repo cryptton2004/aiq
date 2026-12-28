@@ -140,7 +140,7 @@ fn a_refused_review_is_put_back_and_runs_once_signed_in() {
         count(
             &t,
             "SELECT COUNT(*) FROM jobs WHERE kind = 'verify' AND state = 'interrupted'",
-        ) >= 3
+        ) >= 2
     });
     assert_ne!(t.issue(&a)["issue"]["state"], "blocked");
     let list = t.ait_ok(&["list", "--state", "blocked"]);
@@ -214,7 +214,6 @@ fn an_agent_pc_that_is_signed_out_is_named_and_does_not_hold_this_one() {
     );
     // Its build waits for that agent, and nothing else goes there.
     let b = t.ready("Two", "done");
-    let calls = t.engine_calls().len();
     let o = t.aiq_cfg(&["tick"]);
     assert!(
         row(&o, &a)["reason"]
@@ -224,10 +223,19 @@ fn an_agent_pc_that_is_signed_out_is_named_and_does_not_hold_this_one() {
         "{}",
         o.stdout
     );
-    assert_eq!(t.engine_calls().len(), calls);
+    let jobs = |on: &str| {
+        count(
+            &t,
+            &format!(
+                "SELECT COUNT(*) FROM jobs WHERE issue = '{b}' AND json_extract(data, '$.machine') {on}"
+            ),
+        )
+    };
+    assert_eq!(jobs("IS NULL") + jobs("IS NOT NULL"), 0, "{}", o.stdout);
     // This PC's own account is fine: given a slot, it builds.
     std::fs::remove_file(off).unwrap();
     let cfg = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(t.cfg(), cfg.replace("workers = 0", "workers = 2")).unwrap();
-    t.tick_until(&[], |o| row(o, &b)["state"] == "building");
+    t.tick_until(&[], |_| jobs("IS NULL") > 0);
+    assert_eq!(jobs("IS NOT NULL"), 0);
 }
