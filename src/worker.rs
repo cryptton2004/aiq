@@ -17,7 +17,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 /// One minute, in milliseconds. Tests shorten it with `AIQ_TEST_MINUTE_MS`
@@ -34,11 +34,11 @@ pub fn minute_ms() -> u64 {
 
 pub fn cmd_worker(job: i64) -> Result<Output> {
     let c = db::open()?;
-    let (state, data, project): (String, String, String) = c
+    let (state, data, project, kind): (String, String, String, String) = c
         .query_row(
-            "SELECT state, data, project FROM jobs WHERE id = ?1",
+            "SELECT state, data, project, kind FROM jobs WHERE id = ?1",
             params![job],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .db()?;
     if state == "exited" {
@@ -106,7 +106,13 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     // A brief the engine could not take: parked, not collected (crate::context).
     let refused = crate::context::refused(code, &why, &usage.2);
     let seen = json!({"engine_result": usage.2, "digest": digest});
-    let aiq_error = crate::aiq_errors::classify(code, &log, &seen);
+    // The engine refused the account: nobody's work (crate::account).
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let refused_by = crate::account::classify(code.map(i64::from), &text, &seen);
+    let aiq_error = match refused_by {
+        Some(_) => None,
+        None => crate::aiq_errors::classify(code, &log, &seen),
+    };
     // A rework of a red gate: its failing tests again, before the review.
     let recheck = match code {
         Some(0) => crate::recheck::run(&d),
@@ -116,12 +122,22 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"]});
         let _ = db::kv_set(&c, "*", "plan_usage", &at.to_string());
     }
+    if let Some(by) = refused_by {
+        // Best effort: the next refusal sets the hold again.
+        let _ = crate::account::refused(job, by, usage.2["result"].as_str().unwrap_or(""));
+    }
+    // A refused build stays its builder's; any other kind is put back.
+    let ended = match refused_by {
+        _ if refused => "unfit",
+        Some(_) if kind != "build" => "refused",
+        _ => "exited",
+    };
     db::write(&c, |c| {
         c.execute(
             "UPDATE jobs SET state = ?13, code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
                     '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10,
-                    '$.aiq_error', ?11, '$.recheck_result', json(?12))
+                    '$.aiq_error', ?11, '$.recheck_result', json(?12), '$.refused_by', ?14)
              WHERE id = ?7",
             params![
                 code,
@@ -136,7 +152,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
                 last_context(&log),
                 aiq_error,
                 recheck.to_string(),
-                if refused { "unfit" } else { "exited" }
+                ended,
+                refused_by
             ],
         )
         .db()?;
@@ -302,24 +319,11 @@ fn watch(
             None
         };
         if let Some(why) = why {
-            kill_tree(&mut child);
+            crate::proc::kill_tree(&mut child);
             return Ok((None, why, meter.boot));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-}
-
-fn kill_tree(child: &mut Child) {
-    if cfg!(windows) {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// Tokens in (fresh, cache writes and cache reads) and out, and the engine's

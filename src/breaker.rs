@@ -6,7 +6,7 @@
 //! (once at least `ceremony_min_jobs` jobs ran). A job is wasted when its
 //! ticket was refused again for the same cause after it; a ticket that is
 //! reworked once and lands is not churn. Jobs aiq or the engine caused
-//! (a usage-limit death, a job under a minute, an evidence job, a job a
+//! (a job the engine refused over the account, a job under a minute, an evidence job, a job a
 //! restart interrupted, aiq's own engine errors: `crate::aiq_errors`)
 //! never count, toward the failures nor the ceremony. It closes by itself when the cause
 //! clears, or on `aiq resume`, which starts every window afresh; the reason
@@ -53,8 +53,9 @@ pub fn open(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let ends: Vec<i64> = c
         .prepare(&format!(
             "SELECT ended FROM jobs WHERE project = ?1 AND ended >= ?2
-                 AND code IS NOT NULL AND code != 0 AND {} ORDER BY ended",
-            crate::aiq_errors::NOT_AIQ_ERROR
+                 AND code IS NOT NULL AND code != 0 AND {} AND {} ORDER BY ended",
+            crate::aiq_errors::NOT_AIQ_ERROR,
+            crate::account::NOT_REFUSED
         ))
         .db()?
         .query_map(params![repo.project, from], |r| r.get(0))
@@ -149,11 +150,12 @@ pub struct Wasted {
 /// restart or the owner's Stop).
 fn counted() -> String {
     format!(
-        "kind NOT IN ('gate', 'evidence') AND {}
+        "kind NOT IN ('gate', 'evidence') AND {} AND {}
          AND NOT (state = 'interrupted' AND code IS NULL)
          AND NOT (code IS NOT NULL AND code != 0
            AND ({} OR (ended IS NOT NULL AND ended - started < 60000)))",
         crate::aiq_errors::NOT_AIQ_ERROR,
+        crate::account::NOT_REFUSED,
         crate::holds::LIMITED_SQL
     )
 }

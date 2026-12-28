@@ -186,6 +186,19 @@ pub(crate) fn serving(project: &str) -> Result<Vec<Value>> {
         .collect())
 }
 
+/// The serving agents whose engine does not refuse its account: the ones
+/// engine jobs may go to (a gate needs no engine).
+fn answering(project: &str) -> Result<Vec<Value>> {
+    let mut all = serving(project)?;
+    let mut held = Vec::new();
+    for m in &all {
+        held.push(crate::account::hold_on(m["name"].as_str().unwrap_or(""))?.is_some());
+    }
+    let mut held = held.into_iter();
+    all.retain(|_| !held.next().unwrap_or(false));
+    Ok(all)
+}
+
 /// How many worker slots the agent `name` offers.
 pub fn slots_of(name: &str) -> Result<u64> {
     Ok(agents()?
@@ -203,7 +216,7 @@ fn free(m: &Value) -> usize {
 /// Worker slots the agents add for `project`: their free slots, plus the
 /// engine jobs of this project they run now.
 pub fn remote_slots(project: &str) -> Result<usize> {
-    let free: usize = serving(project)?.iter().map(free).sum();
+    let free: usize = answering(project)?.iter().map(free).sum();
     let mine = tasks()?
         .iter()
         .filter(|t| t["project"] == project && t["kind"] == "job" && active(t))
@@ -231,7 +244,7 @@ pub fn place_job(repo: &Repo, cfg: &Config, job: i64) -> Result<Option<String>> 
     if room {
         return Ok(None);
     }
-    Ok(serving(&repo.project)?
+    Ok(answering(&repo.project)?
         .into_iter()
         .filter(|m| free(m) > 0)
         .max_by_key(free)

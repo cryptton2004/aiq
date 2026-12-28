@@ -5,6 +5,7 @@
 
 mod common;
 
+mod account_hold;
 mod approve;
 mod background;
 mod batch;

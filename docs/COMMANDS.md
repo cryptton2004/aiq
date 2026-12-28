@@ -1081,7 +1081,8 @@ gated again later, never charged.
 
 Stops (or restarts) new workers, builds and reviews, in this project.
 Running jobs finish; integration goes on. `aiq status` shows `paused`.
-`aiq resume` also closes the breaker.
+`aiq resume` also closes the breaker, and tests at once an engine that
+refused the account.
 The `peak_hours` window does the same on a schedule (local time; a worker
 whose time limit would run into the window does not start either). The idle
 row says why (`paused: ...`, `peak hours (...)`).
@@ -1458,6 +1459,20 @@ workers; nobody needs to be at the PC.
   named none), then resumed. While the engine's last usage report says a
   window is used up, no job of any kind starts; `aiq status` says until
   when.
+- **Account refused.** A job that failed because the engine refuses the
+  account (its sign-in ended, or its billing: the category Claude Code
+  names on its last message, else the words its own error starts with) did
+  no work, and no issue is at fault. A build is `paused` and carries on in
+  its session; a review, planning, refine, evidence, triage or retro job is
+  put back and runs again. Nothing is charged, blocked or triaged, and the
+  breaker does not count it. No engine job starts on that PC, in any
+  project, `aiq delegate --now` included, except one every 5 minutes as the
+  test; the first one the engine answers lifts the hold. Needs you and
+  Waits on me show one item saying what to run (`claude auth login`, in
+  your own terminal); `aiq resume` tests at once. An agent PC has a hold of
+  its own, which names it, and this PC goes on without it. A usage limit
+  whose reset the engine did not name is tested the same way, with no item.
+  Running jobs are left alone, and an issue blocked before this stays so.
 - **Pre-gate check.** With `pregate` set, aiq checks a finished build before
   its review ("Pre-queue check"); with `pregate_run = off` the build brief
   asks the builder to run it instead.
@@ -2551,7 +2566,7 @@ n}, "refusals": {cause: {prefix: n}}}`), and the text says `failed builds
 by cause: ...; refusals by cause: ...`. Each failed build's job keeps its
 cause (`fail_cause`) and reason (`fail_why`); the causes are `timeout`,
 `stalled`, `repeat-call`, `no-commit`, `unproven`, `no-progress`,
-`budget`, `limit`, `machine` (worker gone, aiq's own error, a checkout
+`budget`, `limit`, `account` (the engine refused it), `machine` (worker gone, aiq's own error, a checkout
 that failed, out of memory), `owner-stop` and `other`. A retro's digest
 lists failed builds by cause and refusals by cause and issue prefix. `gates` holds the last 10 gates (`at_ms`, `result`, `seconds`,
 `waited_ms`, `memory_mb`), `memory_mb_max`, and the slowest tests' spread
@@ -2881,6 +2896,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/tls.rs` | TLS setup (rustls), the pinned certificate check and random tokens |
 | `src/client.rs` | an agent's HTTPS calls to the host |
 | `src/machines.rs` | the host's list of agents and tasks, and where a job or gate runs |
+| `src/account.rs` | the hold while the engine refuses the account: which jobs count, the one test job, putting the others back |
 | `src/agent.rs` | `aiq agent`: the checks and the loop that takes tasks |
 | `src/agent_run.rs` | running one task (a job or gate steps) on an agent |
 | `src/agent_host.rs` | the host's `/agent/` routes |

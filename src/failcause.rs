@@ -20,6 +20,7 @@ pub const CAUSES: &[&str] = &[
     "no-progress",
     "budget",
     "limit",
+    "account",
     "machine",
     "owner-stop",
     "other",
@@ -29,7 +30,9 @@ pub const CAUSES: &[&str] = &[
 pub fn classify(why: &str, d: &Value) -> &'static str {
     let w = why.to_lowercase();
     let has = |s: &str| w.contains(s);
-    if d["aiq_error"].is_string()
+    if matches!(d["refused_by"].as_str(), Some("signin" | "billing")) {
+        "account"
+    } else if d["aiq_error"].is_string()
         || has("worker process is gone")
         || has("out of memory")
         || has("outofmemory")

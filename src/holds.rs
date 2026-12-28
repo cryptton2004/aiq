@@ -3,7 +3,8 @@
 //! breaker while status said "nothing ready to build").
 //!
 //! - [`launch_hold`]: no engine job of any kind starts: `aiq pause`, peak
-//!   hours, or the engine's plan usage limit until it resets;
+//!   hours, the engine refusing the account ([`crate::account`]), or its
+//!   plan usage limit until it resets;
 //! - [`build_hold`]: no new build starts: the breaker, memory nearly full
 //!   ([`memory`]), or the owner's queue at `needs_you_max`.
 //!
@@ -113,7 +114,7 @@ pub fn usage_text(info: &Value, now: i64) -> Option<String> {
 }
 
 /// Why no engine job of `minutes` time limit may start now: paused, peak
-/// hours, or the plan usage limit.
+/// hours, or what [`engine_hold`] says.
 pub fn launch_hold(repo: &Repo, cfg: &Config, minutes: u64) -> Result<Option<String>> {
     if let Some(m) = crate::migrate::holding()? {
         return Ok(Some(m));
@@ -121,7 +122,16 @@ pub fn launch_hold(repo: &Repo, cfg: &Config, minutes: u64) -> Result<Option<Str
     if let Some(p) = crate::peak::hold(repo, cfg, minutes)? {
         return Ok(Some(p));
     }
-    usage_hold()
+    engine_hold()
+}
+
+/// Why the engine would refuse any job now: the account, or the plan usage
+/// limit.
+pub fn engine_hold() -> Result<Option<String>> {
+    match crate::account::hold()? {
+        Some(h) => Ok(Some(h)),
+        None => usage_hold(),
+    }
 }
 
 /// Why no new build may start, after [`launch_hold`]: the breaker, or the
@@ -181,9 +191,8 @@ fn memory_text(last: &[crate::gatemem::Sample], hold: u64, floor: f64, now: i64)
 }
 
 /// Owner-facing items that stop new builds at `needs_you_max` (§14.5).
-/// The start-up cost alarm is shown but not counted: it is a cost warning,
-/// not a decision, and only a new build can clear it (on 2026-12-02 it
-/// and four waits held both slots idle for 2.5 hours).
+/// Shown but not counted, since only a new job can clear them: the start-up
+/// cost alarm, and the account's, which holds every start itself.
 pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
     let blocked = ait
         .list("blocked")?
@@ -196,7 +205,7 @@ pub fn needs_you(ait: &Ait, repo: &Repo) -> Result<usize> {
         .count();
     let alarms = crate::canary::standing(repo)?
         .iter()
-        .filter(|(kind, _)| *kind != "boot")
+        .filter(|(kind, _)| !matches!(*kind, "boot" | "account"))
         .count();
     Ok(blocked + alarms)
 }

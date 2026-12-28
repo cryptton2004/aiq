@@ -124,7 +124,8 @@ pub fn parts(repo: &Repo, kind: &str) -> Result<Option<Value>> {
 }
 
 /// Standing alarms the owner must see (kind, message): the canary's and
-/// the start-up cost's (`boot_budget`) and a config `aiq run` cannot read.
+/// the start-up cost's (`boot_budget`), a config `aiq run` cannot read, and
+/// an engine that refuses the account.
 pub fn standing(repo: &Repo) -> Result<Vec<(&'static str, String)>> {
     let c = db::open()?;
     let mut out = Vec::new();
@@ -138,6 +139,11 @@ pub fn standing(repo: &Repo) -> Result<Vec<(&'static str, String)>> {
             out.push((kind, m));
         }
     }
+    out.extend(
+        crate::account::alarms(&c)?
+            .into_iter()
+            .map(|m| ("account", m)),
+    );
     // Flaky tests no longer wait on the owner (issue #51): confirmed ones
     // show on the Gate page, and a notice older aiq raised is not read.
     Ok(out)

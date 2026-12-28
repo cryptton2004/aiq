@@ -81,7 +81,7 @@ listed:
 | `wakes-rechecked` | a blocked issue whose reason ends `wake: <ID> done` is made ready on the first scheduling pass after `<ID>` landed (row `woken`, event `wake`/`woken`); one on a dropped or missing issue becomes `wake: owner` |
 | `progress-counts-notes` | after a refusal, a new commit, a builder's own note, or an answer to resubmit unchanged answers it; only a rework that did none of these is `no progress` |
 | `submit-key-check` | without `test_keys`, a cited test no green gate passed and whose name the submitted tree never writes is refused at submit (setting `submit_key_check`) |
-| `failure-causes` | each failed build's job keeps `fail_cause` (`timeout`, `stalled`, `repeat-call`, `no-commit`, `unproven`, `no-progress`, `budget`, `limit`, `machine`, `owner-stop`, `other`) and `fail_why`; `aiq stats` has `failures` |
+| `failure-causes` | each failed build's job keeps `fail_cause` (`timeout`, `stalled`, `repeat-call`, `no-commit`, `unproven`, `no-progress`, `budget`, `limit`, `account`, `machine`, `owner-stop`, `other`) and `fail_why`; `aiq stats` has `failures` |
 | `red-main-slot` | while main is red and its fix is ready but not running, the next free slot is kept for it (row `idle`, "main is red: the next free slot goes to its fix <ID>") |
 | `gate-wait-recorded` | a local gate gets `AIQ_GATE_WAITED_MS` and `AIQ_GATE_NEED_MB`, its run folder's `memory-wait.txt` says how long aiq waited for memory, its `gate` event keeps `waited_ms` and `memory_mb`; `aiq stats` has `gates` |
 | `comment-only-round` | a failed review whose findings are all comments or docs goes back once more, past `review_rounds`, once per issue (setting `review_comment_round`) |
@@ -120,6 +120,7 @@ listed:
 | `main-per-test` | a green gate of main counts only for the tests it ran: main failing others is `main_red`, not a broken environment; a broken-environment hold tries again when main changes, and its `waiting` reason names the one issue that may be gated (`only <ID> may be gated`); a pre-queue check asks main about the failed tests alone |
 | `pass-rereads` | between the gates of one integration pass the publish queue is drained and every member read again; the healthy members of a green batch that another one stopped are gated again in the same pass; a member with an uncharged red of its own is gated alone; ait's claim limit holds no finished work, and a review it refuses is a `queued` row |
 | `namespace-cut` | with `test_keys`, a cited name that only has more namespace in front of exactly one listed test or class is stored as the listed name at submit: event `evidence` `repointed`, `by` `aiq` |
+| `account-hold` | when the engine refuses the account (signed out, or its billing) no job starts on that PC but one every 5 minutes as the test; a refused build is `paused`, any other refused job ends `interrupted` with the event `<kind>` `refused` (`job`, `by`), neither charged; one `needs_you` row of kind `account` per PC; event `account` `answered` (`job`, `engine`, `machine`, `by`, `since`) lifts it |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -317,7 +318,15 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-23, api 1 (latest)**: a project command that keeps failing is
+- **2026-12-28, api 1 (latest)**: an engine that refuses the account holds
+  its PC, not the issues (feature `account-hold`): a `needs_you` row and a
+  Waits on me item of kind `account`, a build row `paused`, a worker row
+  `put_back` (`kind`, `job`, `reason`) for any other job, the events
+  `<kind>` `refused` and `account` `answered`, and the failure cause
+  `account`. Such jobs no longer count toward the breaker or triage's
+  tries. `aiq delegate --now` does not start a job under this hold, nor
+  under a plan usage limit whose reset the engine did not name.
+- **2026-12-23, api 1**: a project command that keeps failing is
   paused and shown to the owner (feature `command-health`). The event
   `test_keys` `failed` is written once per commit and cited tests, and gains
   `tip`; a listing that failed is tried once more after 15 minutes. A

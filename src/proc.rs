@@ -345,7 +345,8 @@ fn tree_sum(rows: &[(u32, u32, u64)], root: u32) -> Option<u64> {
     Some(sum)
 }
 
-fn kill_tree(child: &mut Child) {
+/// Stops `child` and everything it started; never waits over 30 s for it.
+pub fn kill_tree(child: &mut Child) {
     if cfg!(windows)
         && let Ok(mut tk) = Command::new("taskkill")
             .args(["/T", "/F", "/PID", &child.id().to_string()])

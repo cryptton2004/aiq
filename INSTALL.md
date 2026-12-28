@@ -337,8 +337,9 @@ with no skills gets `--disable-slash-commands` and no `Skill` tool. A
 command that already names `--settings`, `--plugin-dir`,
 `--disable-slash-commands` or `--bare` is left as it is.
 
-The engine runs as you, so it uses your own `claude` login. Leave it unset
-to keep building by hand. Then run `aiq boot-cost` once in your own
+The engine runs as you, so it uses your own `claude` login. When that login
+ends, jobs wait and you are asked once to run `claude auth login` in your
+own terminal; nothing is charged. Leave it unset to keep building by hand. Then run `aiq boot-cost` once in your own
 signed-in terminal. It tells you how many tokens a worker pays before
 reading its task, as a build and as each other kind of job whose tools or
 skills differ. Set `boot_budget` a little above that, so the dashboard

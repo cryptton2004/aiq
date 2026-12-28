@@ -67,7 +67,7 @@ pub fn on_conflict(
     let all = jobs_of(repo, id)?;
     if all
         .iter()
-        .any(|(s, _)| matches!(s.as_str(), "starting" | "running" | "exited"))
+        .any(|(s, _)| matches!(s.as_str(), "starting" | "running" | "exited" | "refused"))
     {
         return Ok(Some(row(
             id,
@@ -75,8 +75,15 @@ pub fn on_conflict(
             "a refine job resolves its conflict with main",
         )));
     }
-    if all.iter().any(|(_, d)| d["tip"] == tip) {
+    // One try per submission; one the engine refused was no try.
+    if all
+        .iter()
+        .any(|(_, d)| d["tip"] == tip && d["refused_by"].is_null())
+    {
         return Ok(None);
+    }
+    if let Some(why) = crate::holds::engine_hold()? {
+        return Ok(Some(row(id, "waiting", &why)));
     }
     let branch = reconcile::task_branch(cfg, id);
     let dir = crate::prepare::task_worktree(repo, cfg, id, &branch)?;

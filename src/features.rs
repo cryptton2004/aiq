@@ -127,4 +127,5 @@ pub const FEATURES: &[&str] = &[
     "main-per-test",
     "pass-rereads",
     "namespace-cut",
+    "account-hold",
 ];

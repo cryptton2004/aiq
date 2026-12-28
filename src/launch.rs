@@ -315,6 +315,7 @@ pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
         )
         .db()?;
     }
+    crate::account::tried(job)?;
     Command::new(std::env::current_exe()?)
         .args(["worker", &job.to_string()])
         .env("AIQ_JOB_TOKEN", token)
