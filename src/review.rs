@@ -92,10 +92,27 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
         let rid = rev["id"].as_str().unwrap_or("");
         // One review's error is that review's: the next one still starts.
         let row = crate::isolate::one(repo, "review-start", rid, || {
-            if ait.show(parent)?["issue"]["state"] != "in_review" {
+            let show = ait.show(parent)?;
+            if show["issue"]["state"] != "in_review" {
                 return Ok(None);
             }
-            match launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()) {
+            // One put back over the account goes on where it stood.
+            let tip = crate::integrate::submitted(repo, &show)?.map(|s| s.sha);
+            let back = crate::account::back::review(repo, rid)?
+                .filter(|(_, d)| d["tip"].as_str() == tip.as_deref());
+            let r = match &back {
+                None => launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()),
+                Some((n, d)) => {
+                    let list = |k: &str| -> Vec<String> {
+                        serde_json::from_value(d[k].clone()).unwrap_or_default()
+                    };
+                    let (findings, partial) = (list("findings"), list("partial"));
+                    let refute = (d["mode"] == "refute").then_some((&findings[..], &partial[..]));
+                    let stops = d["stops"].as_i64().unwrap_or(0);
+                    launch_one(ait, repo, cfg, &rev, *n, stops, refute, &Carry::again(d))
+                }
+            };
+            match r {
                 Err(e) if crate::ait::is_wip_limit(&e) => Ok(Some(crate::frame::wip_row(rid, &e))),
                 r => r.map(Some),
             }

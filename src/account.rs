@@ -1,73 +1,121 @@
-//! The engine refuses the account (sign-in, billing or a usage limit): no
-//! issue is charged. The worker classifies the job once ([`classify`],
-//! `data.refused_by`); a build pauses in place ([`pause`]), any other kind is
-//! put back ([`sweep`]); and that machine starts no engine job ([`hold`]) but
-//! one now and then as the test, until one is answered ([`settle`]).
+//! The engine refuses the account (sign-in, billing, a usage limit): no
+//! issue is charged. The worker names the cause (`data.refused_by`) and
+//! holds that engine on its machine in the same write ([`record`]); every
+//! engine run asks [`admit`] first, and under a hold only one test every 5
+//! minutes gets in; the test's first answer lifts it. [`back`] puts the
+//! refused jobs back.
 
-use crate::ait::Ait;
+pub mod back;
+
 use crate::config::Repo;
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use std::path::Path;
 
 /// SQL that holds for a job the engine did not refuse over the account.
 pub const NOT_REFUSED: &str = "json_extract(data, '$.refused_by') IS NULL";
 
-/// The hold (kv, project `*`): `{by, said, engine, since, at, next}`. An
-/// agent's own hold has `:<machine>` after the key.
-const KEY: &str = "account_hold";
-/// When the last hold was lifted (kv, same suffix).
-const LIFTED: &str = "account_lifted";
+/// `data.refused_by` of a job a hold kept from running at all.
+pub const HELD: &str = "held";
+
+/// A hold: kv, project `*`, `account_hold:<engine>:<machine>` ("" is this
+/// PC): `{engine, machine, by, said, since, next, test}`. `test` is the job
+/// let in to try the account; only its answer lifts the hold.
+const KEY: &str = "account_hold:";
+
+/// A hold nothing tested for this long after its test was due is dropped:
+/// nothing uses that engine there. A later refusal sets it again.
+const UNTESTED_MS: i64 = 24 * 3600 * 1000;
 
 /// How often one job may start as the test while a hold stands.
 fn every_ms() -> i64 {
     5 * i64::try_from(crate::worker::minute_ms()).unwrap_or(60_000)
 }
 
-/// What the engine refused about the account (`signin`, `billing` or
-/// `limit`) when that is why this job failed. Claude Code names the
-/// category on its last message; the words that lead the engine's own
-/// error are for engines and versions that do not. Words anywhere else
+/// Why a job that ended this way counts as refused, if it does. A job the
+/// owner stopped is the owner's, whatever the engine said last.
+pub fn judge(
+    held: bool,
+    code: Option<i32>,
+    why: &str,
+    log: &std::path::Path,
+    data: &Value,
+) -> Option<&'static str> {
+    if held {
+        return Some(HELD);
+    }
+    if why.starts_with(crate::worker::OWNER_STOP) {
+        return None;
+    }
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    classify(code.map(i64::from), &text, data)
+}
+
+/// What the engine refused about the account (`signin`, `account`,
+/// `billing` or `limit`) when that is why this job failed. Claude Code
+/// names the category on its last message; the words that lead the engine's
+/// own error are for engines and versions that do not. Words anywhere else
 /// never count: an issue may be about signing in.
 pub fn classify(code: Option<i64>, log: &str, data: &Value) -> Option<&'static str> {
     if crate::holds::limit_hit(code, data) {
         return Some("limit");
     }
     let result = &data["engine_result"];
-    if code.is_none_or(|c| c == 0) || result["is_error"] != true {
+    if code == Some(0) && result["is_error"] != true {
         return None;
     }
-    let last = log
+    let mut json = false;
+    let mut last = Value::Null;
+    for v in log
         .lines()
-        .rev()
         .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .find(|v| v["type"] == "assistant" && !v["parent_tool_use_id"].is_string());
-    match last.as_ref().and_then(|v| v["error"].as_str()) {
-        Some("authentication_failed" | "oauth_org_not_allowed" | "account_on_hold") => {
-            return Some("signin");
+        .filter(Value::is_object)
+    {
+        json = true;
+        if v["type"] == "assistant" && !v["parent_tool_use_id"].is_string() {
+            last = v["error"].clone();
         }
+    }
+    match last.as_str() {
+        Some("authentication_failed") => return Some("signin"),
+        Some("oauth_org_not_allowed" | "account_on_hold") => return Some("account"),
         Some("billing_error") => return Some("billing"),
         Some("unknown") | None => {}
         Some(_) => return None,
     }
-    let said = result["result"].as_str().unwrap_or("").trim_start();
-    let said = said.to_lowercase();
+    // Stopped by the watchdog: it has its own reason.
+    code?;
+    if result["is_error"] == true {
+        return by_words(result["result"].as_str().unwrap_or(""));
+    }
+    // An engine that failed before its first event says so in plain text.
+    if json {
+        return None;
+    }
+    log.lines().rev().take(5).find_map(by_words)
+}
+
+fn by_words(said: &str) -> Option<&'static str> {
+    let said = said.trim_start().to_lowercase();
+    let said = said.strip_prefix("error: ").unwrap_or(&said);
     let leads = |words: &[&str]| words.iter().any(|w| said.starts_with(w));
     if leads(&[
         "failed to authenticate",
         "not logged in",
         "login expired",
         "login reached its time limit",
-        "invalid api key",
         "oauth token revoked",
         "oauth token has expired",
         "api error: 401",
         "unexpected status 401",
+        "exceeded retry limit, last status: 401",
+        "your access token could not be refreshed",
     ]) {
         Some("signin")
+    } else if leads(&["invalid api key"]) {
+        Some("account")
     } else if leads(&["credit balance is too low"]) {
         Some("billing")
     } else {
@@ -75,64 +123,119 @@ pub fn classify(code: Option<i64>, log: &str, data: &Value) -> Option<&'static s
     }
 }
 
-fn key(base: &str, machine: &str) -> String {
-    if machine.is_empty() {
-        base.to_string()
-    } else {
-        format!("{base}:{machine}")
-    }
+fn key(engine: &str, machine: &str) -> String {
+    format!("{KEY}{engine}:{machine}")
 }
 
-fn read(c: &Connection, machine: &str) -> Result<Option<Value>> {
-    Ok(db::kv_get(c, "*", &key(KEY, machine))?
+fn read(c: &Connection, engine: &str, machine: &str) -> Result<Option<Value>> {
+    Ok(db::kv_get(c, "*", &key(engine, machine))?
         .and_then(|v| serde_json::from_str::<Value>(&v).ok())
         .filter(Value::is_object))
 }
 
-/// Records that the engine refused job `job` (`by`, in its words `said`):
-/// its machine is held from now. A job older than the last lift says
-/// nothing new; a limit whose reset is known has its own hold.
-pub fn refused(job: i64, by: &str, said: &str) -> Result<()> {
-    if by == "limit" && crate::holds::usage_hold()?.is_some() {
-        return Ok(());
-    }
-    let c = db::open()?;
-    let (started, engine, machine) = facts(&c, job)?;
-    let now = now_i64();
-    db::write(&c, |c| {
-        let lifted = db::kv_get(c, "*", &key(LIFTED, &machine))?
-            .and_then(|v| v.parse::<i64>().ok())
-            .unwrap_or(0);
-        if started < lifted {
-            return Ok(());
-        }
-        let since = read(c, &machine)?
-            .and_then(|h| h["since"].as_i64())
-            .unwrap_or(now);
-        let h = json!({"by": by, "said": crate::output::line(said, 200), "engine": engine,
-            "since": since, "at": now, "next": now + every_ms()});
-        db::kv_set(c, "*", &key(KEY, &machine), &h.to_string())
-    })
+fn save(c: &Connection, h: &Value) -> Result<()> {
+    let s = |k: &str| h[k].as_str().unwrap_or("");
+    db::kv_set(c, "*", &key(s("engine"), s("machine")), &h.to_string())
 }
 
-/// When job `job` started, its engine, and the agent it ran on ("" here).
-fn facts(c: &Connection, job: i64) -> Result<(i64, String, String)> {
+/// Every hold that stands.
+fn all(c: &Connection) -> Result<Vec<Value>> {
+    let mut st = c
+        .prepare(
+            "SELECT value FROM kv WHERE project = '*'
+             AND substr(key, 1, length(?1)) = ?1 ORDER BY key",
+        )
+        .db()?;
+    let rows = st
+        .query_map(params![KEY], |r| r.get::<_, String>(0))
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    Ok(rows
+        .iter()
+        .filter_map(|v| serde_json::from_str::<Value>(v).ok())
+        .filter(Value::is_object)
+        .collect())
+}
+
+/// Job `job`'s engine, and the agent it runs on ("" here).
+fn place(c: &Connection, job: i64) -> Result<(String, String)> {
     c.query_row(
-        "SELECT started, COALESCE(json_extract(data, '$.engine'), ''),
+        "SELECT COALESCE(json_extract(data, '$.engine'), ''),
          COALESCE(json_extract(data, '$.machine'), '') FROM jobs WHERE id = ?1",
         params![job],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )
     .db()
 }
 
+/// The engine refused job `job` (`by`, in its words `said`): that engine is
+/// held on that machine from now. Call it inside the write that ends the
+/// job, so neither is ever kept without the other. A limit whose reset is
+/// known has its own hold ([`crate::holds::usage_hold`]).
+pub fn record(c: &Connection, job: i64, by: Option<&str>, said: &str) -> Result<()> {
+    let Some(by) = by.filter(|b| *b != HELD) else {
+        return Ok(());
+    };
+    if by == "limit" && crate::holds::usage_hold()?.is_some() {
+        return Ok(());
+    }
+    let (engine, machine) = place(c, job)?;
+    let now = now_i64();
+    let since = read(c, &engine, &machine)?
+        .and_then(|h| h["since"].as_i64())
+        .unwrap_or(now);
+    save(
+        c,
+        &json!({"engine": engine, "machine": machine, "by": by,
+            "said": crate::output::line(said, 200), "since": since,
+            "next": now + every_ms(), "test": null}),
+    )
+}
+
+/// Whether the hold's next test is still ahead. A `next` further away than
+/// one wait comes from a clock that was set back: due.
 fn held(h: &Value, now: i64) -> bool {
-    now < h["next"].as_i64().unwrap_or(0)
+    let next = h["next"].as_i64().unwrap_or(0);
+    now < next && next - now <= every_ms()
+}
+
+/// Whether job `job` may run its engine now: `None`, or why not. Under a
+/// hold that is due it becomes the test, in one write, so of any number of
+/// jobs and projects asking at once exactly one gets in.
+pub fn admit(job: i64) -> Result<Option<String>> {
+    let c = db::open()?;
+    let (engine, machine) = place(&c, job)?;
+    if machine.is_empty()
+        && let Some(why) = crate::holds::usage_hold_of(&engine)?
+    {
+        return Ok(Some(why));
+    }
+    let_in(&c, job, &engine, &machine)
+}
+
+fn let_in(c: &Connection, job: i64, engine: &str, machine: &str) -> Result<Option<String>> {
+    db::write(c, |c| {
+        let Some(mut h) = read(c, engine, machine)? else {
+            return Ok(None);
+        };
+        if h["test"] == job {
+            return Ok(None);
+        }
+        if held(&h, now_i64()) {
+            return Ok(Some(text(&h)));
+        }
+        h["test"] = json!(job);
+        h["next"] = json!(now_i64() + every_ms());
+        save(c, &h)?;
+        Ok(None)
+    })
 }
 
 /// What the hold says, as status, the idle row and Needs you show it.
-fn text(h: &Value, machine: &str) -> String {
+fn text(h: &Value) -> String {
     let engine = h["engine"].as_str().unwrap_or("the engine");
+    let machine = h["machine"].as_str().unwrap_or("");
     let place = if machine.is_empty() {
         "this PC".to_string()
     } else {
@@ -148,6 +251,10 @@ fn text(h: &Value, machine: &str) -> String {
                 e => format!("sign in to {e} again there"),
             },
         ),
+        Some("account") => (
+            "refuses the account it is signed in with",
+            "do what it said, or sign in with an account it accepts".to_string(),
+        ),
         Some("billing") => (
             "is refused over its billing",
             "fix the account's credit or plan".to_string(),
@@ -161,75 +268,42 @@ fn text(h: &Value, machine: &str) -> String {
     )
 }
 
-/// Why no engine job may start on this PC, in any project. `None` too when
-/// a test is due ([`test_due`]): the next job to start is that test.
+fn on(machine: &str) -> Result<Vec<Value>> {
+    let c = db::open()?;
+    Ok(all(&c)?
+        .into_iter()
+        .filter(|h| h["machine"] == machine)
+        .collect())
+}
+
+/// Why no engine job may start on this PC, in any project, whichever engine
+/// is refused. `None` too when a test is due ([`test_due`]).
 pub fn hold() -> Result<Option<String>> {
     hold_on("")
 }
 
 /// The same for the agent `machine` ("" is this PC).
 pub fn hold_on(machine: &str) -> Result<Option<String>> {
-    let c = db::open()?;
-    Ok(read(&c, machine)?
-        .filter(|h| held(h, now_i64()))
-        .map(|h| text(&h, machine)))
+    let now = now_i64();
+    Ok(on(machine)?.iter().find(|h| held(h, now)).map(text))
 }
 
-/// Whether a hold stands here and one job may start to test it.
-pub fn test_due() -> Result<bool> {
-    let c = db::open()?;
-    Ok(read(&c, "")?.is_some_and(|h| !held(&h, now_i64())))
-}
-
-/// Job `job` starts: under a hold on its engine it is the test, and the
-/// next one waits its turn.
-pub fn tried(job: i64) -> Result<()> {
-    let c = db::open()?;
-    let (_, engine, machine) = facts(&c, job)?;
-    db::write(&c, |c| {
-        let Some(mut h) = read(c, &machine)?.filter(|h| h["engine"] == engine.as_str()) else {
-            return Ok(());
-        };
-        h["next"] = json!(now_i64() + every_ms());
-        db::kv_set(c, "*", &key(KEY, &machine), &h.to_string())
-    })
+/// Whether a hold stands on `machine` and one job may start to test it.
+pub fn test_due(machine: &str) -> Result<bool> {
+    let holds = on(machine)?;
+    Ok(!holds.is_empty() && !holds.iter().any(|h| held(h, now_i64())))
 }
 
 /// `aiq resume`: the next job tests every hold at once.
 pub fn test_now() -> Result<()> {
     let c = db::open()?;
-    for (machine, mut h) in all(&c)? {
-        h["next"] = json!(0);
-        db::kv_set(&c, "*", &key(KEY, &machine), &h.to_string())?;
-    }
-    Ok(())
-}
-
-/// Every hold that stands: the machine ("" is this PC) and its record.
-fn all(c: &Connection) -> Result<Vec<(String, Value)>> {
-    let mut st = c
-        .prepare(
-            "SELECT key, value FROM kv WHERE project = '*'
-             AND (key = ?1 OR substr(key, 1, length(?1) + 1) = ?1 || ':') ORDER BY key",
-        )
-        .db()?;
-    let rows = st
-        .query_map(params![KEY], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let h = serde_json::from_str::<Value>(&v)
-                .ok()
-                .filter(Value::is_object)?;
-            let machine = k.split_once(':').map_or("", |(_, m)| m).to_string();
-            Some((machine, h))
-        })
-        .collect())
+    db::write(&c, |c| {
+        for mut h in all(c)? {
+            h["next"] = json!(now_i64());
+            save(c, &h)?;
+        }
+        Ok(())
+    })
 }
 
 /// The holds only the owner can end, as Needs-you items; a limit ends by
@@ -237,198 +311,59 @@ fn all(c: &Connection) -> Result<Vec<(String, Value)>> {
 pub fn alarms(c: &Connection) -> Result<Vec<String>> {
     Ok(all(c)?
         .iter()
-        .filter(|(_, h)| h["by"] != "limit")
-        .map(|(m, h)| text(h, m))
+        .filter(|h| h["by"] != "limit")
+        .map(text)
         .collect())
 }
 
-/// Lifts each hold whose engine answered a job started after its last
-/// refusal: a real model reply, or a job that ended well.
+/// Lifts each hold whose test the engine answered: a real model reply, or
+/// a job that ended well. Only the hold read here is lifted, never a newer
+/// one written meanwhile.
 fn settle(repo: &Repo) -> Result<()> {
     let c = db::open()?;
-    for (machine, h) in all(&c)? {
-        let mut st = c
-            .prepare(&format!(
-                "SELECT id, COALESCE(json_extract(data, '$.log'), ''), COALESCE(code, 1) FROM jobs
-                 WHERE started > ?1 AND kind != 'gate' AND {NOT_REFUSED}
-                 AND json_extract(data, '$.engine') = ?2
-                 AND COALESCE(json_extract(data, '$.machine'), '') = ?3"
-            ))
-            .db()?;
-        let jobs = st
-            .query_map(
-                params![
-                    h["at"].as_i64().unwrap_or(0),
-                    h["engine"].as_str().unwrap_or(""),
-                    machine
-                ],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?,
-                    ))
-                },
-            )
-            .db()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .db()?;
-        let answered = jobs.iter().find(|(_, log, code)| {
-            *code == 0
-                || crate::faults::first_turn(&std::fs::read_to_string(log).unwrap_or_default())
-        });
-        let Some((job, _, _)) = answered else {
-            if unused(&c, &h)? {
-                db::kv_set(&c, "*", &key(KEY, &machine), "")?;
+    for h in all(&c)? {
+        let gone = |c: &Connection| -> Result<bool> {
+            let s = |k: &str| h[k].as_str().unwrap_or("");
+            let n = c
+                .execute(
+                    "DELETE FROM kv WHERE project = '*' AND key = ?1 AND value = ?2",
+                    params![key(s("engine"), s("machine")), h.to_string()],
+                )
+                .db()?;
+            Ok(n > 0)
+        };
+        let Some(job) = h["test"].as_i64().filter(|j| answered(&c, *j)) else {
+            if now_i64() - h["next"].as_i64().unwrap_or(0) > UNTESTED_MS {
+                gone(&c)?;
             }
             continue;
         };
-        db::write(&c, |c| {
-            db::kv_set(c, "*", &key(LIFTED, &machine), &now_i64().to_string())?;
-            db::kv_set(c, "*", &key(KEY, &machine), "")
-        })?;
-        events::append(
-            repo,
-            None,
-            "account",
-            "answered",
-            json!({"job": job, "engine": h["engine"], "machine": machine, "by": h["by"],
-                "since": h["since"]}),
-        )?;
+        if gone(&c)? {
+            events::append(
+                repo,
+                None,
+                "account",
+                "answered",
+                json!({"job": job, "engine": h["engine"], "machine": h["machine"],
+                    "by": h["by"], "since": h["since"]}),
+            )?;
+        }
     }
     Ok(())
 }
 
-/// Whether no job tests the hold any more: its test was due for an hour
-/// while jobs of other engines started, so nothing here uses that engine.
-fn unused(c: &Connection, h: &Value) -> Result<bool> {
-    let from = h["next"]
-        .as_i64()
-        .unwrap_or(0)
-        .max(h["at"].as_i64().unwrap_or(0))
-        + 12 * every_ms();
+fn answered(c: &Connection, job: i64) -> bool {
     c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM jobs WHERE started > ?1 AND kind != 'gate'
-         AND json_extract(data, '$.engine') != ?2)",
-        params![from, h["engine"].as_str().unwrap_or("")],
-        |r| r.get(0),
+        &format!(
+            "SELECT COALESCE(json_extract(data, '$.log'), ''), COALESCE(code, 1) FROM jobs
+             WHERE id = ?1 AND {NOT_REFUSED}"
+        ),
+        params![job],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
     )
-    .db()
-}
-
-/// Lifts the holds that are over, then puts back every job but a build
-/// that the engine refused (state `refused`), whatever its kind: its claim
-/// is given up, its scratch folder or half-made merge removed, and it ends
-/// as interrupted, so the next tick that may starts it afresh. Run before
-/// the claim sweeps and the collectors.
-pub fn sweep(ait: &Ait, repo: &Repo) -> Result<Vec<Value>> {
-    settle(repo)?;
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT id, kind, COALESCE(issue, ''), COALESCE(session, ''), data FROM jobs
-             WHERE project = ?1 AND state = 'refused' ORDER BY id",
-        )
-        .db()?;
-    type Row = (i64, String, String, String, String);
-    let jobs: Vec<Row> = st
-        .query_map(params![repo.project], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })
-        .db()?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .db()?;
-    let mut rows = Vec::new();
-    for (job, kind, issue, session, data) in jobs {
-        let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
-        match put_back(ait, repo, &c, (job, &kind, &issue, &session), &d) {
-            Ok(row) => rows.push(row),
-            // One job's error is that job's (crate::isolate).
-            Err(e) => rows.push(crate::isolate::failed(ait, repo, &kind, job, &issue, &e)?),
-        }
-    }
-    Ok(rows)
-}
-
-fn put_back(
-    ait: &Ait,
-    repo: &Repo,
-    c: &Connection,
-    (job, kind, issue, session): (i64, &str, &str, &str),
-    d: &Value,
-) -> Result<Value> {
-    let dir = Path::new(d["dir"].as_str().unwrap_or(""));
-    if d["prepare"]["scratch"] == true {
-        crate::review::remove_worktree(repo, dir);
-    } else if kind == "refine" {
-        let _ = crate::git::run(dir, &["merge", "--abort"]);
-    }
-    if !issue.is_empty() && !session.is_empty() {
-        let claim = ait.show(issue)?["claim"].clone();
-        if claim["status"] == "live" && claim["session"] == session {
-            let g = claim["generation"].to_string();
-            ait.as_session(session)
-                .call(&["release", issue, "--gen", &g])?;
-        }
-    }
-    // A retrospective's clock started with the job: wound back to before it.
-    if kind == "retro"
-        && let Some(since) = d["since"].as_i64()
-    {
-        db::kv_set(c, &repo.project, crate::retro::LAST, &since.to_string())?;
-    }
-    c.execute(
-        "UPDATE jobs SET state = 'interrupted', ended = COALESCE(ended, ?1) WHERE id = ?2",
-        params![now_i64(), job],
-    )
-    .db()?;
-    let on = (!issue.is_empty()).then_some(issue);
-    let by = &d["refused_by"];
-    events::append(repo, on, kind, "refused", json!({"job": job, "by": by}))?;
-    Ok(
-        json!({"issue": on, "kind": kind, "job": job, "state": "put_back",
-        "reason": format!("the engine refused the account ({}), not this work; it starts again \
-            once the engine answers", by.as_str().unwrap_or(""))}),
-    )
-}
-
-/// A build the engine refused over the account (`by`) did no wrong: paused,
-/// not charged a stop, and resumed in its session. After a usage limit once
-/// it resets (in 30 minutes when the engine named no reset); else as soon
-/// as the hold lets it.
-pub fn pause(repo: &Repo, job: i64, issue: &str, by: &str, data: &Value) -> Result<Value> {
-    let limit = by == "limit";
-    let minute = i64::try_from(crate::worker::minute_ms()).unwrap_or(60_000);
-    let until = if limit {
-        crate::holds::rejected_until(&data["digest"]["plan_usage"])
-            .map(|(t, _)| t + minute)
-            .filter(|t| *t > now_i64())
-            .unwrap_or_else(|| now_i64() + 30 * minute)
-    } else {
-        now_i64()
-    };
-    let c = db::open()?;
-    c.execute(
-        "UPDATE jobs SET state = 'paused', data = json_set(data, '$.resume_after', ?1, '$.paused_for', ?2) WHERE id = ?3",
-        params![until, if limit { "limit" } else { "account" }, job],
-    )
-    .db()?;
-    let reason = if limit {
-        format!(
-            "the engine's usage limit stopped it; it resumes after {}",
-            crate::holds::clock(until)
-        )
-    } else {
-        format!("the engine refused the account ({by}); it resumes once the engine answers")
-    };
-    events::append(
-        repo,
-        Some(issue),
-        "build",
-        "paused",
-        json!({"job": job, "reason": reason}),
-    )?;
-    Ok(json!({"issue": issue, "job": job, "state": "paused", "reason": reason}))
+    .is_ok_and(|(log, code)| {
+        code == 0 || crate::faults::first_turn(&std::fs::read_to_string(log).unwrap_or_default())
+    })
 }
 
 #[cfg(test)]
@@ -451,7 +386,7 @@ mod tests {
     fn the_engines_own_category_says_what_it_refused() {
         let by = |e: &str| classify(Some(1), &message(e), &failed("whatever it says"));
         assert_eq!(by("authentication_failed"), Some("signin"));
-        assert_eq!(by("account_on_hold"), Some("signin"));
+        assert_eq!(by("account_on_hold"), Some("account"));
         assert_eq!(by("billing_error"), Some("billing"));
         assert_eq!(by("server_error"), None);
         // Another category wins over words that look like a sign-in's.
@@ -488,11 +423,85 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_without_a_result_or_with_exit_0_still_counts() {
+        let log = message("authentication_failed");
+        assert_eq!(classify(Some(1), &log, &json!({})), Some("signin"));
+        assert_eq!(classify(None, &log, &json!({})), Some("signin"));
+        assert_eq!(classify(Some(0), &log, &failed("x")), Some("signin"));
+        // Codex: plain text before its first event, and a lost refresh token.
+        let plain = "Reading prompt from stdin...\nNot logged in\n";
+        assert_eq!(classify(Some(1), plain, &json!({})), Some("signin"));
+        let lost = failed(
+            "Your access token could not be refreshed because your refresh token was revoked.",
+        );
+        assert_eq!(classify(Some(1), "", &lost), Some("signin"));
+        // Answered after that message: another failure.
+        let later = format!(
+            "{log}\n{}",
+            json!({"type": "assistant", "message": {"model": "sonnet"}})
+        );
+        assert_eq!(classify(Some(1), &later, &failed("the build broke")), None);
+        let odd = failed("You've hit your first failing assertion");
+        assert_eq!(classify(Some(1), "", &odd), None);
+    }
+
+    #[test]
+    fn of_many_jobs_asking_at_once_one_is_the_test() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("unit-tmp");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("admit-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let open = move || {
+            let c = Connection::open(&file).unwrap();
+            c.busy_timeout(std::time::Duration::from_secs(20)).unwrap();
+            c
+        };
+        let c = open();
+        c.execute_batch(
+            "CREATE TABLE kv(project TEXT, key TEXT, value TEXT, PRIMARY KEY(project, key));",
+        )
+        .unwrap();
+        let hold = |engine: &str| {
+            json!({"engine": engine, "machine": "", "by": "signin", "said": "x",
+                "since": 1, "next": 1, "test": null})
+        };
+        save(&c, &hold("claude")).unwrap();
+        let asks: Vec<_> = (1..=8)
+            .map(|job| {
+                let open = open.clone();
+                std::thread::spawn(move || let_in(&open(), job, "claude", "").unwrap())
+            })
+            .collect();
+        let refused: Vec<Option<String>> = asks.into_iter().map(|t| t.join().unwrap()).collect();
+        let test = refused.iter().position(Option::is_none).unwrap() as i64 + 1;
+        assert_eq!(refused.iter().filter(|r| r.is_none()).count(), 1);
+        // The test may ask again; an engine that is not held always may.
+        assert_eq!(let_in(&c, test, "claude", "").unwrap(), None);
+        assert_eq!(let_in(&c, 99, "codex", "").unwrap(), None);
+        assert_eq!(let_in(&c, 99, "claude", "attic").unwrap(), None);
+        // Another engine's hold is its own record.
+        save(&c, &hold("codex")).unwrap();
+        assert_eq!(all(&c).unwrap().len(), 2);
+        assert_eq!(read(&c, "claude", "").unwrap().unwrap()["test"], test);
+    }
+
+    #[test]
+    fn a_wait_longer_than_one_test_comes_from_a_changed_clock() {
+        let now = 1_000_000_000;
+        assert!(held(&json!({"next": now + every_ms()}), now));
+        assert!(!held(&json!({"next": now}), now));
+        assert!(!held(&json!({"next": now + every_ms() + 1}), now));
+    }
+
+    #[test]
     fn the_hold_says_what_to_do_and_a_limit_asks_nothing() {
-        let h = json!({"by": "signin", "said": "x", "engine": "claude"});
-        assert!(text(&h, "").contains("NEXT: run `claude auth login`"));
-        assert!(text(&h, "attic").contains("on the agent attic"));
+        let mut h = json!({"by": "signin", "said": "x", "engine": "claude", "machine": ""});
+        assert!(text(&h).contains("NEXT: run `claude auth login`"));
+        h["machine"] = json!("attic");
+        assert!(text(&h).contains("on the agent attic"));
         let h = json!({"by": "limit", "said": "x", "engine": "claude"});
-        assert!(!text(&h, "").contains("auth login"));
+        assert!(!text(&h).contains("auth login"));
     }
 }

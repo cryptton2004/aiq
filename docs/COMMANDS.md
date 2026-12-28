@@ -1459,24 +1459,33 @@ workers; nobody needs to be at the PC.
   `API Error` that is a `429`, `rate_limit_error` or `usage_limit_reached`)
   did no work. A job that finished, or a failure that only talks about rate
   limits (a test of a rate limiter), never counts: it is `paused` (not a stop, never charged, never sent
-  to the owner) until the reset the engine reported (30 minutes when it
-  named none), then resumed. While the engine's last usage report says a
-  window is used up, no job of any kind starts; `aiq status` says until
-  when.
+  to the owner) until the reset the engine reported, then resumed; when it
+  named none, "Account refused" below applies. While the engine's last usage report says a
+  window is used up, no job of any kind starts, `aiq delegate --now`
+  included; `aiq status` says until when.
 - **Account refused.** A job that failed because the engine refuses the
-  account (its sign-in ended, or its billing: the category Claude Code
-  names on its last message, else the words its own error starts with) did
-  no work, and no issue is at fault. A build is `paused` and carries on in
-  its session; a review, planning, refine, evidence, triage or retro job is
-  put back and runs again. Nothing is charged, blocked or triaged, and the
-  breaker does not count it. No engine job starts on that PC, in any
-  project, `aiq delegate --now` included, except one every 5 minutes as the
-  test; the first one the engine answers lifts the hold. Needs you and
-  Waits on me show one item saying what to run (`claude auth login`, in
-  your own terminal); `aiq resume` tests at once. An agent PC has a hold of
-  its own, which names it, and this PC goes on without it. A usage limit
-  whose reset the engine did not name is tested the same way, with no item.
-  Running jobs are left alone, and an issue blocked before this stays so.
+  account did no work, and no issue is at fault: its sign-in ended, the
+  account itself or its billing is refused, or a usage limit whose reset is
+  not known. The category Claude Code names on its last message decides,
+  else the words the engine's own error starts with; an issue that only
+  talks about signing in never counts. A build is `paused` and carries on
+  in its session; a review goes on with the run, stops and files it had;
+  planning, refine, evidence, triage and retro jobs run again. Nothing is
+  charged, blocked or triaged, and the breaker does not count it. A
+  clean-up that fails (another program holds the folder) is tried again on
+  each pass. That engine is then held on that PC. While any engine is held
+  there the scheduler starts no job on it, in any project, `aiq delegate
+  --now` included, and every job asks once more right before its engine
+  runs, so a retry cannot slip past. Every 5 minutes one job may run as the
+  test, however many ask; when the engine answers that job the hold is
+  over. Each engine has its own hold: a limit on one never hides that
+  another is signed out. Needs you and Waits on me show one item per engine
+  only you can fix, saying what to run (`claude auth login`, in your own
+  terminal); a limit has no item. `aiq resume` tests at once. A hold no job
+  tested for a day is dropped (nothing uses that engine); the next refusal
+  sets it again. An agent PC has holds of its own, which name it, and this
+  PC goes on without it. Running jobs are left alone, and an issue blocked
+  before this stays so.
 - **Pre-gate check.** With `pregate` set, aiq checks a finished build before
   its review ("Pre-queue check"); with `pregate_run = off` the build brief
   asks the builder to run it instead.
@@ -2923,7 +2932,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/tls.rs` | TLS setup (rustls), the pinned certificate check and random tokens |
 | `src/client.rs` | an agent's HTTPS calls to the host |
 | `src/machines.rs` | the host's list of agents and tasks, and where a job or gate runs |
-| `src/account.rs` | the hold while the engine refuses the account: which jobs count, the one test job, putting the others back |
+| `src/account.rs`, `src/account/back.rs` | the hold while an engine refuses the account: which jobs count, who may run as the test; putting the others back |
 | `src/agent.rs` | `aiq agent`: the checks and the loop that takes tasks |
 | `src/agent_run.rs` | running one task (a job or gate steps) on an agent |
 | `src/agent_host.rs` | the host's `/agent/` routes |

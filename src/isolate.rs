@@ -75,7 +75,7 @@ pub fn sweeps(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let all: [(&str, Sweep); 8] = [
         // First: an unfit job's claim is still its own here.
         ("unfit", |a, r, _| crate::context::sweep(a, r)),
-        ("account", |a, r, _| crate::account::sweep(a, r)),
+        ("account", |a, r, _| crate::account::back::sweep(a, r)),
         ("claims", crate::claims::sweep),
         ("orphan-claims", crate::claims::sweep_orphans),
         ("stale-claims", crate::claims::sweep_stale),

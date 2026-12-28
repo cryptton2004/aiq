@@ -69,7 +69,7 @@ pub fn start(
     let mut running: Vec<(String, i64)> = running.to_vec();
     let mut others = verifying;
     // The engine refused the account: one job at most starts, as the test.
-    let workers = if crate::account::test_due()? {
+    let workers = if crate::account::test_due("")? {
         workers.min(running.len() + others + 1)
     } else {
         workers

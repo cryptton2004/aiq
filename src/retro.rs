@@ -166,7 +166,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
     let open: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'retro'
-             AND state IN ('starting', 'running', 'exited')",
+             AND state IN ('starting', 'running', 'exited', 'refused')",
             params![repo.project],
             |r| r.get(0),
         )

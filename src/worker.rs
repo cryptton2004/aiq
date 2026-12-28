@@ -61,8 +61,14 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     // engine would refuse it at once. The job ends as a stopped one, with
     // the cause, and nothing spent.
     let unfit = crate::context::unfit(&d);
+    // Under an account hold only its test runs, whoever started this job.
+    let kept = match unfit {
+        None => crate::account::admit(job).unwrap_or(None),
+        Some(_) => None,
+    };
+    let held = kept.is_some();
     // A job placed on an agent: this process hands it over and waits.
-    let ended = match (unfit, d["machine"].as_str()) {
+    let ended = match (unfit.or(kept), d["machine"].as_str()) {
         (Some(why), _) => Ok((None, why, None)),
         (None, Some(m)) => crate::relay::job(job, &d, m),
         (None, None) => run(&d),
@@ -106,9 +112,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     // A brief the engine could not take: parked, not collected (crate::context).
     let refused = crate::context::refused(code, &why, &usage.2);
     let seen = json!({"engine_result": usage.2, "digest": digest});
-    // The engine refused the account: nobody's work (crate::account).
-    let text = std::fs::read_to_string(&log).unwrap_or_default();
-    let refused_by = crate::account::classify(code.map(i64::from), &text, &seen);
+    let refused_by = crate::account::judge(held, code, &why, &log, &seen);
     let aiq_error = match refused_by {
         Some(_) => None,
         None => crate::aiq_errors::classify(code, &log, &seen),
@@ -119,12 +123,8 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         _ => Value::Null,
     };
     if !digest["plan_usage"].is_null() {
-        let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"]});
+        let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"], "engine": d["engine"]});
         let _ = db::kv_set(&c, "*", "plan_usage", &at.to_string());
-    }
-    if let Some(by) = refused_by {
-        // Best effort: the next refusal sets the hold again.
-        let _ = crate::account::refused(job, by, usage.2["result"].as_str().unwrap_or(""));
     }
     // A refused build stays its builder's; any other kind is put back.
     let ended = match refused_by {
@@ -157,7 +157,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
             ],
         )
         .db()?;
-        Ok(())
+        crate::account::record(c, job, refused_by, usage.2["result"].as_str().unwrap_or(""))
     })?;
     Ok(Output::new(
         json!({"job": job, "code": code, "why": why}),

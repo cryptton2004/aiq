@@ -30,7 +30,10 @@ pub const CAUSES: &[&str] = &[
 pub fn classify(why: &str, d: &Value) -> &'static str {
     let w = why.to_lowercase();
     let has = |s: &str| w.contains(s);
-    if matches!(d["refused_by"].as_str(), Some("signin" | "billing")) {
+    if matches!(
+        d["refused_by"].as_str(),
+        Some("signin" | "account" | "billing" | "held")
+    ) {
         "account"
     } else if d["aiq_error"].is_string()
         || has("worker process is gone")

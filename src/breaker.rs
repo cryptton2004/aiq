@@ -76,9 +76,11 @@ pub fn open(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let limited: i64 = c
         .query_row(
             &format!(
-                "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND ended >= ?2 AND {}
+                "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND ended >= ?2 AND {} AND {}
                  AND COALESCE(json_extract(data, '$.digest.plan_usage.resetsAt') * 1000, ?3 + 1) > ?3",
-                crate::holds::LIMITED_SQL
+                crate::holds::LIMITED_SQL,
+                // Those have the account's hold, tested every 5 minutes.
+                crate::account::NOT_REFUSED
             ),
             // A limit whose reset the engine named holds until that reset
             // (`holds::usage_hold`), not for a whole window after it.

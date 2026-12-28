@@ -323,7 +323,9 @@ pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
         )
         .db()?;
     }
-    crate::account::tried(job)?;
+    // Takes the test's place now, so this tick starts no second one; the
+    // worker asks again and keeps to the answer.
+    let _ = crate::account::admit(job)?;
     Command::new(std::env::current_exe()?)
         .args(["worker", &job.to_string()])
         .env("AIQ_JOB_TOKEN", token)

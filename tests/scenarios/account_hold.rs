@@ -36,7 +36,7 @@ fn held(t: &T) {
             .unwrap()
             .as_millis();
         let far = format!(
-            "SELECT COUNT(*) FROM kv WHERE key = 'account_hold' AND value != ''
+            "SELECT COUNT(*) FROM kv WHERE key = 'account_hold:claude:'
              AND json_extract(value, '$.next') > {}",
             now + 120_000
         );
@@ -255,4 +255,133 @@ fn an_agent_pc_that_is_signed_out_is_named_and_does_not_hold_this_one() {
     std::fs::write(t.cfg(), cfg.replace("workers = 0", "workers = 2")).unwrap();
     t.tick_until(&[], |_| jobs("IS NULL") > 0);
     assert_eq!(jobs("IS NOT NULL"), 0);
+}
+
+#[test]
+fn a_review_retried_during_the_hold_never_reaches_the_engine() {
+    let t = T::tenant("retryheld");
+    t.with_engine("workers = 2\nneeds_you_max = 100\nframe_when_idle = off\n");
+    let go = t.dir.join("go");
+    let ctl = |verify: &str| {
+        format!("build write built.txt yes\nbuild commit\nbuild check test:Works\n{verify}",)
+    };
+    // The first review ends with no verdict: aiq runs it once more.
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        ctl(&format!("on 1 verify waitfile {}\n", go.display())),
+    )
+    .unwrap();
+    let a = t.ready("One", "done");
+    let verify = "SELECT COUNT(*) FROM jobs WHERE kind = 'verify' AND state = 'running'";
+    t.tick_until(&[], |_| count(&t, verify) == 1);
+    t.engine_calls_at_least(2);
+    let off = signed_out(&t);
+    let b = t.ready("Two", "done");
+    t.tick_until(&[], |o| row(o, &b)["state"] == "paused");
+    let calls = t.engine_calls().len();
+    std::fs::write(&go, "").unwrap();
+    t.tick_until(&[], |_| {
+        count(
+            &t,
+            "SELECT COUNT(*) FROM jobs WHERE kind = 'verify' AND state = 'interrupted'
+             AND json_extract(data, '$.refused_by') = 'held'",
+        ) == 1
+    });
+    assert_eq!(t.engine_calls().len(), calls, "the hold was passed");
+    let blocked = t.ait_ok(&["list", "--state", "blocked"]);
+    assert_eq!(blocked["issues"].as_array().unwrap().len(), 0, "{blocked}");
+    // Back where it stood: its second run, still one stop from the owner.
+    std::fs::write(t.dir.join("engine.ctl"), ctl("verify verdict pass\n")).unwrap();
+    std::fs::remove_file(off).unwrap();
+    t.aiq_cfg(&["resume"]);
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
+    assert_eq!(
+        count(
+            &t,
+            "SELECT COUNT(*) FROM jobs WHERE kind = 'verify' AND state = 'ok' AND attempt = 2
+             AND json_extract(data, '$.stops') = 1",
+        ),
+        1
+    );
+}
+
+#[test]
+fn two_engines_are_held_apart() {
+    let t = T::tenant("twoengines");
+    let spare = t.dir.join("spare.ctl");
+    t.with_engine(&format!(
+        "workers = 2\nneeds_you_max = 100\nframe_when_idle = off\ntier.light = spare:small\n\
+         engine.spare = \"{}\" \"{}\" --model {{model}} --session-id {{session}}\n",
+        common::testengine().display(),
+        spare.display()
+    ));
+    // A limit whose reset is not known: the hold of the other engine.
+    std::fs::write(&spare, "limit 1\n").unwrap();
+    let off = signed_out(&t);
+    t.ready("One", "done");
+    let b = t.ready("Two", "done");
+    t.ait_ok(&["edit", &b, "--agent", "light"]);
+    let holds = "SELECT COUNT(*) FROM kv WHERE key LIKE 'account_hold:%'";
+    t.tick_until(&[], |_| count(&t, holds) == 2);
+    // The limit neither hides the sign-in nor asks the owner anything.
+    let items = account_items(&t);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(items[0].to_string().contains("claude is signed out"));
+    // One engine's answer lifts its own hold alone.
+    std::fs::write(&spare, "sleep 1\n").unwrap();
+    t.aiq_cfg(&["resume"]);
+    t.tick_until(&FAST, |_| count(&t, holds) == 1);
+    assert_eq!(account_items(&t).len(), 1);
+    std::fs::remove_file(off).unwrap();
+    t.aiq_cfg(&["resume"]);
+    t.tick_until(&FAST, |_| count(&t, holds) == 0);
+}
+
+#[test]
+fn a_known_usage_limit_holds_a_delegation_now_too() {
+    let t = T::tenant("limitnow");
+    t.with_engine("workers = 2\nneeds_you_max = 100\nframe_when_idle = off\n");
+    let resets = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    std::fs::write(t.dir.join("engine.ctl"), format!("limit {resets}\n")).unwrap();
+    let a = t.ready("One", "done");
+    t.tick_until(&[], |o| row(o, &a)["state"] == "paused");
+    let b = t.ready("Two", "done");
+    t.aiq_cfg(&["delegate", &b, "--now"]);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &b)["state"], "queued", "{}", o.stdout);
+    let on_b = format!("SELECT COUNT(*) FROM jobs WHERE issue = '{b}'");
+    assert_eq!(count(&t, &on_b), 0);
+}
+
+#[test]
+fn a_put_back_that_fails_is_tried_again_and_never_blocks_the_issue() {
+    let t = T::tenant("putback");
+    t.with_engine("workers = 1\nneeds_you_max = 100\nframe_when_idle = off\n");
+    let off = signed_out(&t);
+    let (a, _) = t.reviewed("A", &[("shared.txt", "from A\n")], &["test:A.Works"]);
+    t.write("shared.txt", "from main\n");
+    t.git(&["add", "shared.txt"]);
+    t.git(&["commit", "-qm", "main changes shared.txt"]);
+    t.aiq_cfg(&["tick"]);
+    let refused = "SELECT COUNT(*) FROM jobs WHERE kind = 'refine' AND state = 'refused'";
+    agent::wait_for(|| count(&t, refused) == 1);
+    // Another git command holds the folder: the merge cannot be undone.
+    let wt = t.dir.join(format!("wt-task-{a}"));
+    let git = t.git_in(&wt, &["rev-parse", "--path-format=absolute", "--git-dir"]);
+    let lock = PathBuf::from(git.trim()).join("index.lock");
+    std::fs::write(&lock, "").unwrap();
+    for _ in 0..4 {
+        t.aiq_cfg(&["tick"]);
+    }
+    assert_eq!(count(&t, refused), 1);
+    assert_eq!(t.issue(&a)["issue"]["state"], "in_review");
+    std::fs::remove_file(&lock).unwrap();
+    t.aiq_cfg(&["tick"]);
+    assert_eq!(count(&t, refused), 0);
+    assert_eq!(t.git_in(&wt, &["status", "--porcelain"]), "");
+    drop(off);
 }

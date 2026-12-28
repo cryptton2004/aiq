@@ -195,7 +195,13 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             // It never began: the same run, not one more.
             next.attempt = j.attempt;
         }
-        let mut r = launch(ait, repo, cfg, id, lane, Some(&next))?;
+        let mut r = match launch(ait, repo, cfg, id, lane, Some(&next)) {
+            Ok(r) => r,
+            Err(e) => {
+                crate::account::back::paused_again(j.id)?;
+                return Err(e);
+            }
+        };
         r["state"] = json!("resumed");
         r["reason"] = json!(why);
         return Ok(r);
@@ -331,7 +337,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             crate::holds::limit_hit(j.code.map(i64::from), &j.data).then_some("limit")
         })
     {
-        return crate::account::pause(repo, j.id, id, by, &j.data);
+        return crate::account::back::pause(repo, j.id, id, by, &j.data);
     }
     if j.state == "exited"
         && let Some(e) = j.data["aiq_error"].as_str()

@@ -210,7 +210,12 @@ pub fn slots_of(name: &str) -> Result<u64> {
 
 fn free(m: &Value) -> usize {
     let slots = m["slots"].as_u64().unwrap_or(0) as usize;
-    slots.saturating_sub(m["busy"].as_u64().unwrap_or(0) as usize)
+    let free = slots.saturating_sub(m["busy"].as_u64().unwrap_or(0) as usize);
+    // An account hold there that is due takes one job, its test.
+    match crate::account::test_due(m["name"].as_str().unwrap_or("")) {
+        Ok(true) => free.min(1),
+        _ => free,
+    }
 }
 
 /// Worker slots the agents add for `project`: their free slots, plus the

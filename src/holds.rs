@@ -29,8 +29,9 @@ use serde_json::Value;
 /// twice that way). `instr` rather than `LIKE`, where `_` is a wildcard.
 pub const LIMITED_SQL: &str = "((COALESCE(code, 0) != 0
       OR COALESCE(json_extract(data, '$.digest.result.is_error'), 0) = 1)
-    AND (instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'you''ve hit your') = 1
-      OR instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'you\u{2019}ve hit your') = 1
+    AND (((instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'you''ve hit your') = 1
+      OR instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'you\u{2019}ve hit your') = 1)
+        AND instr(substr(ltrim(lower(json_extract(data, '$.engine_result.result'))), 1, 80), 'limit') > 0)
       OR instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'claude ai usage limit reached') = 1
       OR (instr(ltrim(lower(COALESCE(json_extract(data, '$.engine_result.result'), ''))), 'api error') = 1
         AND (instr(lower(json_extract(data, '$.engine_result.result')), '429') > 0
@@ -54,8 +55,8 @@ pub fn limit_hit(code: Option<i64>, data: &Value) -> bool {
         .unwrap_or("")
         .trim_start()
         .to_lowercase();
-    text.starts_with("you've hit your")
-        || text.starts_with("you\u{2019}ve hit your")
+    ((text.starts_with("you've hit your") || text.starts_with("you\u{2019}ve hit your"))
+        && text.chars().take(80).collect::<String>().contains("limit"))
         || text.starts_with("claude ai usage limit reached")
         || (text.starts_with("api error")
             && (text.contains("429")
@@ -91,14 +92,21 @@ pub fn clock(ms: i64) -> String {
 /// Why no engine job may start because of the plan usage limit: the last
 /// report says a window is used up and its reset is still ahead.
 pub fn usage_hold() -> Result<Option<String>> {
+    Ok(usage_text(&reported()?["info"], now_i64()))
+}
+
+/// The same, when it is `engine` that reported the limit.
+pub fn usage_hold_of(engine: &str) -> Result<Option<String>> {
+    let r = reported()?;
+    Ok(usage_text(&r["info"], now_i64()).filter(|_| r["engine"] == engine))
+}
+
+/// The last plan usage report: `{at_ms, info, engine}`.
+fn reported() -> Result<Value> {
     let c = db::open()?;
-    let Some(v) = db::kv_get(&c, "*", "plan_usage")? else {
-        return Ok(None);
-    };
-    let info = serde_json::from_str::<Value>(&v)
-        .map(|v| v["info"].clone())
-        .unwrap_or(Value::Null);
-    Ok(usage_text(&info, now_i64()))
+    Ok(db::kv_get(&c, "*", "plan_usage")?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or(Value::Null))
 }
 
 pub fn usage_text(info: &Value, now: i64) -> Option<String> {

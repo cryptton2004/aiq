@@ -120,7 +120,7 @@ listed:
 | `main-per-test` | a green gate of main counts only for the tests it ran: main failing others is `main_red`, not a broken environment; a broken-environment hold tries again when main changes, and its `waiting` reason names the one issue that may be gated (`only <ID> may be gated`); a pre-queue check asks main about the failed tests alone |
 | `pass-rereads` | between the gates of one integration pass the publish queue is drained and every member read again; the healthy members of a green batch that another one stopped are gated again in the same pass; a member with an uncharged red of its own is gated alone; ait's claim limit holds no finished work, and a review it refuses is a `queued` row |
 | `namespace-cut` | with `test_keys`, a cited name that only has more namespace in front of exactly one listed test or class is stored as the listed name at submit: event `evidence` `repointed`, `by` `aiq` |
-| `account-hold` | when the engine refuses the account (signed out, or its billing) no job starts on that PC but one every 5 minutes as the test; a refused build is `paused`, any other refused job ends `interrupted` with the event `<kind>` `refused` (`job`, `by`), neither charged; one `needs_you` row of kind `account` per PC; event `account` `answered` (`job`, `engine`, `machine`, `by`, `since`) lifts it |
+| `account-hold` | an engine that refuses the account (sign-in, the account, billing, or a limit with no known reset) is held on that PC: no job starts there but one every 5 minutes as the test; a refused build is `paused`, any other refused job ends `interrupted` with the event `<kind>` `refused` (`job`, `by`: `signin`, `account`, `billing`, `limit`, or `held` for a job kept from running), neither charged; one `needs_you` row of kind `account` per engine and PC, none for a limit; event `account` `answered` (`job`, `engine`, `machine`, `by`, `since`) lifts it |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -342,8 +342,9 @@ part of the contract yet.
   `put_back` (`kind`, `job`, `reason`) for any other job, the events
   `<kind>` `refused` and `account` `answered`, and the failure cause
   `account`. Such jobs no longer count toward the breaker or triage's
-  tries. `aiq delegate --now` does not start a job under this hold, nor
-  under a plan usage limit whose reset the engine did not name.
+  tries. `aiq delegate --now` starts no job under this hold or a plan usage
+  limit. A limit whose reset the engine did not name is tested every 5
+  minutes; it held builds for 30 and opened the breaker.
 
 - **2026-12-23, api 1**: a project command that keeps failing is
   paused and shown to the owner (feature `command-health`). The event
