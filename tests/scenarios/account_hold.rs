@@ -148,8 +148,7 @@ fn a_refused_review_is_put_back_and_runs_once_signed_in() {
     )
     .unwrap();
     let a = t.ready("One", "done");
-    t.aiq_cfg(&["tick"]);
-    t.engine_calls_at_least(1);
+    crate::workers::tick_starting_a_build(&t);
     // The build is under way when the sign-in ends; its review is refused.
     let off = signed_out(&t);
     std::fs::write(t.dir.join("go"), "").unwrap();
@@ -273,7 +272,12 @@ fn a_review_retried_during_the_hold_never_reaches_the_engine() {
     .unwrap();
     let a = t.ready("One", "done");
     let verify = "SELECT COUNT(*) FROM jobs WHERE kind = 'verify'";
-    t.tick_until(&[], |_| count(&t, verify) == 1);
+    // The review keeps running.
+    let start = std::time::Instant::now();
+    while count(&t, verify) == 0 {
+        assert!(start.elapsed().as_secs() < 30, "no review started");
+        crate::workers::tick_unread(&t);
+    }
     t.engine_calls_at_least(2);
     let off = signed_out(&t);
     let b = t.ready("Two", "done");
