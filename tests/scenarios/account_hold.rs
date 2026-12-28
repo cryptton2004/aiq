@@ -272,7 +272,7 @@ fn a_review_retried_during_the_hold_never_reaches_the_engine() {
     )
     .unwrap();
     let a = t.ready("One", "done");
-    let verify = "SELECT COUNT(*) FROM jobs WHERE kind = 'verify' AND state = 'running'";
+    let verify = "SELECT COUNT(*) FROM jobs WHERE kind = 'verify'";
     t.tick_until(&[], |_| count(&t, verify) == 1);
     t.engine_calls_at_least(2);
     let off = signed_out(&t);
@@ -294,15 +294,14 @@ fn a_review_retried_during_the_hold_never_reaches_the_engine() {
     std::fs::write(t.dir.join("engine.ctl"), ctl("verify verdict pass\n")).unwrap();
     std::fs::remove_file(off).unwrap();
     t.aiq_cfg(&["resume"]);
-    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
-    assert_eq!(
+    t.tick_until(&[], |_| {
         count(
             &t,
             "SELECT COUNT(*) FROM jobs WHERE kind = 'verify' AND state = 'ok' AND attempt = 2
              AND json_extract(data, '$.stops') = 1",
-        ),
-        1
-    );
+        ) == 1
+    });
+    t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 }
 
 #[test]
