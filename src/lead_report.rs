@@ -116,7 +116,7 @@ fn arm_json(arm: &str, issues: &[&Issue]) -> Value {
         .count();
     let mut hours: Vec<f64> = issues.iter().filter_map(|i| i.hours_to_main).collect();
     hours.sort_by(f64::total_cmp);
-    let per = |x: i64| (n > 0.0).then(|| x as f64 / n);
+    let per = |x: i64| (n > 0.0).then_some(x as f64 / n);
     json!({
         "arm": arm, "enrolled": issues.len(), "landed": landed, "open": issues.len() - landed,
         "spend": issues.iter().map(|i| i.spend).sum::<f64>(),
