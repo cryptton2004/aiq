@@ -598,6 +598,7 @@ not the one `build.ps1` leaves in this repository.
 | `aiq update [--check\|--from f\|--rollback]` | installs a newer aiq, or goes back to the one before |
 | `aiq log <job>`, `aiq stats`, `aiq price`, `aiq marker add` | what a job did, the numbers, prices, chart markers |
 | `aiq trial`, `aiq replay --policy <p>` | trials and other dispatch orders |
+| `aiq trial lead` | the delegation pilot per arm (`lead_trial`, `lead_when`, `lead_max_delegations`, `prompt.lead`) |
 | `aiq lint-prompts`, `aiq boot-cost`, `aiq clean-room` | prompt checks and worker start-up cost |
 
 Every command and option: [docs/COMMANDS.md](docs/COMMANDS.md).
