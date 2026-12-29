@@ -6,6 +6,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod account;
 mod advice;
 mod agent;
 mod agent_host;
@@ -79,6 +80,8 @@ mod lan;
 mod landed;
 mod landnow;
 mod launch;
+mod lead;
+mod lead_report;
 mod lean;
 mod leftovers;
 mod lenses;
@@ -460,8 +463,11 @@ fn run(raw: &[String]) -> Result<Output> {
         }
         "trial" => {
             a.allow(&[])?;
-            a.exactly(0, "no arguments")?;
-            trials::cmd_trial(&repo, &cfg)
+            match a.exactly_at_most(1, "aiq trial [lead]")? {
+                [] => trials::cmd_trial(&repo, &cfg),
+                [w] if w == "lead" => lead_report::cmd(&repo, &cfg),
+                _ => Err(error::AiqError::usage("aiq trial [lead]")),
+            }
         }
         "replay" => {
             a.allow(&["policy", "since"])?;

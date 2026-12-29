@@ -213,7 +213,7 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
         .collect();
     let idx = |t: i64| {
         ((t - first) >= 0)
-            .then(|| ((t - first) / WEEK) as usize)
+            .then_some(((t - first) / WEEK) as usize)
             .filter(|i| *i < weeks.len())
     };
     let started = first_event(p)?;

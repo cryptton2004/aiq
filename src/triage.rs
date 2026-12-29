@@ -100,12 +100,16 @@ fn started(rows: &[Value]) -> usize {
     rows.iter().filter(|r| r["state"] == "started").count()
 }
 
-/// Triage jobs on an issue that counted (not lost to an aiq fault).
+/// Triage jobs on an issue that counted (not lost to an aiq fault, nor
+/// refused by the engine over the account).
 fn attempts(repo: &Repo, id: &str) -> Result<i64> {
     let c = db::open()?;
     c.query_row(
-        "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'triage' AND issue = ?2
-         AND json_extract(data, '$.aiq_error') IS NULL",
+        &format!(
+            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'triage' AND issue = ?2
+             AND json_extract(data, '$.aiq_error') IS NULL AND {}",
+            crate::account::NOT_REFUSED
+        ),
         params![repo.project, id],
         |r| r.get(0),
     )

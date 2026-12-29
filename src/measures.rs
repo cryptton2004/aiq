@@ -352,7 +352,7 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
         "tokens_by_spend": per_publish_by,
         "build_tokens_by_attempt": by_attempt,
         "cache_read_pct": pct(cache_read, tokens),
-        "jobs_per_publish": (published > 0).then(|| all.len() as f64 / published as f64),
+        "jobs_per_publish": (published > 0).then_some(all.len() as f64 / published as f64),
         "money_per_publish": money_total.filter(|_| published > 0).map(|m| m / published as f64),
         "redo_rate": pct(redone, published),
         "reverts": reverts,
@@ -441,7 +441,7 @@ pub struct Slots {
 impl Slots {
     /// Idle with work ready, as a share of the scheduled slot-hours.
     pub fn idle_ready_pct(&self) -> Option<f64> {
-        (self.scheduled > 0.0).then(|| self.idle_ready * 100.0 / self.scheduled)
+        (self.scheduled > 0.0).then_some(self.idle_ready * 100.0 / self.scheduled)
     }
 }
 

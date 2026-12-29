@@ -282,6 +282,16 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "change": "Nothing changes until you fix what it names; the alarm clears on the next good run.",
             "why": "The referee itself looks wrong, and only you change the referee.",
             "options": [{"label": "Open the referee settings", "link": "#settings"}], "cmd": "aiq status"}), shape));
+        if kind == "account"
+            && let Some(i) = items.last_mut()
+        {
+            i["kind"] = json!("Engine account");
+            i["change"] = json!(
+                "Nothing starts until the engine answers; then every job goes on, and none was charged."
+            );
+            i["why"] = json!("Only you can sign in or pay for the account.");
+            i["options"] = json!([]);
+        }
     }
     crate::triage_view::annotate(repo, &mut items)?;
     let answered = log(

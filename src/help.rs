@@ -43,6 +43,7 @@ Commands:
                  ait backup, ait check --git, then main to origin (ff-only)
   prohibitions   the prohibition-list comparison per arm (prohibition_trial)
   trial          the impact-list and decisions-file trials so far
+  trial lead     the delegation pilot per arm (lead_trial)
   replay --policy <name> [--since 30d]  what another dispatch order would have picked
   clean-room [on|off]  workers load only the brief, rules and pack (clean.<engine>)
   boot-cost      measure each engine command's start-up tokens per role on this PC

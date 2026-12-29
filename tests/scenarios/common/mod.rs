@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 pub mod agent;
+mod jobs;
 pub mod serve;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_aiq");
@@ -457,6 +458,7 @@ impl T {
 
     /// Ticks (with `env`) until `done` holds for a tick's output; panics
     /// after 30 s.
+    #[track_caller]
     pub fn tick_until(&self, env: &[(&str, &str)], done: impl Fn(&Out) -> bool) -> Out {
         let start = Instant::now();
         loop {
@@ -466,8 +468,9 @@ impl T {
             }
             assert!(
                 start.elapsed() < Duration::from_secs(30),
-                "timed out; last tick: {}",
-                o.stdout
+                "timed out; last tick: {}\njobs: {:#?}",
+                o.stdout,
+                jobs::all(&self.dir)
             );
             std::thread::sleep(Duration::from_millis(100));
         }

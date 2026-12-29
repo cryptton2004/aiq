@@ -2038,10 +2038,10 @@ fn a_project_with_no_workers_is_swept_every_half_hour_not_every_tick() {
     assert!(t.issue(&second)["claim"]["session"].is_null());
 }
 
-/// Runs one tick that starts a build which keeps running (its engine
-/// waits for a file). The tick's output is not read: the engine keeps the
-/// pipes it inherited open until it ends.
-pub fn tick_starting_a_build(t: &T) {
+/// Runs one tick that may start an engine which keeps running. The tick's
+/// output is not read: on Windows the engine keeps the pipes it inherited
+/// open until it ends.
+pub fn tick_unread(t: &T) {
     let c = t.cfg().to_string_lossy().to_string();
     let status = t
         .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
@@ -2050,6 +2050,12 @@ pub fn tick_starting_a_build(t: &T) {
         .status()
         .unwrap();
     assert!(status.success(), "{status}");
+}
+
+/// Runs one tick that starts a build which keeps running (its engine
+/// waits for a file).
+pub fn tick_starting_a_build(t: &T) {
+    tick_unread(t);
     // The engine starts on its own: it writes its call a moment later.
     let start = std::time::Instant::now();
     while t.engine_calls().is_empty() {

@@ -155,8 +155,13 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     if j.state == "paused" {
         let due = j.data["resume_after"].as_i64().unwrap_or(0);
         let limit = j.data["paused_for"] == "limit";
-        let hold = if limit {
-            crate::holds::launch_hold(repo, cfg, 0)?
+        let account = j.data["paused_for"] == "account";
+        let hold = if limit || account {
+            let on = j.data["machine"].as_str().filter(|_| account);
+            match crate::holds::launch_hold(repo, cfg, 0)? {
+                None => on.map_or(Ok(None), crate::account::hold_on)?,
+                held => held,
+            }
         } else {
             None
         };
@@ -180,10 +185,23 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         set_state(j.id, "interrupted")?;
         let why = if limit {
             "the engine's usage limit stopped it, not this work; it has reset, so carry on where you were"
+        } else if account {
+            "the engine refused the account (sign-in or billing), not this work; carry on where you were"
         } else {
             "it was paused at its token budget; continue within the budget"
         };
-        let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(why, stops)))?;
+        let mut next = resume(why, stops);
+        if account && j.data["context_tokens"].is_null() {
+            // It never began: the same run, not one more.
+            next.attempt = j.attempt;
+        }
+        let mut r = match launch(ait, repo, cfg, id, lane, Some(&next)) {
+            Ok(r) => r,
+            Err(e) => {
+                crate::account::back::paused_again(j.id)?;
+                return Err(e);
+            }
+        };
         r["state"] = json!("resumed");
         r["reason"] = json!(why);
         return Ok(r);
@@ -313,8 +331,13 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "paused", "reason": b}));
     }
-    if j.state == "exited" && crate::holds::limit_hit(j.code.map(i64::from), &j.data) {
-        return limit_pause(repo, j);
+    if j.state == "exited"
+        && let Some(by) = j.data["refused_by"].as_str().or_else(|| {
+            // A job of an older aiq has no `refused_by`.
+            crate::holds::limit_hit(j.code.map(i64::from), &j.data).then_some("limit")
+        })
+    {
+        return crate::account::back::pause(repo, j.id, id, by, &j.data);
     }
     if j.state == "exited"
         && let Some(e) = j.data["aiq_error"].as_str()
@@ -455,35 +478,6 @@ fn failed(j: &Open, stops: i64) -> crate::aiq_errors::Failed<'_> {
         lane: j.data["lane"].as_i64().unwrap_or(0),
         data: &j.data,
     }
-}
-
-/// A job that died on the engine's usage limit did no work: it is paused,
-/// not charged a stop, and resumed in its session once the limit resets
-/// (or in 30 minutes when the engine named no reset).
-fn limit_pause(repo: &Repo, j: &Open) -> Result<Value> {
-    let minute = i64::try_from(worker::minute_ms()).unwrap_or(60_000);
-    let until = crate::holds::rejected_until(&j.data["digest"]["plan_usage"])
-        .map(|(t, _)| t + minute)
-        .filter(|t| *t > now_i64())
-        .unwrap_or_else(|| now_i64() + 30 * minute);
-    let c = db::open()?;
-    c.execute(
-        "UPDATE jobs SET state = 'paused', data = json_set(data, '$.resume_after', ?1, '$.paused_for', 'limit') WHERE id = ?2",
-        params![until, j.id],
-    )
-    .db()?;
-    let reason = format!(
-        "the engine's usage limit stopped it; it resumes after {}",
-        crate::holds::clock(until)
-    );
-    events::append(
-        repo,
-        Some(&j.issue),
-        "build",
-        "paused",
-        json!({"job": j.id, "reason": reason}),
-    )?;
-    Ok(json!({"issue": j.issue, "job": j.id, "state": "paused", "reason": reason}))
 }
 
 /// The submitted commit, or why the work cannot be submitted.

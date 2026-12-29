@@ -323,7 +323,7 @@ pub fn cmd_trial(repo: &Repo) -> Result<Output> {
             )
             .db()?;
         let per = (published > 0).then(|| tokens / published);
-        let redo = (issues > 0).then(|| redone as f64 / issues as f64);
+        let redo = (issues > 0).then_some(redone as f64 / issues as f64);
         t.push_str(&format!(
             "{arm} the prohibition list: {issues} issues, {published} published, {} tokens per publish, redo {}\n",
             per.map_or("-".to_string(), |n| n.to_string()),

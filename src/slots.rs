@@ -68,6 +68,12 @@ pub fn start(
     let (workers, machine) = crate::project::worker_slots(repo, cfg.num("workers")? as usize)?;
     let mut running: Vec<(String, i64)> = running.to_vec();
     let mut others = verifying;
+    // The engine refused the account: one job at most starts, as the test.
+    let workers = if crate::account::test_due("")? {
+        workers.min(running.len() + others + 1)
+    } else {
+        workers
+    };
     if running.len() + others >= workers {
         let why = machine.unwrap_or_else(|| format!("all {workers} workers are busy"));
         // No stage ran: reviews wait for the same reason.

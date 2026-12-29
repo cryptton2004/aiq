@@ -173,6 +173,10 @@ own config.
 | `gate_resources` | none; comma-separated names of what the gate holds exclusively (e.g. `localdb`): gates of different projects run at once unless they share a name |
 | `impact` | none; a command run in the review worktree (`AIQ_ISSUE`, `AIQ_BASE`, `AIQ_TIP` set) whose output (60 lines at most) goes into the verify brief as `## Impact`; a trial (`aiq trial`) |
 | `impact_trial` | `off`; `on` splits reviews into two arms by issue, with and without the impact list |
+| `lead_trial` | `off`; `pilot` or `on` enrols eligible builds and splits them at random, per issue, into a `lead` arm whose builds may hand bounded work to subagents and a `control` arm whose builds may not. An issue's arm is kept at its first build and every later build of it inherits it; `off` stops new enrolments only. Needs `subagents = off` (a build is refused before its claim otherwise); only claude engine commands are offered the subagent tool (`Agent`, added to `--tools` and any `--allowedTools`) |
+| `lead_when` | `deep`: which builds the delegation trial enrols: `deep` (the deep tier) or `label:<name>` (issues with that ait label) |
+| `lead_max_delegations` | `4`: how many pieces a lead-arm build is told it may hand to subagents (counted per job; more is reported, not stopped) |
+| `prompt.lead` | none; a file in the repository used as the lead-arm brief section (`{max}` is `lead_max_delegations`); unset: aiq's own text |
 | `decisions` | none; a file in the repository (200 lines at most) put into every frame brief, so planners answer from the owner's decisions before raising a question |
 | `gate_machines` | `any`: a gate runs on an idle agent while this PC's slots are busy with builds, else here; `agents`: on an idle agent whenever there is one; `host`: always here |
 | `agent_needs` | none; comma-separated programs an agent must have on PATH, beyond the first word of the engine, gate, holdout and evidence commands (which are always checked) |
@@ -1081,7 +1085,8 @@ gated again later, never charged.
 
 Stops (or restarts) new workers, builds and reviews, in this project.
 Running jobs finish; integration goes on. `aiq status` shows `paused`.
-`aiq resume` also closes the breaker.
+`aiq resume` also closes the breaker, and tests at once an engine that
+refused the account.
 The `peak_hours` window does the same on a schedule (local time; a worker
 whose time limit would run into the window does not start either). The idle
 row says why (`paused: ...`, `peak hours (...)`).
@@ -1454,10 +1459,33 @@ workers; nobody needs to be at the PC.
   `API Error` that is a `429`, `rate_limit_error` or `usage_limit_reached`)
   did no work. A job that finished, or a failure that only talks about rate
   limits (a test of a rate limiter), never counts: it is `paused` (not a stop, never charged, never sent
-  to the owner) until the reset the engine reported (30 minutes when it
-  named none), then resumed. While the engine's last usage report says a
-  window is used up, no job of any kind starts; `aiq status` says until
-  when.
+  to the owner) until the reset the engine reported, then resumed; when it
+  named none, "Account refused" below applies. While the engine's last usage report says a
+  window is used up, no job of any kind starts, `aiq delegate --now`
+  included; `aiq status` says until when.
+- **Account refused.** A job that failed because the engine refuses the
+  account did no work, and no issue is at fault: its sign-in ended, the
+  account itself or its billing is refused, or a usage limit whose reset is
+  not known. The category Claude Code names on its last message decides,
+  else the words the engine's own error starts with; an issue that only
+  talks about signing in never counts. A build is `paused` and carries on
+  in its session; a review goes on with the run, stops and files it had;
+  planning, refine, evidence, triage and retro jobs run again. Nothing is
+  charged, blocked or triaged, and the breaker does not count it. A
+  clean-up that fails (another program holds the folder) is tried again on
+  each pass. That engine is then held on that PC. While any engine is held
+  there the scheduler starts no job on it, in any project, `aiq delegate
+  --now` included, and every job asks once more right before its engine
+  runs, so a retry cannot slip past. Every 5 minutes one job may run as the
+  test, however many ask; when the engine answers that job the hold is
+  over. Each engine has its own hold: a limit on one never hides that
+  another is signed out. Needs you and Waits on me show one item per engine
+  only you can fix, saying what to run (`claude auth login`, in your own
+  terminal); a limit has no item. `aiq resume` tests at once. A hold no job
+  tested for a day is dropped (nothing uses that engine); the next refusal
+  sets it again. An agent PC has holds of its own, which name it, and this
+  PC goes on without it. Running jobs are left alone, and an issue blocked
+  before this stays so.
 - **Pre-gate check.** With `pregate` set, aiq checks a finished build before
   its review ("Pre-queue check"); with `pregate_run = off` the build brief
   asks the builder to run it instead.
@@ -2551,7 +2579,7 @@ n}, "refusals": {cause: {prefix: n}}}`), and the text says `failed builds
 by cause: ...; refusals by cause: ...`. Each failed build's job keeps its
 cause (`fail_cause`) and reason (`fail_why`); the causes are `timeout`,
 `stalled`, `repeat-call`, `no-commit`, `unproven`, `no-progress`,
-`budget`, `limit`, `machine` (worker gone, aiq's own error, a checkout
+`budget`, `limit`, `account` (the engine refused it), `machine` (worker gone, aiq's own error, a checkout
 that failed, out of memory), `owner-stop` and `other`. A retro's digest
 lists failed builds by cause and refusals by cause and issue prefix. `gates` holds the last 10 gates (`at_ms`, `result`, `seconds`,
 `waited_ms`, `memory_mb`), `memory_mb_max`, and the slowest tests' spread
@@ -2592,12 +2620,33 @@ tokens.
 
 ### Trials: `aiq trial`, `aiq replay --policy <name> [--since 30d]`
 
-Changing `impact`, `impact_trial`, `decisions` or `policy` is a `setting`
+Changing `impact`, `impact_trial`, `decisions`, `policy`, `lead_trial` or `lead_when` is a `setting`
 event at the next tick: a marker on the charts, so before and after can be
 compared. `aiq trial` shows, per impact arm, the reviews, how many asked
 for changes and how many reviewed issues were refused at integration all
 the same; and, once a decisions file is set, the planners' questions to
 the owner per week before and after.
+
+`aiq trial lead` reports the delegation pilot (`lead_trial`) per arm,
+counted from each issue's enrolment so that issues which never landed stay
+in their arm: enrolled, landed and open issues; the spend on every job of
+the issue and of its reviews, per landed issue, with a 90% interval from
+resampling whole issues; jobs whose money is unknown (never counted as
+nothing); issues landed without the owner and owner actions per landed
+issue; review refusals and red gates per issue; ceiling stops, subagent
+cut-offs and recoveries; subagents started and jobs over
+`lead_max_delegations`; and the median hours from enrolment to main. Until
+each arm has 20 issues the verdict reads `pilot: feasibility only`; after,
+`lead arm cheaper` or `dearer per landed issue` only when the two
+intervals do not overlap, else `inconclusive`. A build in the lead arm
+gets the brief section `## Delegating`; one resuming after its subagent
+was cut off gets neither the tool nor the section, and keeps its arm.
+Each build job records `lead` (`arm`, `reason`, `phase`, `enrolled_at`,
+`offered`, `recovering`, `max_delegations`), and every claude job's
+`engine_result.run` records the subagents it started (`delegations`),
+their models (`child_models`), its largest main request (`peak_context`)
+and the engine's version. Subagents that name their model are priced by
+their own model; one with no price leaves the job's money unknown.
 
 Every build start records the issue picked and the ready issues it was
 picked from. `aiq replay --policy <name>` replays those picks under
@@ -2874,6 +2923,8 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/failcause.rs` | one cause per failed build, and the failure tallies |
 | `src/telemetry.rs` | samples, `aiq price`, markers |
 | `src/trials.rs` | `aiq trial` and the trial settings |
+| `src/lead.rs` | the delegation pilot: enrolment, the arm split, the lead arm's tools and brief section, a run's shape |
+| `src/lead_report.rs` | `aiq trial lead` |
 | `src/policy.rs` | dispatch orders and `aiq replay` |
 | `src/serve.rs` | `aiq serve`: the HTTP server and its routes |
 | `src/lan.rs` | `aiq serve --lan`: the HTTPS listener, sign-in and address ranges |
@@ -2881,6 +2932,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/tls.rs` | TLS setup (rustls), the pinned certificate check and random tokens |
 | `src/client.rs` | an agent's HTTPS calls to the host |
 | `src/machines.rs` | the host's list of agents and tasks, and where a job or gate runs |
+| `src/account.rs`, `src/account/back.rs` | the hold while an engine refuses the account: which jobs count, who may run as the test; putting the others back |
 | `src/agent.rs` | `aiq agent`: the checks and the loop that takes tasks |
 | `src/agent_run.rs` | running one task (a job or gate steps) on an agent |
 | `src/agent_host.rs` | the host's `/agent/` routes |

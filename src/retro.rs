@@ -22,7 +22,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
-const LAST: &str = "retro_last";
+pub const LAST: &str = "retro_last";
 
 fn count(c: &rusqlite::Connection, sql: &str, project: &str, since: i64) -> Result<i64> {
     c.query_row(sql, params![project, since], |r| r.get(0)).db()
@@ -166,7 +166,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
     let open: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'retro'
-             AND state IN ('starting', 'running', 'exited')",
+             AND state IN ('starting', 'running', 'exited', 'refused')",
             params![repo.project],
             |r| r.get(0),
         )
@@ -258,6 +258,7 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         "budget": cfg.num("budget.retro")?,
         "engine": engine,
         "model": model,
+        "since": since,
     });
     effort.stamp(&mut data);
     data["prepare"] =

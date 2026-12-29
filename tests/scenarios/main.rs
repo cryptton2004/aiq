@@ -5,6 +5,7 @@
 
 mod common;
 
+mod account_hold;
 mod approve;
 mod background;
 mod batch;
@@ -35,6 +36,7 @@ mod install;
 mod integrate;
 mod land_now;
 mod late_refusal;
+mod lead_trial;
 mod machine_red;
 mod memo;
 mod moves_on;

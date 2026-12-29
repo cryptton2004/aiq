@@ -57,6 +57,17 @@ pub(super) fn next_round(data: &Value, unread: &[String], proved: &[String]) -> 
 }
 
 impl Carry {
+    /// The same round again: the job of `data` never ran.
+    pub(super) fn again(data: &Value) -> Carry {
+        let at = |k: &str| data[k].as_str().unwrap_or("").to_string();
+        Carry {
+            supply: strs(&data["supply_asked"]),
+            supplied_before: strs(&data["supplied_before"]),
+            done: strs(&data["read_before"]),
+            change: (at("base"), at("tip")),
+        }
+    }
+
     /// What a review restarted after a stop keeps from the job `data`: the
     /// files every round so far was asked to supply (so the restart's
     /// rounds still end) and the files passing rounds proved read. Nothing

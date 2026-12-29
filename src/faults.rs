@@ -161,12 +161,16 @@ pub fn resumable(from: i64, engine: &str, model: &str) -> Result<bool> {
     Ok(first_turn(&log))
 }
 
-/// Whether a stream-json log holds a model turn (an assistant message with
-/// its usage).
+/// Whether a stream-json log holds a model turn: an assistant message with
+/// its usage, not one the engine wrote itself (`<synthetic>`, an API error).
 pub fn first_turn(log: &str) -> bool {
     log.lines()
         .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .any(|v| v["type"] == "assistant" && v["message"]["usage"].is_object())
+        .any(|v| {
+            v["type"] == "assistant"
+                && v["message"]["usage"].is_object()
+                && v["message"]["model"] != "<synthetic>"
+        })
 }
 
 #[cfg(test)]
@@ -187,6 +191,10 @@ mod tests {
         assert!(!first_turn("No conversation found with session ID: x"));
         let turn = r#"{"type":"assistant","message":{"usage":{"input_tokens":5}}}"#;
         assert!(first_turn(&format!("{none}\n{turn}\n")));
+        // The engine's own words for an API error are no turn.
+        let own =
+            r#"{"type":"assistant","message":{"model":"<synthetic>","usage":{"input_tokens":0}}}"#;
+        assert!(!first_turn(own));
     }
 
     #[test]

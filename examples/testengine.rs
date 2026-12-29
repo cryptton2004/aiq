@@ -20,6 +20,8 @@
 //! for later) or `verdict lines <line> ;; <line>` (those lines as they are), written to `AIQ_VERDICT`. With `exec` as the first argument it prints
 //! Codex's `codex exec --json` lines instead of stream-json, and with `CODEX_HOME` set
 //! writes Codex's session file naming the model (`--model`'s, else `gpt-session`).
+//! While `<control-file>.signedout` exists, every run ends at once as Claude Code's do when
+//! the account's sign-in has ended (its own message, no model turn, exit 1).
 
 #![forbid(unsafe_code)]
 
@@ -130,6 +132,22 @@ fn main() {
         }
     } else {
         println!("{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s-{attempt}\"}}");
+    }
+    if !codex && path(".signedout").exists() {
+        let said = "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again";
+        println!(
+            "{}",
+            serde_json::json!({"type": "assistant", "error": "authentication_failed", "is_api_error_message": true,
+                "message": {"model": "<synthetic>", "content": [{"type": "text", "text": said}],
+                    "usage": {"input_tokens": 0, "output_tokens": 0}}})
+        );
+        println!(
+            "{}",
+            serde_json::json!({"type": "result", "subtype": "success", "is_error": true, "num_turns": 1,
+                "result": said, "session_id": format!("s-{attempt}"),
+                "usage": {"input_tokens": 0, "output_tokens": 0}})
+        );
+        std::process::exit(1);
     }
     // The first request: what the engine loaded before the brief (175). A
     // resumed session replays its earlier conversation too (90,000 more,
