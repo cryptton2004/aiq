@@ -149,6 +149,7 @@ pub const ALL: &[Setting] = &[
     s("workers", WORK, Num(0, 32), "2", Live, "Workers for this project's jobs."),
     s("worker_cores", WORK, Num(0, 1_024), "0", Live, "Cores each worker is told to use (AIQ_CORES, and {cores} in worker_env). 0: half this PC's logical cores shared by its worker slots, at least 1."),
     s("worker_env", WORK, Text, "", Local, "Variables workers get, as NAME=value words; {cores} is their core count, e.g. MY_TEST_THREADS={cores}. Unset: none."),
+    s("worker_env_drop", WORK, Text, "", Local, "Variables of this PC that workers, gates and checks never see, e.g. SHOP_KEY, AWS_*. Unset: none."),
     s("lanes", WORK, Text, "", Identity, "Issue-prefix groups that never build at once in one lane, e.g. APP,WEB | DOC. Unset: one lane."),
     s("peak_hours", WORK, Window, "", Live, "Local time windows in which no worker starts, e.g. 14:00-20:00 Mon-Fri. Unset: none."),
     s("session_prefix", WORK, Text, "aiq-", Identity, "The ait session name prefix of aiq's workers."),
@@ -336,7 +337,7 @@ pub fn fits(
     key: &str,
     value: &str,
 ) -> std::result::Result<(), String> {
-    if key == "worker_env" {
+    if key.starts_with("worker_env") {
         return check(key, value);
     }
     if let Some(tier) = key.strip_prefix("tier.")
@@ -391,6 +392,7 @@ pub fn check(key: &str, v: &str) -> std::result::Result<(), String> {
         Choice(words) if words.contains(&v) => Ok(()),
         Choice(words) => Err(format!("{key} is one of {}", words.join(", "))),
         Text if key == "worker_env" => crate::proc::cpu::pairs(v).map(|_| ()),
+        Text if key == "worker_env_drop" => crate::proc::drops::check(v),
         Text => Ok(()),
         Command => match crate::proc::split(v) {
             Ok(w) if !w.is_empty() => Ok(()),

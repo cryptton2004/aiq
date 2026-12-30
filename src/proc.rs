@@ -6,6 +6,7 @@
 //! (`tools/x.exe`) is taken from the folder the command runs in.
 
 pub mod cpu;
+pub mod drops;
 
 use crate::error::{AiqError, Result};
 use std::fs::File;

@@ -74,6 +74,9 @@ fn main() {
     let mut cpu_path = ctl.clone().into_os_string();
     cpu_path.push(".cpu");
     let _ = std::fs::write(PathBuf::from(cpu_path), priority::line());
+    let mut secrets = ctl.clone().into_os_string();
+    secrets.push(".secrets");
+    let _ = std::fs::write(PathBuf::from(secrets), priority::secrets());
     let mut ait_path = ctl.clone().into_os_string();
     ait_path.push(".ait");
     let _ = std::fs::write(

@@ -136,4 +136,5 @@ pub const FEATURES: &[&str] = &[
     "peak-program",
     "build-token-limits",
     "owner-only",
+    "worker-env-drop",
 ];

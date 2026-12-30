@@ -81,6 +81,7 @@ fn main() {
     }
     // How it was started: its priority and the core variables.
     let _ = std::fs::write(path(&format!(".cpu.{kind}")), priority::line());
+    let _ = std::fs::write(path(&format!(".secrets.{kind}")), priority::secrets());
     // The effort Claude Code would run at (`-` when none was set).
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)

@@ -56,3 +56,30 @@ fn a_worker_variable_aiq_sets_itself_is_one_needs_you_item() {
     let needs = t.aiq_cfg(&["status"]).json["needs_you"].to_string();
     assert!(needs.contains("aiq sets AIQ_ISSUE itself"), "{needs}");
 }
+
+#[test]
+fn a_dropped_variable_reaches_neither_the_worker_nor_the_gate() {
+    let t = T::tenant("cpudrop");
+    t.with_engine(
+        "workers = 1\nworker_env = SHOP_SET=given\nworker_env_drop = shop_key, SHOP_S*\n",
+    );
+    std::fs::write(
+        t.dir.join("engine.ctl"),
+        "build write a1.txt c\nbuild commit\nbuild check test:Cpu.Works\nverify verdict pass\n",
+    )
+    .unwrap();
+    let a = t.ready("Cpu", "it works");
+    let env = [
+        ("SHOP_KEY", "secret"),
+        ("SHOP_NAME", "demo"),
+        ("SHOP_SET", "inherited"),
+    ];
+    t.tick_until(&env, |_| t.issue(&a)["issue"]["state"] == "done");
+    for kind in ["build", "verify"] {
+        assert_eq!(
+            read(&t, &format!("engine.ctl.secrets.{kind}")),
+            "key=- name=demo set=given"
+        );
+    }
+    assert_eq!(read(&t, "gate.ctl.secrets"), "key=- name=demo set=-");
+}

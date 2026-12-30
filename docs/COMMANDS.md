@@ -117,6 +117,7 @@ own config.
 | `workers` | `2` (builds at once in this project) |
 | `worker_cores` | `0`; the cores each worker is told to use, as `AIQ_CORES` and `{cores}` in `worker_env`. `0`: half the logical cores of the PC it runs on, shared by that PC's worker slots, at least 1. A hint: aiq stops no tool from using more. A gate, holdout or evidence check gets `AIQ_CORES` = every logical core |
 | `worker_env` | none; variables workers get, as `NAME=value` words (double quotes around one with spaces), with `{cores}` filled in: `worker_env = DOTNET_PROCESSOR_COUNT={cores} MSBUILDDISABLENODEREUSE=1`. A name starting `AIQ_`, `AIT_` or `GATE_` is refused (in the file: one `config` alarm, and workers run without the whole line) |
+| `worker_env_drop` | none; variables of the PC that engines, gates, holdouts and checks do not inherit (on an agent, of that PC): names separated by commas, `*` at the end for every name with that start: `worker_env_drop = SHOP_KEY, AWS_*`. Case never counts. One that `worker_env` sets is given all the same. A name that would take `PATH`, another variable programs need, or an `AIQ_`, `AIT_` or `GATE_` one is refused (in the file: one `config` alarm, and only the others are dropped) |
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
 | `timeout.build` | `150` minutes |
 | `stall_minutes` | `20` (no new engine output that long stops it) |
@@ -2927,6 +2928,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/db.rs` | aiq.db: migrations, jobs, key-values |
 | `src/events.rs` | the append-only event log |
 | `src/proc.rs` | running configured commands (ait, the gate, checks) |
+| `src/proc/drops.rs` | `worker_env_drop`: what a job's processes do not inherit |
 | `src/git.rs` | git through its command line |
 | `src/glob.rs` | path globs for `protected_paths` |
 | `src/ait.rs` | ait through its command line, and the dashboard's cache of its answers |

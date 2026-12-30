@@ -253,7 +253,10 @@ pub fn refusal(
     let run = crate::gate::run_dir(repo, &format!("{id}-testkeys"))?;
     let ran = proc::split(line)
         .and_then(|w| proc::command(&w, dir))
-        .and_then(|c| proc::output_within(c, Some(limit), &run));
+        .and_then(|mut c| {
+            proc::drops::apply(&mut c, &cfg.get("worker_env_drop", ""));
+            proc::output_within(c, Some(limit), &run)
+        });
     let (names, err): (Vec<String>, String) = match &ran {
         Ok(Some(o)) => (
             String::from_utf8_lossy(&o.stdout)

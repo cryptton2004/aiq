@@ -223,7 +223,7 @@ fn quick_check(
     let limit = cfg
         .num("pregate_minutes")?
         .saturating_mul(crate::worker::minute_ms());
-    let ran = proc::cpu::gate(&words, &wt).and_then(|mut c| {
+    let ran = proc::cpu::gate(&words, &wt, &cfg.get("worker_env_drop", "")).and_then(|mut c| {
         c.env("GATE_RESULTS_DIR", dir.join("results"))
             .env("GATE_CITED_TESTS", crate::proof::cited_env(&m.cited))
             .env("AIQ_ISSUE", id)

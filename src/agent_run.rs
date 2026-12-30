@@ -324,6 +324,8 @@ fn check(host: &Host, t: &Value) -> Result<Value> {
     let key = spec["key"].as_str().unwrap_or("gate").to_string();
     cfg.values
         .insert(key.clone(), spec["line"].as_str().unwrap_or("").to_string());
+    let drop = spec["drop"].as_str().unwrap_or("").to_string();
+    cfg.values.insert("worker_env_drop".into(), drop);
     cfg.values.insert(
         "gate_timeout_minutes".into(),
         spec["timeout_min"].as_u64().unwrap_or(45).to_string(),

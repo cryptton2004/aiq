@@ -80,7 +80,10 @@ on: let your scripts use `AIQ_CORES`, and set the variables your tools read in
 worker_env = DOTNET_PROCESSOR_COUNT={cores} MSBUILDDISABLENODEREUSE=1 UseSharedCompilation=false
 ```
 
-The last two keep build servers from being shared: one started by a worker
+Workers inherit your environment. To keep a password or a key away from them
+and from the tests they write, name it: `worker_env_drop = SHOP_KEY, AWS_*`.
+
+The last two values of `worker_env` keep build servers from being shared: one started by a worker
 keeps its low priority, and would slow a gate that used it.
 
 When a test fails because of a file (a rules or allowlist test that scans

@@ -128,6 +128,7 @@ listed:
 | `peak-program` | a red or time limit given to a memory peak names the largest program outside aiq's jobs; a sample with `top` has `outside` (`name`, `count`, `mb`) |
 | `build-token-limits` | `stuck_tokens` and `build_tokens_max`, fixed limits on every build instead of a multiple of recent builds; cause `stuck`, event `build` `warned`; `limits` on a job's card |
 | `owner-only` | with `AIQ_JOB_TOKEN` set (every process of a job, and every command of a project's config) aiq answers `REFUSED` to all but the commands that read; event `owner-only` `refused` (`command`, `job`); every file the referee's commands name is protected |
+| `worker-env-drop` | key `worker_env_drop`: variables engines, gates and checks do not inherit; a job's data keeps it in `cpu.drop` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -333,6 +334,7 @@ part of the contract yet.
   protected: all that `gate`, `holdout`, `recheck`, `pregate`,
   `evidence_check` and `check.<name>` name, not only the last one of the
   first three. A job aiq gave up stays given up when its worker ends late.
+  New key `worker_env_drop` (feature `worker-env-drop`).
 - **2026-12-30, api 1**: fixed token limits for builds (feature
   `build-token-limits`). New keys `stuck_tokens` (5000000) and
   `build_tokens_max` (15000000). The key `first_build_ceiling` is no longer

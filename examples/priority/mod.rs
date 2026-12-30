@@ -12,6 +12,17 @@ pub fn line() -> String {
     )
 }
 
+/// `key=<SHOP_KEY> name=<SHOP_NAME> set=<SHOP_SET>` (`-` when unset).
+pub fn secrets() -> String {
+    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| "-".into());
+    format!(
+        "key={} name={} set={}",
+        var("SHOP_KEY"),
+        var("SHOP_NAME"),
+        var("SHOP_SET")
+    )
+}
+
 #[cfg(windows)]
 fn lowered() -> bool {
     winsafe::HPROCESS::GetCurrentProcess()

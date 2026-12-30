@@ -193,7 +193,7 @@ pub fn check(
     let spec = json!({
         "key": key, "line": line, "commit": merge, "root": repo.root,
         "env": env.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>(),
-        "timeout_min": minutes, "out_dir": dir,
+        "timeout_min": minutes, "out_dir": dir, "drop": cfg.get("worker_env_drop", ""),
     });
     let _ = std::fs::remove_file(dir.join("results").join(crate::gate::TIMES));
     let _ = std::fs::remove_file(dir.join("results").join(crate::gate::RETRIED));
