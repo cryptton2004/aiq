@@ -13,6 +13,8 @@
 //!   the rest goes on together.
 //!   An issue is charged only for a red gate of itself alone, never for a
 //!   batch's result.
+//! - **Stacks:** an issue built on another unlanded one joins only after
+//!   it ([`crate::stack`]).
 //! - **Alone after its own red:** an issue whose own gate went red and was
 //!   charged is gated alone until it goes green; the rest batch without it.
 //! - **Publishing:** all or nothing, as one move of main onto the chain.
@@ -32,29 +34,6 @@ use crate::{events, git, jobs, proof};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::rc::Rc;
-
-/// Whether `id`'s last gate of itself alone went red and was charged to
-/// it, with no green gate (or cached green) of it since. Such an issue is
-/// gated alone until it goes green: a batch red says nothing about any one
-/// member, but a charged solo red does, and batching it again only takes
-/// healthy members down with it (one issue rode in four red batches in one
-/// morning, 2026-12-04).
-pub fn red_alone(repo: &Repo, id: &str) -> Result<bool> {
-    let c = db::open()?;
-    let solo = json!([id]).to_string();
-    let red: Option<i64> = c
-        .query_row(
-            "SELECT MAX(finished) FROM gate_runs
-             WHERE project = ?1 AND members = ?2 AND result = 'red' AND charged = 1 AND void = 0",
-            params![repo.project, solo],
-            |r| r.get(0),
-        )
-        .db()?;
-    let Some(at) = red else {
-        return Ok(false);
-    };
-    Ok(!fresh::green_since(&c, repo, id, at)?)
-}
 
 /// One member's merge in the chain.
 pub struct Link {
@@ -194,6 +173,8 @@ fn rounds(
         let first_alone = todo
             .first()
             .is_some_and(|m| alone.contains(&m.id) || marks.contains(&m.id));
+        // What the first is built on takes its turn.
+        crate::stack::order(&mut todo);
         let (round, cap): (Vec<Rc<Member>>, usize) = if solo || first_alone {
             (todo.drain(..1).collect(), 1)
         } else {
@@ -530,6 +511,10 @@ pub fn build(
             continue;
         }
         let base = links.last().map_or(main, |l| l.merge.as_str());
+        if let Some(r) = crate::stack::missing(ait, repo, m, base)? {
+            rows.push(r);
+            continue;
+        }
         let tree = match gate::candidate(&repo.root, base, tip)? {
             Candidate::Tree(t) => t,
             Candidate::Conflict(paths) => {

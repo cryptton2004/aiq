@@ -23,6 +23,19 @@ fn refused(id: &str, why: impl std::fmt::Display) -> AiqError {
         .next(format!("aiq gate-next {id} gates it before the others"))
 }
 
+/// Why the row `r` keeps `id` from landing; the issue it is built on lands
+/// first.
+fn turned_down(id: &str, r: &Value) -> AiqError {
+    let e = refused(
+        id,
+        r["reason"].as_str().or(r["state"].as_str()).unwrap_or(""),
+    );
+    match r["waits_for"].as_str() {
+        Some(x) => e.next(format!("aiq land-now {x}")),
+        None => e,
+    }
+}
+
 /// Lands `id` now or says why not; nothing is left half done.
 pub fn land(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     if std::env::var("AIQ_JOB_TOKEN").is_ok_and(|v| !v.is_empty()) {
@@ -39,7 +52,7 @@ pub fn land(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     let hits = match git::commit(&repo.root, &branch)? {
         Some(tip) => {
             checkers(repo, cfg, id, &tip)?;
-            protected::hits(repo, cfg, &tip)?
+            protected::hits(repo, cfg, id, &tip)?
         }
         None => Vec::new(),
     };
@@ -85,7 +98,7 @@ fn checkers(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<()> {
     for k in protected::referee_keys(cfg) {
         globs.extend(protected::named(cfg, &k, &repo.root).inside);
     }
-    let [from, to] = crate::own::landing(&repo.root, &repo.main_ref(cfg), tip)?;
+    let [from, to] = protected::sides(repo, cfg, id, tip)?;
     let r = git::ok(
         &repo.root,
         &["diff", "--name-only", "--no-renames", &from, &to, "--"],
@@ -106,12 +119,12 @@ fn checked(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, hits: &[String]) -> R
     let queued = reconcile::queued_ids(repo, cfg)?;
     let m = match integrate::prepare(ait, repo, cfg, id, &queued)? {
         Prep::Ready(m) => std::rc::Rc::new(m),
-        Prep::Row(r) => {
-            let why = r["reason"].as_str().or(r["state"].as_str()).unwrap_or("");
-            return Err(refused(id, why));
-        }
+        Prep::Row(r) => return Err(turned_down(id, &r)),
     };
     let main = publish::main_sha(repo, cfg)?;
+    if let Some(r) = crate::stack::missing(ait, repo, &m, &main)? {
+        return Err(turned_down(id, &r));
+    }
     if let gate::Candidate::Conflict(p) = gate::candidate(&repo.root, &main, &m.auth.tip)? {
         let why = format!("it conflicts with main in {}", p.join(", "));
         return Err(refused(id, why));

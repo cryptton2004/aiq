@@ -197,6 +197,7 @@ fn earlier(repo: &Repo, job: i64, id: &str, line: &str, tip: &str) -> Result<Opt
 }
 
 fn new(repo: &Repo, cfg: &Config, id: &str, line: &str, tip: &str, show: &Value) -> Result<Value> {
+    let below = crate::stack::below(repo, id, &repo.main_ref(cfg), tip)?;
     let runs = cfg.num("burn_in")?;
     let burn = match cfg.values.get("recheck") {
         Some(l) if runs > 0 => json!({"words": proc::split(l)?, "runs": runs}),
@@ -209,6 +210,7 @@ fn new(repo: &Repo, cfg: &Config, id: &str, line: &str, tip: &str, show: &Value)
         "minutes": cfg.num("pregate_minutes")?,
         "root": repo.root.to_string_lossy(),
         "main": repo.main_ref(cfg),
+        "below": crate::stack::shas(&below),
         "worktree": repo.worktrees_dir(cfg).join(format!("recheck-{id}")).to_string_lossy(),
         "runs": gate::run_dir(repo, &format!("{id}-prequeue"))?.to_string_lossy(),
         "cited": proof::cited_tests(&crate::integrate::criteria(show)),
@@ -347,6 +349,15 @@ fn check(
     let tip = p["tip"].as_str().unwrap_or("").to_string();
     let Some(main) = git::commit(root, p["main"].as_str().unwrap_or(""))? else {
         return Ok(("undecided", "main was not found".into()));
+    };
+    // Main with what the change is built on: only its own work is judged.
+    let below: Vec<String> = serde_json::from_value(p["below"].clone()).unwrap_or_default();
+    let on: Vec<String> = std::iter::once(main).chain(below).collect();
+    let Some(main) = crate::own::merged(root, &on)? else {
+        return Ok((
+            "undecided",
+            "what it is built on conflicts with main".into(),
+        ));
     };
     let gate::Candidate::Tree(tree) = gate::candidate(root, &main, &tip)? else {
         return Ok(("undecided", "it conflicts with main".into()));

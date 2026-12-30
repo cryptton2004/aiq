@@ -263,7 +263,7 @@ fn owner_reset(body: &str) -> bool {
 
 /// The refusals that count towards the owner: those since the owner last
 /// answered, sent the issue back or had it gated again, evidence notes
-/// left out. Each is its cause and its note's text.
+/// and refusals over an issue it is built on left out. Each is its cause and its note's text.
 pub fn counted(notes: &[Value]) -> Vec<(String, &str)> {
     let bodies: Vec<&str> = notes
         .iter()
@@ -277,7 +277,7 @@ pub fn counted(notes: &[Value]) -> Vec<(String, &str)> {
     bodies[from..]
         .iter()
         .filter_map(|b| refusal_cause(b).map(|c| (c, *b)))
-        .filter(|(c, _)| c != "evidence")
+        .filter(|(c, _)| c != "evidence" && c != "stack")
         .collect()
 }
 

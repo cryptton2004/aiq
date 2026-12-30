@@ -32,6 +32,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let ait = Ait::new(repo, cfg)?;
     let issues = ait.in_review()?;
     batch::next::sweep(repo, &issues)?;
+    crate::stack::sweep(&ait, repo, &issues)?;
     if issues.is_empty() && !crate::fullrun::wanted(repo, cfg)? {
         return Ok(Vec::new());
     }
@@ -108,6 +109,8 @@ pub struct Member {
     pub id: String,
     pub auth: Auth,
     pub cited: Vec<String>,
+    /// The unlanded issues it is built on.
+    pub below: Vec<crate::stack::Below>,
     /// When it was read.
     pub read: std::time::Instant,
 }
@@ -148,6 +151,10 @@ pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]
     if let Some(why) = held_reason(repo, &auth.show)? {
         return Ok(Prep::Row(waiting(id, "held", &why)));
     }
+    let below = crate::stack::below(repo, id, &repo.main_ref(cfg), &auth.tip)?;
+    if let Some(r) = crate::stack::against(ait, repo, cfg, id, &below)? {
+        return Ok(Prep::Row(r));
+    }
     let crit = criteria(&auth.show);
     if let Some(why) = proof::criteria_refusal(&crit) {
         let msg = format!("{id} is not proven: {why}");
@@ -183,6 +190,7 @@ pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]
     Ok(Prep::Ready(Member {
         id: id.to_string(),
         cited,
+        below,
         auth,
         read,
     }))
@@ -491,6 +499,9 @@ fn refuse(
         let (s, i) = crate::review_history::review_state(&notes, msg, same, total, rounds);
         let e = crate::review_history::extra_round(&notes, msg, same, total, rounds);
         (s, i, e)
+    } else if cause == "stack" {
+        // What it is built on changed: not its doing.
+        ("ready", false, false)
     } else {
         let (s, i) = proof::rework_state(&notes, cause, msg, &tests, same, total);
         (s, i, false)

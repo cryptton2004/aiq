@@ -144,4 +144,5 @@ pub const FEATURES: &[&str] = &[
     "review-per-submission",
     "merged-result-diff",
     "handoff-proof",
+    "stacks",
 ];

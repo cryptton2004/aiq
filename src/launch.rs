@@ -510,6 +510,9 @@ pub fn submit_checks(
     if git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg))? {
         return Ok(Err(format!("it exited without a commit on {branch}")));
     }
+    if let Some(why) = crate::stack::refusal(repo, cfg, id, &tip)? {
+        return Ok(Err(why));
+    }
     let crit = crate::integrate::criteria(show);
     let why = proof::criteria_refusal(&crit).or_else(|| crate::claimed::refusal(id, &crit));
     if let Some(why) = why {

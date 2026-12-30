@@ -151,9 +151,15 @@ fn within(w: &str, root: &Path) -> Option<String> {
 }
 
 /// The protected paths landing `tip` on main would change.
-pub fn hits(repo: &Repo, cfg: &Config, tip: &str) -> Result<Vec<String>> {
-    let sides = own::landing(&repo.root, &repo.main_ref(cfg), tip)?;
-    hits_in(repo, cfg, &sides)
+pub fn hits(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Vec<String>> {
+    hits_in(repo, cfg, &sides(repo, cfg, id, tip)?)
+}
+
+/// What landing `tip`, the work of `id`, changes on main as it is now.
+pub fn sides(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<[String; 2]> {
+    let main = repo.main_ref(cfg);
+    let below = crate::stack::shas(&crate::stack::below(repo, id, &main, tip)?);
+    own::landing(&repo.root, &main, &below, tip)
 }
 
 fn hits_in(repo: &Repo, cfg: &Config, [from, to]: &[String; 2]) -> Result<Vec<String>> {
@@ -209,7 +215,11 @@ fn covers(repo: &Repo, cfg: &Config, tip: &str, was: &Value, now: &str) -> Resul
         return Ok(true);
     }
     let then = match was["main"].as_str() {
-        Some(m) if git::commit(&repo.root, m)?.is_some() => own::landing(&repo.root, m, tip)?,
+        Some(m) if git::commit(&repo.root, m)?.is_some() => {
+            let below: Vec<String> =
+                serde_json::from_value(was["below"].clone()).unwrap_or_default();
+            own::landing(&repo.root, m, &below, tip)?
+        }
         Some(_) => return Ok(false),
         None => own::since(&repo.root, &repo.main_ref(cfg), tip)?,
     };
@@ -243,7 +253,7 @@ fn key(id: &str) -> String {
 /// Why the change may not ship without the owner: a path it changes matches
 /// the protected globs, unless the owner allowed this protected diff.
 pub fn check(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<String>> {
-    let sides = own::landing(&repo.root, &repo.main_ref(cfg), tip)?;
+    let sides = sides(repo, cfg, id, tip)?;
     let hit = hits_in(repo, cfg, &sides)?;
     if hit.is_empty() {
         return Ok(None);
@@ -312,7 +322,8 @@ pub fn allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     let tip = git::commit(&repo.root, &format!("refs/heads/{branch}"))?
         .ok_or_else(|| AiqError::new("NOT_FOUND", format!("no branch {branch}")))?;
     let main = crate::publish::main_sha(repo, cfg)?;
-    let sides = own::landing(&repo.root, &main, &tip)?;
+    let below = crate::stack::shas(&crate::stack::below(repo, id, &main, &tip)?);
+    let sides = own::landing(&repo.root, &main, &below, &tip)?;
     let hit = hits_in(repo, cfg, &sides)?;
     let p = crate::sha256::hex(changed(repo, &sides, &hit)?.as_bytes());
     let c = db::open()?;
@@ -320,7 +331,7 @@ pub fn allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
         &c,
         &repo.project,
         &key(id),
-        &json!({"tip": tip, "main": main, "print": p, "paths": hit}).to_string(),
+        &json!({"tip": tip, "main": main, "below": below, "print": p, "paths": hit}).to_string(),
     )?;
     Ok(json!({"issue": id, "tip": tip, "paths": hit, "print": p}))
 }
@@ -331,7 +342,7 @@ fn numstat(repo: &Repo, cfg: &Config, id: &str, big: u64) -> Result<Vec<(String,
     let Some(tip) = git::commit(&repo.root, &format!("refs/heads/{branch}"))? else {
         return Ok(Vec::new());
     };
-    let sides = own::landing(&repo.root, &repo.main_ref(cfg), &tip)?;
+    let sides = sides(repo, cfg, id, &tip)?;
     let hit = hits_in(repo, cfg, &sides)?;
     if hit.is_empty() {
         return Ok(Vec::new());

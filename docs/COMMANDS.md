@@ -454,7 +454,9 @@ JSON: `{"main": {"sha","subject"}, "checkout", "gate_worktree": {"path","present
 24 hours, each worktree aiq kept because it had work in it (`what`
 `worktree kept`, gone once the folder is removed), each branch git
 refused to delete (`branch kept`) and each stale claim it gave up (`claim
-released`), one text line each. Queue states:
+released`), one text line each. `stacked` lists the issues that wait for one
+they are built on (`issue`, `waits_for`, `reason`; as text `WAITS: ...`).
+Queue states:
 
 - `ready`: publishing now would fast-forward main.
 - `held`: `paths` lists local changes in the owner's checkout on paths this
@@ -545,7 +547,8 @@ main moved.
 
 It is refused when the publish queue is not empty, when your uncommitted
 changes are in the way, when main or the issue changes during the check,
-while a broken change is being taken back, inside a worker, and when the
+while a broken change is being taken back, inside a worker, while the issue
+is built on another that has not landed (`NEXT` names that one), and when the
 change edits what checks the others (aiq's config, or a file that `gate`,
 `holdout`, `recheck`, `pregate`, `evidence_check` or a `check.<name>` names). Its other protected
 paths are allowed by this landing, once.
@@ -976,6 +979,37 @@ in ait's order, up to `batch_max`:
   first, so the next gate runs on the main it lands on, and every member is
   read again. A red of a commit that was replaced during its gate is
   dropped; the new one is gated.
+
+### Stacked branches
+
+A branch may be built on another issue's branch that has not landed. aiq
+sees it by the commits: one another issue submitted, in the branch and not
+on main, belongs to the issue that submitted it first. Work that was
+squashed, rebased or cherry-picked from another issue is not recognised; it
+counts as the branch's own, and is reviewed and gated with it.
+
+- **Submit** is refused when the branch carries a commit its issue has since
+  replaced, one of a dropped issue, or one its issue never submitted (its
+  message has that `Issue-ID`, and that issue's own branch has it too). The
+  message names the issue and the commit.
+- **Review:** the reviewer reads the upper issue's own part, and the brief
+  names what it is built on. Both reviews may run at the same time.
+- **Landing:** an issue joins a batch only after everything it carries, or
+  once that is on main. Until then it waits, uncharged: row `waiting`,
+  `waits_for`, `waits for <ID>, which it builds on (<its state>)`. A chain
+  longer than `batch_max` lands over several gates. When the upper would be
+  gated alone, or is marked with `aiq gate-next`, the lower takes its turn.
+  `aiq land-now` on it names the lower one.
+- **Blame:** the pre-queue check and the protected paths of the upper issue
+  are read against main with what it carries, so the lower's faults and
+  protected files are not the upper's.
+- **The lower goes back:** the upper waits and keeps its review. When the
+  lower is submitted again on top of its old commit, nothing is needed. When
+  it replaced that commit, or was dropped, the upper goes back to its
+  builder (cause `stack`), which counts as no refusal.
+- **You are asked** (Waits on me, kind `Stacked branches`) only when nothing
+  aiq does can land it: two issues that carry each other's commits, or a
+  lower one marked done whose commit is not on main.
 
 ### Affected-only gates
 
@@ -3064,6 +3098,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/stuck.rs` | telling a stuck build so once, in its own session |
 | `src/submission.rs` | which submission each review judged, dropping older ones, and checking a queued merge again |
 | `src/claimed.rs` | a handoff or note that a `review:` proof names, shown to the reviewer as a claim |
+| `src/stack.rs` | branches built on another unlanded issue: finding what they carry, their order, their waits |
 | `src/own.rs` | what a branch itself changes on main, also after it merged main and a sibling |
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
 | `src/brief.rs` | the brief a build worker reads |

@@ -234,7 +234,9 @@ fn launch_one(
     let submission = crate::submission::key(&sub);
     let tip = sub.sha;
     let main = repo.main_ref(cfg);
-    let (base, own_only) = crate::own::base(&repo.root, parent, &main, &tip)?;
+    let below = crate::stack::below(repo, parent, &main, &tip)?;
+    let on = crate::stack::shas(&below);
+    let (base, own_only) = crate::own::base(&repo.root, parent, &main, &on, &tip)?;
     let mut tier = rev["agent"]
         .as_str()
         .map_or_else(|| review_tier(cfg, &show["issue"]), str::to_string);
@@ -325,6 +327,7 @@ fn launch_one(
         "submission": submission,
         "base": base,
         "base_unsure": !own_only,
+        "below": if own_only { crate::stack::section(&below) } else { String::new() },
         "generation": generation,
         "stops": stops,
         "mode": if refute.is_some() { "refute" } else { "review" },
@@ -416,12 +419,14 @@ pub fn write_brief(repo: &Repo, cfg: &Config, d: &Value) -> Result<(Vec<String>,
         brief.replacen(
             "\n## The change\n\n",
             "\n## The change\n\nThis branch and main have several common ancestors that \
-             conflict, so the diff may show work main already has: check with \
+             conflict, so the diff may show work main already has, or that of an issue \
+             it is built on: check with \
              `git log` before you blame it on this change.\n\n",
             1,
         )
     } else {
-        brief
+        let head = "\n## The change\n\n";
+        brief.replacen(head, &format!("{head}{}", s("below")), 1)
     };
     let brief = crate::trials::with_impact(cfg, &dir, &logs, &parent, &base, &tip, brief)?;
     let words = list("words");

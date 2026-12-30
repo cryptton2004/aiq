@@ -183,8 +183,9 @@ These habits save the most red gates, repeated reviews and waiting:
   whether the tests are done reads its whole conversation again each time.
 - **When you build by hand, start from main and submit once, when it is
   finished.** Each submit needs a review of its own; a pass
-  for the one before does not count. A branch on top of another unfinished
-  one has to wait for it.
+  for the one before does not count. A branch may start from another
+  unfinished one, once that one is submitted: it is reviewed on its own part
+  and lands after it.
 
 [INSTALL.md](INSTALL.md#12-more-recommended-practices) has more, on the
 gate, on issues and their proof, and on workers.

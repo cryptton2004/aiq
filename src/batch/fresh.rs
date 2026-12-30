@@ -101,11 +101,34 @@ pub fn mark_alone(repo: &Repo, m: &Member) -> Result<()> {
     db::kv_set(&c, &repo.project, &key(&m.id), &v.to_string())
 }
 
+/// Whether `id`'s last gate of itself alone went red and was charged to
+/// it, with no green gate (or cached green) of it since. Such an issue is
+/// gated alone until it goes green: a batch red says nothing about any one
+/// member, but a charged solo red does, and batching it again only takes
+/// healthy members down with it (one issue rode in four red batches in one
+/// morning, 2026-12-04).
+pub fn red_alone(repo: &Repo, id: &str) -> Result<bool> {
+    let c = db::open()?;
+    let solo = json!([id]).to_string();
+    let red: Option<i64> = c
+        .query_row(
+            "SELECT MAX(finished) FROM gate_runs
+             WHERE project = ?1 AND members = ?2 AND result = 'red' AND charged = 1 AND void = 0",
+            params![repo.project, solo],
+            |r| r.get(0),
+        )
+        .db()?;
+    let Some(at) = red else {
+        return Ok(false);
+    };
+    Ok(!green_since(&c, repo, id, at)?)
+}
+
 /// Whether `m` goes into its gate alone: marked at this commit, or its own
 /// charged red, with no green since; or a suspect red's retry, which must
 /// confirm what it ran.
 pub fn alone(repo: &Repo, m: &Member) -> Result<bool> {
-    if super::red_alone(repo, &m.id)? || crate::flaky::pending(repo, &m.id)? {
+    if red_alone(repo, &m.id)? || crate::flaky::pending(repo, &m.id)? {
         return Ok(true);
     }
     let c = db::open()?;

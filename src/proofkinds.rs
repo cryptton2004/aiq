@@ -327,7 +327,8 @@ pub fn bad_file_keys(
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let (base, _) = crate::own::base(&repo.root, id, main, tip)?;
+    let below = crate::stack::shas(&crate::stack::below(repo, id, main, tip)?);
+    let (base, _) = crate::own::base(&repo.root, id, main, &below, tip)?;
     let changed: Vec<String> = git::ok(
         &repo.root,
         &[

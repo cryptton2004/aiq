@@ -148,6 +148,7 @@ mod sha256;
 mod share;
 mod skills;
 mod slots;
+mod stack;
 mod stalls;
 mod stats;
 mod status;

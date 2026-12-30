@@ -64,6 +64,7 @@ mod rework;
 mod rework_notes;
 mod role_skills;
 mod settings_fit;
+mod stack;
 mod steps;
 mod stuck;
 mod submission;

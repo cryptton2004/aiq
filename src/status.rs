@@ -100,6 +100,17 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             m["reason"].as_str().unwrap_or("")
         ));
     }
+    let stacked: Vec<Value> = crate::stack::standing(repo)?
+        .into_iter()
+        .map(|(id, w)| json!({"issue": id, "waits_for": w["on"], "reason": w["why"]}))
+        .collect();
+    for s in &stacked {
+        t.push_str(&format!(
+            "WAITS: {} {}\n",
+            s["issue"].as_str().unwrap_or(""),
+            s["reason"].as_str().unwrap_or("")
+        ));
+    }
     let stalled = if stalls {
         crate::stalls::lines(repo, cfg)
     } else {
@@ -206,6 +217,7 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             "full_run": full_run,
             "broken_commands": broken_commands,
             "missing_skills": missing_skills,
+            "stacked": stacked,
             "stalled": stalled,
             "idle": idle,
             "warnings": warnings,

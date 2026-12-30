@@ -68,6 +68,7 @@ pub fn review(
             format!("{id} has no `submitted <sha>` note to review"),
         )
     })?;
+    crate::stack::submitted(repo, id, &sub.sha)?;
     let now = key(&sub);
     let known = records_on(&*db::open()?, repo, id)?;
     let all = ait.fresh(&["list", "--parent", id, "--type", "review", "--all"])?;
@@ -123,6 +124,7 @@ pub fn refined(repo: &Repo, id: &str, show: &Value, merged: &str, same: bool) ->
     let first = crate::proof::submitted(show)
         .map(|s| s.sha)
         .unwrap_or_default();
+    crate::stack::submitted(repo, id, merged)?;
     let c = db::open()?;
     db::write(&c, |c| {
         if let Some(s) = was.filter(|_| same) {
