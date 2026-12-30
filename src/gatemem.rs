@@ -369,8 +369,9 @@ pub const PEAK: f64 = 95.0;
 /// The worst memory reading on this PC while the gate of `tree` ran (and
 /// the minute before it, what it started on; never one after it ended),
 /// when it was a peak: memory at or above [`PEAK`]
-/// or free commit under the floor. Read from the gate's own record and the
-/// samples, so a cached red replays the same answer.
+/// or free commit under the floor, with the largest program outside aiq's
+/// jobs then. Read from the gate's own record and the samples, so a cached
+/// red replays the same answer.
 pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<String>> {
     let c = db::open()?;
     let row: Option<(i64, i64)> = rusqlite::OptionalExtension::optional(c.query_row(
@@ -396,7 +397,30 @@ pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<Strin
         .db()?
         .collect::<rusqlite::Result<_>>()
         .db()?;
-    Ok(worst(&samples, floor))
+    let Some(mut why) = worst(&samples, floor) else {
+        return Ok(None);
+    };
+    let at = samples.iter().filter(|s| at_peak(s, floor)).map(|s| s.0);
+    if let Some(p) = outside_near(&c, at.max().unwrap_or(finished))? {
+        why.push_str(&format!("; the largest program outside aiq's jobs: {p}"));
+    }
+    Ok(Some(why))
+}
+
+/// The program outside aiq ([`crate::topmem::outside`]) in the sample
+/// nearest to `at` that names one. A lasting peak is looked at only once in
+/// [`crate::topmem::EVERY_MS`], so one named that long before still stands.
+fn outside_near(c: &rusqlite::Connection, at: i64) -> Result<Option<String>> {
+    let every = crate::topmem::EVERY_MS;
+    let row: Option<(String, f64)> = rusqlite::OptionalExtension::optional(c.query_row(
+        "SELECT json_extract(data, '$.outside.name'), json_extract(data, '$.outside.mb')
+         FROM samples WHERE project = '*' AND at_ms BETWEEN ?1 AND ?2
+         AND json_extract(data, '$.outside.mb') IS NOT NULL ORDER BY ABS(at_ms - ?3) LIMIT 1",
+        rusqlite::params![at - every, at + every, at],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ))
+    .db()?;
+    Ok(row.map(|(name, mb)| format!("{name}, {:.1} GB", mb / 1024.0)))
 }
 
 /// How a red that [`machine_red`] gave to the machine starts.
@@ -435,12 +459,15 @@ pub fn machine_red(
     )))
 }
 
+fn at_peak(s: &Sample, floor: f64) -> bool {
+    s.1.is_some_and(|m| m >= PEAK) || s.2.is_some_and(|f| f < floor)
+}
+
 /// The worst peak reading among `samples`, as a reason says it.
 pub fn worst(samples: &[Sample], floor: f64) -> Option<String> {
-    let peak = |s: &&Sample| s.1.is_some_and(|m| m >= PEAK) || s.2.is_some_and(|f| f < floor);
     samples
         .iter()
-        .filter(peak)
+        .filter(|s| at_peak(s, floor))
         .max_by(|a, b| a.1.unwrap_or(0.0).total_cmp(&b.1.unwrap_or(0.0)))
         .map(|s| reads(s, floor))
 }

@@ -111,8 +111,15 @@ pub fn red(
     } else {
         crate::redgate::red_text(&diag, code, failed, minutes)
     };
+    // A gate stopped at its limit through a peak says what else was there.
+    let peak = if matches!(class, Class::TimedOut(_)) && local_gate(repo, t.tree)? {
+        crate::gatemem::peak_during(&repo.project, t.tree, crate::gatemem::floor_mb(cfg)?)?
+    } else {
+        None
+    };
+    let peak = peak.map_or(String::new(), |p| format!(" ({p})"));
     let msg = format!(
-        "{head}; main is unchanged; the gate's log is {}",
+        "{head}{peak}; main is unchanged; the gate's log is {}",
         log.display()
     );
     Ok(Outcome::Red {

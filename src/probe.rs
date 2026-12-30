@@ -81,7 +81,7 @@ pub enum Need {
     Names,
     /// The gate hang check: CPU time and start time.
     Cpu,
-    /// Top memory users: private bytes.
+    /// Top memory users: private bytes and start time.
     Memory,
 }
 

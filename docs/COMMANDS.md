@@ -2479,7 +2479,9 @@ them. A page you open again shows its last answer at once, with a
   issue's. A ship's runs are each of its issues' runs since that issue
   last landed, looked up to 7 days before the window), Machines (CPU, memory, commit, free disk, worktree size,
   worker processes and tick time from the samples `aiq run` takes each
-  minute, and the biggest memory users at the last peak), Agents (per engine, model and job kind: runs, exit 0, tokens,
+  minute, and the biggest memory users at the last peak; a red or a time
+  limit given to a memory peak names the largest program outside aiq's jobs
+  then, on Windows), Agents (per engine, model and job kind: runs, exit 0, tokens,
   money; review reject rate and findings per lens; shown only, aiq does not
   re-route by it), Cost (tokens, new tokens and cache reads, money and money per publish,
   tokens per day in UTC days, costliest jobs, costliest issues
@@ -2937,7 +2939,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/stops.rs` | how many times an issue's builds were stopped since it last moved on, in all and by cause |
 | `src/recount.rs` | older jobs' tokens counted again from their logs |
 | `src/gatemem.rs` | memory headroom for gates, and the build limit while one runs |
-| `src/topmem.rs` | the biggest memory users at a peak |
+| `src/topmem.rs` | the biggest memory users at a peak, and the largest one that is not aiq's |
 | `src/recheck.rs` | running a red gate's failing tests again on its rework (`recheck`) |
 | `src/repeat.rs` | when a red gate is the same failure again, and what the owner reads |
 | `src/review/verdict.rs` | reading a reviewer's verdict file and a refutation, and whether a fail is concrete |

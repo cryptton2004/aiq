@@ -133,4 +133,5 @@ pub const FEATURES: &[&str] = &[
     "job-causes",
     "kept-test-names",
     "skill-lookup",
+    "peak-program",
 ];

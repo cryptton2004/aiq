@@ -125,6 +125,7 @@ listed:
 | `job-causes` | every job that does not end well keeps `fail_cause` and `fail_why`, whatever its kind (new causes `ceiling`, `precheck`, `unread`, `no-verdict`, `released`, `red`, `refused`); `failures` in `aiq stats` has `reviews`; a build blocks after 2 stops of one cause or 4 in all (`build stopped 4 times: ...`) |
 | `kept-test-names` | while `test_keys` fails or is paused, cited tests are checked against the names it last printed, else the newest green gate's; a parameterised row (`test:C.M(1,"a b")`) is one key, proven by that row; `GATE_CITED_TESTS` names a row's test without its arguments |
 | `skill-lookup` | role skills are found where `claude plugin list --json` says their plugin is, else by its `plugin.json`; event `skills` `missing` only when what is missing changes, `skills` `found` after; `status` gains `missing_skills` (`kind`, `skills`, `reason`) and a `needs_you` row of kind `skills`; Waits on me item `Missing skill` |
+| `peak-program` | a red or time limit given to a memory peak names the largest program outside aiq's jobs; a sample with `top` has `outside` (`name`, `count`, `mb`) |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -336,6 +337,10 @@ part of the contract yet.
   not once per job; new event `skills` `found`; `aiq status --json` gains
   `missing_skills`, and `needs_you` the kind `skills`. A job whose skills are
   all missing gets `--disable-slash-commands` and no `Skill` tool.
+- **2026-12-30, api 1**: a memory peak names a program (feature
+  `peak-program`). The reason of a red, or of a time limit, at a memory peak
+  ends with the largest program outside aiq's jobs and its size, on Windows;
+  a sample with `top` gains `outside`.
 - **2026-12-30, api 1**: test names while `test_keys` fails (feature
   `kept-test-names`). A failing or paused `test_keys` no longer switches the
   check at submit off: the names it last printed, else the newest green

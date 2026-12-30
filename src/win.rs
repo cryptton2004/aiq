@@ -73,7 +73,7 @@ pub fn processes(need: Need) -> Result<Vec<Proc>, String> {
                 parent: p.parent().map(|q| q.as_u32()),
                 name: p.name().to_string_lossy().into_owned(),
                 cpu_ms: (opened && matches!(need, Need::Cpu)).then(|| p.accumulated_cpu_time()),
-                started: (opened && matches!(need, Need::Cpu)).then(|| p.start_time()),
+                started: (opened && !matches!(need, Need::Names)).then(|| p.start_time()),
                 mb: (opened && matches!(need, Need::Memory) && bytes > 0)
                     .then_some(bytes as f64 / 1_048_576.0),
             }

@@ -190,9 +190,10 @@ pub fn sample(
         .unwrap_or(0);
     if peak && now - top_last >= crate::topmem::EVERY_MS && left() {
         let t = std::time::Instant::now();
-        let top = crate::topmem::snapshot(start + BUDGET);
+        let (top, outside) = crate::topmem::snapshot(start + BUDGET, &job_pids(&c)?);
         if !top.is_empty() {
             m["top"] = json!(top);
+            m["outside"] = json!(outside);
             db::kv_set(&c, "*", "top_last", &now.to_string())?;
         }
         took.insert("top".into(), json!(ms(t)));
@@ -475,6 +476,25 @@ pub fn span(s: &str) -> Result<i64> {
             )));
         }
     })
+}
+
+/// The processes of the jobs running on this PC.
+fn job_pids(c: &rusqlite::Connection) -> Result<Vec<u32>> {
+    let mut st = c
+        .prepare(
+            "SELECT pid FROM jobs WHERE state IN ('starting', 'running') AND pid IS NOT NULL
+             AND json_extract(data, '$.machine') IS NULL",
+        )
+        .db()?;
+    let pids: Vec<i64> = st
+        .query_map([], |r| r.get(0))
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    Ok(pids
+        .into_iter()
+        .filter_map(|p| u32::try_from(p).ok())
+        .collect())
 }
 
 #[cfg(test)]

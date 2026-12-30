@@ -78,7 +78,11 @@ fn a_test_process_crash_at_a_memory_peak_is_the_machines() {
         .as_millis() as i64;
     db.execute(
         "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', ?2)",
-        rusqlite::params![now - 1_000, r#"{"mem": 97, "commit_free_mb": 1300}"#],
+        rusqlite::params![
+            now - 1_000,
+            r#"{"mem": 97, "commit_free_mb": 1300,
+            "outside": {"name": "llama-server", "count": 1, "mb": 9216}}"#
+        ],
     )
     .unwrap();
     let o = t.aiq_cfg(&["tick"]);
@@ -91,6 +95,12 @@ fn a_test_process_crash_at_a_memory_peak_is_the_machines() {
         )
         .unwrap();
     assert_eq!(class, "environment", "{}", o.stdout);
+    assert!(
+        o.stdout
+            .contains("the largest program outside aiq's jobs: llama-server, 9.0 GB"),
+        "{}",
+        o.stdout
+    );
     for id in [&a, &b] {
         assert_eq!(t.issue(id)["issue"]["state"], "in_review", "{}", o.stdout);
     }
