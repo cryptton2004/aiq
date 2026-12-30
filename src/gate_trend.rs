@@ -16,6 +16,8 @@ const RUNS: usize = 20;
 /// A step's last gates, and the least before them, a comparison needs.
 const NOW: usize = 5;
 const BEFORE: usize = 7;
+/// Of its last gates, those a step must have run in.
+const ENOUGH: usize = 3;
 /// How much slower a step must be: seconds, and as a ratio, both of its
 /// own time and against how the other steps grew.
 const SLOWER_S: f64 = 120.0;
@@ -112,13 +114,19 @@ pub fn trend(gates: &[Gev]) -> Value {
     }
     // (name, the week before, now, seen in the compared runs)
     let mut rows: Vec<(String, Option<f64>, f64, Vec<Seen>)> = Vec::new();
+    // The same gates for every step: one that is not in them any more has
+    // no time now.
+    let newest = all.get(all.len().saturating_sub(NOW)).map_or(0, |g| g.at);
     for (name, seen) in by {
-        let cut = seen.len().saturating_sub(NOW);
-        let since = seen.get(cut).map_or(0, |s| s.run.at) - 7 * DAY;
+        let cut = seen.partition_point(|s| s.run.at < newest);
+        if cut == seen.len() {
+            continue;
+        }
+        let since = newest - 7 * DAY;
         let start = seen.iter().position(|s| s.run.at >= since).unwrap_or(cut);
         let secs = |v: &[Seen]| v.iter().map(|s| s.seconds).collect::<Vec<f64>>();
-        let before =
-            (cut.saturating_sub(start) >= BEFORE).then(|| median(&secs(&seen[start..cut])));
+        let before = (cut.saturating_sub(start) >= BEFORE && seen.len() - cut >= ENOUGH)
+            .then(|| median(&secs(&seen[start..cut])));
         let now = median(&secs(&seen[cut..]));
         let seen = seen.into_iter().skip(start).collect();
         rows.push((name, before, now, seen));
@@ -145,9 +153,14 @@ pub fn trend(gates: &[Gev]) -> Value {
             let slower = before.is_some_and(|b| {
                 now - b >= SLOWER_S && *now >= b * SLOWER && *now >= b * typical(name) * SLOWER
             });
-            let first = before
-                .filter(|_| slower)
-                .and_then(|b| first_above(seen, (b + now) / 2.0));
+            let first = before.filter(|_| slower).and_then(|b| {
+                let level = (b + now) / 2.0;
+                // It came and went: the first of the last gates above it.
+                first_above(seen, level).or_else(|| {
+                    let late = seen.iter().filter(|s| s.run.at >= newest);
+                    late.clone().find(|s| s.seconds > level).map(|s| s.run)
+                })
+            });
             json!({"step": name, "before": before, "now": now, "runs": seen.len(),
                 "slower": slower, "last_to_finish": last.get(name).copied().unwrap_or(0),
                 "first": first.map(|g| json!({"at_ms": g.at, "members": g.data["members"]}))})
@@ -270,6 +283,30 @@ mod tests {
         let t = trend(&g);
         assert!(row(&t, "Unit")["before"].is_null(), "{t}");
         assert_eq!(row(&t, "Unit")["slower"], false);
+    }
+
+    #[test]
+    fn a_step_the_last_gates_no_longer_run_is_not_slower() {
+        let mut g: Vec<Gev> = (0..8)
+            .map(|n| gate(n, &[("Unit", 600.0), ("Old", 300.0)]))
+            .collect();
+        g.extend((8..13).map(|n| gate(n, &[("Unit", 600.0), ("Old", 1500.0)])));
+        assert_eq!(row(&trend(&g), "Old")["slower"], true);
+        g.extend((13..18).map(|n| gate(n, &[("Unit", 600.0)])));
+        let t = trend(&g);
+        let steps = t["steps"].as_array().unwrap();
+        assert!(steps.iter().all(|s| s["step"] != "Old"), "{t}");
+    }
+
+    #[test]
+    fn a_slowdown_that_eased_again_still_names_where_it_began() {
+        let mut g: Vec<Gev> = (0..8).map(|n| gate(n, &[("Unit", 100.0)])).collect();
+        for (n, s) in [300.0, 300.0, 300.0, 100.0, 100.0].iter().enumerate() {
+            g.push(gate(8 + n as i64, &[("Unit", *s)]));
+        }
+        let t = trend(&g);
+        assert_eq!(row(&t, "Unit")["slower"], true, "{t}");
+        assert_eq!(row(&t, "Unit")["first"]["members"], json!(["APP-1-08"]));
     }
 
     #[test]

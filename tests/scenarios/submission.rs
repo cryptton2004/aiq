@@ -201,3 +201,32 @@ fn a_gated_merge_does_not_land_once_its_issue_is_submitted_again() {
     assert_eq!(state(&t, &second), "done");
     assert_eq!(t.read("s.txt"), "two");
 }
+
+#[test]
+fn a_merge_an_older_aiq_queued_does_not_land_for_a_replaced_submission() {
+    let t = T::tenant("subolder");
+    engine(&t, "verify verdict pass\n");
+    let id = t.ready("Story", "it works");
+    submit(&t, &id, Some("one"));
+    t.write("s.txt", "mine");
+    t.tick_until(&[], |o| {
+        o.json["issues"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|r| r["issue"] == id.as_str() && r["state"] == "queued")
+        })
+    });
+    // It kept no record of what a queued merge is for.
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let n = db
+        .execute("DELETE FROM kv WHERE key LIKE 'queued:%'", [])
+        .unwrap();
+    assert_eq!(n, 1);
+    let before = t.main_sha();
+    submit(&t, &id, Some("two"));
+    std::fs::remove_file(t.path("s.txt")).unwrap();
+    let o = t.aiq_cfg(&["tick"]);
+    let r = &o.json["results"][0];
+    assert_eq!(r["state"], "dropped", "{}", o.stdout);
+    assert_eq!(r["cause"], "submission-changed", "{}", o.stdout);
+    assert_eq!(t.main_sha(), before);
+}

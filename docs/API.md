@@ -336,7 +336,13 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: a rerun may charge a member of a red batch
+- **2026-12-30, api 1 (latest)**: fixes, no new fields. `gate_steps` leaves
+  out a step none of the last 5 gates ran. A merge an older aiq queued may
+  be `dropped` (`submission-changed`). The advice after a stop says how
+  often the build was stopped. A `review:` proof whose handoff or note an
+  older aiq did not show is held with that reason. The `protected` list no
+  longer has the files a `check.<name>` is only given to look at.
+- **2026-12-30, api 1**: a rerun may charge a member of a red batch
   (feature `rerun-verdict`). New event `batch` `settled`; such a refusal has
   cause `gate-red`, as after a gate; event `batch` `culprit` may come in a
   later pass than its `split`.

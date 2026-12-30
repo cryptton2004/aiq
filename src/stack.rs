@@ -16,7 +16,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 use std::rc::Rc;
 
-/// The newest commit of another unlanded issue that a branch carries.
+/// A submitted commit of another unlanded issue that a branch carries: its
+/// newest, and any the newest does not contain (work it has replaced).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Below {
     pub issue: String,
@@ -63,7 +64,8 @@ pub fn sweep(ait: &Ait, repo: &Repo, issues: &[Value]) -> Result<()> {
 }
 
 /// What `tip`, the work of `id`, carries of other issues that `main` does
-/// not have yet: per issue its newest submitted commit.
+/// not have yet: per issue its newest submitted commit, and each one that
+/// is no part of a newer.
 pub fn below(repo: &Repo, id: &str, main: &str, tip: &str) -> Result<Vec<Below>> {
     let range = format!("{main}..{tip}");
     let all = git::ok(&repo.root, &["rev-list", "--topo-order", &range])?;
@@ -71,9 +73,14 @@ pub fn below(repo: &Repo, id: &str, main: &str, tip: &str) -> Result<Vec<Below>>
     let mut out: Vec<Below> = Vec::new();
     for sha in all.lines().map(str::trim) {
         let owner = db::kv_get(&c, &repo.project, &format!("{COMMIT}{sha}"))?;
-        if let Some(issue) = owner.filter(|o| o != id)
-            && !out.iter().any(|b| b.issue == issue)
-        {
+        let Some(issue) = owner.filter(|o| o != id) else {
+            continue;
+        };
+        let mut part = false;
+        for b in out.iter().filter(|b| b.issue == issue) {
+            part = part || git::is_ancestor(&repo.root, sha, &b.sha)?;
+        }
+        if !part {
             out.push(Below {
                 issue,
                 sha: sha.to_string(),

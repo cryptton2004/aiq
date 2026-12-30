@@ -16,7 +16,13 @@ use rusqlite::params;
 
 /// The brief's reason for a fresh session after `why`, when the project
 /// has advice and the issue has tries left; `None` sends it to the owner.
-pub fn retry(repo: &Repo, cfg: &Config, id: &str, why: &str) -> Result<Option<String>> {
+pub fn retry(
+    repo: &Repo,
+    cfg: &Config,
+    id: &str,
+    times: &str,
+    why: &str,
+) -> Result<Option<String>> {
     let advice = cfg.get("stop_advice", "");
     let advice = advice.trim();
     if advice.is_empty() {
@@ -45,7 +51,7 @@ pub fn retry(repo: &Repo, cfg: &Config, id: &str, why: &str) -> Result<Option<St
         return Ok(None);
     }
     Ok(Some(format!(
-        "it was stopped twice ({why}); this is a fresh session with the project's advice \
+        "it was stopped {times} ({why}); this is a fresh session with the project's advice \
          instead of a question to the owner. Advice: {advice}"
     )))
 }

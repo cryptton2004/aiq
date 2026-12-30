@@ -72,7 +72,10 @@ pub fn drain(repo: &Repo, cfg: &Config, held: &Lock, by: &str) -> Result<Value> 
             results.push(row);
             continue;
         }
-        let old = if e.by_hand || git::is_ancestor(&repo.root, &e.sha, &repo.main_ref(cfg))? {
+        let old = if e.by_hand
+            || git::is_ancestor(&repo.root, &e.sha, &repo.main_ref(cfg))?
+            || !crate::submission::by_aiq(repo, cfg, &e.sha)?
+        {
             None
         } else {
             match crate::referee::changed(repo, cfg, &e.sha)? {

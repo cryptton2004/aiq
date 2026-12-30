@@ -153,6 +153,30 @@ fn nothing_lands_a_resolved_conflict_before_its_check_is_over() {
 }
 
 #[test]
+fn the_same_commit_submitted_again_does_not_inherit_a_resolved_conflict() {
+    let (t, a) = checked("checkedagain", "", "");
+    let go = t.dir.join("go.txt");
+    let wait = format!("waitfile {}\n", go.display());
+    std::fs::write(t.dir.join("check.ctl"), wait).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while checks(&t) == 0 {
+        assert!(std::time::Instant::now() < until, "no check began");
+        ticked(&t, &[]);
+    }
+    let first = t.git(&["rev-parse", &format!("task/{a}^1")]);
+    #[rustfmt::skip]
+    t.ait_ok(&["state", &a, "ready", "--reason", "submitted anew", "--force"]);
+    t.submit(&a, &first, &["test:A.Ok"]);
+    std::fs::write(&go, "").unwrap();
+    t.tick_until(&[], |o| {
+        o.stdout
+            .contains("the issue was submitted again or left review meanwhile")
+    });
+    assert_eq!(merges(&t), 0);
+    assert!(t.events(&a, "refine", "resolved").is_empty());
+}
+
+#[test]
 fn a_lost_check_of_a_resolved_conflict_runs_once_more() {
     let (t, a) = checked("checkedlost", "", "");
     t.tick_until(&[("AIQ_FAULT", "in_check")], |o| {

@@ -88,7 +88,8 @@ pub struct Named {
 /// The files the command `key` names, by a relative or an absolute path:
 /// every word with a slash (an option's value after `=` too), and a word
 /// without one that is a file in the repository's root. Folders are left
-/// out; links are not followed.
+/// out; links are not followed. Of a `check.<name>` command only its own
+/// files are named ([`own_files`]), not the ones it is given to look at.
 pub fn named(cfg: &Config, key: &str, root: &Path) -> Named {
     let mut n = Named::default();
     let words = cfg
@@ -115,7 +116,29 @@ pub fn named(cfg: &Config, key: &str, root: &Path) -> Named {
             list.push(p);
         }
     }
+    if key.starts_with(crate::checks::PREFIX) {
+        own_files(&mut n.inside);
+    }
     n
+}
+
+/// Keeps the first file (the check's script) and those in its folder or
+/// below it. The others are the project's work the check reads: protecting
+/// them would hold every change to them for the owner.
+fn own_files(files: &mut Vec<String>) {
+    let folder = |f: &String| f.rsplit_once('/').map(|(d, _)| format!("{d}/"));
+    let Some(first) = files.first().map(folder) else {
+        return;
+    };
+    let mut at = 0;
+    files.retain(|f| {
+        at += 1;
+        at == 1
+            || match &first {
+                Some(d) => f.starts_with(d.as_str()),
+                None => !f.contains('/'),
+            }
+    });
 }
 
 /// `w` as a path from `root`, or `None` when it leads outside.

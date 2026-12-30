@@ -39,7 +39,21 @@ fn write(to: &Path, v: &Value) -> Result<()> {
 }
 
 fn read(f: &Path) -> Option<Value> {
-    serde_json::from_str(&std::fs::read_to_string(f).ok()?).ok()
+    record(f).ok().flatten()
+}
+
+/// The record in `f`; an error when there is one that cannot be read now:
+/// what runs is not known then. One that is no JSON was torn by a power
+/// cut (see [`write`]), which left nothing running either.
+fn record(f: &Path) -> Result<Option<Value>> {
+    match std::fs::read(f) {
+        Ok(b) => Ok(serde_json::from_slice(&b).ok()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => {
+            let why = format!("cannot read {}: {e}", f.display());
+            Err(AiqError::new("BUSY", why).retryable())
+        }
+    }
 }
 
 /// The record of one running command.
@@ -136,7 +150,7 @@ pub fn busy(dir: &Path) -> Result<Option<String>> {
 /// [`busy`], and whether a leftover was running and has been stopped.
 pub fn clear(dir: &Path) -> Result<(bool, Option<String>)> {
     let f = file(dir)?;
-    let Some(mut v) = read(&f) else {
+    let Some(mut v) = record(&f)? else {
         return Ok((false, None));
     };
     let aiq = &v["aiq"];
@@ -341,6 +355,19 @@ mod tests {
         child.wait().unwrap();
         assert!(!runs(&v));
         assert!(!runs(&json!({"token": token, "log": log("never-made")})));
+    }
+
+    /// A record that is there but cannot be read holds the checkout; a torn
+    /// one and none at all do not.
+    #[test]
+    fn an_unreadable_record_is_not_a_free_checkout() {
+        let l = log("record");
+        std::fs::write(&l, "{\"dir\":").unwrap();
+        assert!(record(&l).unwrap().is_none());
+        assert!(record(&l.with_extension("none")).unwrap().is_none());
+        // No file system reads a folder as a file.
+        let e = record(l.parent().unwrap()).unwrap_err();
+        assert!(e.code == "BUSY" && e.retryable, "{}", e.message);
     }
 
     /// A pid another process has now is never stopped.

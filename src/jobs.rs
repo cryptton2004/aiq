@@ -107,7 +107,8 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     let issue = (t.members.len() == 1).then_some(t.id);
     let c = db::open()?;
     // A result counts only under the referee it was earned under.
-    let fair = referee::now(repo, cfg)?;
+    let before = referee::seen(repo, cfg)?;
+    let fair = before.digest.clone();
     let kept = if t.fresh {
         None
     } else {
@@ -290,7 +291,7 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     }
     let scope = runs::ran_scope(t.scope, &dir.join("results"), &tok, t.tree);
     let green = ran.code == Some(0);
-    let earned = referee::earned(repo, cfg, &fair, place.is_some())?;
+    let earned = referee::earned(repo, cfg, &before, place.is_some())?;
     if green {
         referee::keep_print(repo, cfg, t.tree)?;
     }

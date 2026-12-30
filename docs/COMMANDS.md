@@ -93,7 +93,7 @@ own config.
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
 | `tick_seconds` | `60` |
-| `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and every file in the repository that `gate`, `holdout`, `recheck`, `pregate`, `evidence_check` or a `check.<name>` names are always added: each word with a slash (an option's value after `=` too), relative or absolute, and a bare name that is a file in the repository's root. Folders are not, and links are not followed |
+| `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and every file in the repository that `gate`, `holdout`, `recheck`, `pregate`, `evidence_check` or a `check.<name>` names are always added: each word with a slash (an option's value after `=` too), relative or absolute, and a bare name that is a file in the repository's root. Folders are not, and links are not followed. Of a `check.<name>` only the first file it names (its script) and the others in that file's folder or below it are added; files elsewhere are what it looks at, and stay free to change. List here any other file a check depends on |
 | `protected_land_lines` | `20`; Waits on me recommends "Land it" for a protected change only when it changes at most this many lines (added plus removed, a binary file counts as more) and leaves the referee alone |
 | `stale_tick_minutes` | `5` |
 | `gate_scope` / `gate_full_paths` | `full` / none; `affected`: a gate before merging runs only the tests the change can reach, and full runs on main follow (see "Affected-only gates"). A change to a `gate_full_paths` glob, or to a protected path, still gets every test |
@@ -1008,7 +1008,8 @@ counts as the branch's own, and is reviewed and gated with it.
 - **Submit** is refused when the branch carries a commit its issue has since
   replaced, one of a dropped issue, or one its issue never submitted (its
   message has that `Issue-ID`, and that issue's own branch has it too). The
-  message names the issue and the commit.
+  message names the issue and the commit. Merging the replacement does not
+  help while the replaced commit is still in the branch.
 - **Review:** the reviewer reads the upper issue's own part, and the brief
   names what it is built on. Both reviews may run at the same time.
 - **Landing:** an issue joins a batch only after everything it carries, or
@@ -1891,7 +1892,7 @@ does not commit. Then aiq:
 - charges the normal `conflict` rework when markers remain or the merge is
   no longer in progress;
 - ends the job as `superseded` and charges nobody when the issue was
-  submitted again or left review meanwhile;
+  submitted again (also the same commit) or left review meanwhile;
 - sends it back without a gate (cause `broken-merge`, `ready`) when the job
   says clearly that the merged result does not build: a line `BROKEN: <file>:
   <error>` that names a file (not a folder) of the merge, the branch or
@@ -2051,7 +2052,8 @@ conflict. aiq records which submission each review it adds is for:
   the queue (`dropped`, `cause` `submission-changed`, event `publish`
   `submission-changed`); the others in it are gated again. If ait cannot be
   asked, the merge waits (`held`, `cause` `tracker`). What you landed with
-  `aiq land` is yours and is not checked.
+  `aiq land` is yours and is not checked. A merge that was queued before
+  aiq kept this is checked by the issues its merge commits name.
 
 An issue whose reviews were all made by hand, or before aiq kept these
 records, needs every one of them done, as before.
@@ -2799,7 +2801,8 @@ and nothing here changes a verdict or who is charged.
 - **Which step got slower** compares each step's median in the last 5 gates
   with the 7 days before them (at least 7 gates). It is marked slower at 2
   minutes and 25% more, when it also grew 25% more than the other steps did
-  (a busy PC slows them all). `first` is the first gate at the new level:
+  (a busy PC slows them all). The last 5 gates are the same ones for every
+  step, and a step needs a time in at least 3 of them. `first` is the first gate at the new level:
   where it was first seen, not who caused it. Only green gates of every
   test, with exact times, no step cut short, no rerun, and on the PC of the
   newest such gate, are compared.
@@ -3029,16 +3032,16 @@ A restart loses at most one gate:
   queue is `dropped` (`cause` `gate-changed`, event `publish`
   `gate-changed`) and gated again, charged to nobody. What you put in the
   queue with `aiq land` needs no gate and stays. Files that change while a
-  gate runs make that result count for nothing once; twice in a row, the
-  gate writes them itself and they are no reason. A named file that cannot
+  gate runs make that result count for nothing once; a file that changes in
+  two gates in a row, the gate writes itself, and it is no reason. A named file that cannot
   be read stops the pass with an error that names it. A green from an agent
   PC is published but not used again when the commands name outside files,
   since that PC has its own. The first gate of each waiting tree after an
   update of aiq that changes this list runs once more.
 - `gate_fingerprint` covers what no command names (a compiler, a database's
   schema): it runs in your checkout, for at most 30 seconds and 4 KB, after
-  a green gate and before that green is used again. Another answer, or none,
-  runs the gate again. It never stops a fresh green from landing.
+  a green gate and before that green is used again. Another answer, or none
+  (no output is none), runs the gate again. It never stops a fresh green from landing.
 - A green that is used again has its `evidence_check` run again first.
 - Each gate result is cached in aiq.db by tree. A tree gated green (with every
   cited test passed) is never gated again: killed after a green gate, the

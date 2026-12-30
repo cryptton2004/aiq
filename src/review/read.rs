@@ -210,8 +210,8 @@ fn summary(cmd: &str) -> bool {
 }
 
 /// The new-side paths of the `diff --git` headers in `text` that have
-/// their change after them. A header with nothing after it, or the last
-/// header of an output the engine cut, proves nothing.
+/// their change after them ([`shows`]). A header with nothing after it, or
+/// the last header of an output the engine cut, proves nothing.
 fn headers(text: &str) -> Vec<String> {
     let cut = text.contains("<persisted-output>") || text.contains("output truncated");
     let lines: Vec<&str> = text.lines().collect();
@@ -224,14 +224,35 @@ fn headers(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (k, &i) in at.iter().enumerate() {
         let body = match at.get(k + 1) {
-            Some(&next) => next > i + 1,
-            None => !cut && lines.len() > i + 1,
+            Some(&next) => shows(&lines[i + 1..next]),
+            None => !cut && shows(&lines[i + 1..]),
         };
         if body && let Some(p) = new_path(lines[i]) {
             out.push(p);
         }
     }
     out
+}
+
+/// Whether the lines under a diff header show the change: a changed line,
+/// or what stands for it where git prints none (a binary file, a rename, a
+/// new mode, a deleted or an empty file).
+fn shows(body: &[&str]) -> bool {
+    const WHOLE: [&str; 6] = [
+        "Binary files ",
+        "GIT binary patch",
+        "rename to ",
+        "copy to ",
+        "new mode ",
+        "deleted file mode ",
+    ];
+    // The blob of an empty file.
+    let empty = |l: &str| l.starts_with("index ") && l.contains("..e69de29");
+    body.iter().any(|l| {
+        let changed = (l.starts_with('+') && !l.starts_with("+++ "))
+            || (l.starts_with('-') && !l.starts_with("--- "));
+        changed || empty(l) || WHOLE.iter().any(|w| l.starts_with(w))
+    })
 }
 
 /// The new-side path of a `diff --git a/<old> b/<new>` header, unquoted.
@@ -415,6 +436,23 @@ mod tests {
             result("t1", "diff --git a/src/w/a.rs b/src/w/a.rs", false),
         ];
         assert_eq!(gone(&log, json!(["src/w/a.rs"])), ["src/w/a.rs"]);
+        // Nor do the lines above the change, which `head -2` leaves; an
+        // empty file and a rename have no more to show.
+        let top = "diff --git a/src/w/a.rs b/src/w/a.rs\nindex 1a2..3b4 100644\n\
+                   --- a/src/w/a.rs\n+++ b/src/w/a.rs\n";
+        let whole = "diff --git a/n.txt b/n.txt\nnew file mode 100644\nindex 000..e69de29\n\
+                     diff --git a/o.rs b/p.rs\nsimilarity index 100%\nrename from o.rs\n\
+                     rename to p.rs\n";
+        let log = [
+            call("t1", "Bash", "command", "git diff a b | head -4"),
+            result("t1", top, false),
+            call("t2", "Bash", "command", "git diff a b -- n.txt p.rs"),
+            result("t2", whole, false),
+        ];
+        assert_eq!(
+            gone(&log, json!(["src/w/a.rs", "n.txt", "p.rs"])),
+            ["src/w/a.rs"]
+        );
     }
 
     #[test]

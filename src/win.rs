@@ -130,7 +130,9 @@ fn times(h: &w::HPROCESS) -> Option<(u64, bool)> {
 /// Ends the process `pid` created at `at`, and those it started, each
 /// through the one handle its creation time was read from, so a pid
 /// another process has by now is never hit. Without that very process
-/// alive, whose children are whose is a guess: nothing is ended.
+/// alive, whose children are whose is a guess: nothing is ended. A held
+/// handle keeps its pid from being given away, so a second listing says
+/// whose child each held process really is.
 pub fn stop_tree(pid: u32, at: u64) {
     let open = |p: u32| {
         let rights = w::co::PROCESS::QUERY_LIMITED_INFORMATION | w::co::PROCESS::TERMINATE;
@@ -157,7 +159,14 @@ pub fn stop_tree(pid: u32, at: u64) {
             }
         }
     }
-    for (_, (h, _)) in &tree {
+    let now = processes(Need::Names).unwrap_or_default();
+    let mut ours = vec![pid];
+    for (p, (h, _)) in &tree {
+        let parent = now.iter().find(|n| n.pid == *p).and_then(|n| n.parent);
+        if *p != pid && !parent.is_some_and(|q| ours.contains(&q)) {
+            continue;
+        }
+        ours.push(*p);
         let _ = h.TerminateProcess(1);
     }
 }

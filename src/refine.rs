@@ -163,6 +163,7 @@ fn launch_one(
         &brief_path,
         brief(repo, cfg, &show, paths) + &crate::skills::section("refine", &pack, &words),
     )?;
+    let sub = integrate::submitted(repo, &show)?;
     let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
@@ -181,7 +182,8 @@ fn launch_one(
         "engine": engine,
         "model": model,
         "tip": tip,
-        "sub": integrate::submitted(repo, &show)?.map(|s| s.sha),
+        "sub": sub.as_ref().map(|s| s.sha.as_str()),
+        "sub_note": sub.as_ref().map(crate::submission::note),
         "main": main,
         "paths": paths,
         "marked": marked,
