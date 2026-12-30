@@ -16,6 +16,12 @@ const BYTES: u64 = 1024 * 1024;
 /// How often the output is looked at.
 const EVERY: Duration = Duration::from_millis(250);
 
+/// How far a line may be off in a gate of `seconds` for the picture of the
+/// whole gate to hold.
+pub fn near(seconds: f64) -> f64 {
+    (seconds * 0.03).max(3.0)
+}
+
 struct Step {
     name: String,
     start: f64,
@@ -138,17 +144,15 @@ impl Steps {
     /// time for a picture of the whole gate (a gate may print an `ok` some
     /// seconds after its step ended), else `order`: each step from the end
     /// of the one it came after. `none`: the steps are not the whole run, or
-    /// a time is missing to work them out.
+    /// one gave no time to check them by.
     fn placed(&self, seconds: f64) -> &'static str {
-        let near = (seconds * 0.03).max(3.0);
-        if self.broken {
+        let near = near(seconds);
+        if self.broken || self.done.iter().any(|s| s.printed.is_none()) {
             "none"
         } else if !self.unseen && self.done.iter().all(|s| Self::off(s).abs() <= near) {
             "measured"
-        } else if self.done.iter().all(|s| s.printed.is_some()) {
-            "order"
         } else {
-            "none"
+            "order"
         }
     }
 
@@ -160,12 +164,13 @@ impl Steps {
         }
         let placed = self.placed(seconds as f64);
         let mut ends: HashMap<&str, f64> = HashMap::new();
+        // Never before the end of the step it came after.
         let from = |after: &Option<String>, ends: &HashMap<&str, f64>, start: f64| {
-            if placed == "order" {
-                let end = after.as_deref().and_then(|a| ends.get(a));
-                end.copied().unwrap_or(0.0)
-            } else {
-                start
+            let end = after.as_deref().and_then(|a| ends.get(a)).copied();
+            match placed {
+                "order" => end.unwrap_or(0.0),
+                "measured" => start.max(end.unwrap_or(0.0)),
+                _ => start,
             }
         };
         let r = |s: f64| (s * 10.0).round() / 10.0;
@@ -197,8 +202,7 @@ impl Steps {
 pub fn past(log: &Path, seconds: u64) -> std::io::Result<Value> {
     let mut tail = Tail::new(log);
     tail.steps.unseen = true;
-    std::fs::metadata(log)?;
-    tail.look(true);
+    tail.read_new(true)?;
     tail.steps.broken |= tail.read >= BYTES;
     Ok(tail.steps.value(seconds))
 }
@@ -232,35 +236,36 @@ impl Tail {
             return;
         }
         self.looked = Some(Instant::now());
+        let _ = self.read_new(last);
+    }
+
+    fn read_new(&mut self, last: bool) -> std::io::Result<()> {
         let at = self.began.elapsed().as_secs_f64();
         let left = BYTES.saturating_sub(self.read);
-        let Ok(mut f) = std::fs::File::open(&self.log) else {
-            return;
-        };
+        let mut f = std::fs::File::open(&self.log)?;
         if left == 0 {
             if f.metadata().is_ok_and(|m| m.len() > BYTES) {
                 self.steps.broken = true;
             }
-            return;
+            return Ok(());
         }
         let mut new = Vec::new();
-        if f.seek(SeekFrom::Start(self.read)).is_err()
-            || f.take(left).read_to_end(&mut new).is_err()
-        {
-            return;
-        }
+        f.seek(SeekFrom::Start(self.read))?;
+        f.take(left).read_to_end(&mut new)?;
         self.read += new.len() as u64;
         self.rest.extend_from_slice(&new);
-        while let Some(i) = self.rest.iter().position(|b| *b == b'\n') {
-            let line: Vec<u8> = self.rest.drain(..=i).collect();
+        // The whole lines, and at the end the last one without its newline.
+        let whole = match self.rest.iter().rposition(|b| *b == b'\n') {
+            _ if last => self.rest.len(),
+            Some(i) => i + 1,
+            None => return Ok(()),
+        };
+        let left = self.rest.split_off(whole);
+        for line in std::mem::replace(&mut self.rest, left).split(|b| *b == b'\n') {
             self.steps
-                .line(String::from_utf8_lossy(&line).trim_end(), at);
+                .line(String::from_utf8_lossy(line).trim_end(), at);
         }
-        if last && !self.rest.is_empty() {
-            let line = std::mem::take(&mut self.rest);
-            self.steps
-                .line(String::from_utf8_lossy(&line).trim_end(), at);
-        }
+        Ok(())
     }
 }
 
@@ -348,6 +353,15 @@ mod tests {
             (60.0, "ok B (0:40)"),
         ]);
         assert_eq!(v["steps"][1]["start"], 20.0, "{v}");
+        // Never before the step it came after ended.
+        let v = run(&[
+            (0.0, "start A"),
+            (20.0, "ok A (0:20)"),
+            (21.0, "start B"),
+            (60.0, "ok B (0:44)"),
+        ]);
+        assert_eq!(v["steps_placed"], "measured", "{v}");
+        assert_eq!(v["steps"][1]["start"], 20.0, "{v}");
     }
 
     #[test]
@@ -365,7 +379,14 @@ mod tests {
         assert_eq!(v["steps_exact"], false);
         assert_eq!(v["steps"][1]["start"], 0.0);
         assert_eq!(v["steps"][2]["start"], 60.0, "{v}");
-        // A step without a time cannot be placed so.
+        // A step without a time cannot be checked, late or not.
+        let v = run(&[
+            (0.0, "start A"),
+            (60.0, "ok A (1:00)"),
+            (60.0, "start B"),
+            (60.0, "ok B"),
+        ]);
+        assert_eq!(v["steps_placed"], "none", "{v}");
         let mut l = late.to_vec();
         l.extend([(190.0, "start D"), (190.0, "ok D")]);
         assert_eq!(run(&l)["steps_placed"], "none");
@@ -378,6 +399,13 @@ mod tests {
             (3.0, "start A"),
         ]);
         assert_eq!(twice["steps_placed"], "none");
+    }
+
+    #[test]
+    fn an_old_log_that_cannot_be_read_is_an_error_not_a_gate_without_steps() {
+        let dir = std::env::temp_dir();
+        assert!(past(&dir.join("no-such-gate.log"), 10).is_err());
+        assert!(past(&dir, 10).is_err(), "a folder opens but does not read");
     }
 
     #[test]

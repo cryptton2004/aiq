@@ -338,7 +338,8 @@ part of the contract yet.
 
 - **2026-12-30, api 1 (latest)**: `range=all` on the Bridge and every
   `page/<name>` covers everything since the project's first event
-  (additive). A page answers with `from_ms`, its window's start. With it,
+  (additive). A page answers with `from_ms`, its window's start (Machines:
+  the PC's first sample). With it,
   `page/dora`'s table has a third row, "All time". A chart's `step_ms` may
   be a week (its `edges_ms` are Mondays) past 120 days.
 - **2026-12-30, api 1**: a gate's steps are drawn when a line comes

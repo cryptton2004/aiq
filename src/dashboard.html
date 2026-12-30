@@ -156,7 +156,7 @@ async function render() {
   if (had) { if (!$("#main").dataset.k || $("#main").dataset.k !== k) paint(v, had); busyMark(true); }
   else $("#main").innerHTML = `<header><h1>${esc(v === "page" ? sub() : v)}</h1>${pills()}</header><div class="panel">${spin("Loading " + (v === "page" ? sub() : v))}</div>`;
   $("#main").dataset.k = k;
-  inflight = true; began = Date.now();
+  inflight = true; began = performance.now();
   const base = "/api/" + encodeURIComponent(project) + "/";
   try {
     if (v === "bridge") await loadMachines();
@@ -187,7 +187,7 @@ async function render() {
     if (cache[k]) toast("Could not refresh: " + e.message, true);
     else $("#main").innerHTML = `<header><h1>${esc(v)}</h1>${pills()}</header><div class="panel err">Could not load: ${esc(e.message)}</div>`;
   } finally {
-    if (my === seq) { inflight = false; idleUntil = Date.now() + 10 * (Date.now() - began); busyMark(false); }
+    if (my === seq) { inflight = false; idleUntil = performance.now() + Math.min(3e5, 10 * (performance.now() - began)); busyMark(false); }
   }
   if (my === seq && v !== "bridge" && v !== "waits" && project !== "*") get("/api/" + encodeURIComponent(project) + "/waits").then(w => badge(w.items.length)).catch(() => {});
 }
@@ -586,7 +586,7 @@ window.addEventListener("hashchange", render);
     let saved = null; try { saved = localStorage.getItem("aiq.project"); } catch (_) {}
     project = (projects.find(p => p.name === saved) || projects[0] || {}).name;
     await render();
-    setInterval(() => { if (!document.hidden && !inflight && !editing() && Date.now() > idleUntil) render(); }, 15000);
+    setInterval(() => { if (!document.hidden && !inflight && !editing() && performance.now() > idleUntil) render(); }, 15000);
     // A running job's steps refresh every 4 s; only its card is redrawn.
     setInterval(async () => {
       if (document.hidden || view() !== "work" || !picked || !picked.stoppable || $("#job [data-armed]")) return;

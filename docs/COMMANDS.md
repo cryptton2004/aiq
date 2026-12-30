@@ -2537,8 +2537,9 @@ them. A page you open again shows its last answer at once, with a
   to 170) or week; the Bridge keeps its own buckets. **All time** starts at
   the project's first event (Machines: the PC's first sample) and the page
   says that date; aiq deletes none of these records. A page whose answer
-  took long is refreshed by itself after ten times as long. A chart with
-  only one or two buckets lists the values instead of drawing a step.
+  took long is refreshed by itself after ten times as long, five minutes at
+  most. A chart with only one or two buckets lists the values instead of
+  drawing a step.
 - **Waits on me**: blocked issues that wake the owner (one blocked by red
   gates also offers **Gate it again**, `aiq regate`), holds on a protected
   path, held publishes, open questions on ready issues, agent ideas not yet
@@ -2797,9 +2798,9 @@ and nothing here changes a verdict or who is charged.
   `steps_placed` (where the starts come from: `measured`, when every line
   arrived within 3 seconds or 3% of the gate's time of what the step
   printed; else `order`, each step from the end of the one it came after;
-  `none` when a step is named twice, over 60 steps are named, or a time that is
-  needed is missing), `steps_exact` (true when `measured`) and `gate_seconds` (the gate command alone, without a
-  rerun or holdout).
+  `none` when a step is named twice, over 60 steps are named, or a step
+  prints no time), `steps_exact` (true when `measured`) and `gate_seconds`
+  (the gate command alone, without a rerun or holdout).
 - **One gate run** on the Gate page shows any of the last 20 runs with
   steps, as a flow and as a timeline, with the last step to finish and what
   ended before it marked. An arrow means "started after that one ended":
@@ -2807,9 +2808,9 @@ and nothing here changes a verdict or who is charged.
   drawn, unless its steps are placed `none`: those are listed. A run placed
   by `order` says so. A run with a step cut short has no last step.
 - Gates of the last 14 days from before aiq timed steps are read once from
-  their `gate.log`, placed by `order`, and kept, at most 2 seconds of
-  reading per page load or `aiq stats`. Gates with a rerun, and gates whose
-  log is gone, stay without steps.
+  their `gate.log`, placed by `order`, and kept; no new log is
+  begun after 2 seconds of a page load or `aiq stats`. Gates with a rerun,
+  and gates whose log is gone, stay without steps.
 - **Which step got slower** compares each step's median in the last 5 gates
   with the 7 days before them (at least 7 gates). It is marked slower at 2
   minutes and 25% more, when it also grew 25% more than the other steps did

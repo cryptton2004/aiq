@@ -71,9 +71,8 @@ fn push_table(rows: Option<Vec<Value>>) -> Value {
 
 pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value> {
     let p = repo.project.as_str();
-    let (window, _) = crate::views_charts::range(p, range)?;
     let now = now_i64();
-    let from = now - window;
+    let (from, _) = crate::views_charts::range(p, range, now)?;
     let (title, cards, series, tables): (&str, Vec<Value>, Value, Vec<Value>) = match name {
         // Builders and where their time went: one page (the Time page
         // showed the same charts; its old address answers with this one).
@@ -155,7 +154,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         "worker time per weight, 24 h; the lowest project gets a free slot first",
                     ),
                 ],
-                crate::views_charts::charts(repo, cfg, range)?,
+                crate::views_charts::charts(repo, cfg, range, now)?,
                 vec![
                     table(
                         "Running now",
@@ -426,7 +425,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 {
                     // Tokens by each job's start, in hours for the last
                     // two days, else UTC days; quiet buckets are zero.
-                    let step = crate::chart::step_for(window);
+                    let step = crate::chart::step_for(now - from);
                     let edges = crate::chart::edges(from, now, step);
                     let pts: Vec<(i64, Option<f64>)> =
                         serde_json::from_value(c["tokens_at"].clone()).unwrap_or_default();
@@ -581,6 +580,10 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
     };
     let mut out = json!({"project": p, "page": name, "title": title, "range": range, "from_ms": from,
         "cards": cards, "series": series, "tables": tables});
+    // Machines' record is the PC's, which may be older than the project's.
+    if name == "machines" && out["series"]["from_ms"].is_i64() {
+        out["from_ms"] = out["series"]["from_ms"].clone();
+    }
     if name == "gate" {
         let budget = cfg.num("gate_budget_minutes")?;
         out["steps"] = crate::gate_trend::view(p, from, now, budget)?;

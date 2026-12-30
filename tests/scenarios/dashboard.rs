@@ -139,7 +139,16 @@ fn all_time_starts_at_the_projects_first_event() {
         .unwrap();
     }
     let s = t.serve();
-    let near = |v: &serde_json::Value| (v.as_i64().unwrap_or(0) - first).abs() < 60_000;
+    // The PC has older samples than the project has events.
+    db.execute(
+        "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', '{\"cpu\": 5}')",
+        [first - 30 * day],
+    )
+    .unwrap();
+    let near = |v: &serde_json::Value| v.as_i64() == Some(first);
+    let m = s.json("/api/demo/page/machines?range=all");
+    assert_eq!(m["from_ms"], first - 30 * day, "{}", m["from_ms"]);
+    assert_eq!(m["series"]["from_ms"], m["from_ms"]);
     let pages = ["builders", "ship", "gate", "agents", "cost", "dora"];
     for page in pages {
         let p = s.json(&format!("/api/demo/page/{page}?range=all"));
@@ -170,4 +179,24 @@ fn all_time_starts_at_the_projects_first_event() {
     let d = s.json("/api/demo/page/dora?range=all");
     let rows = d["tables"][0]["rows"].as_array().unwrap();
     assert_eq!(rows[2][0], "All time", "{d}");
+
+    // A project two hours old is not given a day it did not have, and one
+    // with no record at all still answers.
+    let ago = first + 400 * day - 2 * 3_600_000;
+    db.execute("DELETE FROM events WHERE project = 'demo'", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO events(at_ms, project, kind, to_state, data)
+         VALUES (?1, 'demo', 'gate', 'green', '{}')",
+        [ago],
+    )
+    .unwrap();
+    let b = s.json("/api/demo/bridge_core?range=all");
+    assert_eq!(b["charts"]["from_ms"], ago);
+    db.execute("DELETE FROM events WHERE project = 'demo'", [])
+        .unwrap();
+    for page in ["builders", "gate", "cost", "dora"] {
+        let p = s.json(&format!("/api/demo/page/{page}?range=all"));
+        assert!(p["from_ms"].as_i64() > Some(ago), "{page}: {p}");
+    }
 }

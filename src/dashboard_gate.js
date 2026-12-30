@@ -89,7 +89,7 @@ function gateOne(d) {
   const tiles = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:12px">${tile("Gate", mmss(run.gate_seconds), more > 0 ? mmss(more) + " more for a rerun or the holdout" : run.machine ? "on " + run.machine : run.result)}
 ${tile("Waited before it", run.waited_ms == null ? "-" : mmss(run.waited_ms / 1000), run.waited_ms == null ? "not recorded" : "for free memory")}
 ${budget && run.result === "green" ? tile(run.gate_seconds > budget ? "Over the budget" : "Left of the budget", mmss(Math.abs(run.gate_seconds - budget)), "budget " + mmss(budget)) : ""}
-${next ? tile("Next to finish", mmss(next.end), next.name) : ""}</div>`;
+${next && run.steps_placed !== "none" ? tile("Next to finish", mmss(next.end), next.name) : ""}</div>`;
   const head = `<div class="ph"><h2>One gate run</h2>${pick}</div>`;
   const say = t => `<p style="margin:0;color:#C9D1D9;line-height:1.5">${esc(t)}</p>`;
   if (run.steps_placed === "none") {

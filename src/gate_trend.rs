@@ -57,20 +57,33 @@ pub fn runs(gates: &[Gev]) -> Vec<Value> {
 }
 
 /// How the run's steps were placed. aiq 1.2 kept only `steps_exact`, which
-/// one late line made false; its starts hold when they fit in the gate.
+/// one late line made false. Its starts hold when each step starts no
+/// earlier than the one it came after ended and ends within the gate.
 fn placed(g: &Gev) -> &str {
     if let Some(p) = g.data["steps_placed"].as_str() {
         return p;
     }
-    let wall = g.data["gate_seconds"].as_f64().unwrap_or(f64::MAX);
-    let fits = |s: &Value| {
-        let end = s["start"].as_f64().unwrap_or(0.0) + s["seconds"].as_f64().unwrap_or(0.0);
-        end <= wall * 1.03 + 3.0
-    };
-    let fits = g.data["steps"]
-        .as_array()
-        .is_some_and(|s| s.iter().all(fits));
-    if fits { "measured" } else { "none" }
+    if g.data["steps_exact"] == true {
+        return "measured";
+    }
+    let wall = g.data["gate_seconds"].as_f64().unwrap_or(0.0);
+    let near = crate::gate_steps::near(wall);
+    let mut ends: BTreeMap<&str, f64> = BTreeMap::new();
+    for s in g.data["steps"].as_array().into_iter().flatten() {
+        let (Some(name), Some(start), Some(took)) = (
+            s["name"].as_str(),
+            s["start"].as_f64(),
+            s["seconds"].as_f64(),
+        ) else {
+            return "none";
+        };
+        let after = s["after"].as_str().and_then(|a| ends.get(a));
+        if start + near < after.copied().unwrap_or(0.0) || start + took > wall + near {
+            return "none";
+        }
+        ends.insert(name, start + took);
+    }
+    "measured"
 }
 
 fn comparable(g: &Gev) -> bool {
@@ -355,6 +368,20 @@ mod tests {
         assert_eq!(row(&t, "Unit")["now"], 100.0);
         assert_eq!(trend(&[])["runs"], 0);
         assert_eq!(runs(&g).len(), 7, "a cached gate ran no steps");
+    }
+
+    #[test]
+    fn an_old_event_is_drawn_only_when_its_times_agree() {
+        let old = |start: f64, took: f64| {
+            let mut g = gate(1, &[]);
+            g.data = json!({"steps_exact": false, "gate_seconds": 300, "steps": [
+                {"name": "A", "start": 0.0, "seconds": 120.0, "after": null},
+                {"name": "B", "start": start, "seconds": took, "after": "A"}]});
+            placed(&g).to_string()
+        };
+        assert_eq!(old(135.0, 160.0), "measured");
+        assert_eq!(old(30.0, 60.0), "none", "it starts before A ended");
+        assert_eq!(old(150.0, 200.0), "none", "it ends after the gate");
     }
 
     #[test]
