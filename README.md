@@ -148,6 +148,43 @@ gate, workers, and a smoke test.
    ideas and the same failure twice wait for you on Waits on me. Nothing
    else does.
 
+## Recommended practices
+
+aiq can only be as quick and as fair as the gate and tests you give it.
+These habits save the most red gates, repeated reviews and waiting:
+
+- **Put every test that reads the whole tree into `pregate`:** pinned
+  counts, snapshots, allowlists, registration lists, architecture rules.
+  Any change can break them, and its builder cannot guess it. Give them one
+  test category, so a new one joins by itself. Without this, each miss costs
+  a review and a full gate.
+- **Set `recheck`, and let it run any test the gate can report,** also the
+  rows of a parameterised test. aiq uses it to tell a flaky test from a real
+  failure and to find which issue of a batch broke. It should leave a test
+  it cannot run out of both result files, never report it as passed.
+- **Set `test_keys` from the same list of tests and filters the gate uses.**
+  A name the gate never runs must not be on it. If one test has a name the
+  script cannot read, skip it and say so on stderr. A script that fails
+  altogether switches the check off for every issue.
+- **Do not rebuild what aiq does.** Rerunning failed tests, flaky-test
+  tracking, waiting for memory and stopping a hung gate are built in. Your
+  scripts only need what is special to your project.
+- **Watch the gate's time.** Write `test-times.txt`, and split parallel
+  tests by those times, not by a list kept by hand. Move very long tests to
+  a nightly run. Keep `gate_timeout_minutes` at about twice a normal green
+  gate, and raise it as the suite grows.
+- **Leave room under size limits.** A file whose limit is its present size
+  fails on the next line anyone adds. Split it, or give it headroom.
+- **Tell builders to commit as they go, and to run tests in one call that
+  waits.** A stopped builder then loses little. One that keeps asking
+  whether the tests are done reads its whole conversation again each time.
+- **When you build by hand, start from main and submit once, when it is
+  finished.** Each submit asks for a review. A branch on top of another
+  unfinished one has to wait for it.
+
+[INSTALL.md](INSTALL.md#12-more-recommended-practices) has more, on the
+gate, on issues and their proof, and on workers.
+
 ## Your data and safety
 
 - Your checkout is never stashed, reset or overwritten. A publish that
