@@ -30,6 +30,8 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use crate::launch::{Resume, launch};
 use crate::points::gaps;
 use crate::recheck::prequeue;
@@ -130,16 +132,6 @@ fn open(repo: &Repo) -> Result<Vec<Open>> {
     Ok(rows)
 }
 
-pub(crate) fn set_state(job: i64, state: &str) -> Result<()> {
-    let c = db::open()?;
-    c.execute(
-        "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-        params![state, now_i64(), job],
-    )
-    .db()?;
-    Ok(())
-}
-
 fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     let id = j.issue.as_str();
     let lane = j.data["lane"].as_i64().unwrap_or(0);
@@ -182,7 +174,12 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         if j.data["paused_for"] == "aiq_error" {
             return crate::aiq_errors::fresh(ait, repo, cfg, &failed(j, stops));
         }
-        set_state(j.id, "interrupted")?;
+        let was = match (limit, account) {
+            (true, _) => Cause::Limit,
+            (_, true) => Cause::Account,
+            _ => Cause::Budget,
+        };
+        end(j.id, End::Interrupted(was, "it was paused"))?;
         let why = if limit {
             "the engine's usage limit stopped it, not this work; it has reset, so carry on where you were"
         } else if account {
@@ -226,8 +223,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         .and_then(|w| w.strip_prefix(worker::OWNER_STOP))
     {
         // The owner pressed Stop: not resumed, it waits for them.
-        set_state(j.id, "interrupted")?;
-        crate::failcause::record(j.id, "stopped by the owner", &j.data)?;
+        end(j.id, End::Interrupted(Cause::OwnerStop, w))?;
         let reason = format!("stopped by the owner ({w}) wake: owner");
         let show = ait.show(id)?;
         if show["claim"]["session"] == j.session.as_str() && show["claim"]["status"] == "live" {
@@ -248,13 +244,13 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     if let Some((on, _)) = crate::waits::open_wait(&show)
         && let Some(r) = crate::waits::park(ait, &me, repo, cfg, id, j.id, &on)?
     {
-        set_state(j.id, "ok")?;
+        end(j.id, End::Ok)?;
         return Ok(r);
     }
     let held = show["claim"]["session"] == j.session.as_str() && show["claim"]["status"] == "live";
     if why.is_none() && !held {
         // The worker gave the issue back (a question), or someone else took it.
-        set_state(j.id, "ok")?;
+        end(j.id, End::Ok)?;
         events::append(repo, Some(id), "build", "released", json!({"job": j.id}))?;
         let branch = format!("refs/heads/{}", crate::reconcile::task_branch(cfg, id));
         let tip = crate::git::commit(&repo.root, &branch)?;
@@ -285,7 +281,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Err(w) if held && j.code == Some(0) && gaps::unbuilt(repo, cfg, &show, &j.data)? => {
                 match gaps::finish(&me, repo, cfg, j.id, &show)? {
                     Ok(row) => {
-                        set_state(j.id, "ok")?;
+                        end(j.id, End::Ok)?;
                         return Ok(row);
                     }
                     Err(proof) => format!("{w}; {proof}"),
@@ -294,12 +290,12 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Err(w) => w,
         },
     };
-    // Why it failed, kept on the job (crate::failcause).
-    crate::failcause::record(j.id, &why, &j.data)?;
     if !held {
-        set_state(j.id, "interrupted")?;
+        end(j.id, End::Interrupted(Cause::Released, &why))?;
         return Ok(json!({"issue": id, "job": j.id, "state": "released", "reason": why}));
     }
+    crate::failcause::record(j.id, &why, &j.data)?;
+    let cause = crate::failcause::classify(&why, &j.data);
     if j.state != "exited" {
         // The worker vanished (a crash, a reboot, an update): not the work.
         return lost(ait, &me, repo, cfg, j, &resume(&why, stops));
@@ -350,7 +346,7 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     {
         // Once per refusal, uncharged: the builder changes what the refusal
         // named or says why the fix is elsewhere.
-        set_state(j.id, "failed")?;
+        end(j.id, End::Failed(cause, &why))?;
         events::append(
             repo,
             Some(id),
@@ -365,10 +361,9 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     }
     // Counted, not carried: a rework or triage's retry does not start it
     // again (see crate::stops).
-    let (charged, triaged) = crate::stops::before(repo, id)?;
-    let prior = stops.max(charged);
-    if triaged {
-        set_state(j.id, "failed")?;
+    let past = crate::stops::before(repo, id)?;
+    if past.triaged {
+        end(j.id, End::Failed(cause, &why))?;
         let reason = crate::stops::after_triage(&why);
         me.state(id, "blocked", &reason)?;
         events::append(
@@ -376,64 +371,65 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
             Some(id),
             "build",
             "blocked",
-            json!({"job": j.id, "reason": why, "charged": true}),
+            json!({"job": j.id, "reason": why, "charged": true, "cause": cause.word()}),
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": why}));
     }
     // A time-limit stop: one short continuation if it committed.
-    let next = resume(&why, prior + 1);
+    let next = resume(&why, past.total + 1);
     if let Some(r) = crate::overtime::after(ait, &me, repo, cfg, id, j.id, &j.data, &why, next)? {
         return Ok(r);
     }
-    if prior >= 1
+    let last = past.last(cause);
+    if last.is_some()
         && let Some(said) = crate::advice::retry(repo, cfg, id, &why)?
     {
-        set_state(j.id, "failed")?;
+        end(j.id, End::Failed(cause, &why))?;
         events::append(
             repo,
             Some(id),
             "build",
             "advised",
-            json!({"job": j.id, "reason": why, "charged": true}),
+            json!({"job": j.id, "reason": why, "charged": true, "cause": cause.word()}),
         )?;
         let fresh = Resume {
             engine_session: String::new(),
-            ..resume(&said, stops)
+            ..resume(&said, past.total + 1)
         };
         let mut r = launch(ait, repo, cfg, id, lane, Some(&fresh))?;
         r["state"] = json!("resumed");
         r["reason"] = json!(said);
         return Ok(r);
     }
-    if prior >= 1 {
-        set_state(j.id, "failed")?;
-        let reason = format!("build stopped twice: {why} wake: owner");
+    if let Some(often) = last {
+        end(j.id, End::Failed(cause, &why))?;
+        let reason = format!("build stopped {often}: {why} wake: owner");
         me.state(id, "blocked", &reason)?;
         events::append(
             repo,
             Some(id),
             "build",
             "blocked",
-            json!({"job": j.id, "reason": why, "charged": true}),
+            json!({"job": j.id, "reason": why, "charged": true, "cause": cause.word()}),
         )?;
         return Ok(json!({"issue": id, "job": j.id, "state": "blocked", "reason": why}));
     }
-    set_state(
-        j.id,
-        if j.state == "exited" {
-            "failed"
-        } else {
-            "interrupted"
-        },
-    )?;
+    end(j.id, End::Failed(cause, &why))?;
     events::append(
         repo,
         Some(id),
         "build",
         "resumed",
-        json!({"job": j.id, "reason": why, "charged": true}),
+        json!({"job": j.id, "reason": why, "charged": true, "cause": cause.word()}),
     )?;
-    let mut r = launch(ait, repo, cfg, id, lane, Some(&resume(&why, prior + 1)))?;
+    let mut r = launch(
+        ait,
+        repo,
+        cfg,
+        id,
+        lane,
+        Some(&resume(&why, past.total + 1)),
+    )?;
     r["state"] = json!("resumed");
     r["reason"] = json!(why);
     Ok(r)
@@ -560,7 +556,7 @@ fn submit(
         Some(r) => (json!({"issue": r}), risk_low(show)),
         None => crate::launch::add_review(ait, cfg, id, show)?,
     };
-    set_state(j.id, "ok")?;
+    end(j.id, End::Ok)?;
     events::append(
         repo,
         Some(id),

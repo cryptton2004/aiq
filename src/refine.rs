@@ -22,6 +22,8 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use crate::{dispatch, git, integrate, launch, proof, reconcile, review};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -366,8 +368,9 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             }
             // Ended only once its outcome is written: an error before this
             // leaves the job to be read again next tick.
-            let (to, row) = match finish(ait, repo, cfg, &id, job, &d)? {
-                Ok(v) => ("ok", v),
+            let mut failed: Option<String> = None;
+            let row = match finish(ait, repo, cfg, &id, job, &d)? {
+                Ok(v) => v,
                 Err(why) => {
                     crate::isolate::writing(job)?;
                     let dir = PathBuf::from(d["dir"].as_str().unwrap_or(""));
@@ -385,14 +388,21 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                         json!({"job": job, "reason": why}),
                     )?;
                     let row = integrate::rework(ait, repo, cfg, &id, "conflict", &msg, false)?;
-                    ("failed", row)
+                    failed = Some(why);
+                    row
                 }
             };
-            c.execute(
-                "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-                params![to, now_i64(), job],
-            )
-            .db()?;
+            end(
+                job,
+                match &failed {
+                    None => End::Ok,
+                    Some(_) if lost => End::Failed(Cause::Machine, "the worker process is gone"),
+                    Some(why) => {
+                        let engine = d["why"].as_str().unwrap_or("");
+                        End::Failed(crate::failcause::or(engine, &d, Cause::Refused), why)
+                    }
+                },
+            )?;
             rows.push(row);
             Ok(())
         })();

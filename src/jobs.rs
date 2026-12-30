@@ -11,6 +11,7 @@
 //! - killed after the publish: the `Issue-ID` merge on main is found and the
 //!   issue is closed (reconcile).
 
+pub mod end;
 pub mod rerun;
 pub use rerun::cleared;
 mod runs;
@@ -22,7 +23,9 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
 use crate::gate;
+use end::End;
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
@@ -257,10 +260,8 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         // An agent that stopped answering mid-gate: this gate is over, and
         // the next tick gates the tree again.
         if place.is_some() {
-            let _ = c.execute(
-                "UPDATE jobs SET state = 'interrupted', ended = ?1 WHERE id = ?2",
-                params![now_i64(), job],
-            );
+            let why = "the machine that ran it stopped answering";
+            let _ = end::end_on(&c, job, End::Interrupted(Cause::Machine, why));
         }
     })?;
     let Some(mut ran) = ran else {
@@ -303,12 +304,18 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     let log = ran.log.to_string_lossy().to_string();
     db::write(&c, |c| {
         runs::put(c, repo, t, &ran, scope, &fair, holdout_seconds.is_some())?;
-        c.execute(
-            "UPDATE jobs SET state = ?1, ended = ?2, log = ?3 WHERE id = ?4",
-            params![if green { "ok" } else { "failed" }, now_i64(), log, job],
+        c.execute("UPDATE jobs SET log = ?1 WHERE id = ?2", params![log, job])
+            .db()?;
+        end::end_on(
+            c,
+            job,
+            match ran.code {
+                Some(0) => End::Ok,
+                Some(_) => End::Failed(Cause::Red, "the gate is red"),
+                None if ran.hung => End::Failed(Cause::Stalled, "the gate used no CPU"),
+                None => End::Failed(Cause::Timeout, "the gate ran out of time"),
+            },
         )
-        .db()?;
-        Ok(())
     })?;
     let mut ev = json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job, "failed": ran.failed, "scope": scope.word()});
     if let Some(h) = holdout_seconds {
@@ -384,11 +391,11 @@ pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     for (id, issue, pid, tok, program) in rows {
         let stopped = pid.is_some_and(|p| stop_orphan(p, &tok, program.as_deref().unwrap_or("")));
-        c.execute(
-            "UPDATE jobs SET state = 'interrupted', ended = ?1 WHERE id = ?2 AND state = 'running'",
-            params![now_i64(), id],
-        )
-        .db()?;
+        end::end_on(
+            &c,
+            id,
+            End::Interrupted(Cause::Machine, "the aiq that ran the gate is gone"),
+        )?;
         events::append(
             repo,
             issue.as_deref(),

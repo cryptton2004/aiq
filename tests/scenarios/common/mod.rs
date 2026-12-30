@@ -299,11 +299,41 @@ impl T {
     }
 }
 
+impl T {
+    /// No job that ended as failed or interrupted lacks its cause.
+    fn every_end_has_a_cause(&self) {
+        let path = self.dir.join("aiqhome").join("aiq.db");
+        if !path.is_file() {
+            return;
+        }
+        let Ok(db) = rusqlite::Connection::open(path) else {
+            return;
+        };
+        let _ = db.busy_timeout(std::time::Duration::from_secs(5));
+        // A scenario about an older or a damaged aiq.db has no such table.
+        let Ok(mut st) = db.prepare(
+            "SELECT id || ' ' || kind || ' ' || state || ' ' || COALESCE(data, '') FROM jobs
+             WHERE state IN ('failed', 'interrupted')
+             AND json_extract(data, '$.fail_cause') IS NULL",
+        ) else {
+            return;
+        };
+        let bare: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .map(|r| r.chars().take(400).collect())
+            .collect();
+        assert!(bare.is_empty(), "jobs ended with no cause: {bare:#?}");
+    }
+}
+
 impl Drop for T {
     fn drop(&mut self) {
         if std::thread::panicking() {
             return;
         }
+        self.every_end_has_a_cause();
         let _ = std::fs::remove_dir_all(&self.dir);
         let Some(start) = &self.clock else {
             return;

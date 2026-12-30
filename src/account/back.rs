@@ -7,6 +7,8 @@ use crate::config::Repo;
 use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end_on};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -94,11 +96,12 @@ fn put_back(
         )
         .db()?;
     }
-    c.execute(
-        "UPDATE jobs SET state = 'interrupted', ended = COALESCE(ended, ?1) WHERE id = ?2",
-        params![now_i64(), job],
-    )
-    .db()?;
+    let why = "the engine refused the account, not this work";
+    let cause = match d["refused_by"].as_str() {
+        Some("limit") => Cause::Limit,
+        _ => Cause::Account,
+    };
+    end_on(c, job, End::Interrupted(cause, why))?;
     let on = (!issue.is_empty()).then_some(issue);
     let by = &d["refused_by"];
     events::append(repo, on, kind, "refused", json!({"job": job, "by": by}))?;

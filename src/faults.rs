@@ -24,6 +24,8 @@ use crate::config::Repo;
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::now_i64;
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
@@ -83,7 +85,11 @@ pub fn mark(job: i64, state: &str, why: &str) -> Result<()> {
         params![state, now_i64(), why, job],
     )
     .db()?;
-    Ok(())
+    match state {
+        "failed" => end(job, End::Failed(Cause::Machine, why)),
+        "interrupted" => end(job, End::Interrupted(Cause::Machine, why)),
+        _ => Ok(()),
+    }
 }
 
 /// Why job `job` was lost: its worker's own words when it could not prepare

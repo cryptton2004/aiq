@@ -122,6 +122,7 @@ listed:
 | `namespace-cut` | with `test_keys`, a cited name that only has more namespace in front of exactly one listed test or class is stored as the listed name at submit: event `evidence` `repointed`, `by` `aiq` |
 | `account-hold` | an engine that refuses the account (sign-in, the account, billing, or a limit with no known reset) is held on that PC: no job starts there but one every 5 minutes as the test; a refused build is `paused`, any other refused job ends `interrupted` with the event `<kind>` `refused` (`job`, `by`: `signin`, `account`, `billing`, `limit`, or `held` for a job kept from running), neither charged; one `needs_you` row of kind `account` per engine and PC, none for a limit; event `account` `answered` (`job`, `engine`, `machine`, `by`, `since`) lifts it |
 | `gate-steps` | a gate that prints `start <step>` and `ok`/`FAIL <step> (m:ss)` has its steps timed: the `gate` event gains `steps`, `steps_open`, `steps_exact`, `gate_seconds`, and `machine` when an agent ran it; `page/gate` gains `steps`; `aiq stats` gains `gate_steps`; key `gate_budget_minutes` |
+| `job-causes` | every job that does not end well keeps `fail_cause` and `fail_why`, whatever its kind (new causes `ceiling`, `precheck`, `unread`, `no-verdict`, `released`, `red`, `refused`); `failures` in `aiq stats` has `reviews`; a build blocks after 2 stops of one cause or 4 in all (`build stopped 4 times: ...`) |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -227,7 +228,7 @@ Every command takes `--json`, `--repo <path>` or `--project <name>`, and
 | `pause` / `resume` | `{"project", "paused": bool, "reason"}` (`status` then shows the reason in `paused`) |
 | `clean-room [on\|off]` | `{"clean_room": bool}` |
 | `lint-prompts` | `{"prompts": [{"prohibitions": [...]}]}`, `CHECK_FAILED` when one breaks a rule |
-| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`), `cache_read_pct`, `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone`, `redo_rate`, `failures` (`{"builds": {cause: n}, "refusals": {cause: {prefix: n}}}`) and `gates` (`{"runs": [{"at_ms", "result", "seconds", "waited_ms", "memory_mb"}], "memory_mb_max", "tests": [{"test", "runs", "last5_min", "last5_max"}]}`); its other fields are not part of the contract yet |
+| `stats` | `{"since_ms", "projects": [...]}`; each project has `tokens_per_publish`, `tokens_by_spend` (`build`, `rework`, `verify`, `refine`, `other`: `{"tokens", "jobs", "per_publish"}`), `build_tokens_by_attempt` (`[{"attempt": 1\|2\|3\|"4+", "jobs", "tokens", "median", "resumed", "at_ceiling"}]`), `cache_read_pct`, `new_tokens`, `new_tokens_per_publish`, `cache_read_tokens`, `redone`, `redo_rate`, `failures` (`{"builds": {cause: n}, "reviews": {cause: n}, "refusals": {cause: {prefix: n}}}`) and `gates` (`{"runs": [{"at_ms", "result", "seconds", "waited_ms", "memory_mb"}], "memory_mb_max", "tests": [{"test", "runs", "last5_min", "last5_max"}]}`); its other fields are not part of the contract yet |
 | `agent --check` | `{"host", "checks": [{"name", "ok", "detail", "fix"}], "projects_ok": [names], "ready": bool}`; `CHECK_FAILED` (exit 7) when no project can run here. Without `--check` it prints the checks, then runs until stopped |
 | `machines` | `{"machines": [{"name", "role": "host"\|"agent", "online": bool, "busy", "slots", "version", "seen", "missing": [checks]}], "migrate": null or {"to", "state"}}`; `machines forget <name>`: `{"forgotten"}` |
 | `migrate` | `--to <agent>`: `{"to", "state": "draining", "started", "from"}`; `--cancel`: `{"migrate": null}`; alone: `{"migrate": null or {"to", "state": "draining"\|"ready"\|"done"\|"failed", ...}}` |
@@ -319,7 +320,16 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: the gate's steps (feature `gate-steps`,
+- **2026-12-30, api 1 (latest)**: every ended job names its cause (feature
+  `job-causes`, additive). `fail_cause` and `fail_why` are set on jobs of
+  every kind, not only builds, with the new causes `ceiling` and `precheck`
+  (both were `other`), `unread`, `no-verdict`, `released`, `red` and
+  `refused`. `failures` in `aiq stats` gains `reviews`. An issue is blocked
+  after two stops of the same cause or four in all, no longer after any
+  two; new block reason `build stopped 4 times: ...`. A `build` event of a
+  stop gains `cause`; a new `verify` `unread` event has `count` and
+  `files` (the first ten).
+- **2026-12-30, api 1**: the gate's steps (feature `gate-steps`,
   additive). A `gate` `green` or `red` event gains `steps` (`name`, `start`,
   `seconds`, `ok`, `after`), `steps_open` (`name`, `start`, `after`),
   `steps_exact` and `gate_seconds` when the gate printed at least two

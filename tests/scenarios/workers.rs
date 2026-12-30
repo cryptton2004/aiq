@@ -524,7 +524,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build sleep 30\non 2 build exit 3\n",
+        "on 1 build sleep 30\non 2 build sleep 30\n",
     )
     .unwrap();
     let a = t.ready("Stuck", "it is done");
@@ -542,7 +542,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .as_str()
         .unwrap()
         .to_string();
-    assert!(why.contains("exited with code 3"), "{why}");
+    assert!(why.contains("no new output"), "{why}");
 
     let issue = t.issue(&a);
     assert_eq!(issue["issue"]["state"], "blocked");
@@ -612,8 +612,8 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(!needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
 
     // With standing advice (2026-12-05: six of eleven waits were builders
-    // aiq had stopped, all answered with the same words), a second stop
-    // starts the build once more in a fresh session with the advice, and
+    // aiq had stopped, all answered with the same words), a second stop of
+    // the same cause starts the build once more in a fresh session with the advice, and
     // only the stop after that waits on the owner.
     // Its first build reads 6M tokens, over the 5M ceiling a project gets
     // before it has three first builds to measure: a first build is held
@@ -627,7 +627,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     .unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build stretch 2500000\non 1 build usage 3500000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
+        "on 1 build stretch 2500000\non 1 build usage 3500000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\non 4 build exit 3\n",
     )
     .unwrap();
     let v = t.ready("Advised", "it is done");
@@ -670,15 +670,15 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .into_iter()
         .filter(|c| c.starts_with(&format!("issue={v} ")))
         .collect();
-    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls.len(), 4, "{calls:?}");
     // The run after the ceiling is a fresh session, told why.
     assert!(!calls[1].contains("--resume"), "{calls:?}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.2"))).unwrap();
     assert!(brief.contains("This is a new session"), "{brief}");
     assert!(brief.contains("token ceiling"), "{brief}");
     // The advised run is a fresh session, told the stop and the advice.
-    assert!(!calls[2].contains("--resume"), "{calls:?}");
-    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.3"))).unwrap();
+    assert!(!calls[3].contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.4"))).unwrap();
     assert!(brief.contains("This is a new session"), "{brief}");
     assert!(brief.contains("Run the tests in the foreground"), "{brief}");
     // Triage gives it one more run (seeded as triage's applied retry). Its

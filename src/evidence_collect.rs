@@ -5,10 +5,12 @@ use crate::ait::Ait;
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
-use crate::events::{self, now_i64};
+use crate::events;
 use crate::evidence::{parse, passed, unchanged, unheld};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use crate::{integrate, review, testkeys};
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -53,7 +55,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     let mut running = 0;
     for r in open {
         let (job, id) = (r.0, r.1.clone());
-        match one(ait, repo, cfg, &c, r) {
+        match one(ait, repo, cfg, r) {
             Ok((row, run)) => {
                 running += usize::from(run);
                 rows.push(row);
@@ -65,7 +67,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
 }
 
 /// One job: its row, and whether it still runs.
-fn one(ait: &Ait, repo: &Repo, cfg: &Config, c: &Connection, r: Row) -> Result<(Value, bool)> {
+fn one(ait: &Ait, repo: &Repo, cfg: &Config, r: Row) -> Result<(Value, bool)> {
     let (job, id, state, pid, token, program, started, data) = r;
     let d: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
     // A process not found is looked at again before it counts as gone.
@@ -101,11 +103,10 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, c: &Connection, r: Row) -> Result<(
         // aiq's fault, not the work's (a worker that could not even check
         // the tip out ends here too): tried again, until `fault_retries`
         // park it.
-        c.execute(
-            "UPDATE jobs SET state = 'interrupted' WHERE id = ?1",
-            params![job],
-        )
-        .db()?;
+        end(
+            job,
+            End::Interrupted(Cause::Machine, "the worker process is gone"),
+        )?;
         let n = crate::faults::count(repo, "evidence", &id)?;
         let mut row = json!({"issue": id, "kind": "evidence", "job": job, "state": "lost",
             "reason": "the worker process is gone; not charged"});
@@ -120,21 +121,13 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, c: &Connection, r: Row) -> Result<(
     }
     let lines =
         parse(&std::fs::read_to_string(d["out"].as_str().unwrap_or("")).unwrap_or_default());
-    let end = |s: &str| -> Result<()> {
-        c.execute(
-            "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-            params![s, now_i64(), job],
-        )
-        .db()?;
-        Ok(())
-    };
     // A job for a submission that is no longer the issue's writes
     // nothing and refuses nothing: its keys were found against an
     // older commit.
     let tip = d["tip"].as_str().unwrap_or("");
     let before = ait.fresh(&["show", &id])?;
     if !tip.is_empty() && integrate::submitted(repo, &before)?.is_none_or(|s| s.sha != tip) {
-        end("stale")?;
+        end(job, End::Stale)?;
         events::append(
             repo,
             Some(&id),
@@ -247,7 +240,11 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, c: &Connection, r: Row) -> Result<(
         )?;
         // Ended only once its outcome is written: an error before this
         // leaves the job to be read again next tick.
-        end("failed")?;
+        let engine = d["why"].as_str().unwrap_or("");
+        end(
+            job,
+            End::Failed(crate::failcause::or(engine, &d, Cause::Refused), &why),
+        )?;
         return Ok((
             json!({"issue": id, "kind": "evidence", "job": job,
             "state": row["to"], "reason": row["reason"]}),
@@ -283,7 +280,7 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, c: &Connection, r: Row) -> Result<(
     let after = integrate::criteria(&ait.fresh(&["show", &id])?);
     let kept =
         !tip.is_empty() && crate::proofkinds::keep_narrowed(repo, &id, &before, &lines, &after)?;
-    end("ok")?;
+    end(job, End::Ok)?;
     events::append(
         repo,
         Some(&id),

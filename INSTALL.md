@@ -315,8 +315,8 @@ and edit; aiq never writes the file. If ait has a
 holds finished builds until there is room (`review_lane_hold = off` turns
 this off); a review lane full only of merges waiting to publish or issues
 held for you does not stop new builds. Set `stop_advice` to the words you
-would give a builder that aiq stopped twice (no output, a repeated call,
-its ceiling): aiq then tries once more in a fresh session with them before
+would give a builder that aiq stopped twice for the same cause, or four
+times in all (no output, a repeated call, its ceiling): aiq then tries once more in a fresh session with them before
 asking you. Every build stops once it has read three times the project's
 median first build, counting every token the whole job read (5,000,000
 tokens until three first builds are measured; a first build stopped at the

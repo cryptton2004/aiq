@@ -207,6 +207,10 @@ pub fn blocked(repo: &Repo, cfg: &Config, id: &str, ask: &str) -> Result<Value> 
             format!("The build of {id} stopped twice"),
         ),
         (
+            "build stopped 4 times:",
+            format!("The build of {id} stopped 4 times, for different reasons"),
+        ),
+        (
             "review stopped twice:",
             format!("The review of {id} stopped twice"),
         ),

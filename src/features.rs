@@ -130,4 +130,5 @@ pub const FEATURES: &[&str] = &[
     "account-hold",
     "lead-trial",
     "gate-steps",
+    "job-causes",
 ];
