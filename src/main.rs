@@ -99,6 +99,7 @@ mod outcome;
 mod output;
 mod overtime;
 mod overview;
+mod owner_only;
 mod passed;
 mod peak;
 mod points;
@@ -228,6 +229,7 @@ fn run(raw: &[String]) -> Result<Output> {
             format!("aiq {v}"),
         ));
     }
+    owner_only::check(&a)?;
     if a.command == "update" {
         a.allow(&["from", "check", "rollback"])?;
         a.exactly(0, "update [--from <aiq.exe or zip>] [--check] [--rollback]")?;

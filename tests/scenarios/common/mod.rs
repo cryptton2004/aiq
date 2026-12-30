@@ -103,6 +103,8 @@ fn git_env(c: &mut Command, home: &Path) {
         .env_remove("AIQ_FAULT")
         .env_remove("AIQ_FAULT_ERR")
         .env_remove("AIQ_CONFIG")
+        // The suite itself may run inside a gate; a scenario is the owner.
+        .env_remove("AIQ_JOB_TOKEN")
         // A developer's shell must not point a scenario at a real tracker.
         .env_remove("AIT_DB")
         .env_remove("AIT_CONFIG");

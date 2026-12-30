@@ -127,6 +127,7 @@ listed:
 | `skill-lookup` | role skills are found where `claude plugin list --json` says their plugin is, else by its `plugin.json`; event `skills` `missing` only when what is missing changes, `skills` `found` after; `status` gains `missing_skills` (`kind`, `skills`, `reason`) and a `needs_you` row of kind `skills`; Waits on me item `Missing skill` |
 | `peak-program` | a red or time limit given to a memory peak names the largest program outside aiq's jobs; a sample with `top` has `outside` (`name`, `count`, `mb`) |
 | `build-token-limits` | `stuck_tokens` and `build_tokens_max`, fixed limits on every build instead of a multiple of recent builds; cause `stuck`, event `build` `warned`; `limits` on a job's card |
+| `owner-only` | with `AIQ_JOB_TOKEN` set (every process of a job, and every command of a project's config) aiq answers `REFUSED` to all but the commands that read; event `owner-only` `refused` (`command`, `job`); every file the referee's commands name is protected |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -324,7 +325,15 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: fixed token limits for builds (feature
+- **2026-12-30, api 1 (latest)**: a job cannot act as the owner (feature
+  `owner-only`). With `AIQ_JOB_TOKEN` set, every command that changes
+  something answers `REFUSED` (exit 4) and writes the event `owner-only`
+  `refused` (`command`, `job`); aiq sets that variable for every command it
+  runs from a config. `aiq worker` needs its job's token. More files are
+  protected: all that `gate`, `holdout`, `recheck`, `pregate`,
+  `evidence_check` and `check.<name>` name, not only the last one of the
+  first three. A job aiq gave up stays given up when its worker ends late.
+- **2026-12-30, api 1**: fixed token limits for builds (feature
   `build-token-limits`). New keys `stuck_tokens` (5000000) and
   `build_tokens_max` (15000000). The key `first_build_ceiling` is no longer
   read: a config that has it still loads, with a line in `warnings` of

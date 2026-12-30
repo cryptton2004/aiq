@@ -82,10 +82,8 @@ fn clear_way(repo: &Repo, id: &str) -> Result<()> {
 /// A change to what checks the others never lands unchecked.
 fn checkers(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<()> {
     let mut globs = vec!["tools/aiq/*.cfg".to_string()];
-    for k in ["gate", "holdout", "recheck", "pregate", "evidence_check"] {
-        if let Some(Ok(p)) = protected::referee_script(cfg, k, &repo.root) {
-            globs.push(p);
-        }
+    for k in protected::referee_keys(cfg) {
+        globs.extend(protected::named(cfg, &k, &repo.root).inside);
     }
     let range = format!("{}...{tip}", repo.main_ref(cfg));
     let r = git::ok(

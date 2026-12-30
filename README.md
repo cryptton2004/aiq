@@ -264,7 +264,8 @@ is at the end of [API.md](docs/API.md).
   run its jobs and gates as agents (`aiq agent`), and take the host role
   over (`aiq migrate`), but there is one host at a time.
 - Workers run as you, with your own `claude` login. There are no separate
-  accounts.
+  accounts. aiq refuses a worker the owner's commands (`allow`, `land` and
+  the rest), which stops mistakes, but not a program that means harm.
 - Built for Windows. CI also builds and tests it on Linux.
 - It needs ait: aiq never keeps its own backlog.
 

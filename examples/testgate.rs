@@ -228,6 +228,14 @@ fn main() {
                 code = 1;
                 failed.push(w.next().unwrap_or(p).to_string());
             }
+            // `aiq <exe> <args>`: asks aiq that, the answer kept in
+            // `<control-file>.aiq`.
+            (Some("aiq"), Some(exe)) => {
+                let o = Command::new(exe).args(w).arg("--json").output();
+                let mut f = ctl.clone().into_os_string();
+                f.push(".aiq");
+                let _ = std::fs::write(f, o.map(|o| o.stdout).unwrap_or_default());
+            }
             _ => {}
         }
     }

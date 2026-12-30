@@ -32,17 +32,29 @@ pub fn minute_ms() -> u64 {
         .unwrap_or(60_000)
 }
 
+/// Only the process aiq started for a job may run it.
+pub fn not_its_worker(job: i64) -> AiqError {
+    AiqError::new(
+        "REFUSED",
+        format!("job {job} is run by the worker aiq starts for it, not by hand"),
+    )
+}
+
 pub fn cmd_worker(job: i64) -> Result<Output> {
     let c = db::open()?;
-    let (state, data, project, kind): (String, String, String, String) = c
+    let (state, data, project, kind, token): (String, String, String, String, String) = c
         .query_row(
-            "SELECT state, data, project, kind FROM jobs WHERE id = ?1",
+            "SELECT state, data, project, kind, token FROM jobs WHERE id = ?1",
             params![job],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .db()?;
+    let mine = crate::owner_only::token().unwrap_or_default();
     if state == "exited" {
-        return crate::recheck::prequeue::worker(&project, job, &data);
+        return crate::recheck::prequeue::worker(&project, job, &data, &mine);
+    }
+    if mine != token {
+        return Err(not_its_worker(job));
     }
     if state != "starting" {
         return Err(AiqError::new(
@@ -50,11 +62,19 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
             format!("job {job} is {state}, not starting"),
         ));
     }
-    c.execute(
-        "UPDATE jobs SET state = 'running', pid = ?1 WHERE id = ?2",
-        params![std::process::id(), job],
-    )
-    .db()?;
+    // One worker per job: of two started at once, one gets the row.
+    let got = c
+        .execute(
+            "UPDATE jobs SET state = 'running', pid = ?1 WHERE id = ?2 AND state = 'starting'",
+            params![std::process::id(), job],
+        )
+        .db()?;
+    if got == 0 {
+        return Err(AiqError::new(
+            "REFUSED",
+            format!("job {job} has a worker already"),
+        ));
+    }
     // Its checkout and the brief that reads it are made here, not in the tick.
     let d = crate::prepare::for_worker(job, &data)?;
     // A brief that cannot fit the engine's context is never sent: the
@@ -133,30 +153,42 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         _ => "exited",
     };
     db::write(&c, |c| {
-        c.execute(
-            "UPDATE jobs SET state = ?13, code = ?1, ended = ?2, tokens_in = ?3,
+        let kept = c
+            .execute(
+                "UPDATE jobs SET state = ?13, code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
                     '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10,
                     '$.aiq_error', ?11, '$.recheck_result', json(?12), '$.refused_by', ?14)
-             WHERE id = ?7",
-            params![
-                code,
-                now_i64(),
-                usage.0,
-                usage.1,
-                why,
-                usage.2.to_string(),
-                job,
-                boot,
-                digest.to_string(),
-                last_context(&log),
-                aiq_error,
-                recheck.to_string(),
-                ended,
-                refused_by
-            ],
-        )
-        .db()?;
+             WHERE id = ?7 AND state = 'running'",
+                params![
+                    code,
+                    now_i64(),
+                    usage.0,
+                    usage.1,
+                    why,
+                    usage.2.to_string(),
+                    job,
+                    boot,
+                    digest.to_string(),
+                    last_context(&log),
+                    aiq_error,
+                    recheck.to_string(),
+                    ended,
+                    refused_by
+                ],
+            )
+            .db()?;
+        if kept == 0 {
+            // aiq gave this job up meanwhile: that end stands, and only
+            // what the job used is added.
+            c.execute(
+                "UPDATE jobs SET tokens_in = ?1, tokens_out = ?2,
+                 data = json_set(data, '$.engine_result', json(?3)) WHERE id = ?4",
+                params![usage.0, usage.1, usage.2.to_string(), job],
+            )
+            .db()?;
+            return Ok(());
+        }
         crate::account::record(c, job, refused_by, usage.2["result"].as_str().unwrap_or(""))
     })?;
     Ok(Output::new(

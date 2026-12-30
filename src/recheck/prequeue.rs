@@ -253,7 +253,7 @@ fn finish(
 }
 
 /// `aiq worker <job>` on a build that has ended and whose check is due.
-pub fn worker(project: &str, job: i64, data: &str) -> Result<Output> {
+pub fn worker(project: &str, job: i64, data: &str, token: &str) -> Result<Output> {
     let d: Value = serde_json::from_str(data).unwrap_or(Value::Null);
     let mut p = d["precheck"].clone();
     if p["state"] != "running" || !p["pid"].is_null() {
@@ -261,6 +261,9 @@ pub fn worker(project: &str, job: i64, data: &str) -> Result<Output> {
             "REFUSED",
             format!("job {job} has no check to run"),
         ));
+    }
+    if p["token"].as_str() != Some(token) {
+        return Err(crate::worker::not_its_worker(job));
     }
     p["pid"] = json!(std::process::id());
     keep(job, &p)?;

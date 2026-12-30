@@ -33,6 +33,17 @@ Errors print `{"error":{"code","message","retryable","next"}}` on stdout with
 The JSON answers, error codes and HTTP API that programs may rely on are in
 [API.md](API.md).
 
+### What a worker may run
+
+Everything aiq starts for a job, or runs from a project's config (engines,
+the gate, checks), carries `AIQ_JOB_TOKEN`. With it set, aiq runs only what
+reads: `status`, `log`, `stats`, `lint-prompts`, `trial`, `replay`, and
+`price`, `workers`, `machines`, `project list` and `marker list` without a
+change. Every other command is refused (`REFUSED`, exit 4) and written down
+as an event `owner-only` `refused`, so a job cannot allow, land or gate its
+own work. `aiq worker <job>` runs only with that job's own token, once. A
+job runs as you: this stops mistakes, not a hostile program.
+
 ### Config
 
 `key = value` lines, `#` comments. Read from `--config`, else `AIQ_CONFIG`,
@@ -82,7 +93,7 @@ own config.
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
 | `tick_seconds` | `60` |
-| `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and the gate's (and holdout's) script are always added when they are in the repository, whether the command names the script by a relative path or an absolute one |
+| `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and every file in the repository that `gate`, `holdout`, `recheck`, `pregate`, `evidence_check` or a `check.<name>` names are always added: each word with a slash (an option's value after `=` too), relative or absolute, and a bare name that is a file in the repository's root. Folders are not, and links are not followed |
 | `protected_land_lines` | `20`; Waits on me recommends "Land it" for a protected change only when it changes at most this many lines (added plus removed, a binary file counts as more) and leaves the referee alone |
 | `stale_tick_minutes` | `5` |
 | `gate_scope` / `gate_full_paths` | `full` / none; `affected`: a gate before merging runs only the tests the change can reach, and full runs on main follow (see "Affected-only gates"). A change to a `gate_full_paths` glob, or to a protected path, still gets every test |
@@ -530,8 +541,8 @@ main moved.
 It is refused when the publish queue is not empty, when your uncommitted
 changes are in the way, when main or the issue changes during the check,
 while a broken change is being taken back, inside a worker, and when the
-change edits what checks the others (aiq's config, or the script of `gate`,
-`holdout`, `recheck`, `pregate` or `evidence_check`). Its other protected
+change edits what checks the others (aiq's config, or a file that `gate`,
+`holdout`, `recheck`, `pregate`, `evidence_check` or a `check.<name>` names). Its other protected
 paths are allowed by this landing, once.
 
 The issue gets the note `landed without gate by the owner`, and main's full
@@ -2170,7 +2181,7 @@ with `GATE_CITED_TESTS` (the failing tests, never a holdout check's),
   build that ran on another PC) and **error** (it failed naming no test,
   or ran out of time): on to review as without a recheck.
 
-A relative script path for `recheck` is protected, like the gate's. The
+The files `recheck` names are protected, like the gate's. The
 project writes the script; aiq only runs it.
 
 **In a red gate.** With `gate_rerun` on, a red gate that names 1 to 20
@@ -2978,7 +2989,8 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/delegate.rs` | `aiq delegate` and its queue |
 | `src/waits.rs` | a worker's `wait:` on another issue |
 | `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |
-| `src/protected.rs` | protected paths: the check, `aiq allow` by content, whether a hold still stands, the advice in Waits on me |
+| `src/owner_only.rs` | which commands a job may run |
+| `src/protected.rs` | protected paths: the files the referee's commands name, the check, `aiq allow` by content, whether a hold still stands, the advice in Waits on me |
 | `src/touches.rs` | the owner's touches by cause, for the Bridge |
 | `src/features.rs` | the API version and the features `aiq version` lists |
 | `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |

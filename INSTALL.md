@@ -129,8 +129,8 @@ Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.
 
-The config and the gate's script are protected paths: a worker's change to
-them waits for the owner's `aiq allow`, which approves that change as it is
+The config and every file the gate's and the checks' commands name are
+protected paths: a worker's change to them waits for the owner's `aiq allow`, which approves that change as it is
 (a rerun or rebase with the same protected change needs no new allow). List in `protected_paths` the files
 the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot

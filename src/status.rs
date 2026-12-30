@@ -220,7 +220,15 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
 /// checkout (aiq reads its config and runs the gate from there).
 fn warnings(repo: &Repo, cfg: &Config, checkout: Option<&std::path::Path>) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(Err(p)) = crate::protected::referee_script(cfg, "gate", &repo.root) {
+    let gate = crate::protected::named(cfg, "gate", &repo.root);
+    // Its program may come from elsewhere (`C:\...\pwsh.exe -File gate.ps1`).
+    let program = cfg
+        .values
+        .get("gate")
+        .and_then(|g| crate::proc::split(g).ok());
+    let program = program.and_then(|w| w.into_iter().next());
+    let script = |p: &&String| gate.inside.is_empty() || Some(*p) != program.as_ref();
+    if let Some(p) = gate.outside.iter().rfind(script) {
         out.push(format!(
             "the gate runs {p}, outside this repository, so aiq cannot protect it from workers; \
              keep it in the repository and name it by a relative path"
