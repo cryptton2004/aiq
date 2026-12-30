@@ -70,6 +70,8 @@ fn runs(project: &str, n: usize) -> Result<Vec<(String, Run)>> {
     Ok(rows
         .iter()
         .filter_map(|d| serde_json::from_str::<Value>(d).ok())
+        // A green run of some tests may not have run the one asked about.
+        .filter(|v| v["scope"] != "affected" || v["code"] != 0)
         .map(|v| {
             let tree = v["tree"].as_str().unwrap_or("").to_string();
             (tree, (list(&v, "members"), list(&v, "failed")))
@@ -101,6 +103,11 @@ fn kept(project: &str) -> Result<Map<String, Value>> {
         .and_then(|v| serde_json::from_str::<Value>(&v).ok())
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default())
+}
+
+/// The tests known to fail most gates, whatever they gate.
+pub fn known(project: &str) -> Result<Vec<String>> {
+    Ok(kept(project)?.into_iter().map(|(t, _)| t).collect())
 }
 
 fn keep(project: &str, m: &Map<String, Value>) -> Result<()> {

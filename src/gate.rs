@@ -92,7 +92,8 @@ pub fn commit(root: &Path, tree: &str, main: &str, tip: &str, msg: [&str; 3]) ->
     Ok(sha)
 }
 
-/// The gate worktree, checked to be one of the repository's worktrees.
+/// The gate worktree, checked to be one of the repository's worktrees with
+/// nothing of an interrupted gate still running in it.
 pub fn worktree(repo: &Repo, cfg: &Config) -> Result<PathBuf> {
     let gate = repo.gate_worktree(cfg);
     let want = std::fs::canonicalize(&gate).ok();
@@ -106,6 +107,7 @@ pub fn worktree(repo: &Repo, cfg: &Config) -> Result<PathBuf> {
                 .next("aiq install"),
         );
     }
+    crate::lease::free(&gate)?;
     Ok(gate)
 }
 
@@ -140,6 +142,9 @@ pub struct Ran {
     pub hung: bool,
     pub seconds: u64,
     pub log: PathBuf,
+    /// The gate's steps and their times (crate::gate_steps); `Null` for
+    /// another command, or a gate that names none.
+    pub steps: serde_json::Value,
     pub passed: Vec<String>,
     pub failed: Vec<String>,
     /// `test-times.txt`: each test's seconds, as the gate reported them.
@@ -239,7 +244,7 @@ pub fn run(
     let _ = std::fs::remove_file(results.join(TIMES));
     let _ = std::fs::remove_file(results.join(RETRIED));
     let _ = std::fs::remove_file(results.join(ENVIRONMENT));
-    let mut c = proc::command(&words, gate)?;
+    let mut c = crate::proc::cpu::gate(&words, gate, &cfg.get("worker_env_drop", ""))?;
     c.env("GATE_RESULTS_DIR", &results);
     if let Some(ait) = crate::ait::program(repo, cfg) {
         c.env("AIT_EXE", ait);
@@ -252,13 +257,30 @@ pub fn run(
     let hang = cfg.num("gate_hang_minutes")?;
     let idle =
         (hang > 0).then(|| Duration::from_millis(hang.saturating_mul(crate::worker::minute_ms())));
-    let ended = proc::run_watched(
+    let mut tail = crate::gate_steps::Tail::new(&log);
+    let steps = key == "gate";
+    let ended = crate::lease::run(
         c,
+        gate,
         &log,
         Duration::from_millis(minutes.saturating_mul(crate::worker::minute_ms())),
         idle,
         on_spawn,
+        &mut || {
+            if steps {
+                tail.look(false);
+            }
+        },
     )?;
+    let steps = if steps {
+        tail.look(true);
+        let v = tail.steps.value(ended.seconds);
+        // Lost, only the page misses them: the gate's result stands.
+        let _ = std::fs::write(crate::gate_steps::file(dir), v.to_string());
+        v
+    } else {
+        serde_json::Value::Null
+    };
     if ended.hung {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new().append(true).open(&log)?;
@@ -277,6 +299,7 @@ pub fn run(
         times,
         retried,
         log,
+        steps,
     }))
 }
 

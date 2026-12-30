@@ -1,5 +1,4 @@
-//! `aiq`: the merge queue (and, in later slices, the worker dispatcher) for
-//! an ait-tracked repository. See docs/COMMANDS.md.
+//! `aiq`: the merge queue and worker dispatcher of an ait-tracked repository.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(
@@ -7,6 +6,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod account;
 mod advice;
 mod agent;
 mod agent_host;
@@ -28,17 +28,22 @@ mod broken;
 mod canary;
 mod chart;
 mod checks;
+mod claimed;
 mod claims;
 mod client;
 mod codex_log;
 mod codex_session;
 mod comment_only;
 mod config;
+mod config_alarm;
+mod console;
 mod context;
 mod controls;
 mod costs;
+mod crashpeak;
 mod db;
 mod delegate;
+mod deps;
 mod diagnose;
 mod digest;
 mod dispatch;
@@ -54,13 +59,19 @@ mod features;
 mod flaky;
 mod frame;
 mod frame_plan;
+mod fullrun;
 mod gate;
+mod gate_past;
+mod gate_steps;
 mod gate_times;
+mod gate_trend;
 mod gatemem;
 mod gatewait;
 mod git;
 mod glob;
 mod guard;
+mod health;
+mod help;
 mod holds;
 mod home;
 mod install;
@@ -71,8 +82,13 @@ mod isolate;
 mod jobs;
 mod lan;
 mod landed;
+mod landed_measures;
+mod landnow;
 mod launch;
+mod lead;
+mod lead_report;
 mod lean;
+mod lease;
 mod leftovers;
 mod lenses;
 mod listkeys;
@@ -82,11 +98,14 @@ mod measures;
 mod memo;
 mod meter;
 mod migrate;
+mod money;
 mod offer;
 mod outcome;
 mod output;
 mod overtime;
 mod overview;
+mod own;
+mod owner_only;
 mod passed;
 mod peak;
 mod points;
@@ -106,6 +125,7 @@ mod reconcile;
 mod recount;
 mod redgate;
 mod redwords;
+mod referee;
 mod refine;
 mod regate;
 mod relay;
@@ -114,6 +134,7 @@ mod repairs;
 mod repeat;
 mod repro;
 mod retro;
+mod revert;
 mod review;
 mod review_history;
 mod reviewdiff;
@@ -128,11 +149,14 @@ mod sha256;
 mod share;
 mod skills;
 mod slots;
+mod stack;
 mod stalls;
 mod stats;
 mod status;
 mod steps;
 mod stops;
+mod stuck;
+mod submission;
 mod submitkeys;
 mod sync;
 mod telemetry;
@@ -151,6 +175,7 @@ mod triage_apply;
 mod triage_view;
 mod trials;
 mod update;
+mod usage;
 mod views;
 mod views_charts;
 mod views_gate;
@@ -172,85 +197,10 @@ use output::Output;
 use serde_json::json;
 use std::path::PathBuf;
 
-const HELP: &str = "aiq: merge queue for an ait-tracked repository
-
-Usage: aiq <command> [options] [--json] [--repo <path> | --project <name>] [--config <file>]
-
-Commands:
-  install        check the config and add the gate worktree
-  status [--line]
-                 main, the owner's checkout, the gate worktree, the queue,
-                 alarms, stalls and idle workers; --line: one line for a
-                 SessionStart hook
-  land <rev>     queue a commit (a fast-forward of main) and try to publish it
-  tick           one pass: publish what the queue can publish, close issues
-                 whose merges reached main, integrate reviewed issues (up to
-                 batch_max in one gate), collect finished workers and start
-                 reviews and builds
-  run            a tick of every registered project every tick_seconds
-                 until stopped [--interval <seconds>] [--ticks <n>]
-  project add <path> [--name n] [--weight w] [--ait <ait.exe>|off]
-                 | project list
-                 the projects aiq serves (AIQ_HOME/projects.cfg), and the
-                 ait each uses; add again to change one
-  workers [<n>|off]  the machine-wide cap on workers, over every project
-  approve <ID>   let an issue be planned and built, even one ait's approvals do
-                 not cover (tooling work waits for it); says what happens next;
-                 its protected change still needs allow
-  allow <ID>     let task/<ID>'s protected-path changes land (until they change)
-  regate <ID>    gate an issue a red gate sent back again, on the branch
-                 it has (no rebuild): for a red that was not its fault
-  unpark <ID>    integrate again an issue parked after its green gate did not publish
-  start|submit|release <ID> --as <session> [--note t]
-                 work an issue by hand through aiq's own paths: claim it and
-                 get its worktree and brief; submit it for review; give it back
-  delegate <ID>... [--now]  queue issues for the next free workers (frame
-                 or build as their state says); --now: even in peak hours or paused
-  push [--remote r]
-                 ait backup, ait check --git, then main to origin (ff-only)
-  prohibitions   the prohibition-list comparison per arm (prohibition_trial)
-  trial          the impact-list and decisions-file trials so far
-  replay --policy <name> [--since 30d]  what another dispatch order would have picked
-  clean-room [on|off]  workers load only the brief, rules and pack (clean.<engine>)
-  boot-cost      measure each engine command's start-up tokens per role on this PC
-  lint-prompts   count prohibition lines in the prompt.* files
-  pause [--reason r] | resume
-                 stop or restart new workers in this project (running jobs
-                 finish; integration goes on)
-  serve [--port n] [--lan [--lan-port n] [--bind addr]]
-                 the dashboard on http://127.0.0.1:<port>/ (default 7420):
-                 Bridge, Waits on me, Work, Project settings; --lan also
-                 serves it to other devices over HTTPS (port + 1), each
-                 signed in with its own token
-  remote add <name> | remote list | remote remove <name>
-                 the devices that may open the LAN dashboard (a token each)
-  agent --host <addr:port> --token <t> --fingerprint <sha256:...>
-        [--slots n] [--lan-port n] [--check]
-                 join a host's aiq serve --lan from this PC and run the jobs
-                 and gates it hands over (checks this PC first; --check
-                 only prints the checks)
-  machines [forget <name>]  the host and its agents: online, busy slots, gaps
-  migrate --to <agent> | --cancel
-                 hand the host role (aiq.db, branches, devices) to an agent
-  log <job> [--digest | --tail N | --grep p]
-                 a job's digest (made in code), or a bounded tail or grep
-  stats [--since 7d]
-                 the dashboard's numbers as JSON, per project
-  price [<model> <in> <out> [<cache read> [<cache write>]]]
-                 prices per million tokens, so costs show in money
-  marker add <name> [--minutes n] | marker list
-                 a named moment (or range) on every chart
-  version        print the version
-  update [--from <aiq.exe or zip>] [--check] [--rollback]
-                 install the latest release (or a file), or put the last one back
-
-Exit codes: 0 ok, 1 error, 2 usage/config, 3 not found, 4 refused,
-5 busy, 6 nothing to do, 7 check failed. See docs/COMMANDS.md.";
-
 fn main() {
     update::remember_exe();
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+    let json_mode = args::Args::wants_json(&raw);
     let mut r = run(&raw);
     // A run that meets a newer aiq.db before its loop (its config reads
     // aiq.db) says so where the owner looks, as one in the loop does.
@@ -275,10 +225,10 @@ fn main() {
 }
 
 fn run(raw: &[String]) -> Result<Output> {
-    let json_mode = raw.iter().take_while(|a| *a != "--").any(|a| a == "--json");
+    let json_mode = args::Args::wants_json(raw);
     let a = Args::parse(raw)?;
     if a.command.is_empty() || a.command == "help" || a.flag("help") {
-        return Ok(Output::new(json!({"help": HELP}), HELP));
+        return Ok(Output::new(json!({"help": help::HELP}), help::HELP));
     }
     if a.command == "version" {
         a.allow(&[])?;
@@ -289,6 +239,7 @@ fn run(raw: &[String]) -> Result<Output> {
             format!("aiq {v}"),
         ));
     }
+    owner_only::check(&a)?;
     if a.command == "update" {
         a.allow(&["from", "check", "rollback"])?;
         a.exactly(0, "update [--from <aiq.exe or zip>] [--check] [--rollback]")?;
@@ -527,8 +478,11 @@ fn run(raw: &[String]) -> Result<Output> {
         }
         "trial" => {
             a.allow(&[])?;
-            a.exactly(0, "no arguments")?;
-            trials::cmd_trial(&repo, &cfg)
+            match a.exactly_at_most(1, "aiq trial [lead]")? {
+                [] => trials::cmd_trial(&repo, &cfg),
+                [w] if w == "lead" => lead_report::cmd(&repo, &cfg),
+                _ => Err(error::AiqError::usage("aiq trial [lead]")),
+            }
         }
         "replay" => {
             a.allow(&["policy", "since"])?;
@@ -562,6 +516,16 @@ fn run(raw: &[String]) -> Result<Output> {
             let id = a.exactly(1, "one issue id: aiq unpark <ID>")?[0].clone();
             outcome::cmd_unpark(&repo, &id)
         }
+        "land-now" => {
+            a.allow(&[])?;
+            let id = a.exactly(1, "one issue id: aiq land-now <ID>")?[0].clone();
+            landnow::cmd(&repo, &cfg, &id)
+        }
+        "gate-next" => {
+            a.allow(&["off"])?;
+            let id = a.exactly(1, "one issue id: aiq gate-next <ID> [--off]")?[0].clone();
+            batch::next::cmd(&repo, &cfg, &id, !a.flag("off"))
+        }
         "regate" => {
             a.allow(&[])?;
             let id = a.exactly(1, "one issue id: aiq regate <ID>")?[0].clone();
@@ -575,23 +539,22 @@ fn run(raw: &[String]) -> Result<Output> {
 /// command but those that show it already warns on stderr when `aiq run`
 /// has stopped ticking.
 fn stale_warning(repo: &Repo, cfg: &Config, command: &str) {
-    if matches!(command, "run" | "status" | "serve" | "worker" | "tick") {
-        return;
-    }
-    let registered = home::projects()
-        .map(|p| p.iter().any(|x| x.name == repo.project))
-        .unwrap_or(false);
-    if !registered {
+    let registered = || {
+        home::projects()
+            .map(|p| p.iter().any(|x| x.name == repo.project))
+            .unwrap_or(false)
+    };
+    if matches!(command, "run" | "status" | "serve" | "worker" | "tick") || !registered() {
         return;
     }
     if let Ok(h) = status::heartbeat(cfg)
         && h["stale"] == true
     {
-        let when = h["minutes_ago"]
-            .as_u64()
-            .map_or("has never ticked".to_string(), |m| {
-                format!("stopped {m} min ago")
-            });
-        eprintln!("WARNING: aiq run {when}: nothing lands until it runs again");
+        let when = match h["minutes_ago"].as_u64() {
+            Some(m) => format!("stopped {m} min ago"),
+            None => "has never ticked".to_string(),
+        };
+        let text = format!("WARNING: aiq run {when}: nothing lands until it runs again");
+        console::say(console::Tone::Waits, &text);
     }
 }

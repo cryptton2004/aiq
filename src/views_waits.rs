@@ -22,6 +22,17 @@ fn age(iso: &Value) -> Value {
     json!(iso.as_str().unwrap_or(""))
 }
 
+/// A process aiq started, lost and could not stop for certain.
+fn leftover((_, why): (i64, String)) -> Value {
+    json!({"kind": "Leftover process", "tone": "bad", "id": "", "title": "", "since": "",
+        "ask": why, "headline": "A process aiq lost still runs in a checkout",
+        "facts": [fact("What happened", &why), fact("Next step",
+            "End that process (Task Manager, or restart the PC); the work goes on by itself.")],
+        "change": "Nothing starts in that checkout meanwhile, and nothing is charged.",
+        "why": "aiq ends a process only when it is certain it is its own; here it is not.",
+        "options": [{"label": "Open the Bridge", "link": "#bridge"}], "cmd": "aiq status"})
+}
+
 /// The decisions that are the owner's, each with what is asked, what
 /// changes, why it is theirs, the buttons that answer it and the command.
 pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
@@ -43,7 +54,10 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
     }
     let ait = Ait::new(repo, cfg)?;
     let ov = crate::overview::get(&ait)?;
-    let mut items = Vec::new();
+    let mut items: Vec<Value> = crate::lease::stuck(&repo.worktrees_dir(cfg))
+        .into_iter()
+        .map(leftover)
+        .collect();
     for i in crate::overview::issues(&ov, "blocked").chain(crate::overview::issues(&ov, "decision"))
     {
         let id = i["id"].as_str().unwrap_or("");
@@ -253,6 +267,9 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "why": "The test, not the changes, is broken, and the gate is yours.",
             "options": [], "cmd": "aiq status"}));
     }
+    items.extend(crate::health::items(repo, cfg)?);
+    items.extend(crate::skills::missing::items(repo, cfg)?);
+    items.extend(crate::stack::items(repo)?);
     if let Some(a) = crate::stalls::idle_state(repo, cfg)?.and_then(|i| i.alarm) {
         items.push(json!({"kind": "Idle with ready work", "tone": "bad", "id": "", "title": "",
             "since": "", "ask": a,
@@ -281,6 +298,16 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "change": "Nothing changes until you fix what it names; the alarm clears on the next good run.",
             "why": "The referee itself looks wrong, and only you change the referee.",
             "options": [{"label": "Open the referee settings", "link": "#settings"}], "cmd": "aiq status"}), shape));
+        if kind == "account"
+            && let Some(i) = items.last_mut()
+        {
+            i["kind"] = json!("Engine account");
+            i["change"] = json!(
+                "Nothing starts until the engine answers; then every job goes on, and none was charged."
+            );
+            i["why"] = json!("Only you can sign in or pay for the account.");
+            i["options"] = json!([]);
+        }
     }
     crate::triage_view::annotate(repo, &mut items)?;
     let answered = log(

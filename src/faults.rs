@@ -24,6 +24,8 @@ use crate::config::Repo;
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::now_i64;
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 
@@ -83,7 +85,11 @@ pub fn mark(job: i64, state: &str, why: &str) -> Result<()> {
         params![state, now_i64(), why, job],
     )
     .db()?;
-    Ok(())
+    match state {
+        "failed" => end(job, End::Failed(Cause::Machine, why)),
+        "interrupted" => end(job, End::Interrupted(Cause::Machine, why)),
+        _ => Ok(()),
+    }
 }
 
 /// Why job `job` was lost: its worker's own words when it could not prepare
@@ -161,12 +167,16 @@ pub fn resumable(from: i64, engine: &str, model: &str) -> Result<bool> {
     Ok(first_turn(&log))
 }
 
-/// Whether a stream-json log holds a model turn (an assistant message with
-/// its usage).
+/// Whether a stream-json log holds a model turn: an assistant message with
+/// its usage, not one the engine wrote itself (`<synthetic>`, an API error).
 pub fn first_turn(log: &str) -> bool {
     log.lines()
         .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-        .any(|v| v["type"] == "assistant" && v["message"]["usage"].is_object())
+        .any(|v| {
+            v["type"] == "assistant"
+                && v["message"]["usage"].is_object()
+                && v["message"]["model"] != "<synthetic>"
+        })
 }
 
 #[cfg(test)]
@@ -187,6 +197,10 @@ mod tests {
         assert!(!first_turn("No conversation found with session ID: x"));
         let turn = r#"{"type":"assistant","message":{"usage":{"input_tokens":5}}}"#;
         assert!(first_turn(&format!("{none}\n{turn}\n")));
+        // The engine's own words for an API error are no turn.
+        let own =
+            r#"{"type":"assistant","message":{"model":"<synthetic>","usage":{"input_tokens":0}}}"#;
+        assert!(!first_turn(own));
     }
 
     #[test]

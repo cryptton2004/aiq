@@ -339,7 +339,7 @@ fn parse(text: &str, path: &Path) -> Result<BTreeMap<String, String>> {
             .split_once('=')
             .ok_or_else(|| AiqError::config(format!("{}: expected 'key = value'", at())))?;
         let (k, v) = (k.trim(), v.trim());
-        if !crate::settings::known(k) {
+        if !crate::settings::known(k) && crate::settings::retired(k).is_none() {
             return Err(AiqError::config(format!("{}: unknown key '{k}'", at())));
         }
         if values.insert(k.to_string(), v.to_string()).is_some() {
@@ -408,7 +408,7 @@ mod tests {
         assert_eq!(c.num("batch_max").unwrap(), 9);
         c.drop_expired(100);
         assert_eq!(c.num("review_diff_lines").unwrap(), 900);
-        assert_eq!(c.num("batch_max").unwrap(), 3);
+        assert_eq!(c.num("batch_max").unwrap(), 5);
         assert!(c.dashboard.is_empty());
     }
 
@@ -419,6 +419,10 @@ mod tests {
                 .unwrap_err()
                 .message
                 .contains("unknown key")
+        );
+        assert!(
+            cfg("first_build_ceiling = off").is_ok(),
+            "a retired key only warns"
         );
         assert!(
             cfg("workers = 1\nworkers = 2")

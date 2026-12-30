@@ -43,23 +43,25 @@ fn sorted(failed: &[String]) -> Vec<String> {
     f
 }
 
-fn job(repo: &Repo) -> Result<Option<i64>> {
+/// The newest gate job, the run a red just came from. Asked before main
+/// is gated for that red.
+pub fn job(repo: &Repo) -> Result<Option<i64>> {
     let c = db::open()?;
     crate::flaky::last_gate_job(&c, &repo.project)
 }
 
 /// Records a red of `class` with `failed`, for each `(issue, tip)` in the
-/// gate, under the newest gate job (the run that just ended).
+/// gate, under gate job `run`.
 pub fn seen(
     repo: &Repo,
     members: &[(String, String)],
     failed: &[String],
     class: &Class,
+    run: Option<i64>,
 ) -> Result<()> {
     if failed.is_empty() || !eligible(class) {
         return Ok(());
     }
-    let run = job(repo)?;
     let c = db::open()?;
     for (id, tip) in members {
         let was: Value = db::kv_get(&c, &repo.project, &key(id))?

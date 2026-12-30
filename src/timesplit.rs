@@ -12,7 +12,7 @@ use crate::error::Result;
 use crate::measures::events;
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 type Event = (i64, String, Value);
 
@@ -26,6 +26,19 @@ const PHASES: [&str; 6] = [
     "rework",
 ];
 
+/// Events by the issues they are about, oldest first.
+type ByName<'a> = HashMap<String, Vec<&'a Event>>;
+
+fn by_name(events: &[Event], names: impl Fn(&Event) -> Vec<String>) -> ByName<'_> {
+    let mut out: ByName = HashMap::new();
+    for e in events {
+        for n in names(e) {
+            out.entry(n).or_default().push(e);
+        }
+    }
+    out
+}
+
 /// Where the time went for issues published since `from` (ms): each part
 /// has `ms` and `pct` as before, plus `job_ms` (one of the item's jobs was
 /// running) and `other_ms` (the rest of `ms`).
@@ -38,33 +51,42 @@ pub fn time_split(project: &str, from: i64) -> Result<Value> {
     let vpass = events(project, "verify", "passed", 0)?;
     let gates = events(project, "gate", "", 0)?;
     let jobs = job_runs(project)?;
+    // Each issue's own events, so that a long history is walked once.
+    let own = |e: &Event| vec![e.1.clone()];
+    let parent = |e: &Event| {
+        let p = e.2["parent"].as_str().map(str::to_string);
+        p.into_iter().collect()
+    };
+    let (started, submitted) = (by_name(&started, own), by_name(&submitted, own));
+    let refused = by_name(&refused, own);
+    let (vstart, vpass) = (by_name(&vstart, parent), by_name(&vpass, parent));
+    let gates = by_name(&gates, |e| {
+        let m = e.2["members"].as_array().into_iter().flatten();
+        m.filter_map(|x| x.as_str().map(str::to_string)).collect()
+    });
     let mut sum: BTreeMap<&str, (i64, i64)> = BTreeMap::new();
     let mut items = 0;
     for (at, id, _) in &pubs {
-        let first =
-            |v: &[Event], m: &dyn Fn(&Event) -> bool| v.iter().filter(|e| m(e)).map(|e| e.0).min();
-        let last = |v: &[Event], m: &dyn Fn(&Event) -> bool| {
-            v.iter().filter(|e| e.0 <= *at && m(e)).map(|e| e.0).max()
+        let first = |v: &ByName| v.get(id).and_then(|v| v.iter().map(|e| e.0).min());
+        let last = |v: &ByName| {
+            let v = v.get(id)?;
+            v.iter().map(|e| e.0).filter(|t| t <= at).max()
         };
-        let mine = |e: &Event| e.1 == *id;
-        let parent = |e: &Event| e.2["parent"] == id.as_str();
-        let Some(b0) = first(&started, &mine) else {
+        let Some(b0) = first(&started) else {
             continue;
         };
-        let Some(sub) = last(&submitted, &mine) else {
+        let Some(sub) = last(&submitted) else {
             continue;
         };
-        let first_refusal = first(&refused, &mine);
-        let vs = last(&vstart, &parent).filter(|v| *v >= sub);
-        let vp = last(&vpass, &parent).filter(|v| *v >= sub);
+        let first_refusal = first(&refused);
+        let vs = last(&vstart).filter(|v| *v >= sub);
+        let vp = last(&vpass).filter(|v| *v >= sub);
         let mine_gates: Vec<&Event> = gates
-            .iter()
-            .filter(|e| {
-                e.0 <= *at
-                    && e.2["members"]
-                        .as_array()
-                        .is_some_and(|m| m.iter().any(|x| x == id.as_str()))
-            })
+            .get(id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|e| e.0 <= *at)
             .collect();
         let g = mine_gates.iter().max_by_key(|e| e.0);
         let gate_ms = g.and_then(|e| e.2["seconds"].as_i64()).unwrap_or(0) * 1000;

@@ -4,13 +4,15 @@
 use super::read;
 use super::repeat;
 use super::rounds::{base_of, next_round, within};
-use super::verdict::{Verdict, concrete, parse, refuted};
+use super::verdict::{Verdict, concrete, parse, refuted, remarks};
 use super::{Carry, launch_one, remove_worktree};
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use crate::{git, integrate};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -91,16 +93,6 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
     Ok((rows, running))
 }
 
-fn set_state(job: i64, state: &str) -> Result<()> {
-    let c = db::open()?;
-    c.execute(
-        "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-        params![state, now_i64(), job],
-    )
-    .db()?;
-    Ok(())
-}
-
 fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
     let rid = j.issue.as_str();
     let parent = j.data["parent"].as_str().unwrap_or("");
@@ -120,9 +112,25 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
     let rev = ait.show(rid)?;
     let held = rev["claim"]["session"] == j.session.as_str() && rev["claim"]["status"] == "live";
     let stops = j.data["stops"].as_i64().unwrap_or(0);
+    // Whatever becomes of the verdict or its worker: a remark is not lost
+    // with a review that has to run again.
+    let text = std::fs::read_to_string(j.data["verdict"].as_str().unwrap_or(""));
+    let mut said = text.unwrap_or_default();
+    if j.state != "exited" {
+        // A worker that died may have left its last line half written.
+        said.truncate(said.rfind('\n').map_or(0, |n| n + 1));
+    }
+    let points = crate::points::record(ait, repo, parent, rid, j.id, &remarks(&said))?;
+    if held
+        && let Some(r) =
+            crate::submission::outdated(ait, repo, cfg, (j.id, rid, &j.session, &g), &j.data)?
+    {
+        return Ok(r);
+    }
     if j.state != "exited" && held {
         return lost(ait, &me, repo, cfg, j, &g);
     }
+    let mut cause = Cause::Released;
     let why = if j.state != "exited" {
         GONE.to_string()
     } else if !held {
@@ -182,6 +190,14 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
                     }
                 })
         };
+        cause = match (&read, unread.is_empty()) {
+            (Err(_), false) => Cause::Unread,
+            _ => crate::failcause::or(
+                j.data["why"].as_str().unwrap_or(""),
+                &j.data,
+                Cause::NoVerdict,
+            ),
+        };
         // A verdict that left files unread: the review runs again with
         // those files' diff in its brief, uncharged, as many of them as fit
         // the reviewer's context; the rest stay listed to read with git,
@@ -205,12 +221,20 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
                 crate::reviewdiff::bytes(&repo.root, (base, tip), &strs(&j.data["supplied"]));
             let supply = match within(base_of(brief, &shown), &next.supply, &sizes, room) {
                 Ok(s) => s,
-                Err(cause) => return too_big(repo, &me, j, &format!("{w}; {cause}")),
+                Err(size) => return too_big(repo, &me, j, cause, &format!("{w}; {size}")),
             };
             // The tracker first: a release it refuses leaves this job to be
             // collected again.
             me.call(&["release", rid, "--gen", &g])?;
-            set_state(j.id, "failed")?;
+            end(j.id, End::Failed(Cause::Unread, w))?;
+            events::append(
+                repo,
+                Some(rid),
+                "verify",
+                "unread",
+                json!({"job": j.id, "parent": parent, "count": unread.len(),
+                    "files": unread.iter().take(10).collect::<Vec<_>>()}),
+            )?;
             let rev = ait.show(rid)?;
             let said = if supply.len() == unread.len() {
                 "reviewed again with their diff in the brief".to_string()
@@ -254,21 +278,23 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
             )?
             && end.repeats(&before)
         {
-            return same_again(repo, &me, j, &with_cause(w, &j.data));
+            return same_again(repo, &me, j, cause, &with_cause(w, &j.data));
         }
         match read {
-            Ok((v, partial)) => return verdict_done(ait, &me, repo, cfg, j, &g, &v, &partial),
+            Ok((v, partial)) => {
+                return verdict_done(ait, &me, repo, cfg, j, &g, &v, &partial, points);
+            }
             Err(w) => with_cause(&w, &j.data),
         }
     };
     if !held {
-        set_state(j.id, "interrupted")?;
+        end(j.id, End::Interrupted(cause, &why))?;
         return Ok(
             json!({"issue": rid, "kind": "verify", "job": j.id, "state": "released", "reason": why}),
         );
     }
     if stops >= 1 {
-        set_state(j.id, "failed")?;
+        end(j.id, End::Failed(cause, &why))?;
         me.state(
             rid,
             "blocked",
@@ -285,7 +311,7 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
             json!({"issue": rid, "kind": "verify", "job": j.id, "state": "blocked", "reason": why}),
         );
     }
-    set_state(j.id, "failed")?;
+    end(j.id, End::Failed(cause, &why))?;
     me.call(&["release", rid, "--gen", &g])?;
     let rev = ait.show(rid)?;
     let mut r = launch_one(
@@ -305,9 +331,9 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
 
 /// A review that ended the way the one before it did: it waits for the
 /// owner (or triage) at once, with nothing run again.
-fn same_again(repo: &Repo, me: &Ait, j: &Open, why: &str) -> Result<Value> {
+fn same_again(repo: &Repo, me: &Ait, j: &Open, cause: Cause, why: &str) -> Result<Value> {
     let rid = j.issue.as_str();
-    set_state(j.id, "failed")?;
+    end(j.id, End::Failed(cause, why))?;
     me.state(rid, "blocked", &repeat::reason(why))?;
     events::append(
         repo,
@@ -335,14 +361,14 @@ fn with_cause(w: &str, data: &Value) -> String {
 /// started (it would fail for certain); the review waits for the owner,
 /// with the cause. The tracker first: a block it refuses leaves the job to
 /// be collected again.
-fn too_big(repo: &Repo, me: &Ait, j: &Open, why: &str) -> Result<Value> {
+fn too_big(repo: &Repo, me: &Ait, j: &Open, cause: Cause, why: &str) -> Result<Value> {
     let rid = j.issue.as_str();
     me.state(
         rid,
         "blocked",
         &format!("review stopped: {why} wake: owner"),
     )?;
-    set_state(j.id, "failed")?;
+    end(j.id, End::Failed(cause, why))?;
     events::append(
         repo,
         Some(rid),
@@ -363,6 +389,7 @@ fn verdict_done(
     g: &str,
     v: &Verdict,
     partial: &[String],
+    points: usize,
 ) -> Result<Value> {
     let rid = j.issue.as_str();
     let parent = j.data["parent"].as_str().unwrap_or("");
@@ -389,24 +416,6 @@ fn verdict_done(
         .as_str()
         .unwrap_or("")
         .to_string();
-    // Points for later go to the owner once, whatever the verdict: the
-    // first collect of this verdict (the review is still open) records
-    // them.
-    let later: Vec<String> = if v.pass {
-        v.findings
-            .iter()
-            .filter(|f| !f.starts_with("scope |"))
-            .chain(&v.followups)
-            .cloned()
-            .collect()
-    } else {
-        v.followups.clone()
-    };
-    let points = if was == "done" || was == "dropped" {
-        0
-    } else {
-        crate::points::record(repo, parent, rid, j.id, &later)?
-    };
     if v.pass {
         if was != "done" {
             if !findings.is_empty() {
@@ -423,7 +432,7 @@ fn verdict_done(
                 model,
             ])?;
         }
-        set_state(j.id, "ok")?;
+        end(j.id, End::Ok)?;
         events::append(
             repo,
             Some(rid),
@@ -441,7 +450,7 @@ fn verdict_done(
     // High risk (§16, item 5): a second blind pass tries to disprove each
     // finding before a fail can stand.
     if j.data["mode"] != "refute" && was != "dropped" && risk_high(&ait.show(parent)?) {
-        set_state(j.id, "ok")?;
+        end(j.id, End::Ok)?;
         let rev = ait.show(rid)?;
         let mut r = launch_one(
             ait,
@@ -488,7 +497,7 @@ fn verdict_done(
     } else {
         json!({"issue": parent, "to": ait.show(parent)?["issue"]["state"]})
     };
-    set_state(j.id, "ok")?;
+    end(j.id, End::Ok)?;
     events::append(
         repo,
         Some(rid),
@@ -549,30 +558,6 @@ fn lost(ait: &Ait, me: &Ait, repo: &Repo, cfg: &Config, j: &Open, g: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn names(n: &[&str]) -> Vec<String> {
-        n.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn an_oversized_fallback_is_never_launched() {
-        // A 380 KB brief and two unread diffs of 1.4 MB each against a 1M
-        // context (2026-12-15's brief came to 2.8 MB): not one fits, so no
-        // round starts, and the reason names the cause.
-        let files = names(&["a.cs", "b.cs"]);
-        let why = within(379_619, &files, &[Some(1_400_000); 2], 850_000).unwrap_err();
-        assert!(
-            why.starts_with("the brief with the unread files' diff (3.2 MB, about 1589810 tokens)"),
-            "{why}"
-        );
-        assert!(why.contains("does not fit the reviewer's context"), "{why}");
-        // Some fit: only those are supplied, in order, past one too big.
-        let files = names(&["a.cs", "big.cs", "c.cs"]);
-        let sizes = [Some(200_000), Some(2_000_000), Some(100_000)];
-        let got = within(379_619, &files, &sizes, 850_000).unwrap();
-        assert_eq!(got, ["a.cs", "c.cs"]);
-        assert_eq!(within(1, &files, &[Some(1); 3], 850_000).unwrap(), files);
-    }
 
     #[test]
     fn an_engine_errors_text_reaches_the_reason() {

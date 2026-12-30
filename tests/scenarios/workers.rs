@@ -421,6 +421,10 @@ fn a_ready_issue_is_built_reviewed_blind_and_lands_with_no_session_open() {
         "built on the laptop"
     );
     assert!(wts.join("gate").is_dir(), "gated on the laptop");
+    // There too the builder ran low and the gate at normal priority.
+    let how = |f: &str| std::fs::read_to_string(t.dir.join(f)).unwrap();
+    assert!(how("engine.ctl.cpu.build").starts_with("lowered=1 "));
+    assert!(how("gate.ctl.cpu").starts_with("lowered=0 "));
     // The laptop's build ran under the token ceiling too (0.8.6 dropped it
     // on the way to an agent, rework included).
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
@@ -520,7 +524,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     t.with_engine("stall_minutes = 2\nboot_budget = 1000\nneeds_you_max = 100\n");
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build sleep 30\non 2 build exit 3\n",
+        "on 1 build sleep 30\non 2 build sleep 30\n",
     )
     .unwrap();
     let a = t.ready("Stuck", "it is done");
@@ -538,7 +542,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .as_str()
         .unwrap()
         .to_string();
-    assert!(why.contains("exited with code 3"), "{why}");
+    assert!(why.contains("no new output"), "{why}");
 
     let issue = t.issue(&a);
     assert_eq!(issue["issue"]["state"], "blocked");
@@ -608,42 +612,42 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     assert!(!needs.iter().any(|n| n["kind"] == "boot"), "{}", o.stdout);
 
     // With standing advice (2026-12-05: six of eleven waits were builders
-    // aiq had stopped, all answered with the same words), a second stop
-    // starts the build once more in a fresh session with the advice, and
+    // aiq had stopped, all answered with the same words), a second stop of
+    // the same cause starts the build once more in a fresh session with the advice, and
     // only the stop after that waits on the owner.
-    // Its first build reads 6M tokens, over the 5M ceiling a project gets
-    // before it has three first builds to measure: a first build is held
-    // to the ceiling too (first builds ran unlimited until 2026-12-12), and
-    // the run after it is a fresh session.
+    // Its first build reads 16M tokens, over the fixed limit of 15M, and the
+    // run after it is a fresh session.
     let plain = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(
         t.cfg(),
-        format!("{plain}stop_advice = Run the tests in the foreground, filtered.\n"),
+        format!(
+            "{plain}stop_advice = Run the tests in the foreground, filtered.\nstuck_tokens = 0\n"
+        ),
     )
     .unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build stretch 2500000\non 1 build usage 3500000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\n",
+        "on 1 build stretch 9000000\non 1 build usage 7000000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\non 4 build exit 3\n",
     )
     .unwrap();
     let v = t.ready("Advised", "it is done");
     let o = t.tick_until(&fast, |o| state(o, &v) == "resumed");
     let why = worker(&o, &v).unwrap()["reason"].as_str().unwrap();
-    // Both stretches (6,000,000) plus the brief, which the live count adds
+    // Both stretches (16,000,000) plus the brief, which the live count adds
     // at a token per two bytes (a brief of a few kilobytes).
     let read: i64 = why
         .strip_prefix("stopped at the token ceiling: ")
         .and_then(|r| r.split_whitespace().next())
         .and_then(|n| n.parse().ok())
         .unwrap_or_else(|| panic!("{why}"));
-    assert!((6_000_000..6_010_000).contains(&read), "{why}");
+    assert!((16_000_000..16_010_000).contains(&read), "{why}");
     assert!(
-        why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
+        why.contains("over the limit of 15000000 (build_tokens_max)"),
         "{why}"
     );
     // Killed after one stretch's result and another request, the job
     // records every stretch and what followed (until 2026-12-14 only the
-    // last result counted: 2,500,000).
+    // last result counted: 9,000,000).
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
     let read: i64 = db
         .query_row(
@@ -652,7 +656,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(read, 6_000_000);
+    assert_eq!(read, 16_000_000);
     let o = t.tick_until(&fast, |o| {
         state(o, &v) == "resumed"
             && worker(o, &v).unwrap()["reason"]
@@ -666,15 +670,15 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
         .into_iter()
         .filter(|c| c.starts_with(&format!("issue={v} ")))
         .collect();
-    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls.len(), 4, "{calls:?}");
     // The run after the ceiling is a fresh session, told why.
     assert!(!calls[1].contains("--resume"), "{calls:?}");
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.2"))).unwrap();
     assert!(brief.contains("This is a new session"), "{brief}");
     assert!(brief.contains("token ceiling"), "{brief}");
     // The advised run is a fresh session, told the stop and the advice.
-    assert!(!calls[2].contains("--resume"), "{calls:?}");
-    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.3"))).unwrap();
+    assert!(!calls[3].contains("--resume"), "{calls:?}");
+    let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{v}.4"))).unwrap();
     assert!(brief.contains("This is a new session"), "{brief}");
     assert!(brief.contains("Run the tests in the foreground"), "{brief}");
     // Triage gives it one more run (seeded as triage's applied retry). Its
@@ -1246,10 +1250,12 @@ fn triage_and_waiting_on_another_issue() {
     let issue = t.issue(&w);
     assert_eq!(issue["issue"]["state"], "ready", "{issue}");
     assert_ne!(issue["claim"]["status"], "live", "{issue}");
+    // Its builds only: its question also starts a frame job.
+    let session = format!("session=aiq-build-{w} ");
     let built = || {
         t.engine_calls()
             .iter()
-            .filter(|c| c.starts_with(&format!("issue={w} ")))
+            .filter(|c| c.contains(&session))
             .count()
     };
     t.aiq_env(&["tick"], &fast);
@@ -1265,19 +1271,15 @@ fn triage_and_waiting_on_another_issue() {
         "h1",
         "--force",
     ]);
-    t.tick_until(&fast, |_| built() == 2);
-    let calls = t.engine_calls();
-    let again = calls
-        .iter()
-        .rfind(|c| c.starts_with(&format!("issue={w} ")))
-        .unwrap();
-    assert!(again.contains(&format!("session=aiq-build-{w}")), "{again}");
+    // The tick that starts the resumed build can end before its engine has
+    // written its call, and the next one already collects it.
+    t.tick_until(&fast, |o| state(o, &w) == "released");
+    assert_eq!(built(), 2, "{:?}", t.engine_calls());
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{w}.2"))).unwrap();
     assert!(
         brief.contains(&format!("{x} is done and landed on main: yes")),
         "{brief}"
     );
-    t.tick_until(&fast, |o| state(o, &w) == "released");
     t.ait_ok(&["state", &w, "dropped", "--reason", "test", "--force"]);
 }
 
@@ -1380,9 +1382,11 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
         ]),
         "{split}"
     );
-    let view = srv.json(&format!("/api/{p}/job/{job}"));
+    // A build stopped before its first step has none to show later.
+    let card = format!("/api/{p}/job/{job}");
+    crate::common::agent::wait_for(|| srv.json(&card)["steps"].to_string().contains("Bash ls"));
+    let view = srv.json(&card);
     assert_eq!(view["stoppable"], true, "{view}");
-    assert!(view["steps"].is_array(), "{view}");
     // Only a running build can be stopped.
     let (code, _) = srv.act(&p, r#"{"do":"stop","id":"999999"}"#);
     assert_ne!(code, 200);
@@ -1436,8 +1440,7 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
     t.tick_until(&[], |_| t.issue(&a)["issue"]["state"] == "done");
 
     // With `test_keys` set, a cited test must be a name it prints, exactly
-    // (a project's builders cited namespace + class, or a name cut off,
-    // 2026-12-13): refused at submit with the names like it, before any
+    // (a project's builders cited names cut off, 2026-12-13): refused at submit with the names like it, before any
     // review or gate, and never guessed. The listing runs in the build's
     // folder, so a test only the branch has is listed.
     let set_keys = |list: &str| {
@@ -1457,7 +1460,7 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
     std::fs::write(
         t.dir.join("engine.ctl"),
         "on 1 build write keys.txt Listed.Works\non 1 build commit\n\
-         on 1 build check test:Ns.Listed.Works\n\
+         on 1 build check test:Listed-Works\n\
          on 2 build check commit:HEAD\n",
     )
     .unwrap();
@@ -1466,7 +1469,7 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
     let o = t.tick_until(&[], |o| state(o, &l) == "resumed");
     let why = worker(&o, &l).unwrap()["reason"].as_str().unwrap();
     assert!(
-        why.contains("criterion 1: test:Ns.Listed.Works is not a name `test_keys` printed")
+        why.contains("criterion 1: test:Listed-Works is not a name `test_keys` printed")
             && why.contains("names like it: Listed.Works"),
         "{why}"
     );
@@ -1807,7 +1810,7 @@ fn a_review_that_sends_work_back_reaches_the_builder() {
         t.dir.join("engine.ctl"),
         "build write a.txt alpha-inline\nbuild write b.txt beta-unshown\n\
          build write deps.lock gamma-skipped\nbuild commit\nbuild check test:Read.Works\n\
-         verify tool Bash git status\non 2 verify tool Bash git diff HEAD~1 -- b.txt\n\
+         verify tool Bash git status\non 2 verify tool Bash git diff --stat --patch HEAD~1 -- b.txt\n\
          verify verdict pass\n",
     )
     .unwrap();
@@ -2035,10 +2038,10 @@ fn a_project_with_no_workers_is_swept_every_half_hour_not_every_tick() {
     assert!(t.issue(&second)["claim"]["session"].is_null());
 }
 
-/// Runs one tick that starts a build which keeps running (its engine
-/// waits for a file). The tick's output is not read: the engine keeps the
-/// pipes it inherited open until it ends.
-pub fn tick_starting_a_build(t: &T) {
+/// Runs one tick that may start an engine which keeps running. The tick's
+/// output is not read: on Windows the engine keeps the pipes it inherited
+/// open until it ends.
+pub fn tick_unread(t: &T) {
     let c = t.cfg().to_string_lossy().to_string();
     let status = t
         .aiq_cmd(&t.repo, &["tick", "--config", &c], &[])
@@ -2047,6 +2050,12 @@ pub fn tick_starting_a_build(t: &T) {
         .status()
         .unwrap();
     assert!(status.success(), "{status}");
+}
+
+/// Runs one tick that starts a build which keeps running (its engine
+/// waits for a file).
+pub fn tick_starting_a_build(t: &T) {
+    tick_unread(t);
     // The engine starts on its own: it writes its call a moment later.
     let start = std::time::Instant::now();
     while t.engine_calls().is_empty() {
@@ -2269,14 +2278,22 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let t = T::tenant("rework");
     // Reviews run a copy of the engine named claude, so aiq treats them as
     // claude workers: they load only the reviewer's skill, found in the
-    // Claude folder (CLAUDE_CONFIG_DIR) among the account's synced plugins.
+    // Claude folder (CLAUDE_CONFIG_DIR) among the account's synced plugins,
+    // by the name its plugin.json gives, not its folder's.
     let bin = t.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(common::testengine(), &claude).unwrap();
     let synced = t.dir.join("claude/plugins/synced/b1");
+    let plugin = synced.join("engineering~g2");
+    std::fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
+    std::fs::write(
+        plugin.join(".claude-plugin/plugin.json"),
+        "{\"name\":\"engineering\",\"version\":\"1.2.0\"}",
+    )
+    .unwrap();
     for s in ["code-review", "debug", "standup"] {
-        let d = synced.join("engineering/skills").join(s);
+        let d = plugin.join("skills").join(s);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(
             d.join("SKILL.md"),

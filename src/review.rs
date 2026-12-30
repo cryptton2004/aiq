@@ -56,22 +56,87 @@ fn open_reviews(ait: &Ait) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Starts up to `slots` reviews.
+/// Reviews that may fail to start in one tick: past it the cause is shared
+/// (an engine's setting, say), and trying every other one only costs time.
+const FAILED_STARTS: usize = 10;
+
+/// `reviews` with those that failed to start in the last tick at the end,
+/// so they never keep the others from being tried.
+fn last_failed_last(mut reviews: Vec<Value>, failed: &[String]) -> Vec<Value> {
+    reviews.sort_by_key(|r| failed.iter().any(|f| r["id"] == f.as_str()));
+    reviews
+}
+
+/// Starts up to `slots` reviews. One that fails to start takes no slot,
+/// unless its worker did start; a row says so when reviews wait only for a
+/// slot.
 pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
-    let mut rows = Vec::new();
-    for rev in open_reviews(ait)? {
-        if rows.len() >= slots {
+    let mut rows: Vec<Value> = Vec::new();
+    let from = crate::events::now_i64();
+    let (mut started, mut failed) = (0, 0);
+    let failed_before = crate::project::capacity::decided::failed_starts(repo)?;
+    for rev in last_failed_last(open_reviews(ait)?, &failed_before) {
+        if started >= slots {
+            rows.push(json!({"state": "idle", "stage": "review",
+                "reason": "no worker slot is free for a review; reviews start first when one is"}));
+            break;
+        }
+        if failed >= FAILED_STARTS {
+            rows.push(
+                json!({"state": "idle", "stage": "review", "reason": format!(
+                "{failed} reviews failed to start in this tick, so the rest were not tried")}),
+            );
             break;
         }
         let parent = rev["parent"].as_str().unwrap_or("");
         let rid = rev["id"].as_str().unwrap_or("");
         // One review's error is that review's: the next one still starts.
         let row = crate::isolate::one(repo, "review-start", rid, || {
-            if ait.show(parent)?["issue"]["state"] != "in_review" {
+            let show = ait.show(parent)?;
+            if show["issue"]["state"] != "in_review" {
                 return Ok(None);
             }
-            launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()).map(Some)
+            let sub = crate::integrate::submitted(repo, &show)?;
+            if let Some(s) = &sub
+                && crate::submission::older(repo, parent, rid, s)?
+            {
+                return Ok(None);
+            }
+            // One put back over the account goes on where it stood.
+            let tip = sub.map(|s| s.sha);
+            let back = crate::account::back::review(repo, rid)?
+                .filter(|(_, d)| d["tip"].as_str() == tip.as_deref());
+            let r = match &back {
+                None => launch_one(ait, repo, cfg, &rev, 1, 0, None, &Carry::default()),
+                Some((n, d)) => {
+                    let list = |k: &str| -> Vec<String> {
+                        serde_json::from_value(d[k].clone()).unwrap_or_default()
+                    };
+                    let (findings, partial) = (list("findings"), list("partial"));
+                    let refute = (d["mode"] == "refute").then_some((&findings[..], &partial[..]));
+                    let stops = d["stops"].as_i64().unwrap_or(0);
+                    launch_one(ait, repo, cfg, &rev, *n, stops, refute, &Carry::again(d))
+                }
+            };
+            match r {
+                Err(e) if crate::ait::is_wip_limit(&e) => Ok(Some(crate::frame::wip_row(rid, &e))),
+                r => r.map(Some),
+            }
         })?;
+        match row.as_ref().map(|r| r["state"] == "error") {
+            Some(true) => {
+                // It may have failed after its worker started.
+                failed += 1;
+                started = crate::isolate::started_since(repo, "verify", from)?;
+            }
+            _ if row.as_ref().is_some_and(|r| r["state"] == "started") => started += 1,
+            // No claim is free: the other reviews would be refused too.
+            _ if row.as_ref().is_some_and(|r| r["state"] == "queued") => {
+                rows.extend(row);
+                break;
+            }
+            _ => {}
+        }
         rows.extend(row);
     }
     Ok(rows)
@@ -166,11 +231,12 @@ fn launch_one(
         return Ok(json!({"issue": rid, "kind": "verify", "state": "idle",
             "reason": format!("{parent} has no `submitted <sha>` note to review")}));
     };
+    let submission = crate::submission::key(&sub);
     let tip = sub.sha;
     let main = repo.main_ref(cfg);
-    let base = git::ok(&repo.root, &["merge-base", &main, &tip])?
-        .trim()
-        .to_string();
+    let below = crate::stack::below(repo, parent, &main, &tip)?;
+    let on = crate::stack::shas(&below);
+    let (base, own_only) = crate::own::base(&repo.root, parent, &main, &on, &tip)?;
     let mut tier = rev["agent"]
         .as_str()
         .map_or_else(|| review_tier(cfg, &show["issue"]), str::to_string);
@@ -213,14 +279,12 @@ fn launch_one(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "verify", parent, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "verify", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "verify", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, &tier, &mut words)?;
     let verdict = logs.join("verdict.txt");
     let carry = &carry.for_change(&base, &tip);
@@ -260,7 +324,10 @@ fn launch_one(
         "clean_room": clean,
         "parent": parent,
         "tip": tip,
+        "submission": submission,
         "base": base,
+        "base_unsure": !own_only,
+        "below": if own_only { crate::stack::section(&below) } else { String::new() },
         "generation": generation,
         "stops": stops,
         "mode": if refute.is_some() { "refute" } else { "review" },
@@ -348,6 +415,19 @@ pub fn write_brief(repo: &Repo, cfg: &Config, d: &Value) -> Result<(Vec<String>,
         &dir,
         &carry,
     )?;
+    let brief = if d["base_unsure"] == true {
+        brief.replacen(
+            "\n## The change\n\n",
+            "\n## The change\n\nThis branch and main have several common ancestors that \
+             conflict, so the diff may show work main already has, or that of an issue \
+             it is built on: check with \
+             `git log` before you blame it on this change.\n\n",
+            1,
+        )
+    } else {
+        let head = "\n## The change\n\n";
+        brief.replacen(head, &format!("{head}{}", s("below")), 1)
+    };
     let brief = crate::trials::with_impact(cfg, &dir, &logs, &parent, &base, &tip, brief)?;
     let words = list("words");
     let text = brief + &crate::skills::section("verify", Path::new(&s("pack")), &words);
@@ -381,4 +461,20 @@ pub fn refute_brief(
         verdict.display()
     ));
     t
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn reviews_that_failed_last_time_are_tried_last() {
+        let all = ["R1", "R2", "R3"].map(|i| json!({"id": i})).to_vec();
+        let order: Vec<String> =
+            super::last_failed_last(all, &["R1".to_string(), "R2".to_string()])
+                .iter()
+                .map(|r| r["id"].as_str().unwrap_or("").to_string())
+                .collect();
+        assert_eq!(order, ["R3", "R1", "R2"]);
+    }
 }

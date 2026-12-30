@@ -6,7 +6,7 @@
 //! - `file:<path>`: the task's own change adds or edits that path (no
 //!   spaces in the path: evidence is split at spaces);
 //! - `review:` (optionally `review:<words>`): the blind reviewer checks the
-//!   criterion against the diff;
+//!   criterion against the diff (and a handoff it names, `crate::claimed`);
 //! - `check:<name>`: the project's check `check.<name>` passes on the
 //!   change (`crate::checks`).
 //!
@@ -33,6 +33,9 @@ pub const RULES: &str = "\n## What proof aiq accepts\n\n\
     - `file:<path>` (a file the change adds or edits), `review:` (what only reading the change \
     can show), `check:<name>` (a project check) or `commit:<sha>`: only where no test can prove \
     the criterion.\n\
+    - A list of results goes in a file the change adds (`file:<path>`). The reviewer never sees \
+    your notes or handoffs, except one its proof names: `review: handoff` (your last one) or \
+    `review: note <n>`, only for what cannot be a file.\n\
     - A criterion that cited a test that did not hold keeps a test: aiq refuses a commit, file, \
     review or check in its place.\n";
 
@@ -193,11 +196,21 @@ pub fn reviewed(criteria: &[Value]) -> Vec<(String, String, String)> {
 }
 
 fn print(criteria: &[Value]) -> String {
+    let claimed = |n: &str| {
+        let c = criteria.iter().find(|c| format!("{}", c["n"]) == n);
+        c.map(crate::claimed::print).unwrap_or_default()
+    };
     reviewed(criteria)
         .iter()
-        .map(|(n, _, e)| format!("{n}={}", e.trim()))
+        .map(|(n, _, e)| format!("{n}={}{}", e.trim(), claimed(n)))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn without_claims(criteria: &[Value]) -> String {
+    let lines = reviewed(criteria).into_iter();
+    let lines = lines.map(|(n, _, e)| format!("{n}={}", e.trim()));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 fn kv_key(id: &str) -> String {
@@ -220,6 +233,15 @@ pub fn changed_since_review(repo: &Repo, id: &str, criteria: &[Value]) -> Result
     let now = print(criteria);
     if was == now {
         return Ok(None);
+    }
+    // Recorded before aiq showed a reviewer the handoffs and notes a proof
+    // names.
+    if was == without_claims(criteria) {
+        return Ok(Some(
+            "its review never saw the handoff or note its proof names (an older aiq did not show \
+             it); NEXT: resubmit it for review"
+                .to_string(),
+        ));
     }
     let old: Vec<&str> = was.lines().collect();
     let moved: Vec<String> = now
@@ -320,7 +342,8 @@ pub fn bad_file_keys(
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let base = git::ok(&repo.root, &["merge-base", main, tip])?;
+    let below = crate::stack::shas(&crate::stack::below(repo, id, main, tip)?);
+    let (base, _) = crate::own::base(&repo.root, id, main, &below, tip)?;
     let changed: Vec<String> = git::ok(
         &repo.root,
         &[
@@ -328,7 +351,7 @@ pub fn bad_file_keys(
             "--name-only",
             "--no-renames",
             "--diff-filter=ACM",
-            base.trim(),
+            &base,
             tip,
         ],
     )?

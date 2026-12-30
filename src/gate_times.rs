@@ -71,11 +71,6 @@ impl Gev {
             .filter_map(|m| m.as_str().map(str::to_string))
             .collect()
     }
-    fn holds(&self, id: &str) -> bool {
-        self.data["members"]
-            .as_array()
-            .is_some_and(|m| m.iter().any(|x| x == id))
-    }
 }
 
 /// One `publish published` event.
@@ -182,34 +177,43 @@ pub struct Ship {
 /// The ships whose publishes are at or after `from`. `gates` and `pubs`
 /// reach back [`LOOKBACK`] further, for the runs that led to them.
 pub fn ships(gates: &[Gev], pubs: &[Pub], starts: &HashMap<i64, i64>, from: i64) -> Vec<Ship> {
-    let mut by_gate: BTreeMap<i64, Vec<&Pub>> = BTreeMap::new();
+    // Looked up by name, so that a long history is walked once.
+    let mut merged: HashMap<&str, Vec<&Gev>> = HashMap::new();
+    let mut holding: HashMap<String, Vec<&Gev>> = HashMap::new();
+    let mut landings: HashMap<&str, Vec<i64>> = HashMap::new();
+    for g in gates {
+        if let Some(m) = g.data["merge"].as_str().filter(|_| g.state != "red") {
+            merged.entry(m).or_default().push(g);
+        }
+        for m in g.members().into_iter().filter(|_| g.real()) {
+            holding.entry(m).or_default().push(g);
+        }
+    }
+    for p in pubs {
+        landings.entry(&p.issue).or_default().push(p.seq);
+    }
+    let mut by_gate: BTreeMap<i64, (&Gev, Vec<&Pub>)> = BTreeMap::new();
     for p in pubs.iter().filter(|p| p.at >= from && !p.merge.is_empty()) {
-        let terminal = gates
-            .iter()
-            .rev()
-            .find(|g| g.seq < p.seq && g.state != "red" && g.data["merge"] == p.merge.as_str());
-        if let Some(g) = terminal {
-            by_gate.entry(g.seq).or_default().push(p);
+        let of = merged.get(p.merge.as_str());
+        if let Some(g) = of.and_then(|v| v.iter().rev().find(|g| g.seq < p.seq)) {
+            by_gate.entry(g.seq).or_insert((g, vec![])).1.push(p);
         }
     }
     let mut out = Vec::new();
-    for (seq, landed) in by_gate {
-        let Some(g) = gates.iter().find(|g| g.seq == seq) else {
-            continue;
-        };
+    for (seq, (g, landed)) in by_gate {
         let members = g.members();
         let mut runs: BTreeSet<i64> = BTreeSet::new();
         let (mut secs, mut red, mut first) = (0.0, 0.0, i64::MAX);
         for m in &members {
-            let since = pubs
-                .iter()
-                .filter(|p| p.seq < seq && p.issue == *m)
-                .map(|p| p.seq)
-                .max()
+            let since = landings
+                .get(m.as_str())
+                .and_then(|v| v.iter().copied().filter(|s| *s < seq).max())
                 .unwrap_or(i64::MIN);
-            for r in gates
-                .iter()
-                .filter(|r| r.real() && r.seq > since && r.seq <= seq && r.holds(m))
+            for r in holding
+                .get(m)
+                .into_iter()
+                .flatten()
+                .filter(|r| r.seq > since && r.seq <= seq)
             {
                 let share = r.seconds() / r.members().len().max(1) as f64;
                 secs += share;
@@ -290,7 +294,7 @@ fn span_stats(gates: &[Gev], pubs: &[Pub], a: i64, b: i64) -> Value {
     json!({
         "runs": real.len(), "cached": mine.len() - real.len(),
         "minutes": secs / 60.0, "red_minutes": red / 60.0, "landed": landed,
-        "per_landed": (landed > 0).then(|| secs / 60.0 / landed as f64),
+        "per_landed": (landed > 0).then_some(secs / 60.0 / landed as f64),
         "median_minutes": med.map(|s| s as f64 / 60.0),
     })
 }
@@ -352,7 +356,7 @@ pub fn slow_tests(gates: &[Gev]) -> Vec<Value> {
 }
 
 /// Gate runs, their durations, and flaky tests: a test that failed on a
-/// tree that later passed on the same tree.
+/// tree that later passed on the same tree, or in the same gate's rerun.
 pub fn gates(project: &str, from: i64) -> Result<Value> {
     let runs = gate_events(project, from)?;
     let mut flaky: BTreeMap<String, i64> = BTreeMap::new();
@@ -360,10 +364,18 @@ pub fn gates(project: &str, from: i64) -> Result<Value> {
     let mut green: BTreeSet<String> = BTreeSet::new();
     for g in runs.iter().rev().filter(|g| g.real()) {
         let tree = g.data["tree"].as_str().unwrap_or("").to_string();
+        // Failed and passed again inside one gate (crate::jobs' rerun).
+        for t in crate::jobs::cleared(Some(&g.data["rerun"])) {
+            *flaky.entry(t).or_default() += 1;
+        }
         if g.state == "green" {
             green.insert(tree);
         } else if !tree.is_empty() && green.contains(&tree) {
+            let again = crate::jobs::cleared(Some(&g.data["rerun"]));
             for t in g.data["failed"].as_array().into_iter().flatten() {
+                if again.iter().any(|a| t == a.as_str()) {
+                    continue;
+                }
                 *flaky
                     .entry(t.as_str().unwrap_or("?").to_string())
                     .or_default() += 1;
@@ -426,8 +438,8 @@ pub fn report(project: &str, from: i64, now: i64) -> Result<Value> {
     Ok(json!({
         "seconds": secs, "runs": real.len(), "cached": win.len() - real.len(),
         "landed": landed.len(),
-        "per_landed_minutes": (!landed.is_empty()).then(|| secs / 60.0 / landed.len() as f64),
-        "red_share": (secs > 0.0).then(|| red * 100.0 / secs),
+        "per_landed_minutes": (!landed.is_empty()).then_some(secs / 60.0 / landed.len() as f64),
+        "red_share": (secs > 0.0).then_some(red * 100.0 / secs),
         "red_causes": red_causes(&win).into_iter()
             .map(|(c, n, s)| json!({"cause": c, "runs": n, "minutes": s / 60.0})).collect::<Vec<_>>(),
         "days": days(&win, &landed, from, now),

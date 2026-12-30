@@ -4,6 +4,7 @@
 //! that reads a number or a switch all take the key's default from here.
 
 use crate::error::{AiqError, Result};
+use std::collections::BTreeMap;
 
 /// Which values a key takes. Each kind has its own check (`check`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -111,29 +112,45 @@ pub const ALL: &[Setting] = &[
     s("ait", GATE, Command, "", Identity, "The ait command when `aiq project add --ait` gave none. Unset: AIT_EXE, else ait on PATH."),
     s("gate", GATE, Command, "", Local, "The command that must pass before a change lands."),
     s("gate_timeout_minutes", GATE, POS_MIN, "45", Live, "A gate running longer than this is stopped. With nothing named as failing it is gated once more, alone; a second time on the same commit counts as red."),
+    s("gate_budget_minutes", GATE, MIN, "0", Live, "How long you want a gate to take: the Gate page draws it as a line over each run (0: off). It never fails a gate."),
     s("environment_words", GATE, Text, "", Live, "Comma-separated words that, in a red gate's failing step or first errors, mean the machine failed, not the change: not charged, gated again. Added to aiq's own list."),
     s("gate_hang_minutes", GATE, MIN, "10", Live, "A gate whose processes use no CPU this long is stopped and gated again (0: off). An agent PC uses its own value."),
     s("evidence_check", GATE, Command, "", Local, "Checks each issue's proof before its gate. Unset: none."),
     s("holdout", GATE, Command, "", Local, "Checks run after a green gate that workers never see. Unset: none."),
+    s("gate_fingerprint", GATE, Command, "", Local, "Prints what the gate depends on outside the repository (a compiler's version, a database's schema). An earlier green is used again only while it prints the same. Unset: not asked."),
     s("recheck", GATE, Command, "", Local, "After rework of a red gate, runs only the failed tests first. Unset: off."),
-    s("batch_max", GATE, Num(1, 50), "3", Live, "How many reviewed changes one gate may test together."),
+    s("gate_rerun", GATE, Switch, "on", Live, "With recheck set: a red gate's failed tests (up to 20) are run again on the same tree before anyone is blamed."),
+    s("gate_scope", GATE, Choice(&["full", "affected"]), "full", Live, "affected: a gate before merging runs only the tests the change can reach (GATE_SCOPE tells the gate script), and a full run on main follows. The gate script must support it."),
+    s("gate_full_paths", GATE, Paths, "", Local, "With gate_scope affected: a change to one of these paths still gets every test. The protected paths always do."),
+    s("full_run_landings", GATE, Num(1, 1_000), "10", Live, "With gate_scope affected: a full run on main is owed after this many commits land."),
+    s("full_run_hours", GATE, Num(1, 168), "3", Live, "With gate_scope affected: a full run on main is owed this many hours after the first commit it has not seen."),
+    s("auto_revert", GATE, Switch, "on", Live, "When main's full run is red and one landed issue clearly broke it (recheck finds it), its merge is taken back and the issue goes back to its builder."),
+    s("batch_max", GATE, Num(1, 50), "5", Live, "How many reviewed changes one gate may test together."),
     s("refuse_blocked_same", GATE, Num(1, 100), "2", Live, "Red gates on the same test before an issue is blocked."),
     s("refuse_blocked_total", GATE, Num(1, 100), "3", Live, "Red gates in all before an issue is blocked."),
+    s("gate_tries", GATE, Num(1, 100), "2", Live, "Red gates charged to an issue since you last answered before it waits for you; failed reviews do not count."),
     s("protected_paths", GATE, Paths, "", Local, "Changes to these paths wait for `aiq allow` (aiq's config and the gate script are always protected)."),
     s("protected_land_lines", GATE, Num(0, 100_000), "20", Live, "Waits on me recommends landing a protected change of at most this many lines."),
     s("canary_commit", GATE, Text, "", Local, "A commit or tag the gate must fail, run every canary_hours. Unset: no canary."),
     s("canary_hours", GATE, Num(1, 8_760), "24", Live, "How often the gate canary runs."),
     s("broken_test_window", GATE, Num(1, 1_000), "10", Live, "How many of the project's latest gate runs decide whether a test is broken."),
     s("broken_test_fails", GATE, Num(0, 1_000), "5", Live, "A test that failed at least this many of those runs, on two issues or more, is broken: a red of only broken tests is not charged and waits, and you are asked once to fix the test (0: off)."),
+    s("flaky_bug_reds", GATE, Num(0, 1_000), "3", Live, "A known-flaky test that turned the gates of this many separate changes red in 7 days gets one P1 bug: the open one whose title names it is raised, else one is filed (0: off)."),
     s("flaky_main_gates", GATE, Num(0, 1_000), "10", Live, "A red test that passed on one of main's last this-many gates is gated once more before it is charged."),
     s("flaky_issues", GATE, Num(1, 100), "2", Live, "No longer used: confirmed flaky tests show on the Gate page. Kept so existing configs load."),
     s("flaky_notice_days", GATE, Num(0, 365), "3", Live, "No longer used: confirmed flaky tests show on the Gate page. Kept so existing configs load."),
     s("gate_resources", GATE, Text, "", Identity, "What the gate holds exclusively: two projects' gates naming one resource never run at once."),
     s("bug_prefix", GATE, Text, "BUG", Live, "Prefix of the P0 bug aiq files when main's own gate fails."),
-    s("pregate", GATE, Command, "", Local, "A quick check builders run before they stop. Unset: none."),
+    s("pregate", GATE, Command, "", Local, "A quick check (a build, the size and lint checks) of finished work before its review. Unset: none."),
+    s("pregate_run", GATE, Switch, "on", Live, "aiq runs pregate itself on a finished build merged with main; off: the brief asks the builder to."),
+    s("pregate_minutes", GATE, POS_MIN, "20", Live, "How long that check may wait and run; past it the build goes on to review."),
+    s("burn_in", GATE, Num(0, 50), "5", Live, "With pregate and recheck set: times the tests in newly added files must pass before review (0: off)."),
     s("submit_key_check", GATE, Switch, "on", Live, "Without test_keys: a cited test no green gate passed and whose name the submitted tree never writes goes back at submit."),
     s("test_keys", GATE, Command, "", Local, "Prints test keys as the gate writes them. aiq runs it at submit and refuses a cited test not on its list. Unset: names are matched loosely."),
     s("workers", WORK, Num(0, 32), "2", Live, "Workers for this project's jobs."),
+    s("worker_cores", WORK, Num(0, 1_024), "0", Live, "Cores each worker is told to use (AIQ_CORES, and {cores} in worker_env). 0: half this PC's logical cores shared by its worker slots, at least 1."),
+    s("worker_env", WORK, Text, "", Local, "Variables workers get, as NAME=value words; {cores} is their core count, e.g. MY_TEST_THREADS={cores}. Unset: none."),
+    s("worker_env_drop", WORK, Text, "", Local, "Variables of this PC that workers, gates and checks never see, e.g. SHOP_KEY, AWS_*. Unset: none."),
     s("lanes", WORK, Text, "", Identity, "Issue-prefix groups that never build at once in one lane, e.g. APP,WEB | DOC. Unset: one lane."),
     s("peak_hours", WORK, Window, "", Live, "Local time windows in which no worker starts, e.g. 14:00-20:00 Mon-Fri. Unset: none."),
     s("session_prefix", WORK, Text, "aiq-", Identity, "The ait session name prefix of aiq's workers."),
@@ -194,7 +211,8 @@ pub const ALL: &[Setting] = &[
     s("timeout.refine", LIMITS, POS_MIN, "20", Live, "Minutes a refine job may run."),
     s("timeout.retro", LIMITS, POS_MIN, "30", Live, "Minutes a retro may run."),
     s("timeout.triage", LIMITS, POS_MIN, "15", Live, "Minutes a triage job may run."),
-    s("first_build_ceiling", LIMITS, Switch, "on", Live, "On: a first build stops once it has read three times this project's median first build (5M until three finished) and carries on in a fresh session. Rework always has this ceiling."),
+    s("build_tokens_max", LIMITS, Num(0, 1_000_000_000), "15000000", Live, "Tokens a build session may read before it is stopped and carried on in a fresh one (0: no limit)."),
+    s("stuck_tokens", LIMITS, Num(0, 1_000_000_000), "5000000", Live, "Tokens a build may read without changing a file. The first time it is told so in its own session; the second time it is stopped (0: off)."),
     s("budget.build", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per build (0: none); at 85% it pauses."),
     s("budget.verify", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per review (0: none)."),
     s("budget.evidence", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per evidence job (0: none)."),
@@ -218,7 +236,7 @@ pub const ALL: &[Setting] = &[
     s("ceremony_max", LIMITS, Num(1, 1_000), "6", Live, "The breaker also stops builds above this many jobs per publish over 24 h."),
     s("ceremony_min_jobs", LIMITS, Num(1, 10_000), "12", Live, "Jobs in 24 h before the ceremony check applies."),
     s("stall_minutes", ALARMS, POS_MIN, "20", Live, "A worker silent this long is stopped."),
-    s("stall_tool_minutes", ALARMS, POS_MIN, "90", Live, "The same while a tool call it started still runs. An agent PC uses its own value."),
+    s("stall_tool_minutes", ALARMS, POS_MIN, "90", Live, "The same while a tool call or background command it started still runs. An agent PC uses its own value."),
     s("stale_tick_minutes", ALARMS, POS_MIN, "5", Live, "aiq status warns when aiq run's last tick is older."),
     s("fault_retries", ALARMS, Num(1, 20), "2", Live, "Times aiq restarts an issue's worker lost to its own fault (or the machine's) before it parks the issue as an aiq fault."),
     s("publish_retries", ALARMS, Num(0, 20), "2", Live, "Times aiq tries again to publish a green gate whose publish failed before it parks the issue on Waits on me (0: park at once)."),
@@ -230,6 +248,10 @@ pub const ALL: &[Setting] = &[
     s("impact", TRIALS, Command, "", Local, "A command whose impact list goes into review briefs. Unset: none."),
     s("impact_trial", TRIALS, Switch, "off", Live, "Trial the impact list on half the reviews."),
     s("prohibition_trial", TRIALS, Switch, "off", Live, "Trial prompts without their prohibition lines."),
+    s("lead_trial", TRIALS, Choice(&["off", "pilot", "on"]), "off", Live, "Split eligible builds at random: half may delegate to subagents. Off stops new enrolments; enrolled issues keep their arm."),
+    s("lead_when", TRIALS, Text, "deep", Live, "Which builds the delegation trial enrols: deep, or label:<name>."),
+    s("lead_max_delegations", TRIALS, Num(1, 20), "4", Live, "How many pieces a lead-arm build may hand to subagents."),
+    s("prompt.lead", TRIALS, Path, "", Local, "The lead-arm brief section. Unset: aiq's own."),
     s("gate_machines", PCS, Choice(&["any", "agents", "host"]), "any", Live, "Where a gate runs when there are agent PCs."),
     s("agent_needs", PCS, Text, "", Local, "Programs an agent PC must have on PATH, comma-separated."),
     s("lan_allow", PCS, Cidrs, "", Restart, "Address ranges the LAN dashboard answers. Unset: private ranges. Applies when aiq serve starts."),
@@ -280,6 +302,18 @@ pub fn find(key: &str) -> Option<Setting> {
     })
 }
 
+/// Keys aiq no longer reads, and what to set instead. A config that still
+/// has one works on, with a warning.
+const RETIRED: &[(&str, &str)] = &[(
+    "first_build_ceiling",
+    "every build now stops at build_tokens_max tokens (0: no limit)",
+)];
+
+/// What replaced `key`, when aiq no longer reads it.
+pub fn retired(key: &str) -> Option<&'static str> {
+    RETIRED.iter().find(|(k, _)| *k == key).map(|(_, now)| *now)
+}
+
 /// Whether a config file may set `key`.
 pub fn known(key: &str) -> bool {
     find(key).is_some()
@@ -292,6 +326,55 @@ pub fn default_of(key: &str) -> Result<&'static str> {
         .find(|s| s.key == key)
         .map(|s| s.default)
         .ok_or_else(|| AiqError::config(format!("aiq has no default for '{key}'")))
+}
+
+/// How settings fit together, beyond each value's own shape: a value that
+/// names another setting must name one that is set. Checked when the
+/// dashboard saves a value and each time `aiq run` reads the config, so a
+/// misfit is refused or raised once, not found by every job that starts.
+/// `values` are the values in force (file and dashboard, not defaults).
+pub fn fits(
+    values: &BTreeMap<String, String>,
+    key: &str,
+    value: &str,
+) -> std::result::Result<(), String> {
+    if key.starts_with("worker_env") {
+        return check(key, value);
+    }
+    if let Some(tier) = key.strip_prefix("tier.")
+        && !value.is_empty()
+    {
+        // No engine at all is a valid state (dispatch is off).
+        let mut engines: Vec<&str> = values
+            .keys()
+            .filter_map(|k| {
+                k.strip_prefix("engine.")
+                    .or_else(|| k.strip_prefix("clean."))
+            })
+            .collect();
+        engines.sort_unstable();
+        engines.dedup();
+        let engine = value.split_once(':').map_or(value, |(e, _)| e);
+        if let Some(first) = engines.first()
+            && !engines.contains(&engine)
+        {
+            return Err(format!(
+                "{key} = {value} names engine '{engine}', but engine.{engine} is not set \
+                 (engines set: {}). A tier is engine:model, e.g. {first}:opus; its effort \
+                 goes in effort.{tier}",
+                engines.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Every value in force that does not fit the rest ([`fits`]).
+pub fn misfits(values: &BTreeMap<String, String>) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(|(k, v)| fits(values, k, v).err())
+        .collect()
 }
 
 /// Checks `v` (non-empty) as a value of `key`.
@@ -309,6 +392,8 @@ pub fn check(key: &str, v: &str) -> std::result::Result<(), String> {
         Switch => Err(format!("{key} is on or off")),
         Choice(words) if words.contains(&v) => Ok(()),
         Choice(words) => Err(format!("{key} is one of {}", words.join(", "))),
+        Text if key == "worker_env" => crate::proc::cpu::pairs(v).map(|_| ()),
+        Text if key == "worker_env_drop" => crate::proc::drops::check(v),
         Text => Ok(()),
         Command => match crate::proc::split(v) {
             Ok(w) if !w.is_empty() => Ok(()),
@@ -420,5 +505,27 @@ mod tests {
         assert!(check("main_branch", "-x").is_err());
         assert!(check("gate", "sh \"unclosed").is_err());
         assert!(check("review_diff_lines", "1\n2").is_err());
+    }
+
+    #[test]
+    fn a_tier_must_name_an_engine_that_is_set() {
+        let v = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let set = v(&[("engine.claude", "claude -p")]);
+        let e = fits(&set, "tier.deep", "opus:medium").unwrap_err();
+        assert!(e.contains("engine.opus is not set"), "{e}");
+        assert!(e.contains("effort.deep"), "{e}");
+        assert!(fits(&set, "tier.deep", "claude:opus").is_ok());
+        assert!(fits(&set, "tier.deep", "claude").is_ok());
+        assert!(fits(&set, "tier.deep", "codex").is_err());
+        // No engine set: dispatch is off, nothing to check against.
+        assert!(fits(&v(&[]), "tier.deep", "opus:medium").is_ok());
+        assert!(fits(&set, "workers", "opus").is_ok());
+        let both = v(&[("engine.claude", "c"), ("tier.light", "gpt:mini")]);
+        assert_eq!(misfits(&both).len(), 1);
     }
 }

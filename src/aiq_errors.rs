@@ -20,6 +20,8 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use crate::launch::{Resume, launch};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -90,12 +92,7 @@ pub fn after(ait: &Ait, repo: &Repo, cfg: &Config, f: &Failed, why: &str) -> Res
     // retried for ever.
     let n = crate::faults::count(repo, "build", f.issue)?;
     if n > cfg.num("fault_retries")? as i64 {
-        let c = db::open()?;
-        c.execute(
-            "UPDATE jobs SET state = 'interrupted', ended = COALESCE(ended, ?1) WHERE id = ?2",
-            params![now_i64(), f.job],
-        )
-        .db()?;
+        end(f.job, End::Interrupted(Cause::Machine, why))?;
         let reason = crate::faults::parked_reason("build", n, why);
         ait.as_session(&format!(
             "{}build-{}",
@@ -137,12 +134,9 @@ pub fn after(ait: &Ait, repo: &Repo, cfg: &Config, f: &Failed, why: &str) -> Res
 /// brief the failed job had (the reason it was sent back, review findings
 /// included, and the issue's notes). Not a stop: the issue is not charged.
 pub fn fresh(ait: &Ait, repo: &Repo, cfg: &Config, f: &Failed) -> Result<Value> {
-    let c = db::open()?;
-    c.execute(
-        "UPDATE jobs SET state = 'interrupted', ended = COALESCE(ended, ?1) WHERE id = ?2",
-        params![now_i64(), f.job],
-    )
-    .db()?;
+    let said = f.data["aiq_error"].as_str();
+    let said = said.unwrap_or("aiq could not start or resume the engine");
+    end(f.job, End::Interrupted(Cause::Machine, said))?;
     let head = "aiq could not resume or start your earlier session, so this is a fresh \
                 session on the same branch";
     let why = match f.data["resume_why"].as_str().filter(|w| !w.is_empty()) {
@@ -159,6 +153,7 @@ pub fn fresh(ait: &Ait, repo: &Repo, cfg: &Config, f: &Failed) -> Result<Value> 
     };
     let mut r = launch(ait, repo, cfg, f.issue, f.lane, Some(&resume))?;
     if let Some(job) = r["job"].as_i64() {
+        let c = db::open()?;
         c.execute(
             "UPDATE jobs SET data = json_set(data, '$.fresh_retry', json('true')) WHERE id = ?1",
             params![job],

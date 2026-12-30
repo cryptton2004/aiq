@@ -68,9 +68,16 @@ pub fn start(
     let (workers, machine) = crate::project::worker_slots(repo, cfg.num("workers")? as usize)?;
     let mut running: Vec<(String, i64)> = running.to_vec();
     let mut others = verifying;
+    // The engine refused the account: one job at most starts, as the test.
+    let workers = if crate::account::test_due("")? {
+        workers.min(running.len() + others + 1)
+    } else {
+        workers
+    };
     if running.len() + others >= workers {
         let why = machine.unwrap_or_else(|| format!("all {workers} workers are busy"));
-        let mut rows = vec![idle(&why)];
+        // No stage ran: reviews wait for the same reason.
+        let mut rows = vec![json!({"state": "idle", "reason": why, "stage": "all"})];
         rows.extend(crate::delegate::waiting(repo, &why)?);
         return Ok(rows);
     }
@@ -81,7 +88,8 @@ pub fn start(
     let reserved = usize::from(fix.is_some());
     // Reviews first (design §6): finished work lands before new work starts.
     match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.verify")?)? {
-        Some(why) => rows.push(idle(&why)),
+        // Marked so the build stage's own reason is the one pages show.
+        Some(why) => rows.push(json!({"state": "idle", "reason": why, "stage": "review"})),
         None => {
             // Each start is its own step (crate::isolate): one that fails
             // is logged, and the others and the builds still start.
@@ -130,7 +138,10 @@ pub fn start(
         rows.push(r);
     }
     if let Some(why) = hold {
-        if rows.iter().all(|r| r["state"] != "idle") {
+        if rows
+            .iter()
+            .all(|r| r["state"] != "idle" || r["stage"] == "review")
+        {
             rows.push(idle(&why));
         }
         return Ok(rows);
@@ -206,6 +217,19 @@ pub fn start(
         let li = lane_of(&lanes, id);
         if laned && running.iter().any(|(_, l)| *l == li) {
             continue;
+        }
+        // What it needs may not be done yet; read only, one issue's error
+        // is that issue's (crate::isolate).
+        match ait.show(id).and_then(|s| crate::deps::unmet(ait, &s)) {
+            Ok(None) => {}
+            Ok(Some(why)) => {
+                rows.push(json!({"issue": id, "state": "waiting", "reason": why}));
+                continue;
+            }
+            Err(e) => {
+                rows.push(crate::isolate::on_issue(repo, "build-start", id, &e)?);
+                continue;
+            }
         }
         let from = rework(ait, repo, cfg, id)?.unwrap_or_else(|| Resume {
             engine_session: String::new(),

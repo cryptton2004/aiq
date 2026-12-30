@@ -247,7 +247,12 @@ pub fn prospect(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<(Strin
                     waits.push(b["message"].as_str().unwrap_or(code).to_string());
                 }
             }
-            if let Some(w) = crate::waits::waiting(ait, repo, cfg, id)? {
+            // ait's own blockers are listed above; the wait note and a
+            // parent's children are aiq's.
+            if let Some(w) = crate::waits::note_wait(ait, repo, cfg, id, &show)? {
+                waits.push(w);
+            }
+            if let Some(w) = crate::deps::children(ait, &show) {
                 waits.push(w);
             }
             Ok(verdict("build", waits))

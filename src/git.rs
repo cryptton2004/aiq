@@ -52,6 +52,7 @@ fn reads(args: &[&str]) -> bool {
 pub fn run(dir: &Path, args: &[&str]) -> Result<Run> {
     if !reads(args) {
         crate::memo::forget_git();
+        let _one = changes_worktrees(args).then(|| worktrees_lock(dir));
         return start(dir, args);
     }
     if let Some(r) = crate::memo::git_get(dir, args) {
@@ -62,14 +63,47 @@ pub fn run(dir: &Path, args: &[&str]) -> Result<Run> {
     Ok(r)
 }
 
+fn changes_worktrees(args: &[&str]) -> bool {
+    args.first() == Some(&"worktree") && matches!(args.get(1), Some(&("add" | "remove" | "prune")))
+}
+
+/// One change of a repository's worktrees at a time, over all aiq processes:
+/// git reads and tidies every worktree's record while another git may be
+/// half-way through writing one, and either then fails. `None` (the change
+/// goes on unlocked) when the lock cannot be had within [`LOCK_WAIT`].
+fn worktrees_lock(dir: &Path) -> Option<std::fs::File> {
+    let common = start(dir, &["rev-parse", "--git-common-dir"]).ok()?;
+    let state = abs(dir, &common.out()).join("aiq");
+    if !common.ok || std::fs::create_dir_all(&state).is_err() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join("worktrees.lock"))
+        .ok()?;
+    let t = std::time::Instant::now();
+    while let Err(e) = file.try_lock() {
+        if matches!(e, std::fs::TryLockError::Error(_)) || t.elapsed() > LOCK_WAIT {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Some(file)
+}
+
+/// Adding a worktree checks a whole project out: minutes at most.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 fn start(dir: &Path, args: &[&str]) -> Result<Run> {
     let t = std::time::Instant::now();
-    let r = start_now(dir, args);
+    let r = start_now(dir, args, &[]);
     crate::steps::spawned("git", t);
     r
 }
 
-fn start_now(dir: &Path, args: &[&str]) -> Result<Run> {
+fn start_now(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Run> {
     let out = Command::new("git")
         .arg("-c")
         .arg("core.quotepath=off")
@@ -86,6 +120,7 @@ fn start_now(dir: &Path, args: &[&str]) -> Result<Run> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
         .map_err(|e| AiqError::git(format!("could not run git: {e}")))?;
@@ -98,7 +133,16 @@ fn start_now(dir: &Path, args: &[&str]) -> Result<Run> {
 
 /// Runs git and requires success; returns trimmed stdout.
 pub fn ok(dir: &Path, args: &[&str]) -> Result<String> {
-    let r = run(dir, args)?;
+    said(args, run(dir, args)?)
+}
+
+/// [`ok`] for a write, with these variables set.
+pub fn ok_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+    crate::memo::forget_git();
+    said(args, start_now(dir, args, env)?)
+}
+
+fn said(args: &[&str], r: Run) -> Result<String> {
     if !r.ok {
         return Err(AiqError::git(format!(
             "git {} failed: {}",
@@ -259,6 +303,38 @@ mod tests {
         assert!(file.to_string_lossy().len() > 300);
         g(&["worktree", "remove", "--force", &w]);
         assert!(!wt.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod worktree_tests {
+    use super::*;
+
+    #[test]
+    fn worktrees_made_and_removed_at_the_same_time_all_succeed() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-worktrees-{}", std::process::id()));
+        let repo = dir.join("r");
+        std::fs::create_dir_all(&repo).unwrap();
+        ok(&repo, &["init", "-q"]).unwrap();
+        let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let commit = ["commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "x"];
+        ok(&repo, &[&who[..], &commit[..]].concat()).unwrap();
+        std::thread::scope(|s| {
+            for n in 0..6 {
+                let (repo, w) = (&repo, dir.join(format!("w{n}")));
+                s.spawn(move || {
+                    let w = w.to_string_lossy().to_string();
+                    for _ in 0..15 {
+                        ok(repo, &["worktree", "add", "-q", "--detach", &w]).unwrap();
+                        ok(repo, &["worktree", "remove", "--force", &w]).unwrap();
+                        ok(repo, &["worktree", "prune"]).unwrap();
+                    }
+                });
+            }
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

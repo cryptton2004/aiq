@@ -21,6 +21,9 @@
 //!   conflicts, or the job ran on another PC; `error`: it failed without
 //!   naming a test, or ran out of time. Both go on to review as before.
 
+pub mod prequeue;
+pub mod tally;
+
 use crate::config::{Config, Repo};
 use crate::error::Result;
 use crate::{gate, git, proc, proof, repeat};
@@ -87,15 +90,15 @@ pub fn run(d: &Value) -> Value {
     }
     let wt = PathBuf::from(s["worktree"].as_str().unwrap_or(""));
     let root = PathBuf::from(s["root"].as_str().unwrap_or("."));
-    let r =
-        attempt(s, &root, &wt).unwrap_or_else(|e| json!({"outcome": "error", "why": e.message}));
+    let r = attempt(s, &d["cpu"], &root, &wt)
+        .unwrap_or_else(|e| json!({"outcome": "error", "why": e.message}));
     let w = wt.to_string_lossy().to_string();
     let _ = git::run(&root, &["worktree", "remove", "--force", &w]);
     let _ = git::run(&root, &["worktree", "prune"]);
     r
 }
 
-fn attempt(s: &Value, root: &Path, wt: &Path) -> Result<Value> {
+fn attempt(s: &Value, cpu: &Value, root: &Path, wt: &Path) -> Result<Value> {
     let tests: Vec<String> = s["tests"]
         .as_array()
         .into_iter()
@@ -116,6 +119,7 @@ fn attempt(s: &Value, root: &Path, wt: &Path) -> Result<Value> {
         }
     };
     let commit = gate::commit(root, &tree, &main, &tip, ["Recheck", "aiq", "recheck"])?;
+    crate::lease::free(wt)?;
     let w = wt.to_string_lossy().to_string();
     let _ = git::run(root, &["worktree", "remove", "--force", &w]);
     git::ok(
@@ -131,7 +135,7 @@ fn attempt(s: &Value, root: &Path, wt: &Path) -> Result<Value> {
         .flatten()
         .filter_map(|x| x.as_str().map(str::to_string))
         .collect();
-    let mut c = proc::command(&words, wt)?;
+    let mut c = crate::proc::cpu::worker(&words, wt, cpu)?;
     c.env("GATE_RESULTS_DIR", &results)
         .env("GATE_CITED_TESTS", tests.join(" "))
         .env("AIQ_BASE", &main)
@@ -141,12 +145,14 @@ fn attempt(s: &Value, root: &Path, wt: &Path) -> Result<Value> {
     }
     let log = runs.join("recheck.log");
     let minutes = s["timeout_min"].as_u64().unwrap_or(45);
-    let ended = proc::run_watched(
+    let ended = crate::lease::run(
         c,
+        wt,
         &log,
         Duration::from_secs(minutes.saturating_mul(60)),
         None,
         &mut |_| Ok(()),
+        &mut || (),
     )?;
     let read = |f: &str| -> Vec<String> {
         std::fs::read_to_string(results.join(f))
@@ -170,8 +176,15 @@ fn attempt(s: &Value, root: &Path, wt: &Path) -> Result<Value> {
     )
 }
 
-fn same_test(named: &str, reported: &str) -> bool {
-    named == reported || proof::test_refusal(named, &[reported.to_string()]).is_none()
+/// Whether `reported` is the test `named`: evidence may spell the class path
+/// shorter, but another row of a parameterised test is another test.
+pub fn same_test(named: &str, reported: &str) -> bool {
+    let row = |t: &str| t.find('(').map(|i| t[i..].to_string());
+    let rows = match (row(named), row(reported)) {
+        (Some(a), Some(b)) => a == b,
+        _ => true,
+    };
+    named == reported || (rows && proof::test_refusal(named, &[reported.to_string()]).is_none())
 }
 
 /// `reproduced`, `green`, `not run` or `error`, from the exit code and
@@ -185,9 +198,9 @@ pub fn judge(
     if tests.iter().any(|t| failed.iter().any(|f| same_test(t, f))) {
         "reproduced"
     } else if code == Some(0)
-        && tests
-            .iter()
-            .all(|t| proof::test_refusal(t, passed).is_none())
+        && tests.iter().all(|t| {
+            proof::test_refusal(t, passed).is_none() && passed.iter().any(|p| same_test(t, p))
+        })
     {
         "green"
     } else if code == Some(0) {
@@ -243,6 +256,11 @@ mod tests {
         assert_eq!(judge(Some(0), &named, &t(&["Other.Test"]), &[]), "not run");
         assert_eq!(judge(Some(1), &named, &[], &[]), "error");
         assert_eq!(judge(None, &named, &[], &[]), "error");
+        // One row of a parameterised test says nothing about another.
+        let (one, two) = (t(&["Cart.Total(1)"]), t(&["Cart.Total(2)"]));
+        assert_eq!(judge(Some(0), &two, &one, &[]), "not run");
+        assert_eq!(judge(Some(1), &two, &[], &one), "error");
+        assert_eq!(judge(Some(0), &two, &t(&["Cart.Total"]), &[]), "green");
         let d = json!({"recheck_result": {"outcome": "reproduced",
             "still_failing": ["Demo.Cart.Adds"], "log": "x.log", "tail": "FAIL"}});
         let why = reproduced(&d).unwrap();

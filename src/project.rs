@@ -9,6 +9,8 @@ use crate::output::Output;
 use serde_json::json;
 use std::path::Path;
 
+pub mod capacity;
+
 /// `aiq project add|list|remove|pause|resume`.
 pub fn cmd(a: &crate::args::Args) -> Result<Output> {
     let what = "add <path> | list | remove <name> | pause <name> [--reason r] | resume <name>";
@@ -285,16 +287,8 @@ const MACHINE: &str = "*";
 /// `aiq workers [<n>|off]`: the machine-wide cap on worker processes, over
 /// every project (design §12). Each project's own `workers` still applies.
 pub fn cmd_workers(to: Option<&str>) -> Result<Output> {
-    let c = db::open()?;
     if let Some(v) = to {
-        let v = match v {
-            "off" => String::new(),
-            n => n
-                .parse::<u64>()
-                .map_err(|_| AiqError::usage("workers takes a whole number or off"))?
-                .to_string(),
-        };
-        db::kv_set(&c, MACHINE, "workers", &v)?;
+        set_machine_cap(v, None)?;
     }
     let cap = machine_cap()?;
     Ok(Output::new(
@@ -306,52 +300,51 @@ pub fn cmd_workers(to: Option<&str>) -> Result<Output> {
     ))
 }
 
+/// Sets the machine-wide cap (`<n>` or `off`), with a `setting` event in
+/// every registered project and in `from` (the one whose dashboard set it),
+/// so a cap shows on each one's charts and log.
+pub fn set_machine_cap(v: &str, from: Option<&Repo>) -> Result<()> {
+    let v = match v.trim() {
+        "off" | "" => String::new(),
+        n => n
+            .parse::<u64>()
+            .map_err(|_| AiqError::usage("workers takes a whole number or off"))?
+            .to_string(),
+    };
+    let shown = if v.is_empty() { "off" } else { v.as_str() };
+    let mut names: Vec<String> = home::projects()?.into_iter().map(|p| p.name).collect();
+    if let Some(r) = from.filter(|r| !names.contains(&r.project)) {
+        names.push(r.project.clone());
+    }
+    let c = db::open()?;
+    // The cap and its events land together, or neither does.
+    db::write(&c, |tx| {
+        db::kv_set(tx, MACHINE, "workers", &v)?;
+        for name in &names {
+            tx.execute(
+                "INSERT INTO events(at_ms, project, issue, kind, to_state, data)
+                 VALUES (?1, ?2, NULL, 'setting', 'machine_workers', ?3)",
+                rusqlite::params![
+                    crate::events::now_i64(),
+                    name,
+                    json!({"setting": format!("machine workers = {shown}"), "until_ms": null})
+                        .to_string()
+                ],
+            )
+            .db()?;
+        }
+        Ok(())
+    })
+}
+
 pub fn machine_cap() -> Result<Option<usize>> {
     let c = db::open()?;
     Ok(db::kv_get(&c, MACHINE, "workers")?.and_then(|v| v.parse::<usize>().ok()))
 }
 
-/// The worker slots this project may use: its `workers`, lowered by the
-/// machine-wide cap less the jobs running in other projects and the slots
-/// kept for hungrier projects. The reason is set when the cap binds.
+/// The worker slots this project may use ([`crate::capacity`]), and the
+/// reason when a machine-wide limit binds and no agent adds slots.
 pub fn worker_slots(repo: &Repo, own: usize) -> Result<(usize, Option<String>)> {
-    // Agents add their slots (`aiq agent`): the free ones, and those this
-    // project's jobs hold there.
-    let remote = crate::machines::remote_slots(&repo.project)?;
-    let (n, why) = local_slots(repo, own)?;
-    Ok((n + remote, why.filter(|_| remote == 0)))
-}
-
-fn local_slots(repo: &Repo, own: usize) -> Result<(usize, Option<String>)> {
-    let Some(cap) = machine_cap()? else {
-        return Ok((own, None));
-    };
-    let c = db::open()?;
-    let elsewhere: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM jobs WHERE project != ?1 AND state IN ('starting', 'running')
-             AND json_extract(data, '$.machine') IS NULL",
-            rusqlite::params![repo.project],
-            |r| r.get(0),
-        )
-        .db()?;
-    let free = cap.saturating_sub(usize::try_from(elsewhere).unwrap_or(usize::MAX));
-    // Fair share (design §12): a slot is kept for each project that waits
-    // with less recent worker time for its weight.
-    let kept = crate::share::kept_for_others(&repo.project)?;
-    let mine = free.saturating_sub(kept.len());
-    Ok(if mine < own {
-        let why = if kept.is_empty() || free >= own {
-            format!("the machine's {cap} workers are busy ({elsewhere} in other projects)")
-        } else {
-            format!(
-                "fair share: {} slot(s) kept for {} (less recent worker time for its weight)",
-                kept.len().min(free),
-                kept.join(", ")
-            )
-        };
-        (mine, Some(why))
-    } else {
-        (own, None)
-    })
+    let c = crate::project::capacity::of(repo, own)?;
+    Ok((c.slots, c.busy_reason().filter(|_| c.remote == 0)))
 }

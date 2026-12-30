@@ -98,14 +98,14 @@ pub fn matched(cfg: &Config, root: &Path, show: &Value) -> Option<String> {
         texts.push(c["text"].as_str().unwrap_or(""));
         texts.push(c["evidence"].as_str().unwrap_or(""));
     }
-    let globs = crate::integrate::protected_globs(cfg, root);
+    let globs = crate::protected::protected_globs(cfg, root);
     names_protected(&globs, &texts).map(|p| format!("names the protected path {p}"))
 }
 
 /// The `--labels` words for an issue aiq files from `texts`: the tooling
 /// label when they name a protected path.
 pub fn labels_for(cfg: &Config, root: &Path, texts: &[&str]) -> Vec<String> {
-    let globs = crate::integrate::protected_globs(cfg, root);
+    let globs = crate::protected::protected_globs(cfg, root);
     match label(cfg) {
         Some(l) if names_protected(&globs, texts).is_some() => vec!["--labels".into(), l],
         _ => Vec::new(),
@@ -295,7 +295,7 @@ pub fn brief(cfg: &Config, root: &Path) -> String {
     if label(cfg).is_none() {
         return String::new();
     }
-    let globs = crate::integrate::protected_globs(cfg, root).join(", ");
+    let globs = crate::protected::protected_globs(cfg, root).join(", ");
     format!(
         "\n## Tooling waits for the owner\n\nWork that changes the gate, its checks or aiq's \
          config (the protected paths: {globs}) is not built until the owner approves it, so \

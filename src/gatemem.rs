@@ -7,7 +7,7 @@
 //! - **Admission.** A gate that would run on this PC waits while its last
 //!   two fresh samples read memory at or above `gate_memory_start`
 //!   percent, or less free commit (what Windows may still promise to
-//!   programs) than past gates here used: the largest drop in free commit
+//!   programs) than past gates here used: the typical drop in free commit
 //!   during the last [`HISTORY`] local gates, plus the commit floor. It waits only
 //!   while aiq's own jobs run on this PC, since only they can free memory
 //!   aiq controls: with none running it starts at once (every gate waited
@@ -76,48 +76,6 @@ pub fn reads(s: &Sample, floor: f64) -> String {
         t.push_str(&format!(", {:.1} GB of commit free", f / 1024.0));
     }
     t
-}
-
-/// How many of the newest local gates size the headroom a gate needs.
-pub const HISTORY: usize = 10;
-
-/// The free commit (MB) a gate needs to start: the largest drop in free
-/// commit during the last [`HISTORY`] finished gates on this PC, plus the
-/// floor. A gate counts only when [`drop_in`] can measure it and no other
-/// gate on this PC overlapped it. `None` with no such gate yet.
-pub fn need_mb(floor: f64) -> Result<Option<f64>> {
-    let c = db::open()?;
-    let mut st = c
-        .prepare(
-            "SELECT g.started, g.ended FROM jobs g WHERE g.kind = 'gate' AND g.ended IS NOT NULL
-             AND json_extract(g.data, '$.machine') IS NULL
-             AND NOT EXISTS (SELECT 1 FROM jobs o WHERE o.kind = 'gate' AND o.id <> g.id
-                 AND json_extract(o.data, '$.machine') IS NULL
-                 AND o.started < g.ended AND COALESCE(o.ended, g.ended) > g.started)
-             ORDER BY g.id DESC LIMIT ?1",
-        )
-        .db()?;
-    let gates: Vec<(i64, i64)> = st
-        .query_map([HISTORY as i64], |r| Ok((r.get(0)?, r.get(1)?)))
-        .db()?
-        .collect::<rusqlite::Result<_>>()
-        .db()?;
-    let mut drops = Vec::new();
-    for (from, to) in gates {
-        let mut st = c
-            .prepare(
-                "SELECT at_ms, json_extract(data, '$.commit_free_mb') FROM samples
-                 WHERE project = '*' AND at_ms BETWEEN ?1 AND ?2 ORDER BY at_ms",
-            )
-            .db()?;
-        let free: Vec<(i64, Option<f64>)> = st
-            .query_map([from - BASELINE_MS, to], |r| Ok((r.get(0)?, r.get(1)?)))
-            .db()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .db()?;
-        drops.extend(drop_in(&free, from, to));
-    }
-    Ok(drops.into_iter().reduce(f64::max).map(|d| d + floor))
 }
 
 /// How far before a gate's start its baseline sample may be (ms).
@@ -331,7 +289,7 @@ pub fn hold(repo: &Repo, cfg: &Config) -> Result<Room> {
     let last = last_two()?;
     let now = now_i64();
     let floor = floor_mb(cfg)?;
-    let need = need_mb(floor)?;
+    let need = crate::gatewait::need_mb(floor)?;
     let low = need.filter(|n| short(&last, *n, now));
     let go = |why: Option<Value>, waited_ms: i64| -> Result<Room> {
         // The starting mark goes in before the wait ends, so builds never
@@ -411,12 +369,13 @@ pub const PEAK: f64 = 95.0;
 /// The worst memory reading on this PC while the gate of `tree` ran (and
 /// the minute before it, what it started on; never one after it ended),
 /// when it was a peak: memory at or above [`PEAK`]
-/// or free commit under the floor. Read from the gate's own record and the
-/// samples, so a cached red replays the same answer.
+/// or free commit under the floor, with the largest program outside aiq's
+/// jobs then. Read from the gate's own record and the samples, so a cached
+/// red replays the same answer.
 pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<String>> {
     let c = db::open()?;
     let row: Option<(i64, i64)> = rusqlite::OptionalExtension::optional(c.query_row(
-        "SELECT seconds, finished FROM gates WHERE project = ?1 AND tree = ?2",
+        "SELECT seconds, finished FROM gate_runs WHERE project = ?1 AND tree = ?2 ORDER BY id DESC",
         rusqlite::params![project, tree],
         |r| Ok((r.get::<_, Option<i64>>(0)?.unwrap_or(0), r.get(1)?)),
     ))
@@ -424,7 +383,12 @@ pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<Strin
     let Some((seconds, finished)) = row else {
         return Ok(None);
     };
-    let from = finished - seconds * 1000 - 60_000;
+    peak_between(finished - seconds * 1000 - 60_000, finished, floor)
+}
+
+/// The worst reading between two times (ms), when it was a peak.
+pub fn peak_between(from: i64, to: i64, floor: f64) -> Result<Option<String>> {
+    let c = db::open()?;
     let mut st = c
         .prepare(
             "SELECT at_ms, json_extract(data, '$.mem'), json_extract(data, '$.commit_free_mb')
@@ -432,13 +396,36 @@ pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<Strin
         )
         .db()?;
     let samples: Vec<Sample> = st
-        .query_map(rusqlite::params![from, finished], |r| {
+        .query_map(rusqlite::params![from, to], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .db()?
         .collect::<rusqlite::Result<_>>()
         .db()?;
-    Ok(worst(&samples, floor))
+    let Some(mut why) = worst(&samples, floor) else {
+        return Ok(None);
+    };
+    let at = samples.iter().filter(|s| at_peak(s, floor)).map(|s| s.0);
+    if let Some(p) = outside_near(&c, at.max().unwrap_or(to))? {
+        why.push_str(&format!("; the largest program outside aiq's jobs: {p}"));
+    }
+    Ok(Some(why))
+}
+
+/// The program outside aiq ([`crate::topmem::outside`]) in the sample
+/// nearest to `at` that names one. A lasting peak is looked at only once in
+/// [`crate::topmem::EVERY_MS`], so one named that long before still stands.
+fn outside_near(c: &rusqlite::Connection, at: i64) -> Result<Option<String>> {
+    let every = crate::topmem::EVERY_MS;
+    let row: Option<(String, f64)> = rusqlite::OptionalExtension::optional(c.query_row(
+        "SELECT json_extract(data, '$.outside.name'), json_extract(data, '$.outside.mb')
+         FROM samples WHERE project = '*' AND at_ms BETWEEN ?1 AND ?2
+         AND json_extract(data, '$.outside.mb') IS NOT NULL ORDER BY ABS(at_ms - ?3) LIMIT 1",
+        rusqlite::params![at - every, at + every, at],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    ))
+    .db()?;
+    Ok(row.map(|(name, mb)| format!("{name}, {:.1} GB", mb / 1024.0)))
 }
 
 /// How a red that [`machine_red`] gave to the machine starts.
@@ -477,12 +464,15 @@ pub fn machine_red(
     )))
 }
 
+fn at_peak(s: &Sample, floor: f64) -> bool {
+    s.1.is_some_and(|m| m >= PEAK) || s.2.is_some_and(|f| f < floor)
+}
+
 /// The worst peak reading among `samples`, as a reason says it.
 pub fn worst(samples: &[Sample], floor: f64) -> Option<String> {
-    let peak = |s: &&Sample| s.1.is_some_and(|m| m >= PEAK) || s.2.is_some_and(|f| f < floor);
     samples
         .iter()
-        .filter(peak)
+        .filter(|s| at_peak(s, floor))
         .max_by(|a, b| a.1.unwrap_or(0.0).total_cmp(&b.1.unwrap_or(0.0)))
         .map(|s| reads(s, floor))
 }

@@ -147,7 +147,8 @@ pub fn dispatch_lock() -> Result<Lock> {
     )
 }
 
-fn wait_lock(path: &std::path::Path, busy: &str, wait: Duration) -> Result<Lock> {
+/// The lock file `path`, waited for at most `wait`; then BUSY with `busy`.
+pub fn wait_lock(path: &std::path::Path, busy: &str, wait: Duration) -> Result<Lock> {
     let began = Instant::now();
     loop {
         match queue::lock_at(path, busy) {

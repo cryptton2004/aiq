@@ -7,6 +7,8 @@
 //! 2026-12-06) is charged and never recorded. Confirmed flakes show on the
 //! Gate page; they never wait on the owner.
 
+pub mod bug;
+
 use crate::config::Repo;
 use crate::db::{self, Db};
 use crate::error::Result;
@@ -112,6 +114,17 @@ pub fn confirm(
     Ok(())
 }
 
+/// `tests` failed in the gate `job` of `id` and passed when that gate ran
+/// them again: each is a confirmed pair of its own.
+pub fn rerun(repo: &Repo, id: &str, tests: &[String], sig: &str, job: i64) -> Result<()> {
+    if tests.is_empty() {
+        return Ok(());
+    }
+    let c = db::open()?;
+    let s = json!({"sig": sig, "red_job": job});
+    record(&c, &repo.project, id, tests, &s, Some(job))
+}
+
 fn record(
     c: &Connection,
     project: &str,
@@ -126,6 +139,12 @@ fn record(
     for t in tests {
         let list = all.entry(t.clone()).or_insert_with(|| json!([]));
         if let Some(a) = list.as_array_mut() {
+            // One red is one pair, even when its rerun and its retry passed.
+            if a.iter()
+                .any(|p| !p["red_job"].is_null() && p["red_job"] == s["red_job"])
+            {
+                continue;
+            }
             a.push(
                 json!({"issue": id, "sig": s["sig"], "red_job": s["red_job"],
                 "green_job": green, "at": now_i64()}),

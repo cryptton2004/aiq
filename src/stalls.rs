@@ -120,26 +120,45 @@ fn check(repo: &Repo, cfg: &Config) -> Result<Vec<String>> {
         .filter(|i| i["type"] != "review" && i["state"] != "in_review")
         .filter_map(|i| i["id"].as_str())
         .collect();
-    let open: Vec<String> = crate::overview::issues(&ov, "ready")
+    let open: Vec<(String, String)> = crate::overview::issues(&ov, "ready")
         .filter(|r| r["type"] == "review" && r["claim"]["status"] != "live")
         .filter(|r| !r["parent"].as_str().is_some_and(|p| away.contains(&p)))
         .filter_map(|r| {
             let t = at(&r["created_at"])?;
             (now - t > OPEN_REVIEW).then(|| {
-                format!(
-                    "{} (review of {}, unclaimed {})",
-                    r["id"].as_str().unwrap_or(""),
+                let id = r["id"].as_str().unwrap_or("");
+                let text = format!(
+                    "{id} (review of {}, unclaimed {})",
                     r["parent"].as_str().unwrap_or("?"),
                     age(now - t)
-                )
+                );
+                (id.to_string(), text)
             })
         })
         .collect();
     if !open.is_empty() {
-        out.push(format!(
-            "STALLED: {} open: no reviewer started it",
-            open.join(", ")
-        ));
+        // The scheduler's own reason, never one worked out again here.
+        let cap = crate::project::capacity::of_cfg(repo, cfg)?;
+        let said = crate::project::capacity::decided::current(repo, &cap);
+        let mut by_why: Vec<(String, Vec<&str>)> = Vec::new();
+        for (id, text) in &open {
+            let why = crate::project::capacity::decided::review_reason(&said, id);
+            match by_why.iter_mut().find(|(w, _)| *w == why) {
+                Some((_, texts)) => texts.push(text),
+                None => by_why.push((why, vec![text])),
+            }
+        }
+        let groups: Vec<String> = by_why
+            .iter()
+            .map(|(why, texts)| {
+                format!(
+                    "{} open: no reviewer started it: {}",
+                    texts.join(", "),
+                    crate::output::line(why, 300)
+                )
+            })
+            .collect();
+        out.push(format!("STALLED: {}", groups.join("; ")));
     }
     // 4. Nothing published for a day while work is ready (only once
     // something was ever published here).
@@ -191,17 +210,10 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
     if !crate::dispatch::enabled(cfg) {
         return Ok(None);
     }
-    let slots = cfg.num("workers")? as usize;
-    let c = db::open()?;
-    let busy: i64 = c
-        .query_row(
-            "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'build'
-             AND state IN ('starting', 'running')",
-            params![repo.project],
-            |r| r.get(0),
-        )
-        .db()?;
-    let busy = usize::try_from(busy).unwrap_or(0);
+    let cap = crate::project::capacity::of_cfg(repo, cfg)?;
+    let slots = cap.slots;
+    // Every job but gates holds a slot, as the scheduler counts them.
+    let busy = crate::project::capacity::occupied(&repo.project)?;
     if busy >= slots {
         return Ok(None);
     }
@@ -216,22 +228,22 @@ pub fn idle_state(repo: &Repo, cfg: &Config) -> Result<Option<Idle>> {
         .filter(|i| !matches!(i["type"].as_str(), Some("review" | "milestone" | "release")))
         .filter(|i| !held.iter().any(|h| i["id"] == h.as_str()))
         .count();
-    let why = match crate::holds::launch_hold(repo, cfg, cfg.num("timeout.build")?)? {
-        Some(h) => h,
-        None => match crate::holds::build_hold(&ait, repo, cfg, false)? {
-            Some(h) => h,
+    // The scheduler's own reason, never one worked out again here.
+    let why = match crate::project::capacity::decided::current(repo, &cap) {
+        Err(stale) => stale,
+        Ok(d) => match d["build_idle"].as_str() {
+            Some(w) => w.to_string(),
             None if ready == 0 => "nothing ready to build".to_string(),
-            None if let Ok(Ok(Some(h))) = crate::backpressure::start_hold(&ait, repo, cfg) => h,
-            None => match crate::tick::start_reasons(repo) {
+            None => match d["skipped"].as_str().filter(|s| !s.is_empty()) {
                 Some(r) => format!("{ready} issue(s) ready; the last tick started none: {r}"),
                 None => format!("{ready} issue(s) ready to build; the next tick starts them"),
             },
         },
     };
     let free = slots - busy;
-    let line = format!("{free} of {slots} build slot(s) idle: {why}");
+    let line = format!("{free} of {slots} worker slot(s) idle: {why}");
     let limit = cfg.num("idle_alarm_minutes")? as i64;
-    let last: Option<i64> = c
+    let last: Option<i64> = db::open()?
         .query_row(
             "SELECT MAX(started) FROM jobs WHERE project = ?1 AND kind = 'build'",
             params![repo.project],

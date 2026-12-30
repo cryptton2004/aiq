@@ -17,7 +17,8 @@ const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// After a green gate: every member's authority and evidence are read again
 /// against this gate's results, then the chain is published. `None` when
-/// main moved first, so the caller gates again.
+/// main moved first, so the caller gates again. A row with `again` is of a
+/// member that held while another did not: the caller gates it again.
 pub fn finish(
     ait: &Ait,
     repo: &Repo,
@@ -122,11 +123,13 @@ pub fn finish(
     if !stopped.is_empty() {
         // All or nothing: the others are gated again without those.
         let why = format!(
-            "the batch did not publish because {} changed or did not hold; it is gated again next tick",
+            "the batch did not publish because {} changed or did not hold; it is gated again without them",
             stopped.join(", ")
         );
         for l in links.iter().filter(|l| !stopped.contains(&l.m.id)) {
-            rows.push(gated(waiting(&l.m.id, "waiting", &why)));
+            let mut r = gated(waiting(&l.m.id, "waiting", &why));
+            r["again"] = json!(true);
+            rows.push(r);
         }
         return Ok(Some(rows));
     }
@@ -165,7 +168,7 @@ fn stored_differs(evidence: &str, passed: &[String]) -> Option<String> {
 
 /// Writes the re-pointed evidence (`ait criteria --check --force`) and
 /// notes what changed.
-fn repoint(
+pub fn repoint(
     ait: &Ait,
     repo: &Repo,
     id: &str,
@@ -209,7 +212,8 @@ pub fn gated(mut row: Value) -> Value {
 /// Queues the chain's last merge and drains the queue under one hold of the
 /// publish lock (no other caller can drain it in between). The publication
 /// itself is recorded by the drain ([`crate::landed`]). `None` when main
-/// moved first (the merge was dropped), so the caller gates again.
+/// moved first or the gate changed (the merge was dropped), so the caller
+/// gates again.
 fn publish(ait: &Ait, repo: &Repo, cfg: &Config, links: &[Link]) -> Result<Option<Vec<Value>>> {
     let Some(last) = links.last() else {
         return Ok(Some(Vec::new()));
@@ -217,7 +221,12 @@ fn publish(ait: &Ait, repo: &Repo, cfg: &Config, links: &[Link]) -> Result<Optio
     jobs::fail("before_publish")?;
     let pass = {
         let held = crate::landed::lock_wait(repo, LOCK_WAIT)?;
-        queue::add(repo, &last.merge)?;
+        let members: Vec<_> = links
+            .iter()
+            .map(|l| (l.m.id.as_str(), &l.m.auth.sub, l.m.auth.tip.as_str()))
+            .collect();
+        crate::submission::queued(repo, &last.merge, &members)?;
+        queue::add(repo, &last.merge, false)?;
         crate::landed::drain(repo, cfg, &held, "gate")?
     };
     let results = pass["results"].as_array().cloned().unwrap_or_default();

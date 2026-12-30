@@ -35,7 +35,7 @@ fn peak_users(samples: &[(i64, Value)]) -> Vec<Value> {
     )]
 }
 
-fn table(title: &str, columns: &[&str], rows: Vec<Vec<Value>>) -> Value {
+pub fn table(title: &str, columns: &[&str], rows: Vec<Vec<Value>>) -> Value {
     json!({"title": title, "columns": columns, "rows": rows})
 }
 
@@ -69,15 +69,10 @@ fn push_table(rows: Option<Vec<Value>>) -> Value {
     t
 }
 
-fn money(v: &Value) -> String {
-    v.as_f64().map_or("-".to_string(), |m| format!("{m:.2}"))
-}
-
 pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value> {
     let p = repo.project.as_str();
-    let (window, _) = crate::views_charts::range(range);
     let now = now_i64();
-    let from = now - window;
+    let (from, _) = crate::views_charts::range(p, range, now)?;
     let (title, cards, series, tables): (&str, Vec<Value>, Value, Vec<Value>) = match name {
         // Builders and where their time went: one page (the Time page
         // showed the same charts; its old address answers with this one).
@@ -125,7 +120,11 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
             (
                 "Builders",
                 vec![
-                    card("Slots", cfg.num("workers")?, "workers in this project"),
+                    card(
+                        "Slots",
+                        crate::project::capacity::of_cfg(repo, cfg)?.slots,
+                        "workers this project may use now (its workers, the machine-wide cap, fair share)",
+                    ),
                     card("Builds", builds.len(), "started in the window"),
                     card("Exited cleanly", ok, "exit 0"),
                     card(
@@ -155,7 +154,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         "worker time per weight, 24 h; the lowest project gets a free slot first",
                     ),
                 ],
-                crate::views_charts::charts(repo, cfg, range)?,
+                crate::views_charts::charts(repo, cfg, range, now)?,
                 vec![
                     table(
                         "Running now",
@@ -242,13 +241,16 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                 ],
             )
         }
-        "gate" => crate::views_gate::page(p, cfg, from, now)?,
+        "gate" => crate::views_gate::page(repo, cfg, from, now)?,
         "machines" => {
-            let s = measures::samples("*", from)?;
+            // The PC's samples are older than a project added later.
+            let all = range == "all";
+            let s = measures::samples("*", if all { 0 } else { from })?;
+            let from = s.first().filter(|_| all).map_or(from, |x| x.0);
             let last = s.last().map(|(_, d)| d.clone()).unwrap_or(Value::Null);
             // The highest reading per bucket over the whole window, by
             // the samples' own times; a bucket with none is a gap.
-            let step = crate::chart::fine_step_for(window);
+            let step = crate::chart::fine_step_for(now - from);
             let edges = crate::chart::edges(from, now, step);
             let pick = |k: &str| -> Vec<Value> {
                 let pts: Vec<(i64, Option<f64>)> =
@@ -339,7 +341,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         a["runs"].clone(),
                         json!(format!("{}%", a["pass_rate"])),
                         a["tokens"].clone(),
-                        json!(money(&a["money"])),
+                        json!(crate::money::shown(&a)),
                     ]
                 })
                 .collect();
@@ -378,6 +380,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
         }
         "cost" => {
             let c = crate::costs::cost(p, from)?;
+            let li = crate::landed_measures::of(p, from, now)?;
             let n = measures::numbers(repo, cfg, from)?;
             let m = |v: &Value| {
                 v.as_i64()
@@ -385,52 +388,48 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
             };
             (
                 "Cost",
-                vec![
-                    card(
-                        "Tokens",
-                        m(&n["tokens"]),
-                        "every token of the jobs started in the window, cache reads included",
-                    ),
-                    card(
-                        "New tokens",
-                        m(&n["new_tokens"]),
-                        format!(
-                            "fresh input, cache writes and output; {} cache reads",
-                            m(&n["cache_read_tokens"])
+                [
+                    crate::landed_measures::cards(&li),
+                    vec![
+                        card(
+                            "Tokens",
+                            m(&n["tokens"]),
+                            "every token of the jobs started in the window, cache reads included",
                         ),
-                    ),
-                    card(
-                        "Money",
-                        money(&n["money"]),
-                        if c["prices"].as_array().is_some_and(|p| !p.is_empty()) {
-                            "by your prices, else as the engine reported for each run"
-                        } else {
-                            "US dollars as the engine reported for each run; aiq price <model> <in> <out> sets your own"
-                        },
-                    ),
-                    card(
-                        "Per publish",
-                        money(&n["money_per_publish"]),
-                        format!(
-                            "{} new tokens, {} in all, over {} publish(es)",
-                            m(&n["new_tokens_per_publish"]),
-                            m(&n["tokens_per_publish"]),
-                            n["published"]
+                        card(
+                            "New tokens",
+                            m(&n["new_tokens"]),
+                            format!(
+                                "fresh input, cache writes and output; {} cache reads",
+                                m(&n["cache_read_tokens"])
+                            ),
                         ),
-                    ),
-                ],
+                        card(
+                            "Money",
+                            crate::money::shown(&n),
+                            n["money_from"].as_str().unwrap_or(""),
+                        ),
+                        card(
+                            "Per publish",
+                            crate::money::per_publish(&n),
+                            format!(
+                                "{} new tokens, {} in all, over {} publish(es)",
+                                m(&n["new_tokens_per_publish"]),
+                                m(&n["tokens_per_publish"]),
+                                n["published"]
+                            ),
+                        ),
+                    ],
+                ]
+                .concat(),
                 {
                     // Tokens by each job's start, in hours for the last
                     // two days, else UTC days; quiet buckets are zero.
-                    let step = crate::chart::step_for(window);
+                    let step = crate::chart::step_for(now - from);
                     let edges = crate::chart::edges(from, now, step);
                     let pts: Vec<(i64, Option<f64>)> =
                         serde_json::from_value(c["tokens_at"].clone()).unwrap_or_default();
-                    let per = if step < measures::DAY {
-                        "hour"
-                    } else {
-                        "day (UTC)"
-                    };
+                    let per = crate::chart::per(step);
                     crate::chart::frame(
                         &edges,
                         step,
@@ -465,7 +464,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                                     j["tokens"].clone(),
                                     j["new_tokens"].clone(),
                                     j["boot"].clone(),
-                                    json!(money(&j["money"])),
+                                    json!(crate::money::shown(j)),
                                 ]
                             })
                             .collect(),
@@ -482,7 +481,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                                     i["issue"].clone(),
                                     i["jobs"].clone(),
                                     i["tokens"].clone(),
-                                    json!(money(&i["money"])),
+                                    json!(crate::money::shown(i)),
                                     json!(format!(
                                         "{:.1}",
                                         i["gate_seconds"].as_f64().unwrap_or(0.0) / 60.0
@@ -533,9 +532,21 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
             r7.extend(row(&d7));
             let mut r30 = vec![json!("30 days")];
             r30.extend(row(&d30));
+            let mut rows = vec![r7, r30];
+            let shown = match range {
+                "all" => {
+                    let all = measures::numbers(repo, cfg, from)?;
+                    let mut r = vec![json!("All time")];
+                    r.extend(row(&all));
+                    rows.push(r);
+                    all
+                }
+                "30d" => d30,
+                _ => d7,
+            };
             (
                 "DORA",
-                d7["dora"]
+                shown["dora"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -561,14 +572,21 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         "Change failure",
                         "Time to restore",
                     ],
-                    vec![r7, r30],
+                    rows,
                 )],
             )
         }
         other => return Err(AiqError::new("NOT_FOUND", format!("no page '{other}'"))),
     };
-    Ok(
-        json!({"project": p, "page": name, "title": title, "range": range,
-        "cards": cards, "series": series, "tables": tables}),
-    )
+    let mut out = json!({"project": p, "page": name, "title": title, "range": range, "from_ms": from,
+        "cards": cards, "series": series, "tables": tables});
+    // Machines' record is the PC's, which may be older than the project's.
+    if name == "machines" && out["series"]["from_ms"].is_i64() {
+        out["from_ms"] = out["series"]["from_ms"].clone();
+    }
+    if name == "gate" {
+        let budget = cfg.num("gate_budget_minutes")?;
+        out["steps"] = crate::gate_trend::view(p, from, now, budget)?;
+    }
+    Ok(out)
 }

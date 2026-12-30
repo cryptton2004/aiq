@@ -22,6 +22,8 @@
 //! changed; other engines run exactly as written.
 
 use crate::config::Config;
+use crate::error::Result;
+use std::path::Path;
 
 /// The tools a worker gets when its command names none.
 pub const DEFAULT_TOOLS: &str = "Read,Edit,Write,Bash,Grep,Glob";
@@ -134,6 +136,59 @@ fn is_claude(prog: &str) -> bool {
     name == "claude" || name.starts_with("claude.")
 }
 
+/// The Claude Code this project's engine commands run, if any does.
+pub fn claude_program(cfg: &Config) -> Option<String> {
+    cfg.values
+        .iter()
+        .filter(|(k, _)| {
+            k.split_once('.').is_some_and(|(k, _)| {
+                matches!(k, "engine" | "resume" | "clean" | "clean-resume" | "verify")
+            })
+        })
+        .filter_map(|(_, line)| words(line).into_iter().next())
+        .find(|p| is_claude(p))
+        .map(|p| p.trim_matches('"').to_string())
+}
+
+/// The words a job runs: `line` with its `{model}`, `{session}` and
+/// `{pack}` filled in. When none of the skills it would load was found for
+/// its pack, it starts as a job with none does.
+pub fn fill(line: &str, model: &str, session: &str, pack: &Path) -> Result<Vec<String>> {
+    let words = crate::proc::split(line)?
+        .into_iter()
+        .map(|w| {
+            w.replace("{model}", model)
+                .replace("{session}", session)
+                .replace("{pack}", &pack.to_string_lossy())
+        })
+        .collect();
+    let p = crate::skills::read(pack);
+    if p.found.is_empty() && !p.missing.is_empty() {
+        return Ok(without_skills(words, pack));
+    }
+    Ok(words)
+}
+
+/// `words` without what [`with_skills`] added.
+fn without_skills(words: Vec<String>, pack: &Path) -> Vec<String> {
+    let dir = format!("{}/{}", pack.to_string_lossy(), crate::skills::FOLDER);
+    let mut out: Vec<String> = Vec::new();
+    let mut removed = false;
+    for w in words {
+        if w == format!("{dir}/settings.json") || w == format!("{dir}/plugins") {
+            out.pop();
+            removed = true;
+        } else {
+            out.push(w);
+        }
+    }
+    if removed {
+        out = edit_tools(out, &|t| t != "Skill");
+        out.push("--disable-slash-commands".into());
+    }
+    out
+}
+
 /// Every `--tools` list with only the tools `keep` keeps; a list left
 /// empty is dropped with its option (the short list then takes its place).
 fn edit_tools(words: Vec<String>, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
@@ -184,7 +239,7 @@ fn edit_tools(words: Vec<String>, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
 
 /// The words of a command as written (quotes kept), split on spaces
 /// outside quotes.
-fn words(line: &str) -> Vec<String> {
+pub(crate) fn words(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;

@@ -138,14 +138,8 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
         }
         std::fs::create_dir_all(&pack)?;
         let skills = crate::skills::prepare(repo, cfg, kind, "", &pack)?;
-        let mut words: Vec<String> = crate::proc::split(&line)?
-            .into_iter()
-            .map(|w| {
-                w.replace("{model}", &model)
-                    .replace("{session}", &crate::launch::uuid())
-                    .replace("{pack}", &pack.to_string_lossy())
-            })
-            .collect();
+        let mut words: Vec<String> =
+            crate::lean::fill(&line, &model, &crate::launch::uuid(), &pack)?;
         // Measured at the standard tier's effort, as its model is.
         let effort = crate::effort::apply(cfg, "standard", &mut words)?;
         let mut c = crate::proc::command(&words, &repo.root)?;
@@ -162,7 +156,7 @@ pub fn cmd_boot_cost(repo: &Repo, cfg: &Config) -> Result<Output> {
             Some(t) if ended.code == Some(0) => json!(crate::canary::start_up(t, bytes).0),
             _ => Value::Null,
         };
-        let loads = words.iter().any(|w| w == "--plugin-dir");
+        let loads = line.contains("--plugin-dir");
         let names: Vec<&str> = skills.found.iter().map(|(n, _)| n.as_str()).collect();
         rows.push(json!({"command": key, "kind": kind, "boot_tokens": boot,
             "skills": if loads { json!(names) } else { json!([]) },
@@ -323,7 +317,7 @@ pub fn cmd_trial(repo: &Repo) -> Result<Output> {
             )
             .db()?;
         let per = (published > 0).then(|| tokens / published);
-        let redo = (issues > 0).then(|| redone as f64 / issues as f64);
+        let redo = (issues > 0).then_some(redone as f64 / issues as f64);
         t.push_str(&format!(
             "{arm} the prohibition list: {issues} issues, {published} published, {} tokens per publish, redo {}\n",
             per.map_or("-".to_string(), |n| n.to_string()),

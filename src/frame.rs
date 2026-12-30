@@ -29,10 +29,13 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
 use crate::frame_plan::{Plan, parse};
+use crate::jobs::end::{End, end};
 use crate::{git, launch, review};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
 
 fn notes(show: &Value) -> Vec<String> {
@@ -61,15 +64,21 @@ pub fn idle_enabled(cfg: &Config) -> bool {
     cfg.on("frame_when_idle")
 }
 
+/// The notes one overview call reads for this module.
+const NOTED: &str = "question:,answer:,framed into ";
+
 /// Ready issues waiting on an answer: framed (or blocked for the owner when
 /// frame jobs are off), up to `slots`.
 pub fn questions(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
+    // One call names the issues with a question; only those are read.
+    let noted = crate::overview::noted(ait, NOTED)?;
     for issue in ait.list("ready")? {
         let Some(id) = issue["id"].as_str() else {
             continue;
         };
-        if !issue["claim"].is_null() {
+        let asks = |m: &HashMap<String, Value>| m.get(id).is_none_or(crate::overview::may_ask);
+        if !issue["claim"].is_null() || !noted.as_ref().is_none_or(asks) {
             continue;
         }
         let show = ait.show(id)?;
@@ -110,14 +119,28 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
     if !idle_enabled(cfg) || slots == 0 {
         return Ok(rows);
     }
-    for issue in &crate::offer::frame(ait, repo, cfg, true)? {
+    let offered = crate::offer::frame(ait, repo, cfg, true)?;
+    if offered.is_empty() {
+        return Ok(rows);
+    }
+    // Framed once (by aiq or by hand): its children carry the work. Told
+    // from two calls for all of them, not two per issue.
+    let noted = crate::overview::noted(ait, NOTED)?.unwrap_or_default();
+    let parents = crate::overview::parents(ait)?;
+    for issue in &offered {
         if started(&rows) >= slots {
             break;
         }
         let Some(id) = issue["id"].as_str() else {
             continue;
         };
-        if !issue["claim"].is_null() || crate::tooling::held_idea(ait, repo, cfg, id)? {
+        if !issue["claim"].is_null()
+            || crate::overview::is_parent(ait, parents.as_ref(), id)?
+            || noted
+                .get(id)
+                .is_some_and(|i| !i["notes"]["framed into "].is_null())
+            || crate::tooling::held_idea(ait, repo, cfg, id)?
+        {
             continue;
         }
         let show = ait.show(id)?;
@@ -127,12 +150,7 @@ pub fn plan_idle(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<V
         {
             continue;
         }
-        // Framed once (by aiq or by hand): its children carry the work.
-        if notes(&show).iter().any(|n| n.starts_with("framed into "))
-            || ait.call(&["list", "--parent", id, "--all"])?["issues"]
-                .as_array()
-                .is_some_and(|a| a.iter().any(|k| k["state"] != "dropped"))
-        {
+        if notes(&show).iter().any(|n| n.starts_with("framed into ")) {
             continue;
         }
         match launch_one(ait, repo, cfg, &show, "plan") {
@@ -183,14 +201,12 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "frame", id, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "frame", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "frame", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, "frame", &mut words)?;
     let out = logs.join("plan.txt");
     let brief_path = logs.join("brief.md");
@@ -324,11 +340,10 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             if lost {
                 // aiq's fault, not the planner's: nothing to apply, and the
                 // question is framed again, until `fault_retries` park it.
-                c.execute(
-                    "UPDATE jobs SET state = 'interrupted' WHERE id = ?1",
-                    params![job],
-                )
-                .db()?;
+                end(
+                    job,
+                    End::Interrupted(Cause::Machine, "the worker process is gone"),
+                )?;
                 let n = crate::faults::count(repo, "frame", &id)?;
                 let mut row = json!({"issue": id, "kind": "frame", "job": job, "state": "lost",
                 "reason": "the worker process is gone; not charged"});
@@ -345,11 +360,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 rows.push(row);
                 return Ok(());
             }
-            c.execute(
-                "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
-                params![now_i64(), job],
-            )
-            .db()?;
+            end(job, End::Ok)?;
             // A plan aiq could not file must not send the issue back to be
             // planned again and again (2026-12-08: one issue was planned for
             // 14 hours while ait refused each filing), nor stop the tick.
@@ -423,14 +434,21 @@ fn apply(
     }
     // A child waits for what its parent waits for.
     let needs = crate::frame_plan::parent_needs(&ait.show(id)?);
+    let mut fields = Vec::new();
     // Children are filed planned and made ready only once all of them and
     // their links are in: a half-filed plan never starts a build.
     for ch in &plan.children {
         let (title, outcome) = (&ch.title, &ch.outcome);
         let crit = ch.criteria.join("\n");
         let tag = crate::tooling::labels_for(cfg, &repo.root, &[title, outcome, &crit]);
+        let risk = crate::frame_plan::risk(ch);
+        let tag = crate::frame_plan::labels(&tag, risk.as_deref());
         let mut more = vec!["--body", outcome, "--criteria", &crit, "--state", "planned"];
         more.extend(tag.iter().map(String::as_str));
+        let agent = crate::frame_plan::agent(ch);
+        if let Some(a) = &agent {
+            more.extend(["--agent", a.as_str()]);
+        }
         if let Some(n) = &needs {
             more.extend(["--needs", n.as_str()]);
         }
@@ -439,7 +457,12 @@ fn apply(
             more.extend(["--reviewer", r.as_str()]);
         }
         let v = crate::ait::add_child(ait, id, title, &more)?;
-        ids.push(v["issue"]["id"].as_str().unwrap_or("").to_string());
+        let child = v["issue"]["id"].as_str().unwrap_or("").to_string();
+        fields.push(
+            json!({"id": child, "tier": agent, "risk": risk, "review": reviewer,
+            "asked": {"tier": ch.tier, "risk": ch.risk, "review": ch.review}}),
+        );
+        ids.push(child);
     }
     for child in ids.iter() {
         ait.note(child, &format!("origin: agent frame job {job}"))?;
@@ -464,7 +487,7 @@ fn apply(
         Some(id),
         "frame",
         "framed",
-        json!({"job": job, "children": ids}),
+        json!({"job": job, "children": ids, "fields": fields}),
     )?;
     Ok(json!({"issue": id, "kind": "frame", "job": job, "state": "framed", "children": ids}))
 }

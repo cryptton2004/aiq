@@ -1,11 +1,14 @@
 //! Command results: a JSON value (for `--json`) plus a short text rendering.
 
+use crate::console::{Line, Tone};
 use serde_json::Value;
 use std::io::Write;
 
 pub struct Output {
     pub json: Value,
     pub text: String,
+    /// What each line of `text` means; a line with no tone is plain.
+    pub tones: Vec<Tone>,
     pub exit: i32,
 }
 
@@ -14,20 +17,33 @@ impl Output {
         Output {
             json,
             text: text.into(),
+            tones: Vec::new(),
             exit: 0,
         }
     }
 
-    pub fn print(&self, json_mode: bool) {
-        let mut out = std::io::stdout().lock();
-        if json_mode {
-            let _ = writeln!(out, "{}", self.json);
-        } else {
-            let t = self.text.trim_end_matches('\n');
-            if !t.is_empty() {
-                let _ = writeln!(out, "{t}");
-            }
+    /// The result with its text given as lines that each have a tone.
+    pub fn toned(json: Value, lines: Vec<Line>) -> Self {
+        let (tones, text): (Vec<_>, Vec<_>) = lines.into_iter().unzip();
+        Output {
+            tones,
+            ..Output::new(json, text.join("\n"))
         }
+    }
+
+    pub fn print(&self, json_mode: bool) {
+        if json_mode {
+            let _ = writeln!(std::io::stdout().lock(), "{}", self.json);
+            return;
+        }
+        let t = self.text.trim_end_matches('\n');
+        let tones = self
+            .tones
+            .iter()
+            .copied()
+            .chain(std::iter::repeat(Tone::Plain));
+        let lines: Vec<Line> = tones.zip(t.lines().map(str::to_string)).collect();
+        crate::console::out(&lines);
     }
 }
 

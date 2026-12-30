@@ -17,7 +17,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 /// One minute, in milliseconds. Tests shorten it with `AIQ_TEST_MINUTE_MS`
@@ -32,34 +32,63 @@ pub fn minute_ms() -> u64 {
         .unwrap_or(60_000)
 }
 
+/// Only the process aiq started for a job may run it.
+pub fn not_its_worker(job: i64) -> AiqError {
+    AiqError::new(
+        "REFUSED",
+        format!("job {job} is run by the worker aiq starts for it, not by hand"),
+    )
+}
+
 pub fn cmd_worker(job: i64) -> Result<Output> {
     let c = db::open()?;
-    let (state, data): (String, String) = c
+    let (state, data, project, kind, token): (String, String, String, String, String) = c
         .query_row(
-            "SELECT state, data FROM jobs WHERE id = ?1",
+            "SELECT state, data, project, kind, token FROM jobs WHERE id = ?1",
             params![job],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .db()?;
+    let mine = crate::owner_only::token().unwrap_or_default();
+    if state == "exited" {
+        return crate::recheck::prequeue::worker(&project, job, &data, &mine);
+    }
+    if mine != token {
+        return Err(not_its_worker(job));
+    }
     if state != "starting" {
         return Err(AiqError::new(
             "REFUSED",
             format!("job {job} is {state}, not starting"),
         ));
     }
-    c.execute(
-        "UPDATE jobs SET state = 'running', pid = ?1 WHERE id = ?2",
-        params![std::process::id(), job],
-    )
-    .db()?;
+    // One worker per job: of two started at once, one gets the row.
+    let got = c
+        .execute(
+            "UPDATE jobs SET state = 'running', pid = ?1 WHERE id = ?2 AND state = 'starting'",
+            params![std::process::id(), job],
+        )
+        .db()?;
+    if got == 0 {
+        return Err(AiqError::new(
+            "REFUSED",
+            format!("job {job} has a worker already"),
+        ));
+    }
     // Its checkout and the brief that reads it are made here, not in the tick.
     let d = crate::prepare::for_worker(job, &data)?;
     // A brief that cannot fit the engine's context is never sent: the
     // engine would refuse it at once. The job ends as a stopped one, with
     // the cause, and nothing spent.
     let unfit = crate::context::unfit(&d);
+    // Under an account hold only its test runs, whoever started this job.
+    let kept = match unfit {
+        None => crate::account::admit(job).unwrap_or(None),
+        Some(_) => None,
+    };
+    let held = kept.is_some();
     // A job placed on an agent: this process hands it over and waits.
-    let ended = match (unfit, d["machine"].as_str()) {
+    let ended = match (unfit.or(kept), d["machine"].as_str()) {
         (Some(why), _) => Ok((None, why, None)),
         (None, Some(m)) => crate::relay::job(job, &d, m),
         (None, None) => run(&d),
@@ -103,41 +132,65 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     // A brief the engine could not take: parked, not collected (crate::context).
     let refused = crate::context::refused(code, &why, &usage.2);
     let seen = json!({"engine_result": usage.2, "digest": digest});
-    let aiq_error = crate::aiq_errors::classify(code, &log, &seen);
+    let refused_by = crate::account::judge(held, code, &why, &log, &seen);
+    let aiq_error = match refused_by {
+        Some(_) => None,
+        None if why.starts_with(crate::relay::LOST) => Some(why.clone()),
+        None => crate::aiq_errors::classify(code, &log, &seen),
+    };
     // A rework of a red gate: its failing tests again, before the review.
     let recheck = match code {
         Some(0) => crate::recheck::run(&d),
         _ => Value::Null,
     };
     if !digest["plan_usage"].is_null() {
-        let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"]});
+        let at = json!({"at_ms": now_i64(), "info": digest["plan_usage"], "engine": d["engine"]});
         let _ = db::kv_set(&c, "*", "plan_usage", &at.to_string());
     }
+    // A refused build stays its builder's; any other kind is put back.
+    let ended = match refused_by {
+        _ if refused => "unfit",
+        Some(_) if kind != "build" => "refused",
+        _ => "exited",
+    };
     db::write(&c, |c| {
-        c.execute(
-            "UPDATE jobs SET state = ?13, code = ?1, ended = ?2, tokens_in = ?3,
+        let kept = c
+            .execute(
+                "UPDATE jobs SET state = ?13, code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
                     '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10,
-                    '$.aiq_error', ?11, '$.recheck_result', json(?12))
-             WHERE id = ?7",
-            params![
-                code,
-                now_i64(),
-                usage.0,
-                usage.1,
-                why,
-                usage.2.to_string(),
-                job,
-                boot,
-                digest.to_string(),
-                last_context(&log),
-                aiq_error,
-                recheck.to_string(),
-                if refused { "unfit" } else { "exited" }
-            ],
-        )
-        .db()?;
-        Ok(())
+                    '$.aiq_error', ?11, '$.recheck_result', json(?12), '$.refused_by', ?14)
+             WHERE id = ?7 AND state = 'running'",
+                params![
+                    code,
+                    now_i64(),
+                    usage.0,
+                    usage.1,
+                    why,
+                    usage.2.to_string(),
+                    job,
+                    boot,
+                    digest.to_string(),
+                    last_context(&log),
+                    aiq_error,
+                    recheck.to_string(),
+                    ended,
+                    refused_by
+                ],
+            )
+            .db()?;
+        if kept == 0 {
+            // aiq gave this job up meanwhile: that end stands, and only
+            // what the job used is added.
+            c.execute(
+                "UPDATE jobs SET tokens_in = ?1, tokens_out = ?2,
+                 data = json_set(data, '$.engine_result', json(?3)) WHERE id = ?4",
+                params![usage.0, usage.1, usage.2.to_string(), job],
+            )
+            .db()?;
+            return Ok(());
+        }
+        crate::account::record(c, job, refused_by, usage.2["result"].as_str().unwrap_or(""))
     })?;
     Ok(Output::new(
         json!({"job": job, "code": code, "why": why}),
@@ -168,14 +221,9 @@ pub const SUBAGENT_CUT: &str = "subagent cut off: ";
 /// Runs the engine; returns its exit code (`None` when it was stopped), why
 /// it ended, and its start-up tokens (the first request's input).
 pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
-    let words: Vec<String> = d["words"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|w| w.as_str().map(str::to_string))
-        .collect();
+    let words: Vec<String> = serde_json::from_value(d["words"].clone()).unwrap_or_default();
     let dir = PathBuf::from(d["dir"].as_str().unwrap_or("."));
-    let mut c = crate::proc::command(&words, &dir)?;
+    let mut c = crate::proc::cpu::worker(&words, &dir, &d["cpu"])?;
     for pair in d["env"].as_array().into_iter().flatten() {
         if let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) {
             c.env(k, v);
@@ -188,44 +236,42 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     c.stdin(Stdio::from(brief))
         .stdout(Stdio::from(f))
         .stderr(Stdio::from(g));
+    // The files as they are before the engine can change them.
+    let tokens = crate::meter::limits::Limits::of(d, &dir);
     let prog = words.first().cloned().unwrap_or_default();
+    let mut lease = crate::lease::Lease::take(&dir, &crate::lease::token_of(&c), &log)?;
     let child = c
         .spawn()
         .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
+    crate::jobs::fault("engine_started");
+    lease.child(child.id())?;
     let minute = minute_ms();
     let timeout = Duration::from_millis(d["timeout_min"].as_u64().unwrap_or(150) * minute);
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
     let budget = d["budget"].as_i64().unwrap_or(0);
-    let ceiling = d["ceiling"].as_i64().unwrap_or(0);
-    let ceiling_why = d["ceiling_why"]
-        .as_str()
-        .filter(|w| !w.is_empty())
-        .unwrap_or("three times this project's median first build")
-        .to_string();
-    // A tool call still running (a long pre-gate or test run) writes no
-    // output: it gets `stall_tool_minutes`, not `stall_minutes`.
+    // A tool call or background command still running (a long pre-gate or
+    // test run) writes no output: `stall_tool_minutes`, not `stall_minutes`.
     let tool_stall = Duration::from_millis(d["tool_stall_min"].as_u64().unwrap_or(90) * minute);
     let limits = Limits {
         timeout,
         stall,
         tool_stall: tool_stall.max(stall),
         budget,
-        ceiling,
-        ceiling_why: &ceiling_why,
     };
-    watch(child, &log, &dir, &limits)
+    let r = watch(child, &log, &dir, &limits, tokens);
+    if r.is_ok() {
+        lease.done();
+    }
+    r
 }
 
 /// When the watchdog stops the engine.
 #[derive(Clone, Copy)]
-struct Limits<'a> {
+struct Limits {
     timeout: Duration,
     stall: Duration,
     tool_stall: Duration,
     budget: i64,
-    ceiling: i64,
-    /// Where the ceiling comes from, as the stop reason says it.
-    ceiling_why: &'a str,
 }
 
 fn watch(
@@ -233,14 +279,13 @@ fn watch(
     log: &std::path::Path,
     dir: &std::path::Path,
     l: &Limits,
+    mut tokens: crate::meter::limits::Limits,
 ) -> Result<(Option<i32>, String, Option<i64>)> {
     let Limits {
         timeout,
         stall,
         tool_stall,
         budget,
-        ceiling,
-        ceiling_why,
     } = *l;
     let start = Instant::now();
     let mut size = 0u64;
@@ -267,6 +312,7 @@ fn watch(
             size = now;
             moved = Instant::now();
         }
+        let (silence, running) = quiet(&meter, stall, tool_stall);
         let why = if stop.exists() {
             Some(format!("{OWNER_STOP}stopped from the dashboard"))
         } else if budget > 0 && meter.used * 100 >= budget * 85 {
@@ -274,12 +320,8 @@ fn watch(
                 "budget: stopped at 85% of its token budget ({} of {budget} tokens)",
                 meter.used
             ))
-        } else if ceiling > 0 && meter.total_in >= ceiling {
-            Some(format!(
-                "{CEILING}{} tokens read, over its ceiling of {ceiling} ({ceiling_why}); the rest \
-                 goes to a new session with a tight brief",
-                meter.total_in
-            ))
+        } else if let Some(why) = tokens.over(&meter) {
+            Some(why)
         } else if start.elapsed() > timeout {
             Some(format!(
                 "stopped at the time limit ({} min)",
@@ -289,38 +331,20 @@ fn watch(
             Some(format!(
                 "stopped: the same {tool} call 3 times with the same answer and no commit (no progress)"
             ))
-        } else if moved.elapsed() > quiet(&meter, stall, tool_stall) {
+        } else if moved.elapsed() > silence {
             Some(format!(
-                "stopped: no new output for {} min (no progress{})",
-                quiet(&meter, stall, tool_stall).as_secs() / 60,
-                if meter.open.is_empty() {
-                    ""
-                } else {
-                    ", with a tool call still running"
-                }
+                "stopped: no new output for {} min (no progress{running})",
+                silence.as_millis() / u128::from(minute_ms())
             ))
         } else {
             None
         };
         if let Some(why) = why {
-            kill_tree(&mut child);
+            crate::proc::kill_tree(&mut child);
             return Ok((None, why, meter.boot));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-}
-
-fn kill_tree(child: &mut Child) {
-    if cfg!(windows) {
-        let _ = Command::new("taskkill")
-            .args(["/T", "/F", "/PID", &child.id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// Tokens in (fresh, cache writes and cache reads) and out, and the engine's
@@ -328,16 +352,6 @@ fn kill_tree(child: &mut Child) {
 /// Above this many tokens of context, a rework starts a fresh session
 /// instead of resuming the old one.
 pub const RESUME_MAX_CONTEXT: i64 = 150_000;
-
-/// How a build stopped at its token ceiling says why (see [`watch`]).
-pub const CEILING: &str = "stopped at the token ceiling: ";
-/// What older aiq wrote when only rework had a ceiling.
-const CEILING_OLD: &str = "stopped at the rework ceiling: ";
-
-/// A job's stop reason says it stopped at its ceiling (either wording).
-pub fn at_ceiling(why: &str) -> bool {
-    why.starts_with(CEILING) || why.starts_with(CEILING_OLD)
-}
 
 /// The context a job's session had at its last request: as recorded, else
 /// read from its log, else (a job that died before its first request,
@@ -398,8 +412,7 @@ pub fn last_context(log: &std::path::Path) -> Option<i64> {
 fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     let text = std::fs::read_to_string(log).unwrap_or_default();
     let mut u = usage_of(&text);
-    // Codex's output never names its model: its own session file does
-    // (crate::codex_session), so a job is priced by what really ran.
+    // Codex names its model only in its session file, so price what really ran.
     if u.2["engine"] == "codex"
         && let Some(m) = u.2["session_id"]
             .as_str()
@@ -407,6 +420,7 @@ fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
     {
         u.2["model"] = json!(m);
     }
+    crate::lead::stamp(&mut u.2, &text);
     u
 }
 
@@ -416,8 +430,7 @@ fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
 /// summed; requests after the last `result` (a job stopped by the
 /// watchdog) are added from their own usage, each message id once. Until
 /// 2026-12-14 only the last `result` counted: a first build that read
-/// 4.97M was recorded at 0.44M, and the ceiling, three times that
-/// median, stopped ordinary rework. The engine's result counts its own
+/// 4.97M was recorded at 0.44M. The engine's result counts its own
 /// requests only, not those of the subagents it started (APP-6-10's job
 /// 63: 0.44M recorded, 20.8M read): each subagent request is counted
 /// once, by its message id.
@@ -425,15 +438,10 @@ pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
     if let Some(codex) = crate::codex_log::usage(text) {
         return codex;
     }
-    let keys = [
-        "input_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-        "output_tokens",
-    ];
+    let keys = crate::usage::KEYS;
     let mut sum = [0i64; 4];
     let mut tail = [0i64; 4];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::usage::Requests::default();
     let mut last: Option<Value> = None;
     let mut stretches = 0i64;
     let mut after = false;
@@ -456,16 +464,11 @@ pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
         if v["type"] != "assistant" || v["parent_tool_use_id"].is_string() {
             continue;
         }
-        if v["message"]["model"] == "<synthetic>" {
+        let Some(n) = seen.add(&v).filter(|n| *n != [0; 4]) else {
             continue;
-        }
-        let u = &v["message"]["usage"];
-        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
-        if !u.is_object() || (!id.is_empty() && !seen.insert(id)) {
-            continue;
-        }
-        for (k, t) in keys.iter().zip(tail.iter_mut()) {
-            *t += u[*k].as_i64().unwrap_or(0);
+        };
+        for (n, t) in n.iter().zip(tail.iter_mut()) {
+            *t += n;
         }
         after = true;
     }

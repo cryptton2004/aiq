@@ -198,14 +198,10 @@ fn goal_measures(repo: &Repo, cfg: &Config, window: i64, cur: &Value) -> Result<
         ),
         m(
             "Money per publish",
-            cur["money_per_publish"]
-                .as_f64()
-                .map_or("-".into(), |v| format!("{v:.2}")),
+            crate::money::per_publish(cur),
             "falling",
             None,
-            was["money_per_publish"]
-                .as_f64()
-                .map_or("-".into(), |v| format!("{v:.2}")),
+            crate::money::per_publish(&was),
         ),
         m(
             "Escape rate",
@@ -393,7 +389,7 @@ pub fn wip_warning(cfg: &Config, ov: &Value) -> Result<Option<String>> {
 pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let p = repo.project.as_str();
     let now = now_i64();
-    let (window, _) = crate::views_charts::range(r);
+    let mut wide = now - crate::views_charts::range(p, r, now)?.0;
     let main = crate::publish::main_sha(repo, cfg)?;
     let main_subject = git::subject(&repo.root, &main).unwrap_or_default();
     let run = crate::status::heartbeat(cfg)?;
@@ -422,7 +418,8 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         .db()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .db()?;
-    let workers = cfg.num("workers")?;
+    let cap = crate::project::capacity::of_cfg(repo, cfg)?;
+    let workers = cap.slots;
     let builds = lanes
         .iter()
         .filter(|l| l["kind"] == "build" && l["state"] != "paused")
@@ -439,7 +436,8 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         tile(
             "Builders",
             format!("{builds} / {workers}"),
-            format!("{} jobs of every kind", lanes.len()),
+            cap.limit_text()
+                .unwrap_or_else(|| format!("{} jobs of every kind", lanes.len())),
             "blue",
         ),
         tile(
@@ -496,13 +494,15 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let day = now - DAY;
     let n24 = crate::measures::numbers_between(repo, cfg, day, now)?;
     let slots = crate::measures::idle_hours(p, day)?;
-    let last24 = json!({"money": n24["money"], "money_per_publish": n24["money_per_publish"], "shipped": n24["published"], "median": n24["lead_ms"].as_i64().map(mins),
+    let last24 = json!({"money": n24["money"], "money_complete": n24["money_complete"], "money_per_publish": n24["money_per_publish"], "shipped": n24["published"], "median": n24["lead_ms"].as_i64().map(mins),
         "redone": n24["redone"], "jobs": n24["jobs"],
         "idle_ready_h": (slots.idle_ready * 10.0).round() / 10.0, "idle_none_h": (slots.idle_none * 10.0).round() / 10.0,
         "split": crate::measures::time_split(p, day)?});
-    // The measures window is 7 days or longer: its numbers are computed
-    // once, and are the 7-day numbers too when it is 7 days.
-    let wide = window.max(7 * DAY);
+    // The measures window is 7 days or longer, or all time. Its numbers are
+    // computed once, and are the 7-day numbers too when it is 7 days.
+    if r != "all" {
+        wide = wide.max(7 * DAY);
+    }
     let nw = crate::measures::numbers_between(repo, cfg, now - wide, now)?;
     let n7 = if wide == 7 * DAY {
         nw.clone()
@@ -515,7 +515,7 @@ pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
         json!({"project": p, "range": r, "tiles": tiles, "links": [], "waits": null,
         "measures": goal_measures(repo, cfg, wide, &nw)?, "measures_days": wide / DAY,
         "owner_touches": crate::touches::bridge(p, now - wide, now, nw["published"].as_i64().unwrap_or(0))?,
-        "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r)?, "last24": last24, "dora": n7["dora"],
+        "lanes": lanes, "charts": crate::views_charts::charts(repo, cfg, r, now)?, "last24": last24, "dora": n7["dora"],
         "log": log(p, 0, "", 60)?, "peak": cfg.values.get("peak_hours"), "settings_changed": crate::settings_view::changed(cfg), "paused": paused,
         "stalled": [], "idle": null, "plan_usage": plan,
         "breaker": breaker, "workers": workers}),
@@ -583,13 +583,16 @@ pub fn job(repo: &Repo, id: i64) -> Result<Value> {
         crate::digest::of_log(std::path::Path::new(d["log"].as_str().unwrap_or("")))
     };
     let end = ended.unwrap_or_else(now_i64);
+    let cost = crate::costs::run_cost(repo, id, started)?;
     Ok(
         json!({"job": id, "kind": kind, "issue": issue, "state": state, "attempt": attempt,
         "code": code, "tokens_in": tin, "tokens_out": tout, "session": session,
         "engine": d["engine"], "model": crate::costs::ran_model(&d), "elapsed": mins(end - started),
         "engine_session": d["engine_session"], "reason": d["why"], "log": d["log"],
+        "limits": {"tokens_max": d["ceiling"], "read_before": d["ceiling_from"], "stuck_tokens": d["stuck_tokens"]},
         "boot_tokens": d["boot_tokens"], "digest": digest, "dir": d["dir"],
-        "cost_usd": digest["result"]["cost_usd"], "run_cost_usd": crate::costs::run_cost(repo, id, started)?, "subagent_tokens_in": d["engine_result"]["subagent_tokens"]["in"],
+        "cost_usd": digest["result"]["cost_usd"], "run_cost_usd": cost.known,
+        "run_cost_complete": cost.complete, "run_cost_from": cost.source.map(crate::money::Source::word), "subagent_tokens_in": d["engine_result"]["subagent_tokens"]["in"],
         "steps": crate::digest::steps(std::path::Path::new(d["log"].as_str().unwrap_or("")), 400),
         "stoppable": kind == "build" && (state == "running" || state == "starting")}),
     )

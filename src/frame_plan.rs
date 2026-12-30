@@ -1,14 +1,12 @@
 //! A planner's output (`plan.txt`), read: one `child:` line per issue,
 //! `needs:` lines, or an `answer:` / `owner:` line.
 //!
-//! A child line may end with a review tier: `child: <title> | <outcome> |
-//! <criteria> | review: light`. The planner knows what the child asks:
-//! mechanical work (comment wording, renames, a rule a named check proves)
-//! needs no deep reviewer, judgement does. Reviews of one project's
-//! comment-rule sweeps ran on the deep tier at 2-5M tokens each
-//! (2026-12-13..15). aiq files the tier as the child's ait `reviewer`;
-//! the review still never runs on the builder's own model, and a
-//! high-risk issue still gets its second pass.
+//! A child line may end with named fields, in any order:
+//! `child: <title> | <outcome> | <criteria> | tier: light | risk: high |
+//! review: deep`. The planner knows what the child asks, so it picks the
+//! build tier (ait `agent`), the risk label and the review tier (ait
+//! `reviewer`); a value aiq cannot file is ignored and the default applies.
+//! The review still never runs on the builder's own model.
 
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
@@ -23,6 +21,10 @@ pub struct Child {
     pub criteria: Vec<String>,
     /// The review tier the planner asked for, as written.
     pub review: Option<String>,
+    /// The build tier the planner asked for, as written.
+    pub tier: Option<String>,
+    /// The risk the planner named, as written.
+    pub risk: Option<String>,
 }
 
 /// A planner's output.
@@ -34,11 +36,16 @@ pub struct Plan {
     pub owner: Option<String>,
 }
 
-/// What the planning brief says about review tiers.
-pub const REVIEW_HELP: &str = "A child line may end with `| review: light` when a reviewer \
+/// What the planning brief says about a child line's named fields.
+pub const FIELDS_HELP: &str = "A child line may end with `| review: light` when a reviewer \
     only has to confirm mechanical work (comment wording, renames, moves, a rule a named check \
-    proves), or `| review: deep` when it must judge behaviour or design. Leave it out for the \
-    project's default.";
+    proves), or `| review: deep` when it must judge behaviour or design. It may also carry \
+    `| tier: light|standard|deep` (the model that builds it) and `| risk: low|standard|high` \
+    (low skips the review, high gets a second review pass), in any order after the criteria. Leave a field out for \
+    the project's default.";
+
+/// The named fields a child line may end with.
+const FIELDS: [&str; 3] = ["review", "tier", "risk"];
 
 pub fn parse(text: &str) -> Plan {
     let mut p = Plan::default();
@@ -60,19 +67,32 @@ pub fn parse(text: &str) -> Plan {
                     .filter(|c| !c.is_empty())
                     .map(str::to_string)
                     .collect();
-                // Only the line's last field, and only as `review: <tier>`:
-                // of several, the last wins; other text means none.
-                let review = f.next_back().and_then(|x| {
-                    let (k, v) = x.split_once(':')?;
-                    (k.trim().eq_ignore_ascii_case("review") && !v.trim().is_empty())
-                        .then(|| v.trim().to_string())
-                });
+                // Named fields are read from the line's end back to the first
+                // field that is not one: a repeat counts once (the last
+                // wins), and a named field before other text is not read.
+                let mut named: [Option<String>; 3] = Default::default();
+                for x in f.rev() {
+                    let Some((k, v)) = x.split_once(':') else {
+                        break;
+                    };
+                    let (k, v) = (k.trim(), v.trim());
+                    let Some(n) = FIELDS.iter().position(|n| k.eq_ignore_ascii_case(n)) else {
+                        break;
+                    };
+                    if v.is_empty() {
+                        break;
+                    }
+                    named[n].get_or_insert_with(|| v.to_string());
+                }
+                let [review, tier, risk] = named;
                 if !title.is_empty() && !criteria.is_empty() {
                     p.children.push(Child {
                         title,
                         outcome,
                         criteria,
                         review,
+                        tier,
+                        risk,
                     });
                 }
             }
@@ -103,6 +123,53 @@ pub fn reviewer(cfg: &Config, child: &Child) -> Option<String> {
         return Some(low);
     }
     crate::tiers::is_tier(cfg, t).then(|| t.to_string())
+}
+
+/// The first word of a field's value, lowercased, without trailing
+/// punctuation: `Light / medium.` is `light`.
+fn word(v: &str) -> String {
+    v.split(|c: char| c.is_whitespace() || c == '/')
+        .find(|w| !w.is_empty())
+        .unwrap_or("")
+        .trim_end_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+}
+
+/// The build tier to file as `child`'s ait `agent`: one of the built-in
+/// tiers, else none (the default applies). ait refuses an agent tier it
+/// has not configured, and a refused add drops the whole plan.
+pub fn agent(child: &Child) -> Option<String> {
+    let t = word(child.tier.as_deref()?);
+    ["light", "standard", "deep"]
+        .contains(&t.as_str())
+        .then_some(t)
+}
+
+/// The risk label to file for `child` (`high` or `risk-high` is
+/// `risk-high`), else none. `risk-low` skips the review, as on an issue
+/// labelled by hand.
+pub fn risk(child: &Child) -> Option<String> {
+    let w = word(child.risk.as_deref()?);
+    let w = w.strip_prefix("risk-").unwrap_or(&w);
+    ["low", "standard", "high"]
+        .contains(&w)
+        .then(|| format!("risk-{w}"))
+}
+
+/// The `--labels` words for a child: the tooling words `tag` (as
+/// `tooling::labels_for` gives them) and its risk label, in one list,
+/// since ait keeps only the last `--labels`.
+pub fn labels(tag: &[String], risk: Option<&str>) -> Vec<String> {
+    let mut l: Vec<&str> = tag
+        .iter()
+        .skip_while(|x| *x == "--labels")
+        .map(String::as_str)
+        .collect();
+    l.extend(risk);
+    if l.is_empty() {
+        return Vec::new();
+    }
+    vec!["--labels".into(), l.join(",")]
 }
 
 /// The frame brief (S6): answer a worker's question, or split an issue into
@@ -146,7 +213,7 @@ pub fn brief(repo: &Repo, cfg: &Config, show: &Value, mode: &str, out: &Path) ->
              (`needs: 2 1`: the second needs the first.) {} When only the owner can decide how, \
              write `owner: <the question>` instead. Then stop.\n",
             out.display(),
-            crate::frame_plan::REVIEW_HELP
+            crate::frame_plan::FIELDS_HELP
         ));
     }
     t.push_str(&crate::tooling::brief(cfg, &repo.root));
@@ -192,6 +259,8 @@ mod tests {
         assert_eq!(p.children.len(), 2);
         assert_eq!(p.children[0].criteria, ["a passes", "a is fast"]);
         assert_eq!(p.children[0].review, None);
+        assert_eq!(p.children[0].tier, None);
+        assert_eq!(p.children[0].risk, None);
         assert_eq!(p.needs, [(2, 1)]);
         assert_eq!(
             parse("owner: which map?").owner.as_deref(),
@@ -220,6 +289,67 @@ mod tests {
             None,
         ];
         assert_eq!(r, want.map(|x| x.map(str::to_string)));
+    }
+
+    #[test]
+    fn a_child_line_may_carry_tier_risk_and_review() {
+        let cfg = Config::from_text("").unwrap();
+        let p = parse(
+            "child: A | a | a holds; a is fast | tier: light | risk: risk-high | review: deep",
+        );
+        let c = &p.children[0];
+        assert_eq!(c.criteria, ["a holds", "a is fast"]);
+        assert_eq!(agent(c).as_deref(), Some("light"));
+        assert_eq!(risk(c).as_deref(), Some("risk-high"));
+        assert_eq!(reviewer(&cfg, c).as_deref(), Some("deep"));
+    }
+
+    #[test]
+    fn named_fields_count_in_any_order() {
+        let p = parse("child: A | a | a holds | review: light | Risk: High. | Tier: Deep / medium");
+        let c = &p.children[0];
+        assert_eq!(agent(c).as_deref(), Some("deep"));
+        assert_eq!(risk(c).as_deref(), Some("risk-high"));
+        assert_eq!(c.review.as_deref(), Some("light"));
+    }
+
+    #[test]
+    fn a_line_with_only_review_keeps_the_default_tier_and_no_risk() {
+        let c = &parse("child: A | a | a holds | review: light").children[0];
+        assert_eq!((agent(c), risk(c)), (None, None));
+        assert_eq!(c.review.as_deref(), Some("light"));
+    }
+
+    #[test]
+    fn a_name_that_is_not_a_tier_or_risk_is_ignored() {
+        let cfg = Config::from_text("tier.Quick = claude:haiku").unwrap();
+        let p = parse(
+            "child: A | a | a holds | tier: huge | risk: spicy | review: light
+             child: B | b | b holds | tier: Quick
+             child: C | c | c holds | risk: low
+             child: D | d | d holds | tier: light | tier: deep",
+        );
+        let c = &p.children;
+        // A config-only tier is not one ait can file as an agent.
+        assert_eq!(
+            c.iter().map(agent).collect::<Vec<_>>(),
+            [None, None, None, Some("deep".into())]
+        );
+        assert_eq!(risk(&c[0]), None);
+        assert_eq!(reviewer(&cfg, &c[0]).as_deref(), Some("light"));
+        assert_eq!(risk(&c[2]).as_deref(), Some("risk-low"));
+    }
+
+    #[test]
+    fn the_risk_label_joins_the_tooling_label() {
+        let t = vec!["--labels".to_string(), "tooling".to_string()];
+        assert_eq!(
+            labels(&t, Some("risk-high")),
+            ["--labels", "tooling,risk-high"]
+        );
+        assert_eq!(labels(&[], Some("risk-high")), ["--labels", "risk-high"]);
+        assert_eq!(labels(&t, None), ["--labels", "tooling"]);
+        assert!(labels(&[], None).is_empty());
     }
 
     #[test]

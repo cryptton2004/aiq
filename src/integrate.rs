@@ -31,7 +31,9 @@ use serde_json::{Value, json};
 pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let ait = Ait::new(repo, cfg)?;
     let issues = ait.in_review()?;
-    if issues.is_empty() {
+    batch::next::sweep(repo, &issues)?;
+    crate::stack::sweep(&ait, repo, &issues)?;
+    if issues.is_empty() && !crate::fullrun::wanted(repo, cfg)? {
         return Ok(Vec::new());
     }
     let _gate = queue::file_lock(
@@ -40,8 +42,13 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         "another aiq is integrating in this repository",
     )?;
     let max = cfg.num("batch_max")?.max(1) as usize;
+    let mut rows = jobs::recover(repo, cfg)?;
+    let mut first = crate::fullrun::pass(&ait, repo, cfg)?;
+    if first.is_none() {
+        // What waited for that run lands before the next gate.
+        first = batch::fresh::drain(repo, cfg)?;
+    }
     let queued = reconcile::queued_ids(repo, cfg)?;
-    let mut rows = jobs::recover(repo)?;
     let mut members: Vec<Member> = Vec::new();
     for issue in issues {
         let Some(id) = issue["id"].as_str() else {
@@ -63,6 +70,10 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
             }
         }
     }
+    if let Some(why) = &first {
+        // Main's full run goes before every other gate.
+        rows.extend(members.drain(..).map(|m| waiting(&m.id, "waiting", why)));
+    }
     if !members.is_empty()
         && let Some((why, bug)) =
             crate::mainred::check(&ait, repo, cfg, &crate::publish::main_sha(repo, cfg)?)?
@@ -74,9 +85,10 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         members = fix;
     }
     if !members.is_empty() {
-        match batch::land(&ait, repo, cfg, &members, max) {
+        let ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        match batch::land(&ait, repo, cfg, members, max) {
             Ok(r) => rows.extend(r),
-            Err(e) => rows.extend(members.iter().map(|m| error_row(&m.id, &e))),
+            Err(e) => rows.extend(ids.iter().map(|id| error_row(id, &e))),
         }
     }
     Ok(rows)
@@ -86,7 +98,7 @@ fn error_row(id: &str, e: &crate::error::AiqError) -> Value {
     json!({"issue": id, "state": "error", "reason": e.message, "next": e.next})
 }
 
-enum Prep {
+pub enum Prep {
     Row(Value),
     Ready(Member),
 }
@@ -97,9 +109,14 @@ pub struct Member {
     pub id: String,
     pub auth: Auth,
     pub cited: Vec<String>,
+    /// The unlanded issues it is built on.
+    pub below: Vec<crate::stack::Below>,
+    /// When it was read.
+    pub read: std::time::Instant,
 }
 
-fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
+/// Whether `id` may join a gate now, and its row when not.
+pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) -> Result<Prep> {
     if let Some(merge) = reconcile::merged_on_main(repo, cfg, id)? {
         let r = reconcile::complete(ait, repo, cfg, id, &merge)?;
         crate::outcome::settled(repo, id)?;
@@ -120,6 +137,7 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
     if let Some(r) = missing_review(ait, repo, cfg, id)? {
         return Ok(Prep::Row(r));
     }
+    let read = std::time::Instant::now();
     let auth = match authority(ait, repo, cfg, id)? {
         Err(why) => return Ok(Prep::Row(waiting(id, "waiting", &why))),
         Ok(a) => a,
@@ -127,8 +145,15 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
     if let Some(why) = crate::redgate::env_wait(repo, id, &auth.tip)? {
         return Ok(Prep::Row(waiting(id, "waiting", &why)));
     }
+    if let Some(why) = crate::revert::holds(ait, repo, cfg, id, &auth.tip)? {
+        return Ok(Prep::Row(waiting(id, "waiting", &why)));
+    }
     if let Some(why) = held_reason(repo, &auth.show)? {
         return Ok(Prep::Row(waiting(id, "held", &why)));
+    }
+    let below = crate::stack::below(repo, id, &repo.main_ref(cfg), &auth.tip)?;
+    if let Some(r) = crate::stack::against(ait, repo, cfg, id, &below)? {
+        return Ok(Prep::Row(r));
     }
     let crit = criteria(&auth.show);
     if let Some(why) = proof::criteria_refusal(&crit) {
@@ -165,21 +190,23 @@ fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]) ->
     Ok(Prep::Ready(Member {
         id: id.to_string(),
         cited,
+        below,
         auth,
+        read,
     }))
 }
 
-/// An issue submitted for review with no review child (adding it failed
-/// after the move to in_review) gets its review now.
+/// A submission with no review of its own (adding it failed after the move
+/// to in_review) gets it now.
 fn missing_review(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Value>> {
-    if !ait.reviews(id)?.is_empty() {
+    let reviews = ait.reviews(id)?;
+    let Some(sub) = submitted(repo, &ait.show(id)?)? else {
+        return Ok(None);
+    };
+    if !reviews.is_empty() && !crate::submission::unreviewed(repo, id, &sub, &reviews)? {
         return Ok(None);
     }
-    let show = ait.show(id)?;
-    if proof::submitted(&show).is_none() {
-        return Ok(None);
-    }
-    let rev = crate::launch::add_review(ait, cfg, id, &show)?.0["issue"]["id"].clone();
+    let rev = crate::submission::review(ait, repo, cfg, id, false)?.0["issue"]["id"].clone();
     events::append(
         repo,
         Some(id),
@@ -188,7 +215,7 @@ fn missing_review(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Opti
         json!({"review": rev, "late": true}),
     )?;
     Ok(Some(json!({"issue": id, "state": "waiting", "review": rev,
-        "reason": "it had no review; aiq added one"})))
+        "reason": "this submission had no review; aiq added one"})))
 }
 
 pub fn waiting(id: &str, state: &str, why: &str) -> Value {
@@ -204,8 +231,8 @@ pub struct Auth {
 }
 
 /// The authority of an issue in review: the `submitted <sha>` note of its
-/// claim generation, every review done by a session other than the
-/// submitter's, and the task branch still at that commit (or that commit
+/// claim generation, that submission's own review and every other one done
+/// by a session other than the submitter's, and the task branch still at that commit (or that commit
 /// with only merges of main on top). `Err(reason)` when it does not hold.
 pub fn authority(
     ait: &Ait,
@@ -222,11 +249,16 @@ pub fn authority(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|b| b["code"] != "STATE")
+        // Neither is about landing it: the state is read above, and a limit
+        // on claims holds new work, not finished work.
+        .filter(|b| b["code"] != "STATE" && b["code"] != "WIP_LIMIT")
         .filter_map(|b| b["message"].as_str().map(str::to_string))
         .collect();
     if !blockers.is_empty() {
         return Ok(Err(format!("ait says: {}", blockers.join("; "))));
+    }
+    if crate::refine::checked::open(repo, id)? {
+        return Ok(Err("aiq checks the conflict it resolved".to_string()));
     }
     let Some(sub) = submitted(repo, &show)? else {
         return Ok(Err("no `submitted <sha>` note from its claim".to_string()));
@@ -241,7 +273,13 @@ pub fn authority(
         .filter_map(|r| r["id"].as_str())
         .collect();
     if !open.is_empty() {
-        return Ok(Err(format!("open reviews: {}", open.join(", "))));
+        return Ok(Err(crate::submission::waits_for(repo, id, &sub, &open)?));
+    }
+    if crate::submission::unreviewed(repo, id, &sub, &all)? {
+        return Ok(Err(format!(
+            "no review of its submission {} yet",
+            short(&sub.sha)
+        )));
     }
     let reviews = reconcile::done_reviews(ait, id)?;
     if let Some((r, _)) = reviews.iter().find(|(_, by)| *by == sub.session) {
@@ -269,8 +307,12 @@ pub fn authority(
     }))
 }
 
+/// The criteria of `show` (read with its notes), each with the handoffs
+/// and notes its proof names (`crate::claimed`).
 pub fn criteria(show: &Value) -> Vec<Value> {
-    show["criteria"].as_array().cloned().unwrap_or_default()
+    let mut all = show["criteria"].as_array().cloned().unwrap_or_default();
+    crate::claimed::attach(show, &mut all);
+    all
 }
 
 /// `commit:` keys that are not in `tip`, as `(criterion, text)`.
@@ -300,7 +342,8 @@ pub fn bad_commit_keys(
 
 /// The submitted commit of an issue in review, moved to the merge a refine
 /// job made on top of it when aiq recorded one (kv `refined:<ID>` =
-/// `<submitted> <merge>`); a new submission makes the record stale.
+/// `<submitted> <merge> <the submission's note>`, without the note when an
+/// older aiq wrote it); a new submission makes the record stale.
 pub fn submitted(repo: &Repo, show: &Value) -> Result<Option<proof::Submitted>> {
     let Some(mut s) = proof::submitted(show) else {
         return Ok(None);
@@ -308,8 +351,11 @@ pub fn submitted(repo: &Repo, show: &Value) -> Result<Option<proof::Submitted>> 
     let id = show["issue"]["id"].as_str().unwrap_or("");
     let c = crate::db::open()?;
     if let Some(v) = crate::db::kv_get(&c, &repo.project, &format!("refined:{id}"))?
-        && let Some((from, to)) = v.split_once(' ')
-        && from == s.sha
+        && let [from, to, note @ ..] = v.split(' ').collect::<Vec<_>>().as_slice()
+        && *from == s.sha
+        && note
+            .first()
+            .is_none_or(|n| *n == crate::submission::note(&s))
     {
         s.sha = to.to_string();
     }
@@ -401,78 +447,6 @@ pub fn hold(ait: &Ait, repo: &Repo, id: &str, msg: &str, was_gated: bool) -> Res
     Ok(row)
 }
 
-/// The protected globs: `protected_paths` if set, else aiq's config. In
-/// both cases aiq's config and the referee's own scripts (the gate's and
-/// the holdout's, when they live in the repository, by a relative or an
-/// absolute path) are always added (§16, item 17). Prompts and packs are
-/// not protected.
-pub fn protected_globs(cfg: &Config, root: &std::path::Path) -> Vec<String> {
-    let mut out: Vec<String> = cfg
-        .values
-        .get("protected_paths")
-        .map(|g| {
-            g.split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    // aiq's own config stays protected whatever the list says.
-    if !out
-        .iter()
-        .any(|g| crate::glob::matches(g, "tools/aiq/default.cfg"))
-    {
-        out.push("tools/aiq/*.cfg".to_string());
-    }
-    let mut add = |p: String| {
-        if !out.iter().any(|g| crate::glob::matches(g, &p)) {
-            out.push(p);
-        }
-    };
-    for key in ["gate", "holdout", "recheck"] {
-        if let Some(Ok(p)) = referee_script(cfg, key, root) {
-            add(p);
-        }
-    }
-    out
-}
-
-/// The script the gate (or holdout) runs (`pwsh -File scripts/x.ps1`) or
-/// its program, as a path in the repository: `Ok(path)`, or `Err(path)`
-/// when it is outside the repository (aiq cannot protect it), or `None`
-/// when the command names no file.
-pub fn referee_script(
-    cfg: &Config,
-    key: &str,
-    root: &std::path::Path,
-) -> Option<std::result::Result<String, String>> {
-    let words = crate::proc::split(cfg.values.get(key)?).ok()?;
-    let w = words
-        .iter()
-        .rev()
-        .find(|w| w.contains('/') || w.contains('\\'))?;
-    let norm = |s: &str| s.replace('\\', "/").trim_end_matches('/').to_string();
-    let p = norm(w);
-    if !std::path::Path::new(w).is_absolute() && !p.starts_with('/') {
-        return Some(Ok(p.trim_start_matches("./").to_string()));
-    }
-    let r = norm(&root.to_string_lossy());
-    let inside = p.len() > r.len()
-        && p.as_bytes().get(r.len()) == Some(&b'/')
-        && p.get(..r.len()).is_some_and(|h| {
-            if cfg!(windows) {
-                h.eq_ignore_ascii_case(&r)
-            } else {
-                h == r
-            }
-        });
-    Some(if inside {
-        Ok(p[r.len() + 1..].to_string())
-    } else {
-        Err(w.clone())
-    })
-}
-
 /// Rework is needed: `ready` with the reason, or `blocked ... wake: owner`
 /// on a repeat (design §3). The state is written before the note, so a
 /// failed state change leaves no note to count.
@@ -532,10 +506,20 @@ fn refuse(
         let (s, i) = crate::review_history::review_state(&notes, msg, same, total, rounds);
         let e = crate::review_history::extra_round(&notes, msg, same, total, rounds);
         (s, i, e)
+    } else if cause == "stack" {
+        // What it is built on changed: not its doing.
+        ("ready", false, false)
     } else {
         let (s, i) = proof::rework_state(&notes, cause, msg, &tests, same, total);
         (s, i, false)
     };
+    let tries = cfg.num("gate_tries")? as usize;
+    let reds = proof::counted(&notes)
+        .iter()
+        .filter(|(c, _)| c == "gate-red")
+        .count();
+    let spent = cause == "gate-red" && reds + 1 >= tries && state != "blocked";
+    let state = if spent { "blocked" } else { state };
     // The extra round's words stay only on a refusal that got it.
     let mut full = if extra {
         msg.to_string()
@@ -546,6 +530,12 @@ fn refuse(
         && is_same
     {
         full.push_str(&crate::repeat::block_text(repo, &notes, msg, r, &known)?);
+    }
+    if spent {
+        full.push_str(&format!(
+            "; its {} red gates (gate_tries) are used up",
+            reds + 1
+        ));
     }
     let msg = full.as_str();
     let wake = if state == "blocked" {

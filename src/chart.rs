@@ -6,32 +6,59 @@ use crate::measures::{DAY, HOUR};
 use serde_json::{Value, json};
 
 const MINUTE: i64 = 60_000;
+pub const WEEK: i64 = 7 * DAY;
+/// The first Monday after 1970-01-01, a Thursday: weeks start on Mondays.
+const MONDAY: i64 = 4 * DAY;
 
-/// The bucket for a window of `span` ms: hours up to two days, else UTC
-/// days (one bar per day of a 24 h window would say nothing).
+/// The bucket for a window of `span` ms: hours up to two days (one bar per
+/// day of a 24 h window would say nothing), UTC days up to 120 days, else
+/// weeks.
 pub fn step_for(span: i64) -> i64 {
-    if span <= 2 * DAY { HOUR } else { DAY }
+    if span <= 2 * DAY {
+        HOUR
+    } else if span <= 120 * DAY {
+        DAY
+    } else {
+        WEEK
+    }
 }
 
 /// A finer bucket for frequent samples (machines): 15 minutes for a day,
-/// hours for a week, six hours beyond, so a chart has at most ~170 bars.
+/// hours for a week, six hours for 42 days, days for 170, weeks beyond, so
+/// a chart has at most ~170 bars for its first three years.
 pub fn fine_step_for(span: i64) -> i64 {
     if span <= DAY {
         15 * MINUTE
     } else if span <= 7 * DAY {
         HOUR
-    } else {
+    } else if span <= 42 * DAY {
         6 * HOUR
+    } else if span <= 170 * DAY {
+        DAY
+    } else {
+        WEEK
+    }
+}
+
+/// What a bucket of `step` ms is called.
+pub fn per(step: i64) -> &'static str {
+    if step < DAY {
+        "hour"
+    } else if step < WEEK {
+        "day (UTC)"
+    } else {
+        "week"
     }
 }
 
 /// The bucket edges of `from..to`: the window's own ends, and every
-/// multiple of `step` (UTC-aligned) strictly inside them. The first and
+/// multiple of `step` (UTC-aligned, weeks from Monday) strictly inside them. The first and
 /// last buckets may be partial; none is empty.
 pub fn edges(from: i64, to: i64, step: i64) -> Vec<i64> {
     let mut e = vec![from];
     if step > 0 {
-        let mut t = (from / step + 1) * step;
+        let base = if step == WEEK { MONDAY } else { 0 };
+        let mut t = ((from - base).div_euclid(step) + 1) * step + base;
         while t < to {
             e.push(t);
             t += step;
@@ -127,5 +154,12 @@ mod tests {
         assert_eq!(step_for(7 * DAY), DAY);
         assert_eq!(fine_step_for(DAY), 15 * MINUTE);
         assert!((30 * DAY) / fine_step_for(30 * DAY) <= 170);
+        assert_eq!(step_for(120 * DAY), DAY);
+        assert_eq!(step_for(400 * DAY), WEEK);
+        assert_eq!(fine_step_for(100 * DAY), DAY);
+        assert_eq!(fine_step_for(400 * DAY), WEEK);
+        // 1970-01-05 was a Monday.
+        let e = edges(DAY, 20 * DAY, WEEK);
+        assert_eq!(e, vec![DAY, 4 * DAY, 11 * DAY, 18 * DAY, 20 * DAY]);
     }
 }

@@ -7,7 +7,7 @@ use crate::error::{AiqError, Result};
 
 /// Options that never take a value.
 const BOOL_FLAGS: &[&str] = &[
-    "json", "help", "now", "line", "digest", "check", "rollback", "lan", "cancel",
+    "json", "help", "now", "line", "digest", "check", "rollback", "lan", "cancel", "off",
 ];
 
 /// Options accepted by every command.
@@ -82,6 +82,11 @@ impl Args {
             .rev()
             .find(|(k, _)| k == name)
             .and_then(|(_, v)| v.as_deref())
+    }
+
+    /// Whether the command line asks for JSON (`--json`, before any `--`).
+    pub fn wants_json(raw: &[String]) -> bool {
+        raw.iter().take_while(|a| *a != "--").any(|a| a == "--json")
     }
 
     #[cfg(test)]

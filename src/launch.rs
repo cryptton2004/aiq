@@ -22,7 +22,7 @@ use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
 pub use crate::rework::rework;
-use crate::rework::{choose_session, first_builds, stopped_at_ceiling};
+use crate::rework::{choose_session, stopped_on_tokens};
 use crate::{brief, git, proof, reconcile};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -83,6 +83,21 @@ pub fn launch(
     let session = format!("{prefix}build-{id}");
     let me = ait.as_session(&session);
     let timeout = cfg.num("timeout.build")?;
+    let show = ait.show(id)?;
+    let tier = show["issue"]["agent"].as_str().unwrap_or("standard");
+    let default = match tier {
+        "light" => "claude:haiku",
+        "deep" => "claude:opus",
+        _ => "claude:sonnet",
+    };
+    let pick = cfg.get(&format!("tier.{tier}"), default);
+    let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
+    let clean = clean_room(repo)?;
+    // A tier whose engine is not set fails here, before the claim, so it
+    // holds no claim for hours.
+    let first = template(cfg, engine, tier, clean, false)?.0;
+    let enrolled =
+        crate::lead::before_claim(repo, cfg, id, &show, &with_tools(cfg, "build", &first))?;
     let claim = me.claim(id, timeout.div_ceil(60) + 1)?;
     let generation = claim["claim"]["generation"].to_string();
     let branch = reconcile::task_branch(cfg, id);
@@ -93,28 +108,22 @@ pub fn launch(
         Some(t) => t,
         None => git::commit(&repo.root, &main_ref)?.unwrap_or_default(),
     };
-    let show = ait.show(id)?;
     let parent = match show["issue"]["parent"].as_str() {
         Some(p) => Some(ait.show(p)?),
         None => None,
     };
-    let tier = show["issue"]["agent"].as_str().unwrap_or("standard");
-    let default = match tier {
-        "light" => "claude:haiku",
-        "deep" => "claude:opus",
-        _ => "claude:sonnet",
-    };
-    let pick = cfg.get(&format!("tier.{tier}"), default);
-    let (engine, model) = pick.split_once(':').unwrap_or((pick.as_str(), ""));
-    let clean = clean_room(repo)?;
     // Resume or start fresh, by what a resume would cost: every request of
     // a resume re-reads the whole earlier context (APP-7-05's rework read
     // 430k tokens per request, 12.6M in one job). A fresh session gets the
     // same brief, with the handoff, the exact failure and the branch's diff.
     let choice = match resume.and_then(|r| r.from) {
+        Some(_) if resume.is_some_and(|r| crate::stuck::told(&r.why)) => Some((
+            true,
+            "told in its own session that it stands still".to_string(),
+        )),
         Some(from) => Some(choose_session(
             crate::worker::context_of(from)?,
-            stopped_at_ceiling(from)?,
+            stopped_on_tokens(from)?,
         )),
         None => None,
     };
@@ -151,14 +160,10 @@ pub fn launch(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = pack(repo, cfg, "build", id, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&with_tools(cfg, "build", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", model)
-                .replace("{session}", &engine_session)
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let why = resume.map(|r| r.why.as_str());
+    let tools = with_tools(cfg, "build", &template);
+    let lead = crate::lead::for_build(repo, cfg, enrolled.as_ref(), why, tools)?;
+    let mut words: Vec<String> = crate::lean::fill(&lead.line, model, &engine_session, &pack)?;
     let effort = crate::effort::apply(cfg, tier, &mut words)?;
     let work = match resume {
         Some(r) => crate::rework::work_of(&r.why, r.from)?,
@@ -174,7 +179,9 @@ pub fn launch(
         work: work.as_deref(),
         fresh: resume.is_some() && reused.is_none(),
     };
-    let text = brief::build(repo, cfg, &b)? + &crate::skills::section("build", &pack, &words);
+    let text = brief::build(repo, cfg, &b)?
+        + &lead.section
+        + &crate::skills::section("build", &pack, &words);
     let brief_path = logs.join("brief.md");
     std::fs::write(&brief_path, &text)?;
     let ait_line = ait
@@ -190,25 +197,6 @@ pub fn launch(
         .collect::<Vec<_>>()
         .join(" ");
     let budget = cfg.num("budget.build")?;
-    // Every build, the first one too, stops once it has read three times
-    // the project's median first build (first builds of 200k to 465k
-    // context ran with no limit until 2026-12-12).
-    let first = resume.is_none_or(|r| r.attempt <= 1);
-    let (ceiling, ceiling_why) = if first && !cfg.on("first_build_ceiling") {
-        (0, String::new())
-    } else {
-        let (c, why, known) = crate::rework::ceiling(&first_builds(&repo.project)?);
-        if known {
-            let k = db::open()?;
-            db::kv_set(
-                &k,
-                &repo.project,
-                crate::rework::LAST_CEILING,
-                &c.to_string(),
-            )?;
-        }
-        (c, why)
-    };
     let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
@@ -241,13 +229,15 @@ pub fn launch(
         "resumed_session": reused.is_some(),
         "lane": lane,
         "arm": crate::prompts::arm(cfg, id),
+        "lead": lead.data,
         "stops": resume.map_or(0, |r| r.stops),
         "resume_why": resume.map(|r| r.why.as_str()),
         "work_why": work,
         "resumes": resume.and_then(|r| r.from),
         "session_choice": choice.map(|(resume, why)| json!({"resume": resume && reused.is_some(), "why": why})),
-        "ceiling": ceiling,
-        "ceiling_why": ceiling_why,
+        "ceiling": cfg.num("build_tokens_max")?,
+        "ceiling_from": crate::stuck::read_before(resume, reused.is_some())?,
+        "stuck_tokens": cfg.num("stuck_tokens")?,
         "recheck": crate::recheck::spec(repo, cfg, id, &show)?,
     });
     effort.stamp(&mut data);
@@ -302,7 +292,9 @@ pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
         ],
     )
     .db()?;
-    if let Some(m) = crate::machines::place_job(repo, cfg, job)? {
+    let machine = crate::machines::place_job(repo, cfg, job)?;
+    crate::proc::cpu::stamp(repo, cfg, job, machine.as_deref())?;
+    if let Some(m) = machine {
         let c = db::open()?;
         c.execute(
             "UPDATE jobs SET data = json_set(data, '$.machine', ?1) WHERE id = ?2",
@@ -310,6 +302,9 @@ pub fn spawn(repo: &Repo, cfg: &Config, job: i64, token: &str) -> Result<()> {
         )
         .db()?;
     }
+    // Takes the test's place now, so this tick starts no second one; the
+    // worker asks again and keeps to the answer.
+    let _ = crate::account::admit(job)?;
     Command::new(std::env::current_exe()?)
         .args(["worker", &job.to_string()])
         .env("AIQ_JOB_TOKEN", token)
@@ -457,17 +452,18 @@ pub fn budget_handoff(
         .map(|r| !r.out().trim().is_empty())
         .unwrap_or(false);
     me.call(&[
-            "handoff",
-            id,
-            &format!(
-                "aiq stopped this build at its token budget ({b}). {branch} at {tip}; main at {main}.{}",
-                if dirty {
-                    " Uncommitted changes are in the task folder."
-                } else {
-                    ""
-                }
-            ),
-        ])?;
+        "handoff",
+        id,
+        &format!(
+            "{} ({b}). {branch} at {tip}; main at {main}.{}",
+            crate::claimed::AIQS_OWN,
+            if dirty {
+                " Uncommitted changes are in the task folder."
+            } else {
+                ""
+            }
+        ),
+    ])?;
     Ok(())
 }
 
@@ -514,8 +510,12 @@ pub fn submit_checks(
     if git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg))? {
         return Ok(Err(format!("it exited without a commit on {branch}")));
     }
-    let crit = show["criteria"].as_array().cloned().unwrap_or_default();
-    if let Some(why) = proof::criteria_refusal(&crit) {
+    if let Some(why) = crate::stack::refusal(repo, cfg, id, &tip)? {
+        return Ok(Err(why));
+    }
+    let crit = crate::integrate::criteria(show);
+    let why = proof::criteria_refusal(&crit).or_else(|| crate::claimed::refusal(id, &crit));
+    if let Some(why) = why {
         return Ok(Err(format!(
             "it stopped before its criteria were proven: {why}"
         )));
@@ -559,7 +559,10 @@ pub fn submit_checks(
         let env = [
             ("AIQ_ISSUE", id.to_string()),
             ("AIQ_TIP", tip.clone()),
-            ("GATE_CITED_TESTS", proof::cited_tests(&crit).join(" ")),
+            (
+                "GATE_CITED_TESTS",
+                proof::cited_env(&proof::cited_tests(&crit)),
+            ),
         ];
         if let Some(r) = crate::gate::run(
             repo,

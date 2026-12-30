@@ -15,6 +15,8 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use crate::{git, launch, review};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -22,7 +24,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 const WEEK_MS: i64 = 7 * 24 * 3600 * 1000;
-const LAST: &str = "retro_last";
+pub const LAST: &str = "retro_last";
 
 fn count(c: &rusqlite::Connection, sql: &str, project: &str, since: i64) -> Result<i64> {
     c.query_row(sql, params![project, since], |r| r.get(0)).db()
@@ -59,7 +61,7 @@ fn published(repo: &Repo, since: i64) -> Result<i64> {
 }
 
 /// The digest a retro reads: computed here, in code, never a raw log.
-fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
+fn digest(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<String> {
     let c = db::open()?;
     let p = repo.project.as_str();
     let mut t = String::new();
@@ -107,6 +109,19 @@ fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
         since,
     )?;
     let _ = writeln!(t, "- failed builds by cause: {}", list(&builds));
+    let others = groups(
+        &c,
+        "SELECT kind || ' ' || json_extract(data, '$.fail_cause'), COUNT(*) FROM jobs
+         WHERE project = ?1 AND kind NOT IN ('build', 'gate') AND started >= ?2
+         AND json_extract(data, '$.fail_cause') IS NOT NULL GROUP BY 1 ORDER BY 2 DESC",
+        p,
+        since,
+    )?;
+    let _ = writeln!(
+        t,
+        "- other jobs that ended early, by cause: {}",
+        list(&others)
+    );
     let by_prefix = groups(
         &c,
         "SELECT json_extract(data, '$.cause') || ' in ' || substr(issue, 1, instr(issue, '-') - 1),
@@ -123,12 +138,19 @@ fn digest(ait: &Ait, repo: &Repo, since: i64) -> Result<String> {
     let (gates, red, secs): (i64, i64, i64) = c
         .query_row(
             "SELECT COUNT(*), COALESCE(SUM(result != 'green'), 0), COALESCE(MAX(seconds), 0)
-             FROM gates WHERE project = ?1 AND finished >= ?2",
+             FROM gate_runs WHERE project = ?1 AND finished >= ?2",
             params![p, since],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .db()?;
     let _ = writeln!(t, "- gates: {gates} run, {red} not green, longest {secs} s");
+    for b in crate::health::standing(repo, cfg)? {
+        let _ = writeln!(
+            t,
+            "- broken command: {}",
+            b["reason"].as_str().unwrap_or("")
+        );
+    }
     let blocked = ait.list("blocked")?;
     let _ = writeln!(t, "- blocked now: {}", blocked.len());
     for b in blocked.iter().take(10) {
@@ -159,7 +181,7 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
     let open: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM jobs WHERE project = ?1 AND kind = 'retro'
-             AND state IN ('starting', 'running', 'exited')",
+             AND state IN ('starting', 'running', 'exited', 'refused')",
             params![repo.project],
             |r| r.get(0),
         )
@@ -216,20 +238,18 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "retro", "", &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "retro", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "retro", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, "standard", &mut words)?;
     let out = logs.join("retro.txt");
     let brief_path = logs.join("brief.md");
     std::fs::write(
         &brief_path,
-        brief(repo, cfg, &digest(ait, repo, since)?, &out)
+        brief(repo, cfg, &digest(ait, repo, cfg, since)?, &out)
             + &crate::skills::section("retro", &pack, &words),
     )?;
     let mut data = json!({
@@ -251,6 +271,7 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         "budget": cfg.num("budget.retro")?,
         "engine": engine,
         "model": model,
+        "since": since,
     });
     effort.stamp(&mut data);
     data["prepare"] =
@@ -398,19 +419,13 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                     filed.push(id.to_string());
                 }
             }
-            c.execute(
-                "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-                params![
-                    if filed.is_empty() && aiq.is_empty() {
-                        "failed"
-                    } else {
-                        "ok"
-                    },
-                    now_i64(),
-                    job
-                ],
-            )
-            .db()?;
+            let why = d["why"].as_str().unwrap_or("it proposed nothing");
+            let how = match filed.is_empty() && aiq.is_empty() {
+                false => End::Ok,
+                true if lost => End::Failed(Cause::Machine, "the worker process is gone"),
+                true => End::Failed(crate::failcause::or(why, &d, Cause::Refused), why),
+            };
+            end(job, how)?;
             events::append(
                 repo,
                 None,

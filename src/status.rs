@@ -67,8 +67,12 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             r["bug"].as_str().unwrap_or("a fix")
         );
     }
+    let full_run = crate::fullrun::view(repo, cfg)?;
     let warnings = warnings(repo, cfg, checkout.as_deref());
     let mut t = t_red;
+    if !full_run.is_null() {
+        t.push_str(&format!("{}\n", crate::fullrun::words(&full_run)));
+    }
     for w in &warnings {
         t.push_str(&format!("WARNING: {w}\n"));
     }
@@ -81,6 +85,31 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
     }
     for (_, m) in &alarms {
         t.push_str(&format!("NEEDS YOU: {m}\n"));
+    }
+    let broken_commands = crate::health::standing(repo, cfg)?;
+    for b in &broken_commands {
+        t.push_str(&format!(
+            "NEEDS YOU: {}\n",
+            b["reason"].as_str().unwrap_or("")
+        ));
+    }
+    let missing_skills = crate::skills::missing::standing(repo, cfg)?;
+    for m in &missing_skills {
+        t.push_str(&format!(
+            "NEEDS YOU: {}\n",
+            m["reason"].as_str().unwrap_or("")
+        ));
+    }
+    let stacked: Vec<Value> = crate::stack::standing(repo)?
+        .into_iter()
+        .map(|(id, w)| json!({"issue": id, "waits_for": w["on"], "reason": w["why"]}))
+        .collect();
+    for s in &stacked {
+        t.push_str(&format!(
+            "WAITS: {} {}\n",
+            s["issue"].as_str().unwrap_or(""),
+            s["reason"].as_str().unwrap_or("")
+        ));
     }
     let stalled = if stalls {
         crate::stalls::lines(repo, cfg)
@@ -179,10 +208,16 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
             "run": run,
             "needs_you": alarms.iter().map(|(k, m)| json!({"kind": k, "reason": m}))
                 .chain(idle_alarm.iter().map(|m| json!({"kind": "idle", "reason": m})))
+                .chain(broken_commands.iter().map(|b| json!({"kind": "command", "reason": b["reason"]})))
+                .chain(missing_skills.iter().map(|m| json!({"kind": "skills", "reason": m["reason"]})))
                 .collect::<Vec<_>>(),
             "clean_room": crate::launch::clean_room(repo)?,
             "paused": paused,
             "main_red": main_red,
+            "full_run": full_run,
+            "broken_commands": broken_commands,
+            "missing_skills": missing_skills,
+            "stacked": stacked,
             "stalled": stalled,
             "idle": idle,
             "warnings": warnings,
@@ -197,13 +232,25 @@ pub fn status(repo: &Repo, cfg: &Config, stalls: bool) -> Result<Output> {
 /// checkout (aiq reads its config and runs the gate from there).
 fn warnings(repo: &Repo, cfg: &Config, checkout: Option<&std::path::Path>) -> Vec<String> {
     let mut out = Vec::new();
-    if let Some(Err(p)) = crate::integrate::referee_script(cfg, "gate", &repo.root) {
+    let gate = crate::protected::named(cfg, "gate", &repo.root);
+    // Its program may come from elsewhere (`C:\...\pwsh.exe -File gate.ps1`).
+    let program = cfg
+        .values
+        .get("gate")
+        .and_then(|g| crate::proc::split(g).ok());
+    let program = program.and_then(|w| w.into_iter().next());
+    let script = |p: &&String| gate.inside.is_empty() || Some(*p) != program.as_ref();
+    if let Some(p) = gate.outside.iter().rfind(script) {
         out.push(format!(
             "the gate runs {p}, outside this repository, so aiq cannot protect it from workers; \
              keep it in the repository and name it by a relative path"
         ));
     }
     out.extend(crate::effort::unset(cfg));
+    out.extend(cfg.file_values.keys().filter_map(|k| {
+        let now = crate::settings::retired(k)?;
+        Some(format!("aiq no longer reads {k}: {now}; remove the line"))
+    }));
     if let Ok((words, from)) = crate::ait::resolve(repo, cfg) {
         out.extend(crate::ait_pin::older_warning(repo, &words, from));
     }

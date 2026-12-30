@@ -18,13 +18,14 @@ function niceMax(v) {
 // into even buckets.
 const edgesOf = (ch, n) => ch.edges_ms && ch.edges_ms.length === n + 1 ? ch.edges_ms
   : Array.from({length: n + 1}, (_, i) => ch.from_ms + i * (ch.to_ms - ch.from_ms) / n);
-const dayOf = (ms, utc) => new Date(ms).toLocaleDateString(undefined, Object.assign({day: "numeric", month: "short"}, utc ? {timeZone: "UTC"} : {}));
+const dayOf = (ms, utc) => new Date(ms).toLocaleDateString(undefined, Object.assign({day: "numeric", month: "short"}, new Date(ms).getFullYear() === new Date().getFullYear() ? {} : {year: "numeric"}, utc ? {timeZone: "UTC"} : {}));
 // A clock time with its zone, so the repeated hour of a clock change reads apart.
 const clock = ms => new Date(ms).toLocaleString(undefined, {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "short"});
 // What one bucket covers: a UTC day, or a span of clock time; a partial
 // bucket at either end of the window says so.
 function spanText(a, b, ch, i, n) {
   const part = ch.step_ms && b - a < ch.step_ms;
+  if (ch.utc_days && ch.step_ms > 864e5) return dayOf(a, true) + " to " + dayOf(b - 1, true) + " (UTC)";
   if (ch.utc_days) return dayOf(a, true) + " (UTC)" + (part ? (i === n - 1 ? ", until " + hhmm(b) : ", from " + hhmm(a)) : "");
   return clock(a) + " to " + hhmm(b) + (part && i === n - 1 ? " (so far)" : "");
 }

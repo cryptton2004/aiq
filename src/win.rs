@@ -73,9 +73,9 @@ pub fn processes(need: Need) -> Result<Vec<Proc>, String> {
                 parent: p.parent().map(|q| q.as_u32()),
                 name: p.name().to_string_lossy().into_owned(),
                 cpu_ms: (opened && matches!(need, Need::Cpu)).then(|| p.accumulated_cpu_time()),
-                started: (opened && matches!(need, Need::Cpu)).then(|| p.start_time()),
+                started: (opened && !matches!(need, Need::Names)).then(|| p.start_time()),
                 mb: (opened && matches!(need, Need::Memory) && bytes > 0)
-                    .then(|| bytes as f64 / 1_048_576.0),
+                    .then_some(bytes as f64 / 1_048_576.0),
             }
         })
         .collect())
@@ -90,9 +90,102 @@ pub fn utc_offset_minutes() -> Result<i64, String> {
     Ok(crate::probe::offset_minutes(ticks(&a), ticks(&b)))
 }
 
+/// Turns on escape codes for the console behind stdout or stderr; false
+/// when that stream is no console or an old one that cannot take them.
+/// The setting is the window's, so it also holds for the programs in it.
+pub fn console_escapes(stderr: bool) -> bool {
+    use w::co::{CONSOLE, STD_HANDLE};
+    let which = if stderr {
+        STD_HANDLE::ERROR
+    } else {
+        STD_HANDLE::OUTPUT
+    };
+    let Ok(mut guard) = w::HSTD::GetStdHandle(which) else {
+        return false;
+    };
+    // The guard would close the process's own stdout or stderr.
+    let h = guard.leak();
+    let Ok(mode) = h.GetConsoleMode() else {
+        return false;
+    };
+    let want =
+        mode | CONSOLE::ENABLE_PROCESSED_OUTPUT | CONSOLE::ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+    mode == want || h.SetConsoleMode(want).is_ok()
+}
+
+/// When process `pid` was created, in 100 ns ticks; `None` when there is
+/// no such process, it has ended, or it cannot be read.
+pub fn born(pid: u32) -> Option<u64> {
+    let h = w::HPROCESS::OpenProcess(w::co::PROCESS::QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    times(&h).filter(|t| !t.1).map(|t| t.0)
+}
+
+/// When it was created, and whether it has ended (somebody's open handle
+/// keeps an ended process known).
+fn times(h: &w::HPROCESS) -> Option<(u64, bool)> {
+    let (created, exited, _, _) = h.GetProcessTimes().ok()?;
+    Some((ticks(&created), ticks(&exited) != 0))
+}
+
+/// Ends the process `pid` created at `at`, and those it started, each
+/// through the one handle its creation time was read from, so a pid
+/// another process has by now is never hit. Without that very process
+/// alive, whose children are whose is a guess: nothing is ended. A held
+/// handle keeps its pid from being given away, so a second listing says
+/// whose child each held process really is.
+pub fn stop_tree(pid: u32, at: u64) {
+    let open = |p: u32| {
+        let rights = w::co::PROCESS::QUERY_LIMITED_INFORMATION | w::co::PROCESS::TERMINATE;
+        let h = w::HPROCESS::OpenProcess(rights, false, p).ok()?;
+        let (created, ended) = times(&h)?;
+        (!ended).then_some((h, created))
+    };
+    let Some(root) = open(pid).filter(|(_, created)| *created == at) else {
+        return;
+    };
+    let all = processes(Need::Names).unwrap_or_default();
+    let mut tree = vec![(pid, root)];
+    let mut next = 0;
+    while next < tree.len() {
+        let (parent, since) = (tree[next].0, tree[next].1.1);
+        next += 1;
+        for p in all.iter().filter(|p| p.parent == Some(parent)) {
+            if tree.iter().any(|(known, _)| *known == p.pid) {
+                continue;
+            }
+            // Older than its parent: the parent's pid was another's before.
+            if let Some(c) = open(p.pid).filter(|(_, created)| *created >= since) {
+                tree.push((p.pid, c));
+            }
+        }
+    }
+    let now = processes(Need::Names).unwrap_or_default();
+    let mut ours = vec![pid];
+    for (p, (h, _)) in &tree {
+        let parent = now.iter().find(|n| n.pid == *p).and_then(|n| n.parent);
+        if *p != pid && !parent.is_some_and(|q| ours.contains(&q)) {
+            continue;
+        }
+        ours.push(*p);
+        let _ = h.TerminateProcess(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asking_for_escape_codes_leaves_stdout_open() {
+        use std::io::Write;
+        for stderr in [false, true, false] {
+            let first = console_escapes(stderr);
+            assert_eq!(first, console_escapes(stderr));
+        }
+        // The raw handle, not `println!`, which the test harness captures.
+        assert!(std::io::stdout().write_all(b"\n").is_ok());
+        assert!(std::io::stdout().flush().is_ok());
+    }
 
     fn at(y: u16, mo: u16, d: u16, h: u16, mi: u16) -> u64 {
         let st = w::SYSTEMTIME {

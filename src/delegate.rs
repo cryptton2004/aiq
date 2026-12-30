@@ -197,6 +197,11 @@ pub fn start(
             )));
             continue;
         }
+        // `--now` passes the owner's own holds, not an engine that refuses.
+        if let Some(h) = crate::holds::engine_hold()? {
+            rows.push(queued(h));
+            continue;
+        }
         if let Some(h) = hold.filter(|_| e["now"] != true) {
             rows.push(queued(format!(
                 "{h} (delegate it with --now to start anyway)"

@@ -1,9 +1,10 @@
 //! A reviewer's verdict file, read back (`verdict:`, `summary:`,
-//! `finding:`, `followup:`, `scope:` and `read:` lines, or a refutation's `upheld:` and
+//! `finding:`, `bug:`, `gap:`, `tidy:`, `followup:`, `scope:` and `read:` lines, or a refutation's `upheld:` and
 //! `refuted:` lines and a re-review's `earlier:` lines), and whether a
 //! fail names a concrete finding.
 
 use super::read::path;
+use crate::points::{BUG, GAP, Remark, TIDY};
 use serde_json::Value;
 
 /// A reviewer's verdict.
@@ -17,8 +18,44 @@ pub(super) struct Verdict {
     /// A re-review's word on each earlier finding (`earlier: R1.2 |
     /// holds`): its id and `holds`, `fixed` or `withdrawn`.
     pub(super) earlier: Vec<(String, String)>,
-    /// Points left for later (`followup:` lines): they never fail it.
+    /// The remarks (`bug:`, `gap:`, `tidy:`, `followup:` lines), which
+    /// never fail it.
     pub(super) followups: Vec<String>,
+}
+
+/// A line that says there is nothing to say.
+fn nothing(v: &str) -> bool {
+    let v = v.trim().trim_end_matches('.').to_lowercase();
+    matches!(v.as_str(), "" | "none" | "n/a" | "-")
+}
+
+/// The remarks of a verdict file, readable as a verdict or not. In doubt a
+/// remark is a bug, which reaches the owner: a `followup:`, a `finding:` of
+/// a pass, and a `gap:` with a part missing.
+pub(super) fn remarks(text: &str) -> Vec<Remark> {
+    let lines = || {
+        text.lines()
+            .filter_map(|l| l.split_once(':'))
+            .map(|(k, v)| (k.trim().to_lowercase(), v.trim()))
+    };
+    let pass = lines().any(|(k, v)| k == "verdict" && v.eq_ignore_ascii_case("pass"));
+    lines()
+        .filter(|(_, v)| !nothing(v))
+        .filter_map(|(k, v)| {
+            let class = match k.as_str() {
+                "bug" | "followup" => BUG,
+                "gap" if v.split('|').filter(|p| !nothing(p)).count() >= 3 => GAP,
+                "gap" => BUG,
+                "tidy" => TIDY,
+                "finding" if pass => BUG,
+                _ => return None,
+            };
+            Some(Remark {
+                class,
+                text: v.to_string(),
+            })
+        })
+        .collect()
 }
 
 pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
@@ -42,8 +79,8 @@ pub(super) fn parse(text: &str) -> std::result::Result<Verdict, String> {
                 }
             }
             "summary" => summary = v.to_string(),
-            "finding" if !v.is_empty() => findings.push(v.to_string()),
-            "followup" if !v.is_empty() => followups.push(v.to_string()),
+            "finding" if !nothing(v) => findings.push(v.to_string()),
+            "bug" | "gap" | "tidy" | "followup" if !nothing(v) => followups.push(v.to_string()),
             "scope" if !v.is_empty() && !v.eq_ignore_ascii_case("none") => {
                 findings.push(format!("scope | | {v}"))
             }
@@ -153,6 +190,20 @@ pub(super) fn refuted(text: &str, findings: &Value) -> Verdict {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_remark_in_doubt_reaches_the_owner() {
+        let kinds = |t: &str| remarks(t).iter().map(|r| r.class).collect::<Vec<_>>();
+        assert_eq!(kinds("gap: a.rs:1 | adds tax | no tax\n"), [GAP]);
+        assert_eq!(kinds("gap: a.rs:1 | no tax\nbug: wrong\n"), [BUG, BUG]);
+        assert_eq!(kinds("followup: a.rs:1 | rename\n"), [BUG]);
+        assert_eq!(
+            kinds("finding: tests | a.rs:1 | weak\nverdict: pass\n"),
+            [BUG]
+        );
+        assert!(kinds("finding: tests | a.rs:1 | weak\nverdict: fail\n").is_empty());
+        assert!(kinds("tidy: none.\nbug: N/A\ngap: -\nfollowup:\n").is_empty());
+    }
 
     #[test]
     fn verdicts() {

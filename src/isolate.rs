@@ -39,7 +39,10 @@ pub const REPEATS: i64 = 2;
 /// of their jobs still run.
 pub fn collect_all(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usize)> {
     type Step = fn(&Ait, &Repo, &Config) -> Result<(Vec<Value>, usize)>;
-    let steps: [(&str, Step); 7] = [
+    let steps: [(&str, Step); 8] = [
+        ("review-drop", |a, r, c| {
+            Ok((crate::submission::sweep(a, r, c)?, 0))
+        }),
         ("verify", crate::review::collect),
         ("ideas", |a, r, c| {
             Ok((crate::guard::cap_ideas(a, r, c)?, 0))
@@ -72,13 +75,16 @@ pub fn collect_all(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, 
 /// recount of older jobs' tokens, a few per tick: each one a [`step`].
 pub fn sweeps(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     type Sweep = fn(&Ait, &Repo, &Config) -> Result<Vec<Value>>;
-    let all: [(&str, Sweep); 6] = [
+    let all: [(&str, Sweep); 9] = [
         // First: an unfit job's claim is still its own here.
         ("unfit", |a, r, _| crate::context::sweep(a, r)),
+        ("account", |a, r, _| crate::account::back::sweep(a, r)),
         ("claims", crate::claims::sweep),
         ("orphan-claims", crate::claims::sweep_orphans),
         ("stale-claims", crate::claims::sweep_stale),
         ("leftovers", crate::leftovers::sweep),
+        ("bases", crate::own::sweep),
+        ("gaps", crate::points::gaps::sweep),
         ("recount", |_, r, _| {
             crate::recount::pass(&r.project).map(|()| Vec::new())
         }),
@@ -107,7 +113,7 @@ pub fn sweep_due(repo: &Repo, cfg: &Config) -> Result<bool> {
     let open: i64 = c
         .query_row(
             "SELECT COUNT(*) FROM jobs WHERE project = ?1
-             AND state IN ('starting', 'running', 'exited', 'paused', 'unfit')",
+             AND state IN ('starting', 'running', 'exited', 'paused', 'unfit', 'refused')",
             params![repo.project],
             |r| r.get(0),
         )

@@ -1,4 +1,4 @@
-//! S4: up to three reviewed issues land in one gate; a red batch is split,
+//! S4: several reviewed issues land in one gate; a red batch is split,
 //! and only the issue that is red alone is charged; the gate canary.
 
 use crate::common::{self, T};

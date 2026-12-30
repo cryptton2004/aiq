@@ -71,7 +71,10 @@ pub fn exe() -> Option<PathBuf> {
         Ok(()) => Some(exe),
         Err(e) => {
             let _ = db::kv_set(&c, "*", "ait_fetch_failed", &now_i64().to_string());
-            eprintln!("aiq: could not fetch ait {}: {}", tag(), e.message);
+            crate::console::say(
+                crate::console::Tone::Bad,
+                &format!("aiq: could not fetch ait {}: {}", tag(), e.message),
+            );
             None
         }
     }

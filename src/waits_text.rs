@@ -207,6 +207,10 @@ pub fn blocked(repo: &Repo, cfg: &Config, id: &str, ask: &str) -> Result<Value> 
             format!("The build of {id} stopped twice"),
         ),
         (
+            "build stopped 4 times:",
+            format!("The build of {id} stopped 4 times, for different reasons"),
+        ),
+        (
             "review stopped twice:",
             format!("The review of {id} stopped twice"),
         ),
@@ -267,6 +271,7 @@ pub fn alarm(repo: &Repo, kind: &str, msg: &str) -> Result<Value> {
     let headline = match kind {
         "canary" => "The gate canary raised an alarm",
         "config" => "aiq run cannot read its config",
+        "account" => "The engine refuses your account, so no job starts",
         "gate" => "The gate keeps failing on the machine, not the change",
         _ => "A job started over its start-up budget",
     };

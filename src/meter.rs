@@ -7,6 +7,9 @@
 //! poll that never ends is still caught by the stall, budget and time
 //! limits.
 
+pub mod limits;
+
+use crate::usage::{Requests, read_in};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,7 +27,7 @@ pub struct Meter {
     pub total_in: i64,
     /// Output tokens so far, each request counted once.
     pub total_out: i64,
-    pub seen: std::collections::HashSet<String>,
+    pub seen: Requests,
     /// The worker's folder, whose HEAD marks progress.
     pub dir: PathBuf,
     pub head: String,
@@ -38,6 +41,10 @@ pub struct Meter {
     pub looped: Option<String>,
     /// Tool calls started and not yet answered (their `tool_use` ids).
     pub open: std::collections::HashSet<String>,
+    /// Whether commands or subagents the session left in the background
+    /// still run, by the engine's last list of them. Their tool calls are
+    /// answered at once, so `open` does not hold them.
+    pub background: bool,
 }
 
 impl Meter {
@@ -73,6 +80,15 @@ impl Meter {
                 }
                 continue;
             }
+            // The engine lists all of them again at every start and end, so
+            // each list replaces the one before. An unreadable list changes
+            // nothing: the time limits still end the wait.
+            if v["type"] == "system"
+                && v["subtype"] == "background_tasks_changed"
+                && let Some(tasks) = v["tasks"].as_array()
+            {
+                self.background = !tasks.is_empty();
+            }
             if v["type"] == "user" {
                 for t in v["message"]["content"].as_array().into_iter().flatten() {
                     if let Some(id) = t["tool_use_id"].as_str() {
@@ -85,33 +101,16 @@ impl Meter {
                 continue;
             }
             self.tools(&v);
-            if v["message"]["model"] == "<synthetic>" {
+            let Some(n) = self.seen.add(&v) else {
                 continue;
-            }
-            let u = if v["message"]["usage"].is_object() {
-                &v["message"]["usage"]
-            } else {
-                &v["usage"]
             };
-            if !u.is_object() {
-                continue;
-            }
-            let n = |k: &str| u[k].as_i64().unwrap_or(0);
+            let read = read_in(&n);
             if self.boot.is_none() {
-                self.boot = Some(
-                    n("input_tokens")
-                        + n("cache_creation_input_tokens")
-                        + n("cache_read_input_tokens"),
-                );
+                self.boot = Some(read);
             }
-            self.used += n("input_tokens") + n("cache_creation_input_tokens") + n("output_tokens");
-            let id = v["message"]["id"].as_str().unwrap_or("").to_string();
-            if id.is_empty() || self.seen.insert(id) {
-                self.total_in += n("input_tokens")
-                    + n("cache_creation_input_tokens")
-                    + n("cache_read_input_tokens");
-                self.total_out += n("output_tokens");
-            }
+            self.used += n[0] + n[1] + n[3];
+            self.total_in += read;
+            self.total_out += n[3];
         }
         self.read += end + 1;
     }
@@ -159,12 +158,15 @@ impl Meter {
     }
 }
 
-/// How long the log may stay quiet: longer while a tool call runs.
-pub fn quiet(meter: &Meter, stall: Duration, tool_stall: Duration) -> Duration {
-    if meter.open.is_empty() {
-        stall
+/// How long the log may stay quiet, and what still runs, as the stop reason
+/// says it: longer while a tool call or background work runs.
+pub fn quiet(meter: &Meter, stall: Duration, tool_stall: Duration) -> (Duration, &'static str) {
+    if !meter.open.is_empty() {
+        (tool_stall, ", with a tool call still running")
+    } else if meter.background {
+        (tool_stall, ", with background work still running")
     } else {
-        tool_stall
+        (stall, "")
     }
 }
 
@@ -189,12 +191,12 @@ mod tests {
             ..Meter::default()
         };
         m.feed(&log);
-        assert_eq!(quiet(&m, stall, tool), tool);
+        assert_eq!(quiet(&m, stall, tool).0, tool);
         let answer = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}"#;
         std::fs::write(&log, format!("{call}\n{answer}\n")).unwrap();
         m.feed(&log);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(quiet(&m, stall, tool), stall);
+        assert_eq!(quiet(&m, stall, tool).0, stall);
     }
 
     #[test]
@@ -209,12 +211,43 @@ mod tests {
         let (stall, tool) = (Duration::from_secs(20), Duration::from_secs(90));
         let mut m = Meter::default();
         m.feed(&log);
-        assert_eq!(quiet(&m, stall, tool), tool);
+        assert_eq!(quiet(&m, stall, tool).0, tool);
         let done = r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","exit_code":0,"status":"completed"}}"#;
         std::fs::write(&log, format!("{start}\n{done}\n")).unwrap();
         m.feed(&log);
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(quiet(&m, stall, tool), stall);
+        assert_eq!(quiet(&m, stall, tool).0, stall);
+    }
+
+    #[test]
+    fn background_work_gets_the_longer_quiet_time_until_the_last_one_ends() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/tmp")
+            .join(format!("aiq-quiet-background-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("engine.log");
+        let list = |tasks: &str| {
+            format!(r#"{{"type":"system","subtype":"background_tasks_changed","tasks":{tasks}}}"#)
+                + "\n"
+        };
+        let (stall, tool) = (Duration::from_secs(20), Duration::from_secs(90));
+        let mut m = Meter::default();
+        let mut text = String::new();
+        let mut after = |more: &str| {
+            text.push_str(more);
+            std::fs::write(&log, &text).unwrap();
+            m.feed(&log);
+            quiet(&m, stall, tool).0
+        };
+        assert_eq!(after(&list(r#"[{"task_id":"a"},{"task_id":"b"}]"#)), tool);
+        assert_eq!(after(&list(r#"[{"task_id":"b"}]"#)), tool);
+        assert_eq!(after(&list(r#""unreadable""#)), tool);
+        // The last list arrives in two writes.
+        let none = list("[]");
+        let (first, rest) = none.split_at(40);
+        assert_eq!(after(first), tool);
+        assert_eq!(after(rest), stall);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -236,6 +269,7 @@ mod tests {
         m.feed(&log);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(m.total_in, 400_000);
+        assert_eq!(m.used, 30, "the budget counts a request once too");
     }
 
     #[test]

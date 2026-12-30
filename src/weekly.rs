@@ -213,7 +213,7 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
         .collect();
     let idx = |t: i64| {
         ((t - first) >= 0)
-            .then(|| ((t - first) / WEEK) as usize)
+            .then_some(((t - first) / WEEK) as usize)
             .filter(|i| *i < weeks.len())
     };
     let started = first_event(p)?;
@@ -246,16 +246,12 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
         }
     }
     let mut tokens = vec![0i64; n];
-    let mut money = vec![0f64; n];
-    let mut priced = vec![false; n];
+    let mut money = vec![crate::money::Sum::default(); n];
     let prices = crate::telemetry::prices()?;
     for j in measures::jobs(p, first)? {
         let Some(i) = idx(j.started) else { continue };
         tokens[i] += j.new_tokens();
-        if let Some(m) = crate::costs::money(&prices, &j) {
-            money[i] += m;
-            priced[i] = true;
-        }
+        money[i].add(&crate::costs::cost_of(&prices, &j), &j);
     }
     let mut bad = vec![0i64; n];
     for (at, _, _) in measures::events(p, "main", "red", first)? {
@@ -286,7 +282,7 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
                 .map(|m| round(m as f64 / HOUR as f64)),
             "tokens_m" => per_pub(i, tokens[i] as f64 / 1e6),
             // A week with no job priced is not measured, never $0.
-            "money" => per_pub(i, money[i]).filter(|_| priced[i]),
+            "money" => money[i].amount().and_then(|m| per_pub(i, m)),
             "first_pass" => per_pub(i, clean[i] as f64 * 100.0),
             "escape" => per_pub(i, bad[i].min(count_pub[i]) as f64 * 100.0),
             "owner" => per_pub(i, owner[i] as f64 * 10.0),
@@ -304,6 +300,8 @@ pub fn weeks(repo: &Repo, cfg: &Config, count: i64) -> Result<Value> {
             .collect();
         let note = if points.iter().all(Option::is_none) {
             unmeasured(key).unwrap_or("no week measured yet")
+        } else if *key == "money" && money.iter().any(|m| !m.complete()) {
+            "a week with jobs of unknown cost shows only what is known, so it is no saving"
         } else {
             ""
         };

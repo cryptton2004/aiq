@@ -57,6 +57,17 @@ pub(super) fn next_round(data: &Value, unread: &[String], proved: &[String]) -> 
 }
 
 impl Carry {
+    /// The same round again: the job of `data` never ran.
+    pub(super) fn again(data: &Value) -> Carry {
+        let at = |k: &str| data[k].as_str().unwrap_or("").to_string();
+        Carry {
+            supply: strs(&data["supply_asked"]),
+            supplied_before: strs(&data["supplied_before"]),
+            done: strs(&data["read_before"]),
+            change: (at("base"), at("tip")),
+        }
+    }
+
     /// What a review restarted after a stop keeps from the job `data`: the
     /// files every round so far was asked to supply (so the restart's
     /// rounds still end) and the files passing rounds proved read. Nothing
@@ -194,5 +205,25 @@ mod tests {
         // A diff git could not show never fits; alone, it says so.
         let why = within(1, &names(&["x"]), &[None], 850_000).unwrap_err();
         assert!(why.contains("could not measure"), "{why}");
+    }
+
+    #[test]
+    fn an_oversized_fallback_is_never_launched() {
+        // A 380 KB brief and two unread diffs of 1.4 MB each against a 1M
+        // context (2026-12-15's brief came to 2.8 MB): not one fits, so no
+        // round starts, and the reason names the cause.
+        let files = names(&["a.cs", "b.cs"]);
+        let why = within(379_619, &files, &[Some(1_400_000); 2], 850_000).unwrap_err();
+        assert!(
+            why.starts_with("the brief with the unread files' diff (3.2 MB, about 1589810 tokens)"),
+            "{why}"
+        );
+        assert!(why.contains("does not fit the reviewer's context"), "{why}");
+        // Some fit: only those are supplied, in order, past one too big.
+        let files = names(&["a.cs", "big.cs", "c.cs"]);
+        let sizes = [Some(200_000), Some(2_000_000), Some(100_000)];
+        let got = within(379_619, &files, &sizes, 850_000).unwrap();
+        assert_eq!(got, ["a.cs", "c.cs"]);
+        assert_eq!(within(1, &files, &[Some(1); 3], 850_000).unwrap(), files);
     }
 }

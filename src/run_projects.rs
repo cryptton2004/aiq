@@ -117,7 +117,9 @@ fn serve(sh: &Shared<'_>, served: &Served, first: Config, watched: bool) -> bool
         let mut gate: Option<ScopedJoinHandle<'_, ()>> = None;
         loop {
             n += 1;
-            if n > 1 {
+            if n == 1 {
+                crate::config_alarm::fit(repo, &cfg);
+            } else {
                 crate::tick::refresh(repo, &mut cfg, sh.explicit);
                 if let Ok(mut m) = served.live.lock() {
                     *m = cfg.clone();
@@ -235,7 +237,10 @@ pub fn discover<'scope, 'env>(
                 }
                 Err(e) if !said.contains(&p.name) => {
                     said.push(p.name.clone());
-                    eprintln!("aiq run: cannot serve {} yet: {}", p.name, e.message);
+                    crate::console::say(
+                        crate::console::Tone::Bad,
+                        &format!("aiq run: cannot serve {} yet: {}", p.name, e.message),
+                    );
                 }
                 Err(_) => {}
             }
