@@ -211,4 +211,24 @@ mod tests {
         assert!(matches!(look(&l, "absent", "lint"), Look::Gone));
         assert_eq!(parse(b"error: unknown command"), None);
     }
+
+    /// The listing Claude Code 2 prints on Windows, shortened. A built-in
+    /// plugin has no folder, and must not make the rest unreadable.
+    #[test]
+    fn a_windows_listing_with_built_in_plugins_is_read() {
+        let l = parse(
+            br#"[
+              {"id": "demo@synced", "version": "1.2.1", "scope": "synced", "enabled": true,
+               "installPath": "C:\\Users\\me\\.claude\\plugins\\synced\\a_b\\demo~g2"},
+              {"id": "quiet@synced", "version": "0.2.2", "scope": "synced", "enabled": false,
+               "installPath": "C:\\Users\\me\\.claude\\plugins\\synced\\a_b\\quiet~g2"},
+              {"id": "tips@builtin", "version": "unknown", "scope": "user", "enabled": true,
+               "displayName": "Tips", "defaultEnabled": true}
+            ]"#,
+        )
+        .unwrap();
+        let seen: Vec<_> = l.iter().map(|p| (p.name.as_str(), p.enabled)).collect();
+        assert_eq!(seen, [("demo", true), ("quiet", false)]);
+        assert!(l[0].path.to_string_lossy().ends_with("demo~g2"));
+    }
 }
