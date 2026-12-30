@@ -61,6 +61,7 @@ mod frame;
 mod frame_plan;
 mod fullrun;
 mod gate;
+mod gate_past;
 mod gate_steps;
 mod gate_times;
 mod gate_trend;

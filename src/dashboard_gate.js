@@ -89,11 +89,11 @@ function gateOne(d) {
   const tiles = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-top:12px">${tile("Gate", mmss(run.gate_seconds), more > 0 ? mmss(more) + " more for a rerun or the holdout" : run.machine ? "on " + run.machine : run.result)}
 ${tile("Waited before it", run.waited_ms == null ? "-" : mmss(run.waited_ms / 1000), run.waited_ms == null ? "not recorded" : "for free memory")}
 ${budget && run.result === "green" ? tile(run.gate_seconds > budget ? "Over the budget" : "Left of the budget", mmss(Math.abs(run.gate_seconds - budget)), "budget " + mmss(budget)) : ""}
-${next && run.steps_exact ? tile("Next to finish", mmss(next.end), next.name) : ""}</div>`;
+${next ? tile("Next to finish", mmss(next.end), next.name) : ""}</div>`;
   const head = `<div class="ph"><h2>One gate run</h2>${pick}</div>`;
   const say = t => `<p style="margin:0;color:#C9D1D9;line-height:1.5">${esc(t)}</p>`;
-  if (!run.steps_exact) {
-    return head + say("The times in this gate's output do not match when its lines arrived, so aiq does not draw them. The steps as the gate printed them:") + tiles
+  if (run.steps_placed === "none") {
+    return head + say("This gate names a step twice, names too many, or leaves out a step's time, so its steps cannot be drawn. What it printed:") + tiles
       + `<div style="margin-top:12px;font-size:13px">${run.steps.slice().sort((a, b) => b.seconds - a.seconds).map(s => `<div class="line" style="grid-template-columns:minmax(0,1fr) auto"><span>${esc(s.name)}${s.ok ? "" : " (failed)"}</span><span class="mono">${mmss(s.seconds)}</span></div>`).join("")}</div>`;
   }
   const shown = g.all.filter(s => s.seconds >= Math.min(60, g.wall / 50) || g.chain.has(s.name) || s.open || !s.ok).sort((a, b) => g.chain.has(b.name) - g.chain.has(a.name) || a.start - b.start || b.seconds - a.seconds);
@@ -102,11 +102,13 @@ ${next && run.steps_exact ? tile("Next to finish", mmss(next.end), next.name) : 
     : `This gate stopped with ${run.steps_open.length === 1 ? "1 step" : run.steps_open.length + " steps"} still running, so it has no last step.`) + tiles
     + legend([g.chain.size ? swatch(G.hot, "the last to finish, and what ended before it") : "", swatch(G.bar, g.chain.size ? "other steps" : "steps"), "<span>An arrow means \"started after that one ended\": it needed it, or waited for a free slot</span>"])
     + gateFlow(g, shown) + gateTimeline(g, shown, budget)
-    + `<p class="sub" style="margin:10px 0 0">${budget ? "Dashed line: the " + mmss(budget) + " budget. " : ""}${small.length ? "Not drawn, too short: " + esc(small.map(s => s.name + " " + mmss(s.seconds)).join(", ")) + "." : ""}</p>`;
+    + `<p class="sub" style="margin:10px 0 0">${run.steps_placed === "order" ? "aiq did not see this gate's lines as they came, so the starts are worked out from their order and the times the gate printed: they can be a few minutes off. " : ""}${budget ? "Dashed line: the " + mmss(budget) + " budget. " : ""}${small.length ? "Not drawn, too short: " + esc(small.map(s => s.name + " " + mmss(s.seconds)).join(", ")) + "." : ""}</p>`;
 }
 
-function gateTrend(t) {
-  if (!t.runs) return "";
+function gateTrend(d) {
+  if (!d.runs.length) return "";
+  const t = d.trend, title = "<h2>Which step got slower, and since when</h2>";
+  if (!t.runs) return `<section class="panel" aria-label="Which step got slower"><div class="ph">${title}</div><p class="sub" style="margin:0;line-height:1.5">Nothing to compare yet: this needs ${t.need} green gates that ran every test, with no step cut short and no rerun. There are none in the last 14 days.</p></section>`;
   const lines = t.lines, pts = lines.flatMap(l => l.points), x0 = Math.min(...pts.map(p => p[0])), x1 = Math.max(...pts.map(p => p[0]));
   const top = niceMax(Math.max(1, ...pts.map(p => p[1] / 60))), X = m => 40 + (m - x0) / ((x1 - x0) || 1) * 948, Y = s => 214 - s / 60 / top * 190;
   const firsts = t.steps.filter(s => s.first && lines.some(l => l.step === s.step));
@@ -117,8 +119,8 @@ ${firsts.map(s => `<line x1="${X(s.first.at_ms)}" x2="${X(s.first.at_ms)}" y1="1
 ${lines.map((l, i) => `<path d="${l.points.map((p, j) => (j ? "L" : "M") + X(p[0]).toFixed(1) + " " + Y(p[1]).toFixed(1)).join("")}" fill="none" stroke="${G.lines[i]}" stroke-width="2" stroke-linejoin="round"/>${l.points.map(p => `<circle cx="${X(p[0]).toFixed(1)}" cy="${Y(p[1]).toFixed(1)}" r="7" fill="${G.lines[i]}" fill-opacity="0"><title>${esc(l.step + " " + mmss(p[1]) + ", " + when(p[0]) + ", " + issuesOf(p[2]))}</title></circle>`).join("")}`).join("")}</svg></div>` : "";
   const th = (n, r) => `<th style="text-align:${r ? "right" : "left"};color:#9AA6B2;font-weight:600;padding:6px 8px;border-bottom:1px solid #2A313C">${n}</th>`;
   const td = (v, r, c) => `<td style="text-align:${r ? "right" : "left"};padding:6px 8px;border-bottom:1px solid #222934;color:${c || "#C9D1D9"}">${v}</td>`;
-  return `<section class="panel" aria-label="Which step got slower"><div class="ph"><h2>Which step got slower, and since when</h2><span class="sub">${t.runs} full green gate(s) in 14 days${t.machine ? " on " + esc(t.machine) : ""}</span></div>
-<p class="sub" style="margin:0;line-height:1.5">A step is marked when its last 5 gates took at least 2 minutes and a quarter longer than the 7 days before, and it grew clearly more than the other steps. The gate named is where it was first seen, which does not say who caused it. Gates with a step cut short, a rerun or unclear times are left out.</p>${chart}
+  return `<section class="panel" aria-label="Which step got slower"><div class="ph">${title}<span class="sub">${t.runs} full green gate(s) in 14 days${t.machine ? " on " + esc(t.machine) : ""}</span></div>
+<p class="sub" style="margin:0;line-height:1.5">A step is marked when its last 5 gates took at least 2 minutes and a quarter longer than the 7 days before, and it grew clearly more than the other steps. The gate named is where it was first seen, which does not say who caused it. Gates with a step cut short or a rerun are left out.${t.runs < t.need ? ` It needs ${t.need} gates to compare; there are ${t.runs} so far.` : ""}</p>${chart}
 <div style="overflow-x:auto;margin-top:10px"><table style="width:100%;min-width:620px;border-collapse:collapse;font-size:13px"><thead><tr>${th("Step")}${th("Week before", 1)}${th("Last 5 gates", 1)}${th("Change", 1)}${th("Finished last", 1)}${th("First gate at the new level")}</tr></thead><tbody>
 ${t.steps.map(s => `<tr>${td(esc(s.step))}${td(s.before == null ? "too few" : mmss(s.before), 1)}${td(mmss(s.now), 1)}${td(s.before == null ? "-" : (Math.abs(s.now - s.before) < 0.5 ? "" : s.now < s.before ? "-" : "+") + mmss(Math.abs(s.now - s.before)) + (s.slower ? " slower" : ""), 1, s.slower ? "#ff9d73" : "")}${td(s.last_to_finish + " of " + t.runs, 1)}${td(s.first ? esc(when(s.first.at_ms) + ": " + issuesOf(s.first.members)) : "")}</tr>`).join("")}</tbody></table></div></section>`;
 }
@@ -135,7 +137,7 @@ ${rows.map(r => `<span>${esc(dayOf(r.day_ms, true))}${r.partial ? " (part)" : ""
 function gateSteps(d) {
   gateData = d;
   const one = d.runs.length ? gateOne(d) : `<div class="ph"><h2>One gate run</h2></div><p class="sub" style="margin:0;line-height:1.5">No gate has recorded its steps yet. aiq records them when the gate prints a line <span class="mono">start &lt;step&gt;</span> as a step begins and <span class="mono">ok &lt;step&gt; (m:ss)</span> or <span class="mono">FAIL &lt;step&gt; (m:ss)</span> as it ends.</p>`;
-  return `<section class="panel" id="gate-one" aria-label="One gate run">${one}</section>${gateTrend(d.trend)}${gateDays(d.days)}`;
+  return `<section class="panel" id="gate-one" aria-label="One gate run">${one}</section>${gateTrend(d)}${gateDays(d.days)}`;
 }
 document.addEventListener("change", e => {
   if (e.target.id !== "gate-run" || !gateData) return;

@@ -2790,21 +2790,29 @@ and nothing here changes a verdict or who is charged.
 - The `gate` event keeps `steps` (in the order they finished: `name`,
   `start` and `seconds` in seconds, `ok`, `after`: the step that had ended
   last when it started), `steps_open` (started, never ended: cut short),
-  `steps_exact` (every printed time matches when its lines arrived, within
-  3 seconds or 5%) and `gate_seconds` (the gate command alone, without a
+  `steps_placed` (where the starts come from: `measured`, when every line
+  arrived within 3 seconds or 3% of the gate's time of what the step
+  printed; else `order`, each step from the end of the one it came after;
+  `none` when a step is named twice, over 60 steps are named, or a time that is
+  needed is missing), `steps_exact` (true when `measured`) and `gate_seconds` (the gate command alone, without a
   rerun or holdout).
 - **One gate run** on the Gate page shows any of the last 20 runs with
   steps, as a flow and as a timeline, with the last step to finish and what
   ended before it marked. An arrow means "started after that one ended":
-  it needed it, or waited for a free slot. Times that are not exact are
-  listed, not drawn, and a run with a step cut short has no last step.
+  it needed it, or waited for a free slot. Every run is
+  drawn, unless its steps are placed `none`: those are listed. A run placed
+  by `order` says so. A run with a step cut short has no last step.
+- Gates of the last 14 days from before aiq timed steps are read once from
+  their `gate.log`, placed by `order`, and kept, at most 2 seconds of
+  reading per page load or `aiq stats`. Gates with a rerun, and gates whose
+  log is gone, stay without steps.
 - **Which step got slower** compares each step's median in the last 5 gates
   with the 7 days before them (at least 7 gates). It is marked slower at 2
   minutes and 25% more, when it also grew 25% more than the other steps did
   (a busy PC slows them all). The last 5 gates are the same ones for every
   step, and a step needs a time in at least 3 of them. `first` is the first gate at the new level:
   where it was first seen, not who caused it. Only green gates of every
-  test, with exact times, no step cut short, no rerun, and on the PC of the
+  test, with steps not placed `none`, no step cut short, no rerun, and on the PC of the
   newest such gate, are compared.
 - **What the gate cost per day** adds the minutes gates waited for memory to
   their passed and red minutes, per issue landed.
@@ -3220,6 +3228,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/views_gate.rs` | the Gate page |
 | `src/gate_times.rs` | gate time per day, ship, issue and test |
 | `src/gate_steps.rs` | timing a gate's steps from its output while it runs |
+| `src/gate_past.rs` | the steps of gates from before aiq timed them, read once from their logs |
 | `src/gate_trend.rs` | the runs the Gate page draws, and which step got slower |
 | `src/views_waits.rs` | Waits on me: the owner's decisions |
 | `src/limits.rs` | usage and rate limits: spotting them, pausing and holding workers |

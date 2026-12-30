@@ -206,3 +206,81 @@ fn a_gate_on_another_pc_brings_its_steps_back() {
     assert_eq!(ev["machine"], "laptop", "{ev}");
     assert_eq!(ev["steps"].as_array().unwrap().len(), 3, "{ev}");
 }
+
+/// A gate whose printed times do not match when its lines came is drawn
+/// from their order, never left as a bare list.
+#[test]
+fn a_gate_whose_lines_come_late_is_still_drawn() {
+    let t = T::tenant("gatestepslate");
+    std::fs::write(
+        t.ctl(),
+        "say start Build\nsay ok Build (1:00)\nsay start Unit tests\nsay ok Unit tests (4:00)\n",
+    )
+    .unwrap();
+    let (id, _) = t.reviewed("Late", &[("w.txt", "w\n")], &["test:Read.Works"]);
+    t.aiq_cfg(&["tick"]);
+    let ev = &t.events(&id, "gate", "green")[0];
+    assert_eq!(ev["steps_exact"], false, "{ev}");
+    let v = gate_page(&t);
+    let run = &v["steps"]["runs"][0];
+    assert_eq!(run["steps_placed"], "order", "{v}");
+    assert_eq!(run["steps"][1]["start"], 60.0, "{v}");
+    assert_eq!(v["steps"]["trend"]["runs"], 1, "its times still count: {v}");
+}
+
+/// The page does not start empty after an update: gates from before aiq
+/// timed steps are read from their logs, once, and a run aiq 1.2 kept with
+/// one late line is drawn too.
+#[test]
+fn gates_from_before_the_update_have_their_steps_read_from_their_logs() {
+    let t = T::tenant("gatestepspast");
+    t.aiq_cfg(&["stats"]);
+    let log = t.dir.join("gate.log");
+    std::fs::write(
+        &log,
+        "start Build\nok Build (1:00)\nstart Unit tests\nok Unit tests (4:00)\n",
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let seed = |ago: i64, data: Value| {
+        db.execute(
+            "INSERT INTO events(at_ms, project, issue, kind, to_state, data)
+             VALUES (?1, 'demo', NULL, 'gate', 'green', ?2)",
+            rusqlite::params![now - ago * 60_000, data.to_string()],
+        )
+        .unwrap();
+    };
+    seed(
+        30,
+        json!({"members": ["APP-1-01"], "seconds": 310, "scope": "full", "log": log}),
+    );
+    seed(
+        20,
+        json!({"members": ["APP-1-02"], "seconds": 310, "scope": "full", "log": t.dir.join("gone").join("gate.log")}),
+    );
+    seed(
+        10,
+        json!({"members": ["APP-1-03"], "seconds": 300, "gate_seconds": 300, "scope": "full",
+            "steps_exact": false, "steps_open": [], "steps": [
+                {"name": "Build", "start": 0.0, "seconds": 60.0, "ok": true, "after": null},
+                {"name": "Unit tests", "start": 75.0, "seconds": 220.0, "ok": true, "after": "Build"}]}),
+    );
+    let check = || {
+        let v = gate_page(&t);
+        let runs = v["steps"]["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 2, "a gone log has no steps: {v}");
+        assert_eq!(runs[0]["steps_placed"], "measured", "{v}");
+        assert_eq!(runs[1]["members"], json!(["APP-1-01"]));
+        assert_eq!(runs[1]["steps_placed"], "order", "{v}");
+        assert_eq!(runs[1]["steps"][1]["start"], 60.0, "{v}");
+        assert_eq!(v["steps"]["trend"]["runs"], 2, "{v}");
+    };
+    check();
+    // Kept: the log is not read a second time.
+    std::fs::remove_file(&log).unwrap();
+    check();
+}

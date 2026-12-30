@@ -336,7 +336,14 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: fixes, no new fields. `gate_steps` leaves
+- **2026-12-30, api 1 (latest)**: a gate's steps are drawn when a line comes
+  late, and past gates have theirs (additive). `gate` events gain
+  `steps_placed` (`measured`, `order`, `none`); `steps_exact` is now true
+  when it is `measured`, which allows 3 seconds or 3% of the gate's time.
+  `page/gate`'s `steps.runs` always has `steps_placed` and holds gates from
+  before steps were timed; `trend` there and `gate_steps` in `aiq stats`
+  gain `need` (gates needed to compare) and count those gates too.
+- **2026-12-30, api 1**: fixes, no new fields. `gate_steps` leaves
   out a step none of the last 5 gates ran. A merge an older aiq queued may
   be `dropped` (`submission-changed`). The advice after a stop says how
   often the build was stopped. A `review:` proof whose handoff or note an

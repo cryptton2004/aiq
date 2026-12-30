@@ -126,8 +126,9 @@ FAIL  Lint (0:31, exit 1)
 aiq notes when each line arrives, so the Gate page can draw the run (which
 steps ran side by side, and which chain of steps finished last) and say
 which step got slower and since which gate. The time in brackets is the
-step's own (`m:ss` or `h:mm:ss`) and must match the time between its two
-lines, so print each line when it happens, not all at the end. It is
+step's own (`m:ss` or `h:mm:ss`). Print each line when it happens: a line
+some seconds late does no harm, but when they all come at the end, aiq has
+to work the starts out from the order of the lines. It is
 optional. `gate_budget_minutes` draws a line at how long you want a gate to
 take; it never fails a gate.
 

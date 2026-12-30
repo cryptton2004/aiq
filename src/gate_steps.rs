@@ -4,6 +4,7 @@
 //! changes a gate's result, nor how a red one is read (crate::diagnose).
 
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -38,6 +39,8 @@ pub struct Steps {
     open: Vec<Open>,
     /// A name used twice, a limit reached: the steps are not the whole run.
     broken: bool,
+    /// When the lines came is not known: they are read from an old log.
+    unseen: bool,
     /// A failing step's block began: what follows is that step's output.
     over: bool,
 }
@@ -125,15 +128,28 @@ impl Steps {
         }
     }
 
-    /// Whether the times can be drawn: nothing broken, and every time the
-    /// gate printed agrees with the one measured. They differ when the
-    /// gate's output reaches the log late.
-    fn exact(&self) -> bool {
-        !self.broken
-            && self.done.iter().all(|s| {
-                s.printed
-                    .is_some_and(|p| (s.end - s.start - p).abs() <= (p * 0.05).max(3.0))
-            })
+    /// How far the time between a step's two lines is off the time it
+    /// printed: above zero, its last line came late; below, its first.
+    fn off(s: &Step) -> f64 {
+        s.printed.map_or(0.0, |p| s.end - s.start - p)
+    }
+
+    /// Where the steps' starts come from: `measured` when each line came in
+    /// time for a picture of the whole gate (a gate may print an `ok` some
+    /// seconds after its step ended), else `order`: each step from the end
+    /// of the one it came after. `none`: the steps are not the whole run, or
+    /// a time is missing to work them out.
+    fn placed(&self, seconds: f64) -> &'static str {
+        let near = (seconds * 0.03).max(3.0);
+        if self.broken {
+            "none"
+        } else if !self.unseen && self.done.iter().all(|s| Self::off(s).abs() <= near) {
+            "measured"
+        } else if self.done.iter().all(|s| s.printed.is_some()) {
+            "order"
+        } else {
+            "none"
+        }
     }
 
     /// What the `gate` event keeps; `Null` for a gate that names fewer than
@@ -142,17 +158,49 @@ impl Steps {
         if self.done.len() < 2 {
             return Value::Null;
         }
+        let placed = self.placed(seconds as f64);
+        let mut ends: HashMap<&str, f64> = HashMap::new();
+        let from = |after: &Option<String>, ends: &HashMap<&str, f64>, start: f64| {
+            if placed == "order" {
+                let end = after.as_deref().and_then(|a| ends.get(a));
+                end.copied().unwrap_or(0.0)
+            } else {
+                start
+            }
+        };
         let r = |s: f64| (s * 10.0).round() / 10.0;
-        json!({
-            "steps": self.done.iter().map(|s| json!({"name": s.name, "start": r(s.start),
-                "seconds": r(s.printed.unwrap_or(s.end - s.start)), "ok": s.ok,
-                "after": s.after})).collect::<Vec<_>>(),
-            "steps_open": self.open.iter().map(|o| json!({"name": o.name, "start": r(o.start),
-                "after": o.after})).collect::<Vec<_>>(),
-            "steps_exact": self.exact(),
-            "gate_seconds": seconds,
-        })
+        let mut steps = Vec::new();
+        for s in &self.done {
+            let took = s.printed.unwrap_or(s.end - s.start);
+            let began = (s.start + Self::off(s).min(0.0)).max(0.0);
+            let start = from(&s.after, &ends, began);
+            ends.insert(&s.name, start + took);
+            steps.push(
+                json!({"name": s.name, "start": r(start), "seconds": r(took),
+                "ok": s.ok, "after": s.after}),
+            );
+        }
+        let open: Vec<Value> = self
+            .open
+            .iter()
+            .map(|o| {
+                json!({"name": o.name, "start": r(from(&o.after, &ends, o.start)),
+                    "after": o.after})
+            })
+            .collect();
+        json!({"steps": steps, "steps_open": open, "steps_exact": placed == "measured",
+            "steps_placed": placed, "gate_seconds": seconds})
     }
+}
+
+/// The steps in the log of a gate nobody timed, placed by their order.
+pub fn past(log: &Path, seconds: u64) -> std::io::Result<Value> {
+    let mut tail = Tail::new(log);
+    tail.steps.unseen = true;
+    std::fs::metadata(log)?;
+    tail.look(true);
+    tail.steps.broken |= tail.read >= BYTES;
+    Ok(tail.steps.value(seconds))
 }
 
 /// Reads a growing log's new whole lines into [`Steps`].
@@ -232,7 +280,13 @@ pub fn kept(dir: &Path) -> Value {
 
 /// Copies the steps' fields onto a `gate` event.
 pub fn mark(ev: &mut Value, steps: &Value) {
-    for k in ["steps", "steps_open", "steps_exact", "gate_seconds"] {
+    for k in [
+        "steps",
+        "steps_open",
+        "steps_exact",
+        "steps_placed",
+        "gate_seconds",
+    ] {
         if !steps[k].is_null() {
             ev[k] = steps[k].clone();
         }
@@ -272,24 +326,58 @@ mod tests {
     }
 
     #[test]
-    fn times_that_do_not_add_up_are_not_drawn() {
-        // The output reached the log all at once, at the end.
-        let late = run(&[
-            (90.0, "start A"),
-            (90.0, "ok A (1:00)"),
-            (90.0, "start B"),
-            (90.0, "ok B (0:30)"),
+    fn one_line_that_comes_late_does_not_spoil_the_picture() {
+        // A gate that prints `ok` when it next looks at its steps: a short
+        // step's line comes 5 seconds late in a gate of 200.
+        let v = run(&[
+            (0.0, "start Long"),
+            (0.0, "start Short"),
+            (24.0, "ok Short (0:19)"),
+            (24.0, "start Next"),
+            (150.0, "ok Long (2:30)"),
+            (195.0, "ok Next (2:51)"),
         ]);
-        assert_eq!(late["steps_exact"], false, "{late}");
-        assert_eq!(late["steps"][0]["seconds"], 60.0);
-        // A name used twice, and a step without a time.
-        let twice = [(0.0, "start A"), (1.0, "ok A (0:01)"), (1.0, "start B")];
-        let mut l = twice.to_vec();
-        l.extend([(2.0, "ok B (0:01)"), (3.0, "start A")]);
-        assert_eq!(run(&l)["steps_exact"], false);
-        let mut l = twice.to_vec();
-        l.push((2.0, "ok B"));
-        assert_eq!(run(&l)["steps_exact"], false);
+        assert_eq!(v["steps_placed"], "measured", "{v}");
+        assert_eq!(v["steps"][0]["seconds"], 19.0);
+        assert_eq!(v["steps"][2]["start"], 24.0);
+        // A first line that came late: the step began when its time says.
+        let v = run(&[
+            (0.0, "start A"),
+            (20.0, "ok A (0:20)"),
+            (25.0, "start B"),
+            (60.0, "ok B (0:40)"),
+        ]);
+        assert_eq!(v["steps"][1]["start"], 20.0, "{v}");
+    }
+
+    #[test]
+    fn output_that_came_all_at_once_is_placed_by_its_order() {
+        let late = [
+            (190.0, "start A"),
+            (190.0, "start C"),
+            (190.0, "ok A (1:00)"),
+            (190.0, "start B"),
+            (190.0, "ok C (1:10)"),
+            (190.0, "ok B (0:30)"),
+        ];
+        let v = run(&late);
+        assert_eq!(v["steps_placed"], "order", "{v}");
+        assert_eq!(v["steps_exact"], false);
+        assert_eq!(v["steps"][1]["start"], 0.0);
+        assert_eq!(v["steps"][2]["start"], 60.0, "{v}");
+        // A step without a time cannot be placed so.
+        let mut l = late.to_vec();
+        l.extend([(190.0, "start D"), (190.0, "ok D")]);
+        assert_eq!(run(&l)["steps_placed"], "none");
+        // A name used twice: the steps are not the whole run.
+        let twice = run(&[
+            (0.0, "start A"),
+            (1.0, "ok A (0:01)"),
+            (1.0, "start B"),
+            (2.0, "ok B (0:01)"),
+            (3.0, "start A"),
+        ]);
+        assert_eq!(twice["steps_placed"], "none");
     }
 
     #[test]
