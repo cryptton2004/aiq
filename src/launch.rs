@@ -575,7 +575,10 @@ pub fn submit_checks(
         let env = [
             ("AIQ_ISSUE", id.to_string()),
             ("AIQ_TIP", tip.clone()),
-            ("GATE_CITED_TESTS", proof::cited_tests(&crit).join(" ")),
+            (
+                "GATE_CITED_TESTS",
+                proof::cited_env(&proof::cited_tests(&crit)),
+            ),
         ];
         if let Some(r) = crate::gate::run(
             repo,

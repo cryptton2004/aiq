@@ -310,7 +310,7 @@ impl Place<'_> {
         std::fs::create_dir_all(&results)?;
         let mut c = proc::cpu::worker(&words, self.wt, self.cpu)?;
         c.env("GATE_RESULTS_DIR", &results)
-            .env("GATE_CITED_TESTS", cited.join(" "))
+            .env("GATE_CITED_TESTS", crate::proof::cited_env(cited))
             .env("AIQ_ISSUE", self.p["issue"].as_str().unwrap_or(""))
             .env("AIQ_BASE", &self.main)
             .env("AIQ_TIP", self.p["tip"].as_str().unwrap_or(""));

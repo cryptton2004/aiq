@@ -227,7 +227,7 @@ fn quick_check(
         .saturating_mul(crate::worker::minute_ms());
     let ran = proc::cpu::gate(&words, &wt).and_then(|mut c| {
         c.env("GATE_RESULTS_DIR", dir.join("results"))
-            .env("GATE_CITED_TESTS", m.cited.join(" "))
+            .env("GATE_CITED_TESTS", crate::proof::cited_env(&m.cited))
             .env("AIQ_ISSUE", id)
             .env("AIQ_BASE", main)
             .env("AIQ_TIP", &m.auth.tip);

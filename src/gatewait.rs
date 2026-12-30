@@ -28,7 +28,7 @@ pub fn gate_env(
     s: Option<&Starting>,
 ) -> Vec<(&'static str, String)> {
     let mut env = vec![
-        ("GATE_CITED_TESTS", t.cited.join(" ")),
+        ("GATE_CITED_TESTS", crate::proof::cited_env(t.cited)),
         ("AIQ_ISSUE", t.members.join(" ")),
         ("AIQ_BASE", t.main.to_string()),
         ("AIQ_TIP", t.tip.to_string()),

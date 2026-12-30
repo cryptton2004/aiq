@@ -71,26 +71,41 @@ fn push(out: &mut Vec<String>, name: &str) {
 /// The passed tests `key` names when separators and case are set aside:
 /// its letters and digits are those of a passed name, or of the part of one
 /// after a `.` (a class in front), or a part of the key after a `.` is a
-/// passed name (more namespace). Each test once, without a row's arguments.
+/// passed name (more namespace). Each test once, without a row's arguments;
+/// a key that has some names only the row with the same ones, where the
+/// passed names have rows.
 pub fn close(key: &str, passed: &[String]) -> Vec<String> {
+    let same = spelt_alike(key, passed);
+    let by_row = proof::row(key).is_some() && same.iter().any(|p| proof::row(p).is_some());
+    let mut out = Vec::new();
+    for p in same {
+        if !by_row {
+            push(&mut out, proof::method(p));
+        } else if proof::row(p) == proof::row(key) {
+            push(&mut out, p);
+        }
+    }
+    out
+}
+
+/// The passed names, rows and all, whose test is spelt like `key`'s.
+fn spelt_alike<'a>(key: &str, passed: &'a [String]) -> Vec<&'a str> {
     let k = proof::method(key);
     let ks = squash(k);
     if ks.is_empty() {
         return Vec::new();
     }
     let ktails: Vec<String> = tails(k).into_iter().map(squash).collect();
-    let mut out = Vec::new();
-    for p in passed {
-        let m = proof::method(p);
-        let ms = squash(m);
-        if ms.is_empty() {
-            continue;
-        }
-        if tails(m).into_iter().any(|t| squash(t) == ks) || ktails.contains(&ms) {
-            push(&mut out, m);
-        }
-    }
-    out
+    passed
+        .iter()
+        .map(String::as_str)
+        .filter(|p| {
+            let m = proof::method(p);
+            let ms = squash(m);
+            !ms.is_empty()
+                && (tails(m).into_iter().any(|t| squash(t) == ks) || ktails.contains(&ms))
+        })
+        .collect()
 }
 
 /// The class (or namespace) part of a passed name: all before its last `.`.
@@ -106,6 +121,12 @@ fn class_of(name: &str) -> Option<&str> {
 /// another class; then names sharing at least half their words with it.
 pub fn near(key: &str, passed: &[String], max: usize) -> Vec<String> {
     let mut out = close(key, passed);
+    if out.is_empty() {
+        // The rows of the test it names, when it names none of them.
+        for p in spelt_alike(key, passed) {
+            push(&mut out, p);
+        }
+    }
     let k = proof::method(key);
     let ks = squash(k);
     if ks.is_empty() {
@@ -149,31 +170,35 @@ pub fn near(key: &str, passed: &[String], max: usize) -> Vec<String> {
 /// last word and the words after `test:`, joined by single spaces.
 pub fn spaced(evidence: &str) -> Vec<(usize, usize, String)> {
     let at = |t: &str| t.as_ptr() as usize - evidence.as_ptr() as usize;
+    let toks: Vec<&str> = proof::tokens(evidence).collect();
+    // Only blanks between two tokens: a `,` or `;` ends the phrase, and a
+    // parenthesis cut off its key has nothing between them.
+    let follows = |j: usize| {
+        let gap = &evidence[at(toks[j - 1]) + toks[j - 1].len()..at(toks[j])];
+        !gap.is_empty() && gap.trim().is_empty()
+    };
     let mut out = Vec::new();
-    for seg in evidence.split([',', ';']) {
-        let toks: Vec<&str> = seg.split_whitespace().collect();
-        let mut i = 0;
-        while i < toks.len() {
-            let Some(head) = toks[i].strip_prefix("test:") else {
-                i += 1;
-                continue;
-            };
-            let mut j = i + 1;
-            while j < toks.len() && !toks[j].contains(':') {
-                j += 1;
-            }
-            if j > i + 1 && !head.is_empty() {
-                let last = toks[j - 1];
-                out.push((
-                    at(toks[i]),
-                    at(last) + last.len(),
-                    toks[i + 1..j]
-                        .iter()
-                        .fold(head.to_string(), |acc, w| format!("{acc} {w}")),
-                ));
-            }
-            i = j;
+    let mut i = 0;
+    while i < toks.len() {
+        let Some(head) = toks[i].strip_prefix("test:") else {
+            i += 1;
+            continue;
+        };
+        let mut j = i + 1;
+        while j < toks.len() && follows(j) && !toks[j].contains(':') {
+            j += 1;
         }
+        if j > i + 1 && !head.is_empty() {
+            let last = toks[j - 1];
+            out.push((
+                at(toks[i]),
+                at(last) + last.len(),
+                toks[i + 1..j]
+                    .iter()
+                    .fold(head.to_string(), |acc, w| format!("{acc} {w}")),
+            ));
+        }
+        i = j;
     }
     out
 }
@@ -381,6 +406,7 @@ mod tests {
         assert_eq!(&ev[s[0].0..s[0].1], "test:a green gate in a worktree");
         assert_eq!(s[0].2, "a green gate in a worktree");
         assert!(spaced("test:A test:B commit:c").is_empty());
+        assert!(spaced("test:A.Sum(1, \"a b\"), test:B.Sum(1, 2").is_empty());
         let crit = [
             serde_json::json!({"n": 2, "evidence": "test:a green gate"}),
             serde_json::json!({"n": 3, "evidence": "test:A.b"}),

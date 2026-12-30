@@ -65,6 +65,26 @@ pub fn unknown(
     Ok(out)
 }
 
+/// Is this test name written in the tree at `tip`: word for word, or all
+/// its words in one file? A name too short to look for counts as written.
+pub fn written(repo: &Repo, tip: &str, n: &str) -> Result<bool> {
+    if squash(n).len() < 3
+        || git::run(&repo.root, &["grep", "-q", "-i", "-F", "-e", n, tip, "--"])?.ok
+    {
+        return Ok(true);
+    }
+    let words = pieces(n);
+    if words.is_empty() {
+        return Ok(false);
+    }
+    let mut args = vec!["grep", "-q", "-i", "-F", "--all-match"];
+    for w in &words {
+        args.extend(["-e", w.as_str()]);
+    }
+    args.extend([tip, "--"]);
+    Ok(git::run(&repo.root, &args)?.ok)
+}
+
 /// The refusal for keys nothing accounts for, or `None`.
 pub fn refusal(repo: &Repo, cfg: &Config, criteria: &[Value], tip: &str) -> Result<Option<String>> {
     if crate::listkeys::command(cfg).is_some()
@@ -76,23 +96,7 @@ pub fn refusal(repo: &Repo, cfg: &Config, criteria: &[Value], tip: &str) -> Resu
     let Some(passed) = last_green(repo)? else {
         return Ok(None);
     };
-    // Written word for word, or all its words in one file.
-    let mut written = |n: &str| -> Result<bool> {
-        if git::run(&repo.root, &["grep", "-q", "-i", "-F", "-e", n, tip, "--"])?.ok {
-            return Ok(true);
-        }
-        let words = pieces(n);
-        if words.is_empty() {
-            return Ok(false);
-        }
-        let mut args = vec!["grep", "-q", "-i", "-F", "--all-match"];
-        for w in &words {
-            args.extend(["-e", w.as_str()]);
-        }
-        args.extend([tip, "--"]);
-        Ok(git::run(&repo.root, &args)?.ok)
-    };
-    let bad = unknown(criteria, &passed, &mut written)?;
+    let bad = unknown(criteria, &passed, &mut |n| written(repo, tip, n))?;
     if bad.is_empty() {
         return Ok(None);
     }
@@ -107,7 +111,7 @@ pub fn refusal(repo: &Repo, cfg: &Config, criteria: &[Value], tip: &str) -> Resu
 }
 
 /// The passed list of this project's newest green gate that has one.
-fn last_green(repo: &Repo) -> Result<Option<Vec<String>>> {
+pub fn last_green(repo: &Repo) -> Result<Option<Vec<String>>> {
     let c = db::open()?;
     let mut st = c
         .prepare(

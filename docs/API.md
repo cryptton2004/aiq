@@ -123,6 +123,7 @@ listed:
 | `account-hold` | an engine that refuses the account (sign-in, the account, billing, or a limit with no known reset) is held on that PC: no job starts there but one every 5 minutes as the test; a refused build is `paused`, any other refused job ends `interrupted` with the event `<kind>` `refused` (`job`, `by`: `signin`, `account`, `billing`, `limit`, or `held` for a job kept from running), neither charged; one `needs_you` row of kind `account` per engine and PC, none for a limit; event `account` `answered` (`job`, `engine`, `machine`, `by`, `since`) lifts it |
 | `gate-steps` | a gate that prints `start <step>` and `ok`/`FAIL <step> (m:ss)` has its steps timed: the `gate` event gains `steps`, `steps_open`, `steps_exact`, `gate_seconds`, and `machine` when an agent ran it; `page/gate` gains `steps`; `aiq stats` gains `gate_steps`; key `gate_budget_minutes` |
 | `job-causes` | every job that does not end well keeps `fail_cause` and `fail_why`, whatever its kind (new causes `ceiling`, `precheck`, `unread`, `no-verdict`, `released`, `red`, `refused`); `failures` in `aiq stats` has `reviews`; a build blocks after 2 stops of one cause or 4 in all (`build stopped 4 times: ...`) |
+| `kept-test-names` | while `test_keys` fails or is paused, cited tests are checked against the names it last printed, else the newest green gate's; a parameterised row (`test:C.M(1,"a b")`) is one key, proven by that row; `GATE_CITED_TESTS` names a row's test without its arguments |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -329,6 +330,15 @@ part of the contract yet.
   two; new block reason `build stopped 4 times: ...`. A `build` event of a
   stop gains `cause`; a new `verify` `unread` event has `count` and
   `files` (the first ten).
+- **2026-12-30, api 1**: test names while `test_keys` fails (feature
+  `kept-test-names`). A failing or paused `test_keys` no longer switches the
+  check at submit off: the names it last printed, else the newest green
+  gate's, stand in, and a name the submitted tree writes still goes on. A
+  `test:` key keeps its parenthesised arguments, spaces and commas included;
+  such a row is no longer proven by another row of its test.
+  `GATE_CITED_TESTS` has the test's name without them. The `test_keys`
+  `failed` event's `stderr` is the first line with `error` in it, else the
+  last.
 - **2026-12-30, api 1**: the gate's steps (feature `gate-steps`,
   additive). A `gate` `green` or `red` event gains `steps` (`name`, `start`,
   `seconds`, `ok`, `after`), `steps_open` (`name`, `start`, `after`),

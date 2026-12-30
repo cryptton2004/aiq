@@ -1495,7 +1495,9 @@ workers; nobody needs to be at the PC.
   (its `passed-tests.txt`); aiq knows no language's naming. The build
   brief says how to cite one: as `test_keys` prints it, or as the gate's
   passed list names it, with a line of the last green gate as an example.
-  A key is one name with no spaces; a class name (the part before a test's
+  A key is one name with no spaces outside a parameterised row's own
+  parentheses (`test:C.M(1,"a b")` is one key; a parenthesis that never
+  closes is left out of it); a class name (the part before a test's
   last `.`) stands for every test of that class and holds when the gate
   passed at least one. At submit, a `test:` key followed by bare words
   (`test:a green gate copies`, criterion text that aiq would read as
@@ -1506,7 +1508,7 @@ workers; nobody needs to be at the PC.
   minutes, or the gate's limit if lower) whenever a criterion cites a
   test. Each `test:` key must be, exactly, a name it printed, a printed
   name without a parameterised row's arguments (`C.M` for `C.M(1,"a")`,
-  which is how to cite a row), or the whole class of one (everything
+  which cites all its rows), or the whole class of one (everything
   before the test's last `.`: `Ns.C` for `Ns.C.M`). A key with more
   namespace in front (`Shop.Ui.DoorTests` where the list has `DoorTests`) is
   the same test when cutting that namespace leaves exactly one listed name or
@@ -1515,9 +1517,14 @@ workers; nobody needs to be at the PC.
   separator, a method its class does not have) goes straight back to the builder before any
   review or gate: `criterion 2: test:<key> is not a name `test_keys`
   printed; names like it: ...`. The names like it are only shown, never
-  applied. A listing that fails, runs out of time or prints nothing
-  refuses nothing (event `test_keys` `failed`, with its last error line),
-  and the gate decides. A listing is not run again for the same tip and
+  applied. A row cited with its arguments is proven by that row alone, or
+  by the bare name where the names have no rows of that test. When the
+  listing fails, runs out of time, prints nothing or is paused (event
+  `test_keys` `failed`, with its first line that says `error`, else its
+  last), the names it last printed stand in, or else those the newest green
+  gate passed: the namespace cut and the refusal are the same, but a name
+  the submitted tree writes goes on, since those names may be older than
+  the change. With neither, nothing is checked and the gate decides. A listing is not run again for the same tip and
   keys: one that failed is tried once more, after 15 minutes, and a command
   that keeps failing is paused (see "Commands that keep failing"). After the gate the same rule holds against its passed
   list (and for reusing a cached gate), with no cut: a key that does
@@ -2221,8 +2228,8 @@ and why.
 fails with the same last error line on three issues, or 3 of the last 5
 `pregate` checks run out of time, on more than one issue, the command is the cause, not the changes.
 aiq stops running it for 15 minutes, tries it again, and waits twice as long
-after each failed try, at most an hour. Work goes on without it and the gate
-decides. `aiq status` says so (`NEEDS YOU: The project's `test_keys` command
+after each failed try, at most an hour. Work goes on without it (cited tests
+are checked against the names it last printed) and the gate decides. `aiq status` says so (`NEEDS YOU: The project's `test_keys` command
 keeps failing: ...`), Waits on me has a `Broken command` item with the error,
 how often and since when, and the retro gets a line. The item clears when an
 issue the command had failed on passes, when `pregate` is back in time, when
@@ -2918,6 +2925,8 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/review.rs` | blind review jobs, and the refutation brief |
 | `src/overtime.rs` | a build stopped at its time limit: one short continuation if it committed |
 | `src/jobs/end.rs` | the one place a job gets its final state, and its cause when it did not end well |
+| `src/listkeys/kept.rs` | the test names that stand in while `test_keys` fails |
+| `src/proof/split.rs` | how evidence text is cut into keys |
 | `src/stops.rs` | how many times an issue's builds were stopped since it last moved on, in all and by cause |
 | `src/recount.rs` | older jobs' tokens counted again from their logs |
 | `src/gatemem.rs` | memory headroom for gates, and the build limit while one runs |
