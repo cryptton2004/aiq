@@ -512,11 +512,13 @@ impl T {
 impl T {
     /// A repository with an ait tracker, an aiq config whose gate is the
     /// scripted gate (controlled by `<dir>/gate.ctl`), and the gate worktree.
+    /// The control file plays the project's own state, not a script of the
+    /// gate, so `ctl:` keeps a change of it from being a changed gate.
     pub fn tenant(name: &str) -> T {
         let t = T::new(name);
         t.ait_ok(&["init"]);
         let cfg = format!(
-            "ait = \"{}\"\ngate = \"{}\" \"{}\"\n",
+            "ait = \"{}\"\ngate = \"{}\" \"ctl:{}\"\n",
             ait_exe(),
             testgate().display(),
             t.ctl().display()

@@ -29,6 +29,7 @@ mod flaky_bug;
 mod frame_child_tier;
 mod frame_needs;
 mod full_run;
+mod gate_expiry;
 mod gate_next;
 mod gate_rerun;
 mod gate_steps;

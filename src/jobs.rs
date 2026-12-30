@@ -15,7 +15,7 @@ pub mod end;
 pub mod rerun;
 pub use rerun::cleared;
 mod runs;
-pub use runs::{Scope, any_green, charged, failed_of, forget, passed_for, proven};
+pub use runs::{Scope, any_green, charged, earned_under, failed_of, forget, passed_for, proven};
 pub mod scope;
 mod verdict;
 
@@ -25,6 +25,7 @@ use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::failcause::Cause;
 use crate::gate;
+use crate::referee;
 use end::End;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -98,17 +99,6 @@ pub struct Tree<'a> {
     pub fresh: bool,
 }
 
-/// The referee a gate result is earned under: a digest of the gate,
-/// evidence check and holdout commands in force.
-pub fn referee(cfg: &Config) -> String {
-    let mut text = String::new();
-    for k in ["gate", "evidence_check", "holdout"] {
-        text.push_str(cfg.values.get(k).map_or("", String::as_str));
-        text.push('\0');
-    }
-    crate::sha256::hex(text.as_bytes())
-}
-
 /// The gate result for `t.tree`: from the cache when it is green there with
 /// every cited test passed (or red and not yet charged), else by running
 /// the evidence check and the gate on `t.merge` in the gate worktree.
@@ -116,9 +106,8 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // A batch's events name no single issue; their data lists the members.
     let issue = (t.members.len() == 1).then_some(t.id);
     let c = db::open()?;
-    // A result counts only under the referee it was earned under: the
-    // gate, evidence and holdout commands (the dashboard may change them).
-    let fair = referee(cfg);
+    // A result counts only under the referee it was earned under.
+    let fair = referee::now(repo, cfg)?;
     let kept = if t.fresh {
         None
     } else {
@@ -136,7 +125,13 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                     crate::proof::test_match(k, &g.passed) != crate::proof::TestMatch::Missing
                 }
             })
+            && referee::same_print(repo, cfg, t.tree)?
         {
+            // The criteria may have changed since: their evidence is read
+            // again, whoever passed the tests.
+            if let Some(o) = evidence_again(repo, cfg, t)? {
+                return Ok(o);
+            }
             events::append(
                 repo,
                 issue,
@@ -213,16 +208,9 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // Main alone has no issue whose evidence could be checked.
     if !t.members.is_empty()
         && let Some(r) = step("evidence_check", &dir, &env, &mut |_| Ok(()))?
-        && r.code != Some(0)
+        && let Some(o) = no_evidence(t, &r)
     {
-        return Ok(Outcome::EvidenceFailed(format!(
-            "{}'s evidence check failed ({}): {}",
-            t.id,
-            r.code
-                .map(|c| format!("exit {c}"))
-                .unwrap_or_else(|| "timed out".into()),
-            crate::proc::tail(&r.log, 3)
-        )));
+        return Ok(o);
     }
     let program = cfg
         .values
@@ -302,9 +290,13 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     }
     let scope = runs::ran_scope(t.scope, &dir.join("results"), &tok, t.tree);
     let green = ran.code == Some(0);
+    let earned = referee::earned(repo, cfg, &fair, place.is_some())?;
+    if green {
+        referee::keep_print(repo, cfg, t.tree)?;
+    }
     let log = ran.log.to_string_lossy().to_string();
     db::write(&c, |c| {
-        runs::put(c, repo, t, &ran, scope, &fair, holdout_seconds.is_some())?;
+        runs::put(c, repo, t, &ran, scope, &earned, holdout_seconds.is_some())?;
         c.execute("UPDATE jobs SET log = ?1 WHERE id = ?2", params![log, job])
             .db()?;
         end::end_on(
@@ -373,6 +365,46 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     Ok(out)
 }
 
+/// The refusal of a failed evidence check.
+fn no_evidence(t: &Tree, r: &gate::Ran) -> Option<Outcome> {
+    if r.code == Some(0) {
+        return None;
+    }
+    let how = r
+        .code
+        .map_or_else(|| "timed out".into(), |c| format!("exit {c}"));
+    Some(Outcome::EvidenceFailed(format!(
+        "{}'s evidence check failed ({how}): {}",
+        t.id,
+        crate::proc::tail(&r.log, 3)
+    )))
+}
+
+/// The evidence check of a green that is used again, on this PC.
+fn evidence_again(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Option<Outcome>> {
+    if t.members.is_empty() || !cfg.values.contains_key("evidence_check") {
+        return Ok(None);
+    }
+    if let Some(why) = crate::lease::busy(&repo.gate_worktree(cfg))? {
+        return Ok(Some(Outcome::Waiting(why)));
+    }
+    let _held = crate::share::gate_resources(cfg)?;
+    let wt = gate::worktree(repo, cfg)?;
+    gate::checkout(&wt, t.merge)?;
+    let dir = gate::run_dir(repo, t.id)?;
+    let env = crate::gatewait::gate_env(t, &token(), None);
+    let ran = gate::run(
+        repo,
+        cfg,
+        "evidence_check",
+        &wt,
+        &dir,
+        &env,
+        &mut |_| Ok(()),
+    )?;
+    Ok(ran.and_then(|r| no_evidence(t, &r)))
+}
+
 /// After a crash: gate jobs this project left `running` become
 /// `interrupted`, and what their gate left running is stopped where that is
 /// certain (crate::lease; the gate worktree waits while it is not). The
@@ -423,20 +455,4 @@ pub fn is_ours(pid: u32, token: &str, program: &str) -> bool {
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let want = format!("AIQ_JOB_TOKEN={token}");
     environ.split(|b| *b == 0).any(|e| e == want.as_bytes())
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::config::Config;
-
-    #[test]
-    fn a_gate_result_belongs_to_its_referee() {
-        let a = Config::from_text("gate = sh gate.sh\n").unwrap();
-        let b = Config::from_text("gate = sh gate.sh --quick\n").unwrap();
-        let c = Config::from_text("gate = sh gate.sh\nholdout = sh h.sh\n").unwrap();
-        let d = Config::from_text("gate = sh gate.sh\nworkers = 4\n").unwrap();
-        assert_ne!(super::referee(&a), super::referee(&b));
-        assert_ne!(super::referee(&a), super::referee(&c));
-        assert_eq!(super::referee(&a), super::referee(&d));
-    }
 }

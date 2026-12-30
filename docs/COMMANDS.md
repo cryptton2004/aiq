@@ -156,6 +156,7 @@ own config.
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
+| `gate_fingerprint` | none; a command that prints what the gate depends on outside the repository; an earlier green is used again only while it prints the same (see "A gate's result expires when the gate changes") |
 | `gate_rerun` | `on`; with `recheck` set, a red gate's failed tests are run again on the same tree before anyone is blamed (see "Recheck") |
 | `pregate` | none; a quick check (a build, the size and lint checks, say) of finished work before its review (see "Pre-queue check") |
 | `pregate_run` / `pregate_minutes` / `burn_in` | `on` / `20` / `5`; aiq runs `pregate` itself, within that many minutes of waiting and running, and the tests in newly added files that many times (needs `recheck`; `0` off). `pregate_run = off`: the build brief asks the builder to run `pregate` on its branch, with main merged in, before it stops |
@@ -392,7 +393,8 @@ again once the gate has ended. A gate so never runs while aiq is replaced.
 
 Queues a commit that is a fast-forward of main, then runs one tick. Answers
 with that commit's state: `published`, `held` (with `paths`) or `behind`.
-`queued` is false when it was already in the queue.
+`queued` is false when it was already in the queue. A commit aiq had queued
+after a gate becomes yours then: it lands even if the gate has changed.
 
 - Already on main: exit 6.
 - Not a fast-forward of main: exit 4, `NOT_FAST_FORWARD`.
@@ -2918,13 +2920,32 @@ them.
 
 A restart loses at most one gate:
 
+- **A gate's result expires when the gate changes.** It counts only under
+  the `gate`, `evidence_check`, `holdout` and `recheck` commands it was
+  earned under, and the content of every file outside the repository they
+  name (files over 1 MB, which are programs, count by size and date).
+  Otherwise the tree is gated again, and a merge already in the publish
+  queue is `dropped` (`cause` `gate-changed`, event `publish`
+  `gate-changed`) and gated again, charged to nobody. What you put in the
+  queue with `aiq land` needs no gate and stays. Files that change while a
+  gate runs make that result count for nothing once; twice in a row, the
+  gate writes them itself and they are no reason. A named file that cannot
+  be read stops the pass with an error that names it. A green from an agent
+  PC is published but not used again when the commands name outside files,
+  since that PC has its own. The first gate of each waiting tree after an
+  update of aiq that changes this list runs once more.
+- `gate_fingerprint` covers what no command names (a compiler, a database's
+  schema): it runs in your checkout, for at most 30 seconds and 4 KB, after
+  a green gate and before that green is used again. Another answer, or none,
+  runs the gate again. It never stops a fresh green from landing.
+- A green that is used again has its `evidence_check` run again first.
 - Each gate result is cached in aiq.db by tree. A tree gated green (with every
   cited test passed) is never gated again: killed after a green gate, the
   next tick publishes without one. A red result is charged to the issue once
   (`charged`), even if aiq died before writing the refusal.
 - A gate job a dead aiq left `running` becomes `interrupted`; its gate
-  process is stopped only when it is proven to be that job's (Linux: the
-  job's token in its environment; Windows: the gate's program image).
+  process is stopped only when it is proven to be that job's (see "One
+  engine per checkout").
 - Killed after the publish, the next tick finds the `Issue-ID` merge on main
   and only closes the issue and cleans up.
 
@@ -3028,6 +3049,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
+| `src/referee.rs` | the commands and outside files a gate result was earned under, and `gate_fingerprint` |
 | `src/lease.rs` | what runs in a checkout, and stopping what a lost aiq left there |
 | `src/leftovers.rs` | worktrees nothing will come back for: removed each tick, or kept and named |
 | `src/points.rs`, `src/points/gaps.rs` | review remarks by kind: put to the owner, held against the parent, or stored |

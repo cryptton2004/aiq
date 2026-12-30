@@ -56,16 +56,23 @@ pub fn protected_globs(cfg: &Config, root: &Path) -> Vec<String> {
 
 /// The commands whose files decide whether other work may land.
 pub fn referee_keys(cfg: &Config) -> Vec<String> {
-    ["gate", "holdout", "recheck", "pregate", "evidence_check"]
-        .into_iter()
-        .map(str::to_string)
-        .chain(
-            cfg.values
-                .keys()
-                .filter(|k| k.starts_with(crate::checks::PREFIX))
-                .cloned(),
-        )
-        .collect()
+    [
+        "gate",
+        "holdout",
+        "recheck",
+        "pregate",
+        "evidence_check",
+        "gate_fingerprint",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .chain(
+        cfg.values
+            .keys()
+            .filter(|k| k.starts_with(crate::checks::PREFIX))
+            .cloned(),
+    )
+    .collect()
 }
 
 /// The files a command names.

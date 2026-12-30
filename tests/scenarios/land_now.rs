@@ -8,7 +8,7 @@ use serde_json::Value;
 fn tenant(name: &str, more: &str) -> T {
     let t = T::tenant(name);
     let exe = common::testgate();
-    let line = |f: &str| format!("\"{}\" \"{}\"", exe.display(), t.dir.join(f).display());
+    let line = |f: &str| format!("\"{}\" \"ctl:{}\"", exe.display(), t.dir.join(f).display());
     let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
     cfg.push_str(&format!(
         "pregate = {}\nrecheck = {}\n{more}",

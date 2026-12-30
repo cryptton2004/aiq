@@ -117,6 +117,7 @@ pub const ALL: &[Setting] = &[
     s("gate_hang_minutes", GATE, MIN, "10", Live, "A gate whose processes use no CPU this long is stopped and gated again (0: off). An agent PC uses its own value."),
     s("evidence_check", GATE, Command, "", Local, "Checks each issue's proof before its gate. Unset: none."),
     s("holdout", GATE, Command, "", Local, "Checks run after a green gate that workers never see. Unset: none."),
+    s("gate_fingerprint", GATE, Command, "", Local, "Prints what the gate depends on outside the repository (a compiler's version, a database's schema). An earlier green is used again only while it prints the same. Unset: not asked."),
     s("recheck", GATE, Command, "", Local, "After rework of a red gate, runs only the failed tests first. Unset: off."),
     s("gate_rerun", GATE, Switch, "on", Live, "With recheck set: a red gate's failed tests (up to 20) are run again on the same tree before anyone is blamed."),
     s("gate_scope", GATE, Choice(&["full", "affected"]), "full", Live, "affected: a gate before merging runs only the tests the change can reach (GATE_SCOPE tells the gate script), and a full run on main follows. The gate script must support it."),

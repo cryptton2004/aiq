@@ -131,6 +131,7 @@ listed:
 | `money-sources` | money says whether it is the whole cost (`money_complete`, `run_cost_complete`) and who said so (`money_sources`, `run_cost_from`) |
 | `landed-issues` | `landed_issues` in `aiq stats`: percent right the first time and without the owner, medians and 95th percentiles per issue, what faults cost |
 | `one-engine` | nothing starts in a checkout while a command of a lost aiq still runs there: it is stopped, or waited for (`Leftover process` on Waits on me) |
+| `gate-expires` | a gate's result counts only while its commands, and the outside files they name, are the same; key `gate_fingerprint` for what they do not name |
 | `worker-env-drop` | key `worker_env_drop`: variables engines, gates and checks do not inherit; a job's data keeps it in `cpu.drop` |
 
 Every new optional ability adds a name here and a changelog line.
@@ -329,7 +330,15 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: one engine per checkout (feature
+- **2026-12-30, api 1 (latest)**: a gate's result expires when the gate
+  changes (feature `gate-expires`). A result counts only under the gate,
+  evidence check, holdout and recheck commands, and the content of the files
+  outside the repository they name, that it was earned under. A queued
+  merge whose gate changed is `dropped` with `cause` `gate-changed` (event
+  `publish` `gate-changed`: `sha`, `reason`) and gated again, uncharged;
+  the ref of an entry made by `aiq land` ends in `-hand` and is exempt. New
+  key `gate_fingerprint`. A green used again runs `evidence_check` again.
+- **2026-12-30, api 1**: one engine per checkout (feature
   `one-engine`). A `building` row and a gate's `waiting` row can carry the
   reason `what an aiq that is gone started ... still runs in <folder>;
   nothing else starts there until it ends`; Waits on me item `Leftover

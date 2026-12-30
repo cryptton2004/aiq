@@ -1,5 +1,6 @@
 //! A scripted gate for aiq's scenario tests (built by `cargo test`, never
-//! shipped). Usage: `testgate <control-file>`.
+//! shipped). Usage: `testgate <control-file>`, or `ctl:<control-file>` for
+//! one aiq must not read as a file of the gate.
 //!
 //! It appends one line to `<control-file>.calls`: the commit it ran on and
 //! the cited tests. Then it follows the control file, if present:
@@ -45,7 +46,8 @@ fn main() {
             Err(_) => std::process::exit(1),
         }
     }
-    let ctl = PathBuf::from(std::env::args().nth(1).unwrap_or_default());
+    let ctl = std::env::args().nth(1).unwrap_or_default();
+    let ctl = PathBuf::from(ctl.strip_prefix("ctl:").unwrap_or(&ctl));
     let results = PathBuf::from(std::env::var("GATE_RESULTS_DIR").unwrap_or_default());
     let cited = std::env::var("GATE_CITED_TESTS").unwrap_or_default();
     let head = Command::new("git")

@@ -104,7 +104,10 @@ seconds it took (`CartTotalsTests.AddsTax<TAB>1.5`). It is optional. With
 it, the dashboard's Gate page shows how many test-seconds each run reported
 and the slowest tests with their trend. Lines without a tab, an empty key,
 or a time that is not a number of zero or more are skipped. A holdout
-command may write one too; its tests show as `holdout:<key>`.
+command may write one too; its tests show as `holdout:<key>`. When you
+change a script outside the repository that these commands name, what was
+gated before is gated again. For what no command names (a compiler, a
+database's schema), set `gate_fingerprint` to a command that prints it.
 
 If your gate retries failed tests itself, let it write `flaky-tests.txt` to
 `GATE_RESULTS_DIR` too: one test key per line, each a test that failed and

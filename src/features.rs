@@ -140,4 +140,5 @@ pub const FEATURES: &[&str] = &[
     "money-sources",
     "landed-issues",
     "one-engine",
+    "gate-expires",
 ];
