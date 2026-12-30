@@ -115,7 +115,8 @@ const KEPT: usize = 6;
 /// it is never compared with another (two branches each adding a file a
 /// tree-wide test refuses, 2026-12-07). `sig` is the red's step and error
 /// text, folded ([`crate::redgate::signature`]). `charged`: the red would
-/// be the branch's, now or on its next repeat.
+/// be the branch's, now or on its next repeat. `proven`: the tests that
+/// reruns saw fail with `id` and pass without it, minutes ago.
 #[allow(clippy::too_many_arguments)]
 pub fn after_red(
     ait: &Ait,
@@ -128,11 +129,12 @@ pub fn after_red(
     explained: bool,
     charged: bool,
     sig: &str,
+    proven: Option<&[String]>,
 ) -> Result<Option<String>> {
-    let failed = if explained {
-        Vec::new()
-    } else {
-        jobs::failed_of(repo, tree)?
+    let failed = match proven {
+        _ if explained => Vec::new(),
+        Some(tests) => tests.to_vec(),
+        None => jobs::failed_of(repo, tree)?,
     };
     // A red with no error words matches any other at its step: not compared.
     let silent = sig
@@ -205,7 +207,7 @@ pub fn after_red(
     }
     // Only an unproven main asks: its failed tests alone, run on it, answer
     // in seconds what a whole gate would. A gate decides everything else.
-    if !matched && !known && probe::passes(repo, cfg, tree, main, &failed)? {
+    if !matched && !known && (proven.is_some() || probe::passes(repo, cfg, tree, main, &failed)?) {
         return Ok(None);
     }
     let green_before = green.is_some();

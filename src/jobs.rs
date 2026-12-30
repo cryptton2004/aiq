@@ -11,10 +11,11 @@
 //! - killed after the publish: the `Issue-ID` merge on main is found and the
 //!   issue is closed (reconcile).
 
+pub mod end;
 pub mod rerun;
 pub use rerun::cleared;
 mod runs;
-pub use runs::{Scope, any_green, charged, failed_of, forget, passed_for, proven};
+pub use runs::{Scope, any_green, charged, earned_under, failed_of, forget, passed_for, proven};
 pub mod scope;
 mod verdict;
 
@@ -22,13 +23,12 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
 use crate::gate;
+use crate::referee;
+use end::End;
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::process::{Command, Stdio};
-
-/// A job left `running`: id, issue, pid, token, program.
-type Running = (i64, Option<String>, Option<u32>, String, Option<String>);
 
 pub enum Outcome {
     Green {
@@ -99,17 +99,6 @@ pub struct Tree<'a> {
     pub fresh: bool,
 }
 
-/// The referee a gate result is earned under: a digest of the gate,
-/// evidence check and holdout commands in force.
-pub fn referee(cfg: &Config) -> String {
-    let mut text = String::new();
-    for k in ["gate", "evidence_check", "holdout"] {
-        text.push_str(cfg.values.get(k).map_or("", String::as_str));
-        text.push('\0');
-    }
-    crate::sha256::hex(text.as_bytes())
-}
-
 /// The gate result for `t.tree`: from the cache when it is green there with
 /// every cited test passed (or red and not yet charged), else by running
 /// the evidence check and the gate on `t.merge` in the gate worktree.
@@ -117,9 +106,8 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // A batch's events name no single issue; their data lists the members.
     let issue = (t.members.len() == 1).then_some(t.id);
     let c = db::open()?;
-    // A result counts only under the referee it was earned under: the
-    // gate, evidence and holdout commands (the dashboard may change them).
-    let fair = referee(cfg);
+    // A result counts only under the referee it was earned under.
+    let fair = referee::now(repo, cfg)?;
     let kept = if t.fresh {
         None
     } else {
@@ -137,7 +125,13 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
                     crate::proof::test_match(k, &g.passed) != crate::proof::TestMatch::Missing
                 }
             })
+            && referee::same_print(repo, cfg, t.tree)?
         {
+            // The criteria may have changed since: their evidence is read
+            // again, whoever passed the tests.
+            if let Some(o) = evidence_again(repo, cfg, t)? {
+                return Ok(o);
+            }
             events::append(
                 repo,
                 issue,
@@ -165,6 +159,11 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         return Ok(Outcome::Waiting(why));
     }
     let place = crate::machines::place_gate(repo, cfg)?;
+    if place.is_none()
+        && let Some(why) = crate::lease::busy(&repo.gate_worktree(cfg))?
+    {
+        return Ok(Outcome::Waiting(why));
+    }
     // A gate on this PC waits for memory headroom, before any lock is
     // taken, so publishing and other projects go on meanwhile. A gate on
     // an agent PC is not held by this PC's memory.
@@ -209,16 +208,9 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     // Main alone has no issue whose evidence could be checked.
     if !t.members.is_empty()
         && let Some(r) = step("evidence_check", &dir, &env, &mut |_| Ok(()))?
-        && r.code != Some(0)
+        && let Some(o) = no_evidence(t, &r)
     {
-        return Ok(Outcome::EvidenceFailed(format!(
-            "{}'s evidence check failed ({}): {}",
-            t.id,
-            r.code
-                .map(|c| format!("exit {c}"))
-                .unwrap_or_else(|| "timed out".into()),
-            crate::proc::tail(&r.log, 3)
-        )));
+        return Ok(o);
     }
     let program = cfg
         .values
@@ -257,10 +249,8 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         // An agent that stopped answering mid-gate: this gate is over, and
         // the next tick gates the tree again.
         if place.is_some() {
-            let _ = c.execute(
-                "UPDATE jobs SET state = 'interrupted', ended = ?1 WHERE id = ?2",
-                params![now_i64(), job],
-            );
+            let why = "the machine that ran it stopped answering";
+            let _ = end::end_on(&c, job, End::Interrupted(Cause::Machine, why));
         }
     })?;
     let Some(mut ran) = ran else {
@@ -300,15 +290,25 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     }
     let scope = runs::ran_scope(t.scope, &dir.join("results"), &tok, t.tree);
     let green = ran.code == Some(0);
+    let earned = referee::earned(repo, cfg, &fair, place.is_some())?;
+    if green {
+        referee::keep_print(repo, cfg, t.tree)?;
+    }
     let log = ran.log.to_string_lossy().to_string();
     db::write(&c, |c| {
-        runs::put(c, repo, t, &ran, scope, &fair, holdout_seconds.is_some())?;
-        c.execute(
-            "UPDATE jobs SET state = ?1, ended = ?2, log = ?3 WHERE id = ?4",
-            params![if green { "ok" } else { "failed" }, now_i64(), log, job],
+        runs::put(c, repo, t, &ran, scope, &earned, holdout_seconds.is_some())?;
+        c.execute("UPDATE jobs SET log = ?1 WHERE id = ?2", params![log, job])
+            .db()?;
+        end::end_on(
+            c,
+            job,
+            match ran.code {
+                Some(0) => End::Ok,
+                Some(_) => End::Failed(Cause::Red, "the gate is red"),
+                None if ran.hung => End::Failed(Cause::Stalled, "the gate used no CPU"),
+                None => End::Failed(Cause::Timeout, "the gate ran out of time"),
+            },
         )
-        .db()?;
-        Ok(())
     })?;
     let mut ev = json!({"tree": t.tree, "merge": t.merge, "members": t.members, "seconds": ran.seconds, "code": ran.code, "log": log, "job": job, "failed": ran.failed, "scope": scope.word()});
     if let Some(h) = holdout_seconds {
@@ -317,6 +317,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     if let Some(r) = &again {
         ev["rerun"] = r.clone();
         crate::flaky::rerun(repo, t.id, &cleared(Some(r)), "", job)?;
+    }
+    // Taken from the gate command alone, so a rerun's or a holdout's time
+    // and log are never read as the gate's steps.
+    crate::gate_steps::mark(&mut ev, &ran.steps);
+    if let Some(m) = &place {
+        ev["machine"] = json!(m);
     }
     if !ran.retried.is_empty() {
         ev["gate_flaky"] = json!(ran.retried.iter().take(50).collect::<Vec<_>>());
@@ -359,36 +365,77 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     Ok(out)
 }
 
-/// After a crash: jobs this project left `running` become `interrupted`, and
-/// a gate process one of them left behind is stopped. The caller holds the
-/// gate lock, so no live aiq owns those jobs.
-pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
+/// The refusal of a failed evidence check.
+fn no_evidence(t: &Tree, r: &gate::Ran) -> Option<Outcome> {
+    if r.code == Some(0) {
+        return None;
+    }
+    let how = r
+        .code
+        .map_or_else(|| "timed out".into(), |c| format!("exit {c}"));
+    Some(Outcome::EvidenceFailed(format!(
+        "{}'s evidence check failed ({how}): {}",
+        t.id,
+        crate::proc::tail(&r.log, 3)
+    )))
+}
+
+/// The evidence check of a green that is used again, on this PC.
+fn evidence_again(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Option<Outcome>> {
+    if t.members.is_empty() || !cfg.values.contains_key("evidence_check") {
+        return Ok(None);
+    }
+    if let Some(why) = crate::lease::busy(&repo.gate_worktree(cfg))? {
+        return Ok(Some(Outcome::Waiting(why)));
+    }
+    let _held = crate::share::gate_resources(cfg)?;
+    let wt = gate::worktree(repo, cfg)?;
+    gate::checkout(&wt, t.merge)?;
+    let dir = gate::run_dir(repo, t.id)?;
+    let env = crate::gatewait::gate_env(t, &token(), None);
+    let ran = gate::run(
+        repo,
+        cfg,
+        "evidence_check",
+        &wt,
+        &dir,
+        &env,
+        &mut |_| Ok(()),
+    )?;
+    Ok(ran.and_then(|r| no_evidence(t, &r)))
+}
+
+/// After a crash: gate jobs this project left `running` become
+/// `interrupted`, and what their gate left running is stopped where that is
+/// certain (crate::lease; the gate worktree waits while it is not). The
+/// caller holds the gate lock, so no live aiq owns those jobs.
+pub fn recover(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let c = db::open()?;
     let mut st = c
-        .prepare("SELECT id, issue, pid, token, program FROM jobs WHERE project = ?1 AND kind = 'gate' AND state = 'running'")
+        .prepare("SELECT id, issue, pid FROM jobs WHERE project = ?1 AND kind = 'gate' AND state = 'running'")
         .db()?;
-    let rows: Vec<Running> = st
+    let rows: Vec<(i64, Option<String>, Option<u32>)> = st
         .query_map(params![repo.project], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .db()?
         .collect::<rusqlite::Result<_>>()
         .db()?;
     drop(st);
     let mut out = Vec::new();
-    for (id, issue, pid, tok, program) in rows {
-        let stopped = pid.is_some_and(|p| stop_orphan(p, &tok, program.as_deref().unwrap_or("")));
-        c.execute(
-            "UPDATE jobs SET state = 'interrupted', ended = ?1 WHERE id = ?2 AND state = 'running'",
-            params![now_i64(), id],
-        )
-        .db()?;
+    for (id, issue, pid) in rows {
+        let (stopped, left) = crate::lease::clear(&repo.gate_worktree(cfg))?;
+        end::end_on(
+            &c,
+            id,
+            End::Interrupted(Cause::Machine, "the aiq that ran the gate is gone"),
+        )?;
         events::append(
             repo,
             issue.as_deref(),
             "job",
             "interrupted",
-            json!({"job": id, "pid": pid, "stopped": stopped}),
+            json!({"job": id, "pid": pid, "stopped": stopped, "left": left}),
         )?;
         out.push(json!({"job": id, "issue": issue, "state": "interrupted", "stopped": stopped}));
     }
@@ -408,41 +455,4 @@ pub fn is_ours(pid: u32, token: &str, program: &str) -> bool {
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let want = format!("AIQ_JOB_TOKEN={token}");
     environ.split(|b| *b == 0).any(|e| e == want.as_bytes())
-}
-
-/// Stops `pid` and its children if it is still the job's process
-/// ([`is_ours`]). Anything else is left alone.
-pub fn stop_orphan(pid: u32, token: &str, program: &str) -> bool {
-    if !is_ours(pid, token, program) {
-        return false;
-    }
-    let mut c = if cfg!(windows) {
-        let mut c = Command::new("taskkill");
-        c.args(["/T", "/F", "/PID", &pid.to_string()]);
-        c
-    } else {
-        let mut c = Command::new("kill");
-        c.args(["-KILL", &pid.to_string()]);
-        c
-    };
-    c.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    c.status().is_ok_and(|s| s.success())
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::config::Config;
-
-    #[test]
-    fn a_gate_result_belongs_to_its_referee() {
-        let a = Config::from_text("gate = sh gate.sh\n").unwrap();
-        let b = Config::from_text("gate = sh gate.sh --quick\n").unwrap();
-        let c = Config::from_text("gate = sh gate.sh\nholdout = sh h.sh\n").unwrap();
-        let d = Config::from_text("gate = sh gate.sh\nworkers = 4\n").unwrap();
-        assert_ne!(super::referee(&a), super::referee(&b));
-        assert_ne!(super::referee(&a), super::referee(&c));
-        assert_eq!(super::referee(&a), super::referee(&d));
-    }
 }

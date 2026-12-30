@@ -85,7 +85,8 @@ pub fn build<'a>(repo: &Repo, cfg: &Config, b: &Brief<'a>) -> Result<String> {
     if crate::recheck::prequeue::on(cfg) {
         t.push_str(
             "- After you stop, aiq merges your work with main and runs the project's quick \
-             pre-gate check on it; a failure there comes back to you. You need not run it.\n",
+             pre-gate check on it; a failure there comes back to you. Before you stop, run any \
+             quick part of it that your project's rules name.\n",
         );
     } else if let Some(check) = cfg.values.get("pregate").filter(|c| !c.trim().is_empty()) {
         t.push_str(&format!(
@@ -367,6 +368,7 @@ pub fn review(
         for (n, text, ev) in &by_review {
             t.push_str(&format!("{n}. {text} (proof: {ev})\n"));
         }
+        t.push_str(&crate::claimed::section(&crit));
     }
     crate::proofkinds::remember(repo, id, &crit)?;
     let rules = crate::lenses::rules(repo, cfg, tip)?;

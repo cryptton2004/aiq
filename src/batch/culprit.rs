@@ -1,15 +1,15 @@
 //! Which member of a red batch to gate alone first. The batch is a chain of
 //! merges, one per member, so the failed tests are run (`recheck`) on it
 //! from the first merge on: the member at whose merge they first fail is
-//! the likely one. This only picks the order. Its own gate still decides,
-//! and an issue is charged for nothing else.
+//! the likely one. This only picks: [`super::settle`] or its own gate
+//! decides.
 
 use super::Link;
 use crate::config::{Config, Repo};
 use crate::db;
 use crate::error::Result;
 use crate::redgate::{Class, Diagnosis};
-use crate::{events, gate, git, jobs};
+use crate::{gate, git, jobs};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -68,25 +68,6 @@ pub fn find(
     Ok(found.map(|(at, _)| Pick { at, how }))
 }
 
-/// Records whether the member a split pointed at was the one to blame, once
-/// the gate of it alone has said so (event `batch` `culprit`).
-pub fn answered(
-    repo: &Repo,
-    suspect: &mut Option<(String, Value)>,
-    ids: &[String],
-    right: bool,
-) -> Result<()> {
-    let [id] = ids else { return Ok(()) };
-    if let Some((_, how)) = suspect.take_if(|(s, _)| s == id) {
-        let c = db::open()?;
-        db::write(&c, |c| {
-            let data = json!({"by": how["by"], "right": right});
-            events::append_on(c, repo, Some(id), "batch", "culprit", data)
-        })?;
-    }
-    Ok(())
-}
-
 /// The one member that changed a file the failure names.
 fn by_file(repo: &Repo, links: &[Link], main: &str, diag: &Diagnosis) -> Result<Option<usize>> {
     let mut hit = None;
@@ -107,6 +88,12 @@ fn by_file(repo: &Repo, links: &[Link], main: &str, diag: &Diagnosis) -> Result<
         base = &l.merge;
     }
     Ok(hit)
+}
+
+/// The tests of a red's `failed` that are run again.
+pub fn asked(failed: &[String]) -> Vec<String> {
+    let own = |t: &&String| !t.starts_with("holdout");
+    sample(failed.iter().filter(own).cloned().collect())
 }
 
 /// `tests`, or of more than [`MOST`] the first of each class, one that is
@@ -138,20 +125,20 @@ fn by_tests(
     main: &str,
     failed: &[String],
 ) -> Result<Option<(usize, Value)>> {
-    let tests: Vec<String> = failed
-        .iter()
-        .filter(|t| !t.starts_with("holdout"))
-        .cloned()
-        .collect();
-    let tests = sample(tests);
+    let tests = asked(failed);
     if tests.is_empty() || !cfg.values.contains_key("recheck") {
         return Ok(None);
     }
     let limit = Duration::from_secs(cfg.num("gate_timeout_minutes")?.saturating_mul(60));
     let start = Instant::now();
     let mut ran = Vec::new();
-    // The whole chain is known to fail: its last merge is not run again.
-    for (i, l) in links.iter().enumerate().take(links.len() - 1) {
+    let mut told = false;
+    // The whole chain is known to fail: its last merge runs only when no
+    // earlier one could run the tests, which may be the last member's own.
+    for (i, l) in links.iter().enumerate() {
+        if told && i + 1 == links.len() {
+            break;
+        }
         if start.elapsed() > limit {
             return Ok(None);
         }
@@ -161,12 +148,13 @@ fn by_tests(
             return Ok(None);
         };
         ran.push(json!({"issue": l.m.id, "result": word}));
+        told |= word == "green";
         if word == "reproduced" {
             return Ok(Some((i, json!({"by": "tests", "ran": ran}))));
         }
     }
     // Not one answer: that the last merge is left over says nothing.
-    if !ran.is_empty() && ran.iter().all(|r| r["result"] == "error") {
+    if !told {
         return Ok(None);
     }
     Ok(Some((links.len() - 1, json!({"by": "tests", "ran": ran}))))

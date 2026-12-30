@@ -201,6 +201,7 @@ fn job(host: &Host, t: &Value) -> Result<Value> {
         std::fs::create_dir_all(p)?;
     }
     let branch = spec["branch"].as_str();
+    crate::lease::free(&dir)?;
     worktree(&repo, &dir, branch, tip)?;
     let pairs = pairs(&[
         (&spec["logs"], here.as_path()),
@@ -255,7 +256,8 @@ fn job(host: &Host, t: &Value) -> Result<Value> {
         "words": words, "dir": dir, "env": env, "brief": brief, "log": log,
         "timeout_min": spec["timeout_min"], "stall_min": spec["stall_min"],
         "tool_stall_min": cfg.num("stall_tool_minutes")?, "budget": spec["budget"],
-        "ceiling": spec["ceiling"], "ceiling_why": spec["ceiling_why"],
+        "ceiling": spec["ceiling"], "ceiling_from": spec["ceiling_from"],
+        "stuck_tokens": spec["stuck_tokens"],
         "brief_room": spec["brief_room"], "cpu": spec["cpu"],
     });
     // The brief as this PC has it (its paths may be longer) must fit too.
@@ -319,10 +321,13 @@ fn check(host: &Host, t: &Value) -> Result<Value> {
     if let Some(p) = wt.parent() {
         std::fs::create_dir_all(p)?;
     }
+    crate::lease::free(&wt)?;
     worktree(&repo, &wt, None, commit)?;
     let key = spec["key"].as_str().unwrap_or("gate").to_string();
     cfg.values
         .insert(key.clone(), spec["line"].as_str().unwrap_or("").to_string());
+    let drop = spec["drop"].as_str().unwrap_or("").to_string();
+    cfg.values.insert("worker_env_drop".into(), drop);
     cfg.values.insert(
         "gate_timeout_minutes".into(),
         spec["timeout_min"].as_u64().unwrap_or(45).to_string(),

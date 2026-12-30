@@ -6,6 +6,7 @@
 //! (`tools/x.exe`) is taken from the folder the command runs in.
 
 pub mod cpu;
+pub mod drops;
 
 use crate::error::{AiqError, Result};
 use std::fs::File;
@@ -106,7 +107,13 @@ fn raw_words(line: &str) -> Vec<String> {
 /// it forgets the memo's answers (crate::memo).
 pub fn command(words: &[String], dir: &Path) -> Result<Command> {
     crate::memo::forget();
-    program(words, dir)
+    let mut c = program(words, dir)?;
+    // What a project's command starts is never the owner (crate::owner_only);
+    // a caller with a job sets that job's own token.
+    if crate::owner_only::token().is_none() {
+        c.env(crate::owner_only::TOKEN, "aiq");
+    }
+    Ok(c)
 }
 
 /// [`command`] for ait, whose reads the memo keeps.
@@ -148,18 +155,20 @@ pub fn run_logged(
     timeout: Duration,
     on_spawn: &mut dyn FnMut(u32) -> Result<()>,
 ) -> Result<Ended> {
-    run_watched(c, log, timeout, None, on_spawn)
+    run_watched(c, log, timeout, None, on_spawn, &mut || ())
 }
 
 /// As [`run_logged`], and with `idle` also stopped once the process and
 /// every process it started used no CPU for that long (`hung`). Where the
-/// CPU time cannot be read, nothing is ever called hung.
+/// CPU time cannot be read, nothing is ever called hung. `on_look` is called
+/// many times a second while it runs; it must be quick.
 pub fn run_watched(
     mut c: Command,
     log: &Path,
     timeout: Duration,
     idle: Option<Duration>,
     on_spawn: &mut dyn FnMut(u32) -> Result<()>,
+    on_look: &mut dyn FnMut(),
 ) -> Result<Ended> {
     let f = File::create(log)?;
     let g = f.try_clone()?;
@@ -170,7 +179,7 @@ pub fn run_watched(
         .spawn()
         .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
     on_spawn(child.id())?;
-    let (code, hung) = wait_idle(child, timeout, idle)?;
+    let (code, hung) = wait_idle(child, timeout, idle, on_look)?;
     Ok(Ended {
         code,
         seconds: start.elapsed().as_secs(),
@@ -254,7 +263,7 @@ pub fn output_within(
 }
 
 fn wait(child: Child, timeout: Duration) -> Result<Option<i32>> {
-    Ok(wait_idle(child, timeout, None)?.0)
+    Ok(wait_idle(child, timeout, None, &mut || ())?.0)
 }
 
 /// Waits for `child`: its exit code (`None` when stopped), and whether it
@@ -264,6 +273,7 @@ fn wait_idle(
     mut child: Child,
     timeout: Duration,
     idle: Option<Duration>,
+    on_look: &mut dyn FnMut(),
 ) -> Result<(Option<i32>, bool)> {
     let start = Instant::now();
     // A look reads every process; every 2 minutes is enough to find a gate
@@ -298,6 +308,7 @@ fn wait_idle(
                 None => still = Instant::now(),
             }
         }
+        on_look();
         std::thread::sleep(Duration::from_millis(50));
     }
 }

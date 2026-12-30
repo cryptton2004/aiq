@@ -4,6 +4,10 @@
 //! rework counting (the same text formats today's scripts write, so their
 //! notes still count).
 
+mod split;
+
+pub use split::{cited_env, cited_tests, keys, method, row, tokens};
+
 use serde_json::Value;
 
 /// The commit the submitting session recorded (`submitted <sha>`, written
@@ -12,6 +16,10 @@ use serde_json::Value;
 pub struct Submitted {
     pub sha: String,
     pub session: String,
+    /// The claim it was made under, and its note's id in ait: the same
+    /// commit submitted twice is two submissions.
+    pub generation: i64,
+    pub note: i64,
 }
 
 /// The commit a `submitted <sha>` note names; any other note is not one.
@@ -33,37 +41,11 @@ pub fn submitted(show: &Value) -> Option<Submitted> {
             Some(Submitted {
                 sha: submission(n["body"].as_str()?)?.to_string(),
                 session: n["session"].as_str().unwrap_or("").to_string(),
+                generation,
+                note: n["id"].as_i64().unwrap_or(0),
             })
         })
         .next_back()
-}
-
-pub fn tokens(evidence: &str) -> impl Iterator<Item = &str> {
-    evidence
-        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
-        .filter(|t| !t.is_empty())
-}
-
-/// The values of `<kind>:<value>` keys in one evidence text, in order.
-pub fn keys<'a>(evidence: &'a str, kind: &str) -> Vec<&'a str> {
-    let p = format!("{kind}:");
-    tokens(evidence)
-        .filter_map(|t| t.strip_prefix(p.as_str()))
-        .filter(|v| !v.is_empty())
-        .collect()
-}
-
-/// Every `test:` key of the criteria, each once, in order.
-pub fn cited_tests(criteria: &[Value]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for c in criteria {
-        for k in keys(c["evidence"].as_str().unwrap_or(""), "test") {
-            if !out.iter().any(|x| x == k) {
-                out.push(k.to_string());
-            }
-        }
-    }
-    out
 }
 
 /// How one `test:` key reads against the tests a gate passed.
@@ -75,12 +57,6 @@ pub enum TestMatch {
     /// It names more than one passed test; each is listed.
     Ambiguous(Vec<String>),
     Missing,
-}
-
-/// A test name without a parameterised row's arguments:
-/// `C.M(1,"a",Fail)` is `C.M`.
-pub fn method(name: &str) -> &str {
-    name.split('(').next().unwrap_or(name).trim()
 }
 
 /// `long` is `short` or ends with `.short` (a class or namespace in front).
@@ -98,6 +74,8 @@ fn dotted_tail(long: &str, short: &str) -> bool {
 /// every row `C.X(1,"a")` of it. A key that names tests of two different
 /// classes is ambiguous, not passed. A key that names no test but is the
 /// class (or namespace) of passed tests (`C` for `C.X`) holds as that class.
+/// A key with arguments is one row: where the gate names that test's rows,
+/// only the same arguments hold.
 pub fn test_match(key: &str, passed: &[String]) -> TestMatch {
     if let Some(p) = passed.iter().find(|p| p.as_str() == key) {
         return TestMatch::Passed(p.clone());
@@ -106,12 +84,19 @@ pub fn test_match(key: &str, passed: &[String]) -> TestMatch {
     if k.is_empty() {
         return TestMatch::Missing;
     }
+    let same: Vec<&String> = passed
+        .iter()
+        .filter(|p| {
+            let m = method(p);
+            !m.is_empty() && (dotted_tail(m, k) || dotted_tail(k, m))
+        })
+        .collect();
+    let by_row = row(key).is_some() && same.iter().any(|p| row(p).is_some());
     let mut hits: Vec<String> = Vec::new();
-    for p in passed {
-        let m = method(p);
-        if !m.is_empty() && (dotted_tail(m, k) || dotted_tail(k, m)) && !hits.iter().any(|h| h == m)
-        {
-            hits.push(m.to_string());
+    for p in same {
+        let name = if by_row { p.as_str() } else { method(p) };
+        if (!by_row || row(p) == row(key)) && !hits.iter().any(|h| h == name) {
+            hits.push(name.to_string());
         }
     }
     match hits.len() {
@@ -278,7 +263,7 @@ fn owner_reset(body: &str) -> bool {
 
 /// The refusals that count towards the owner: those since the owner last
 /// answered, sent the issue back or had it gated again, evidence notes
-/// left out. Each is its cause and its note's text.
+/// and refusals over an issue it is built on left out. Each is its cause and its note's text.
 pub fn counted(notes: &[Value]) -> Vec<(String, &str)> {
     let bodies: Vec<&str> = notes
         .iter()
@@ -292,7 +277,7 @@ pub fn counted(notes: &[Value]) -> Vec<(String, &str)> {
     bodies[from..]
         .iter()
         .filter_map(|b| refusal_cause(b).map(|c| (c, *b)))
-        .filter(|(c, _)| c != "evidence")
+        .filter(|(c, _)| c != "evidence" && c != "stack")
         .collect()
 }
 
@@ -342,7 +327,7 @@ mod tests {
     fn submitted_needs_the_current_generation() {
         let sha = "a".repeat(40);
         let s = json!({"claim": {"generation": 2}, "notes": [
-            {"kind": "note", "generation": 2, "session": "w", "body": format!("submitted {sha}")},
+            {"id": 7, "kind": "note", "generation": 2, "session": "w", "body": format!("submitted {sha}")},
             {"kind": "note", "generation": 1, "session": "x", "body": format!("submitted {}", "b".repeat(40))},
             {"kind": "note", "generation": null, "session": "y", "body": format!("submitted {}", "c".repeat(40))},
         ]});
@@ -350,7 +335,9 @@ mod tests {
             submitted(&s),
             Some(Submitted {
                 sha,
-                session: "w".into()
+                session: "w".into(),
+                generation: 2,
+                note: 7,
             })
         );
         assert_eq!(submitted(&json!({"claim": null, "notes": []})), None);
@@ -424,6 +411,10 @@ mod tests {
         ok("Sum", "Totals.Sum");
         ok("Totals.Sum", "Totals.Sum");
         ok("Totals.Sum(2,\"c\",Pass)", "Totals.Sum(2,\"c\",Pass)");
+        // A cited row is that row, never another one of the same test.
+        ok("Ns.Totals.Sum(2,\"c\",Pass)", "Totals.Sum(2,\"c\",Pass)");
+        assert_eq!(test_match("Totals.Sum(3)", &passed), TestMatch::Missing);
+        ok("Short(1)", "Short");
         ok("Ns.Short", "Short");
         // A whole class holds as a class (OPS-100-68); a fragment does not.
         ok("CartTotalsTests", "CartTotalsTests");

@@ -294,19 +294,10 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
             )
         })
         .collect();
-    let money: Vec<Option<f64>> = all
-        .iter()
-        .map(|j| crate::costs::money(&prices, j))
-        .collect();
-    let costs: Vec<f64> = money.iter().flatten().copied().collect();
-    // Jobs that used tokens but have no price (a model with none set):
-    // a total missing them must not read as a saving.
-    let unpriced = all
-        .iter()
-        .zip(&money)
-        .filter(|(j, m)| j.tokens > 0 && m.is_none())
-        .count();
-    let money_total = (!costs.is_empty()).then(|| costs.iter().sum::<f64>());
+    let mut money = crate::money::Sum::default();
+    for j in &all {
+        money.add(&crate::costs::cost_of(&prices, j), j);
+    }
     // Escapes: main went red after a publish (the gate let something
     // through that broke main), per publish.
     let reds = events_between(p, "main", "red", from, until)?.len() as i64;
@@ -346,14 +337,15 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
         "project": p, "since_ms": from, "until_ms": until, "published": published,
         "refused": refusals.len(), "refused_issues": refused_issues, "redone": redone, "causes": causes,
         "jobs": all.len(), "tokens": tokens, "new_tokens": new_tokens, "cache_read_tokens": cache_read,
-        "money": money_total,
-        "unpriced_jobs": unpriced,
+        "money": money.amount(), "money_complete": money.complete(),
+        "money_sources": money.sources(), "money_from": money.source_words(),
+        "unpriced_jobs": money.unpriced,
         "tokens_per_publish": per(tokens), "new_tokens_per_publish": per(new_tokens),
         "tokens_by_spend": per_publish_by,
         "build_tokens_by_attempt": by_attempt,
         "cache_read_pct": pct(cache_read, tokens),
         "jobs_per_publish": (published > 0).then_some(all.len() as f64 / published as f64),
-        "money_per_publish": money_total.filter(|_| published > 0).map(|m| m / published as f64),
+        "money_per_publish": money.amount().filter(|_| published > 0).map(|m| m / published as f64),
         "redo_rate": pct(redone, published),
         "reverts": reverts,
         "escape_rate": fail_pct,
@@ -366,8 +358,8 @@ pub fn numbers_between(repo: &Repo, cfg: &Config, from: i64, until: i64) -> Resu
 
 /// Engine, model and job kind.
 type AgentKey = (String, String, String, String);
-/// Runs, exit 0, tokens, money, and whether any money was priced.
-type AgentTally = (i64, i64, i64, f64, bool);
+/// Runs, exit 0, tokens and money.
+type AgentTally = (i64, i64, i64, crate::money::Sum);
 
 /// Per engine, model, effort and job kind: runs, pass rate, tokens and
 /// money (the Agents page; shown only, aiq never re-routes by it). Jobs
@@ -391,18 +383,15 @@ pub fn agents(project: &str, from: i64) -> Result<Vec<Value>> {
             e.1 += 1;
         }
         e.2 += j.tokens;
-        if let Some(m) = crate::costs::money(&prices, &j) {
-            e.3 += m;
-            e.4 = true;
-        }
+        e.3.add(&crate::costs::cost_of(&prices, &j), &j);
     }
     // Redo per kind: refusals after a build of that engine and model.
     Ok(by
         .into_iter()
-        .map(|((engine, model, effort, kind), (n, ok, t, m, priced))| {
+        .map(|((engine, model, effort, kind), (n, ok, t, m))| {
             json!({"engine": engine, "model": model, "effort": effort, "kind": kind, "runs": n,
                 "pass_rate": ok * 100 / n.max(1), "tokens": t,
-                "money": priced.then_some(m)})
+                "money": m.amount(), "money_complete": m.complete(), "money_from": m.source_words()})
         })
         .collect())
 }

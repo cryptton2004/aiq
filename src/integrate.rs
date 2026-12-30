@@ -32,6 +32,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let ait = Ait::new(repo, cfg)?;
     let issues = ait.in_review()?;
     batch::next::sweep(repo, &issues)?;
+    crate::stack::sweep(&ait, repo, &issues)?;
     if issues.is_empty() && !crate::fullrun::wanted(repo, cfg)? {
         return Ok(Vec::new());
     }
@@ -41,7 +42,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         "another aiq is integrating in this repository",
     )?;
     let max = cfg.num("batch_max")?.max(1) as usize;
-    let mut rows = jobs::recover(repo)?;
+    let mut rows = jobs::recover(repo, cfg)?;
     let mut first = crate::fullrun::pass(&ait, repo, cfg)?;
     if first.is_none() {
         // What waited for that run lands before the next gate.
@@ -108,6 +109,8 @@ pub struct Member {
     pub id: String,
     pub auth: Auth,
     pub cited: Vec<String>,
+    /// The unlanded issues it is built on.
+    pub below: Vec<crate::stack::Below>,
     /// When it was read.
     pub read: std::time::Instant,
 }
@@ -148,6 +151,10 @@ pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]
     if let Some(why) = held_reason(repo, &auth.show)? {
         return Ok(Prep::Row(waiting(id, "held", &why)));
     }
+    let below = crate::stack::below(repo, id, &repo.main_ref(cfg), &auth.tip)?;
+    if let Some(r) = crate::stack::against(ait, repo, cfg, id, &below)? {
+        return Ok(Prep::Row(r));
+    }
     let crit = criteria(&auth.show);
     if let Some(why) = proof::criteria_refusal(&crit) {
         let msg = format!("{id} is not proven: {why}");
@@ -183,22 +190,23 @@ pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]
     Ok(Prep::Ready(Member {
         id: id.to_string(),
         cited,
+        below,
         auth,
         read,
     }))
 }
 
-/// An issue submitted for review with no review child (adding it failed
-/// after the move to in_review) gets its review now.
+/// A submission with no review of its own (adding it failed after the move
+/// to in_review) gets it now.
 fn missing_review(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Value>> {
-    if !ait.reviews(id)?.is_empty() {
+    let reviews = ait.reviews(id)?;
+    let Some(sub) = submitted(repo, &ait.show(id)?)? else {
+        return Ok(None);
+    };
+    if !reviews.is_empty() && !crate::submission::unreviewed(repo, id, &sub, &reviews)? {
         return Ok(None);
     }
-    let show = ait.show(id)?;
-    if proof::submitted(&show).is_none() {
-        return Ok(None);
-    }
-    let rev = crate::launch::add_review(ait, cfg, id, &show)?.0["issue"]["id"].clone();
+    let rev = crate::submission::review(ait, repo, cfg, id, false)?.0["issue"]["id"].clone();
     events::append(
         repo,
         Some(id),
@@ -207,7 +215,7 @@ fn missing_review(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Opti
         json!({"review": rev, "late": true}),
     )?;
     Ok(Some(json!({"issue": id, "state": "waiting", "review": rev,
-        "reason": "it had no review; aiq added one"})))
+        "reason": "this submission had no review; aiq added one"})))
 }
 
 pub fn waiting(id: &str, state: &str, why: &str) -> Value {
@@ -223,8 +231,8 @@ pub struct Auth {
 }
 
 /// The authority of an issue in review: the `submitted <sha>` note of its
-/// claim generation, every review done by a session other than the
-/// submitter's, and the task branch still at that commit (or that commit
+/// claim generation, that submission's own review and every other one done
+/// by a session other than the submitter's, and the task branch still at that commit (or that commit
 /// with only merges of main on top). `Err(reason)` when it does not hold.
 pub fn authority(
     ait: &Ait,
@@ -249,6 +257,9 @@ pub fn authority(
     if !blockers.is_empty() {
         return Ok(Err(format!("ait says: {}", blockers.join("; "))));
     }
+    if crate::refine::checked::open(repo, id)? {
+        return Ok(Err("aiq checks the conflict it resolved".to_string()));
+    }
     let Some(sub) = submitted(repo, &show)? else {
         return Ok(Err("no `submitted <sha>` note from its claim".to_string()));
     };
@@ -262,7 +273,13 @@ pub fn authority(
         .filter_map(|r| r["id"].as_str())
         .collect();
     if !open.is_empty() {
-        return Ok(Err(format!("open reviews: {}", open.join(", "))));
+        return Ok(Err(crate::submission::waits_for(repo, id, &sub, &open)?));
+    }
+    if crate::submission::unreviewed(repo, id, &sub, &all)? {
+        return Ok(Err(format!(
+            "no review of its submission {} yet",
+            short(&sub.sha)
+        )));
     }
     let reviews = reconcile::done_reviews(ait, id)?;
     if let Some((r, _)) = reviews.iter().find(|(_, by)| *by == sub.session) {
@@ -290,8 +307,12 @@ pub fn authority(
     }))
 }
 
+/// The criteria of `show` (read with its notes), each with the handoffs
+/// and notes its proof names (`crate::claimed`).
 pub fn criteria(show: &Value) -> Vec<Value> {
-    show["criteria"].as_array().cloned().unwrap_or_default()
+    let mut all = show["criteria"].as_array().cloned().unwrap_or_default();
+    crate::claimed::attach(show, &mut all);
+    all
 }
 
 /// `commit:` keys that are not in `tip`, as `(criterion, text)`.
@@ -481,6 +502,9 @@ fn refuse(
         let (s, i) = crate::review_history::review_state(&notes, msg, same, total, rounds);
         let e = crate::review_history::extra_round(&notes, msg, same, total, rounds);
         (s, i, e)
+    } else if cause == "stack" {
+        // What it is built on changed: not its doing.
+        ("ready", false, false)
     } else {
         let (s, i) = proof::rework_state(&notes, cause, msg, &tests, same, total);
         (s, i, false)

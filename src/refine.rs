@@ -11,6 +11,7 @@
 //! - commits the merge on the task branch and records it as the submitted
 //!   commit (the builder's claim still holds it), so the next integration
 //!   gates it as usual;
+//! - runs the project's quick check on it ([`checked`]);
 //! - adds a new review when the resolution changed anything outside the
 //!   conflicted hunks (another file, or text git had merged on its own).
 //!
@@ -22,12 +23,15 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
-use crate::{dispatch, git, integrate, launch, proof, reconcile, review};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
+use crate::{dispatch, git, integrate, launch, reconcile, review};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 mod broken;
+pub mod checked;
 
 fn jobs_of(repo: &Repo, id: &str) -> Result<Vec<(String, Value)>> {
     let c = db::open()?;
@@ -147,14 +151,12 @@ fn launch_one(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "refine", id, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "refine", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "refine", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, "light", &mut words)?;
     let brief_path = logs.join("brief.md");
     std::fs::write(
@@ -241,60 +243,6 @@ fn brief(repo: &Repo, cfg: &Config, show: &Value, paths: &[String]) -> String {
     t
 }
 
-/// Does `resolved` keep every line of `marked` outside its conflict
-/// regions, in order, changing only what lay between the markers?
-fn keeps_outside(marked: &str, resolved: &str) -> bool {
-    if !marked.lines().any(|l| l.starts_with("<<<<<<< ")) {
-        return marked == resolved;
-    }
-    let mut fixed: Vec<String> = vec![String::new()];
-    let mut inside = false;
-    for l in marked.split_inclusive('\n') {
-        if !inside && l.starts_with("<<<<<<< ") {
-            inside = true;
-        } else if inside && l.starts_with(">>>>>>> ") {
-            inside = false;
-            fixed.push(String::new());
-        } else if !inside && let Some(f) = fixed.last_mut() {
-            f.push_str(l);
-        }
-    }
-    let n = fixed.len();
-    let mut at = 0;
-    for (i, f) in fixed.iter().enumerate() {
-        let found = if i == 0 {
-            resolved.starts_with(f.as_str()).then_some(0)
-        } else if i == n - 1 {
-            (resolved.len() >= at + f.len() && resolved.ends_with(f.as_str()))
-                .then(|| resolved.len() - f.len())
-        } else {
-            resolved[at..].find(f.as_str()).map(|p| p + at)
-        };
-        match found {
-            Some(p) => at = p + f.len(),
-            None => return false,
-        }
-    }
-    true
-}
-
-/// Paths the resolution `merged` changed outside the conflicted hunks.
-fn outside(dir: &Path, marked: &str, merged: &str, paths: &[String]) -> Result<Vec<String>> {
-    let diff = git::ok(dir, &["diff", "--name-only", marked, merged])?;
-    let mut out = Vec::new();
-    for p in diff.lines().filter(|p| !p.is_empty()) {
-        let ok = paths.iter().any(|c| c == p) && {
-            let a = git::run(dir, &["show", &format!("{marked}:{p}")])?;
-            let b = git::run(dir, &["show", &format!("{merged}:{p}")])?;
-            a.ok && b.ok && keeps_outside(&a.out(), &b.out())
-        };
-        if !ok {
-            out.push(p.to_string());
-        }
-    }
-    Ok(out)
-}
-
 /// Collects refine jobs; returns their rows and how many still run.
 pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usize)> {
     let c = db::open()?;
@@ -366,9 +314,20 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             }
             // Ended only once its outcome is written: an error before this
             // leaves the job to be read again next tick.
-            let (to, row) = match finish(ait, repo, cfg, &id, job, &d)? {
-                Ok(v) => ("ok", v),
-                Err(why) => {
+            let mut failed: Option<String> = None;
+            let row = match checked::finish(ait, repo, cfg, &id, job, &d)? {
+                checked::Done::Row(v) => v,
+                checked::Done::Checking(v) => {
+                    rows.push(v);
+                    return Ok(());
+                }
+                checked::Done::Superseded(why) => {
+                    end(job, End::Interrupted(Cause::Superseded, &why))?;
+                    rows.push(json!({"issue": id, "kind": "refine", "job": job,
+                        "state": "superseded", "reason": why}));
+                    return Ok(());
+                }
+                checked::Done::Failed(why) => {
                     crate::isolate::writing(job)?;
                     let dir = PathBuf::from(d["dir"].as_str().unwrap_or(""));
                     let _ = git::run(&dir, &["merge", "--abort"]);
@@ -385,14 +344,21 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                         json!({"job": job, "reason": why}),
                     )?;
                     let row = integrate::rework(ait, repo, cfg, &id, "conflict", &msg, false)?;
-                    ("failed", row)
+                    failed = Some(why);
+                    row
                 }
             };
-            c.execute(
-                "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-                params![to, now_i64(), job],
-            )
-            .db()?;
+            end(
+                job,
+                match &failed {
+                    None => End::Ok,
+                    Some(_) if lost => End::Failed(Cause::Machine, "the worker process is gone"),
+                    Some(why) => {
+                        let engine = d["why"].as_str().unwrap_or("");
+                        End::Failed(crate::failcause::or(engine, &d, Cause::Refused), why)
+                    }
+                },
+            )?;
             rows.push(row);
             Ok(())
         })();
@@ -401,156 +367,4 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
         }
     }
     Ok((rows, running))
-}
-
-fn finish(
-    ait: &Ait,
-    repo: &Repo,
-    cfg: &Config,
-    id: &str,
-    job: i64,
-    d: &Value,
-) -> Result<std::result::Result<Value, String>> {
-    let dir = PathBuf::from(d["dir"].as_str().unwrap_or(""));
-    let (tip, main) = (
-        d["tip"].as_str().unwrap_or(""),
-        d["main"].as_str().unwrap_or(""),
-    );
-    let paths: Vec<String> = serde_json::from_value(d["paths"].clone()).unwrap_or_default();
-    let show = ait.show(id)?;
-    if integrate::submitted(repo, &show)?.map(|s| s.sha).as_deref() != d["sub"].as_str() {
-        return Ok(Err("the issue was submitted again meanwhile".to_string()));
-    }
-    if git::run(&dir, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])?
-        .out()
-        .trim()
-        != main
-    {
-        return Ok(Err("the merge is no longer in progress".to_string()));
-    }
-    for p in &paths {
-        let text = std::fs::read_to_string(dir.join(p)).unwrap_or_default();
-        if text
-            .lines()
-            .any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> "))
-        {
-            return Ok(Err(format!("conflict markers remain in {p}")));
-        }
-    }
-    // From here the merge is committed: an error parks the issue at once
-    // (a second read would find no merge in progress).
-    crate::isolate::writing(job)?;
-    git::ok(&dir, &["add", "-A"])?;
-    let branch = reconcile::task_branch(cfg, id);
-    let msg = format!(
-        "Merge {} into {branch} (aiq refine job {job})",
-        cfg.main_branch
-    );
-    let r = git::run(
-        &dir,
-        &["commit", "-q", "--no-verify", "--no-edit", "-m", &msg],
-    )?;
-    if !r.ok {
-        return Ok(Err(format!(
-            "the merge could not be committed: {}",
-            r.stderr.trim()
-        )));
-    }
-    let merged = git::ok(&dir, &["rev-parse", "HEAD"])?.trim().to_string();
-    let parents = git::ok(&dir, &["rev-list", "--parents", "-n", "1", &merged])?;
-    if parents.split_whitespace().skip(1).collect::<Vec<_>>() != [tip, main] {
-        return Ok(Err(
-            "the merge commit does not join the tip and main".to_string()
-        ));
-    }
-    let wider = outside(&dir, d["marked"].as_str().unwrap_or(""), &merged, &paths)?;
-    let result = d["engine_result"]["result"].as_str().unwrap_or("");
-    // A file, not a folder (an empty path is the root folder).
-    let in_a_tree = |file: &str| {
-        [merged.as_str(), tip, main].iter().any(|c| {
-            git::ok(&repo.root, &["cat-file", "-t", &format!("{c}:{file}")])
-                .is_ok_and(|t| t.trim() == "blob")
-        })
-    };
-    if let Some(said) = broken::proven(result, in_a_tree) {
-        // The refine job named the file and its error: no gate run is
-        // needed to learn that. The merge stays on the branch, and the
-        // builder gets the job's own words.
-        events::append(
-            repo,
-            Some(id),
-            "refine",
-            "broken",
-            json!({"job": job, "sha": merged, "reason": said}),
-        )?;
-        let msg = format!(
-            "main is merged into {branch} ({}), but the merged result does not build: {said}; \
-             fix it on the branch, re-verify, submit again",
-            reconcile::short(&merged)
-        );
-        let mut r = integrate::rework(ait, repo, cfg, id, "broken-merge", &msg, false)?;
-        r["kind"] = json!("refine");
-        r["job"] = json!(job);
-        return Ok(Ok(r));
-    }
-    // The builder's claim is released once it submits, so aiq records the
-    // merge as the submitted commit's successor (integrate::submitted).
-    let first = proof::submitted(&show).map(|s| s.sha).unwrap_or_default();
-    let c = db::open()?;
-    db::kv_set(
-        &c,
-        &repo.project,
-        &format!("refined:{id}"),
-        &format!("{first} {merged}"),
-    )?;
-    ait.note(
-        id,
-        &format!(
-            "refine job {job} merged main into {branch} ({}){}",
-            paths.join(", "),
-            if wider.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "; it changed more than the conflict ({}), so it is reviewed again",
-                    wider.join(", ")
-                )
-            }
-        ),
-    )?;
-    let review = if wider.is_empty() {
-        Value::Null
-    } else {
-        launch::add_review(ait, cfg, id, &show)?.0["issue"]["id"].clone()
-    };
-    events::append(
-        repo,
-        Some(id),
-        "refine",
-        "resolved",
-        json!({"job": job, "sha": merged, "paths": paths, "outside": wider,
-            "unproven": broken::lines(result).next().map(|l| crate::output::line(l, 300))}),
-    )?;
-    Ok(Ok(
-        json!({"issue": id, "kind": "refine", "job": job, "state": "refined",
-        "sha": merged, "outside": wider, "review": review}),
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::keeps_outside;
-
-    #[test]
-    fn only_the_conflict_may_change() {
-        let marked = "a\n<<<<<<< main\nx\n=======\ny\n>>>>>>> tip\nb\n";
-        assert!(keeps_outside(marked, "a\nxy\nb\n"));
-        assert!(keeps_outside(marked, "a\nb\n"));
-        assert!(!keeps_outside(marked, "A\nxy\nb\n"));
-        assert!(!keeps_outside(marked, "a\nxy\nb\nc\n"));
-        assert!(keeps_outside(
-            "<<<<<<< m\nx\n=======\ny\n>>>>>>> t\n",
-            "z\n"
-        ));
-    }
 }

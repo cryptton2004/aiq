@@ -80,7 +80,10 @@ on: let your scripts use `AIQ_CORES`, and set the variables your tools read in
 worker_env = DOTNET_PROCESSOR_COUNT={cores} MSBUILDDISABLENODEREUSE=1 UseSharedCompilation=false
 ```
 
-The last two keep build servers from being shared: one started by a worker
+Workers inherit your environment. To keep a password or a key away from them
+and from the tests they write, name it: `worker_env_drop = SHOP_KEY, AWS_*`.
+
+The last two values of `worker_env` keep build servers from being shared: one started by a worker
 keeps its low priority, and would slow a gate that used it.
 
 When a test fails because of a file (a rules or allowlist test that scans
@@ -101,19 +104,39 @@ seconds it took (`CartTotalsTests.AddsTax<TAB>1.5`). It is optional. With
 it, the dashboard's Gate page shows how many test-seconds each run reported
 and the slowest tests with their trend. Lines without a tab, an empty key,
 or a time that is not a number of zero or more are skipped. A holdout
-command may write one too; its tests show as `holdout:<key>`.
+command may write one too; its tests show as `holdout:<key>`. When you
+change a script outside the repository that these commands name, what was
+gated before is gated again. For what no command names (a compiler, a
+database's schema), set `gate_fingerprint` to a command that prints it.
 
 If your gate retries failed tests itself, let it write `flaky-tests.txt` to
 `GATE_RESULTS_DIR` too: one test key per line, each a test that failed and
 then passed on that retry. It is optional. The Gate page lists them
 ("Passed on the gate's own retry"); they change nothing aiq charges.
 
+If your gate runs several steps, let it print a line as each one begins and
+ends, as they happen:
+
+```
+start Unit tests
+ok    Unit tests (12:40)
+FAIL  Lint (0:31, exit 1)
+```
+
+aiq notes when each line arrives, so the Gate page can draw the run (which
+steps ran side by side, and which chain of steps finished last) and say
+which step got slower and since which gate. The time in brackets is the
+step's own (`m:ss` or `h:mm:ss`) and must match the time between its two
+lines, so print each line when it happens, not all at the end. It is
+optional. `gate_budget_minutes` draws a line at how long you want a gate to
+take; it never fails a gate.
+
 Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.
 
-The config and the gate's script are protected paths: a worker's change to
-them waits for the owner's `aiq allow`, which approves that change as it is
+The config and every file the gate's and the checks' commands name are
+protected paths: a worker's change to them waits for the owner's `aiq allow`, which approves that change as it is
 (a rerun or rebase with the same protected change needs no new allow). List in `protected_paths` the files
 the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
@@ -140,6 +163,9 @@ issue whose own gate went red, before the review, so a rework that still
 fails goes straight back to its builder instead of costing a review and a
 full gate (docs/COMMANDS.md, "Recheck"). aiq also uses it inside a red gate:
 the failed tests are run again on the spot, so a flaky test blames nobody.
+After a red batch, a failed test that fails again with one change alone and
+is listed as passed without it sends that change back without a gate of its
+own, so `recheck` must prepare and judge a test exactly as the gate does.
 Once the gate can run only the tests a change can reach, let it read
 `GATE_SCOPE` (`full` or `affected`) and set `gate_scope = affected`: gates
 before merging get much shorter, and aiq runs everything on main after at
@@ -281,7 +307,9 @@ open the breaker, and shows as an aiq error on the Bridge. A worker that
 vanishes (a crash, a reboot, an aiq update) is treated the same way. After
 `fault_retries` (2) such faults on one issue, aiq parks it as an "aiq
 fault" on Waits on me with a Try again button, instead of retrying for
-ever.
+ever. A process it left running in a checkout is stopped first; one aiq
+cannot tell for certain is its own shows on Waits on me after 30 minutes
+(`Leftover process`): end it, and the work goes on.
 
 Triage (`triage_jobs = on`, off by default) lets a stop be settled before
 it waits on you. Keep a `decisions` file on main (`decisions =
@@ -298,13 +326,14 @@ and edit; aiq never writes the file. If ait has a
 holds finished builds until there is room (`review_lane_hold = off` turns
 this off); a review lane full only of merges waiting to publish or issues
 held for you does not stop new builds. Set `stop_advice` to the words you
-would give a builder that aiq stopped twice (no output, a repeated call,
-its ceiling): aiq then tries once more in a fresh session with them before
-asking you. Every build stops once it has read three times the project's
-median first build, counting every token the whole job read (5,000,000
-tokens until three first builds are measured; a first build stopped at the
-ceiling never lowers it), and carries on in a fresh session; `first_build_ceiling = off` lifts that for
-first builds. Ready work that has not started for `idle_alarm_minutes` (30)
+would give a builder that aiq stopped twice for the same cause, or four
+times in all (no output, a repeated call, its ceiling): aiq then tries once more in a fresh session with them before
+asking you. A build that reads 5,000,000 tokens without changing a file
+(`stuck_tokens`) is told so once in its own session, and stopped the second
+time. A build session that reads 15,000,000 tokens (`build_tokens_max`) is
+stopped and carried on in a fresh one. Set either to 0 to turn it off; a
+`first_build_ceiling` line from an older config is no longer read, so
+remove it. Ready work that has not started for `idle_alarm_minutes` (30)
 shows on Waits on me with the reason. A worker waiting on a long tool call or a
 command it left running in the background (a pre-gate check) gets
 `stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).
@@ -330,7 +359,8 @@ your settings changes):
 
 `skills.<kind> = <plugin>:<skill>, ...` (or `none`) changes a kind's list
 in the project's config. aiq copies those skills from your Claude folder
-(the plugins synced from claude.ai, or installed ones) into the job's
+(the plugins synced from claude.ai, or installed ones; `aiq status` says so
+when this PC lacks one) into the job's
 pack, gives the worker the `Skill` tool and a settings file that hides
 every other plugin and skill, and names each skill in the brief. A kind
 with no skills gets `--disable-slash-commands` and no `Skill` tool. A
@@ -444,6 +474,8 @@ To open it from another PC or a phone on your home network:
    token. The device stays signed in for a year. To show
 money by your own prices, set them once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
+A longer name wins, so `aiq price opus-5 ...` beside `opus` is fine; a
+model with no price shows its money as "at least" or "unknown".
 Without prices, aiq shows the cost the engine itself reports (US
 dollars). Codex reports none: to count reviews run on Codex, put `--json`
 in its command and set a price for the model Codex runs
@@ -540,6 +572,59 @@ gate runs: they answer `BUSY`; try again when the gate has ended.
 aiq hands the project's ait (from `aiq project add --ait`, or the config's
 `ait`) to the gate as `AIT_EXE`, so a gate step that calls ait uses the
 same ait, with its config, as aiq, whatever `AIT_EXE` the shell had.
+
+## 12. More recommended practices
+
+The README's "Recommended practices" come first: they save the most. These
+help too.
+
+The gate:
+
+- **Run the cheap steps first:** format, size, lint, build. If one fails,
+  stop there. Once the tests start, run them all, so the builder sees every
+  failure at once.
+- **Make "no tests ran" red.** Many test commands exit 0 when they find no
+  tests or skip those whose database is missing. If the machine is at fault,
+  say so in `environment.txt`, so no issue is charged.
+- **Give each checkout its own databases, ports and temporary folders,** for
+  example named after a hash of its path. Builds, checks and the gate run at
+  the same time on one PC.
+- **Leave no tests out unless aiq says so.** Run everything when
+  `GATE_SCOPE` is `full`, and only what the change can reach when it is
+  `affected`.
+- **Prove that your checks can fail.** Keep a small test that plants a
+  violation for each script of your own, and set `canary_commit`.
+- **Compare with main, not with a list of numbers.** A size or lint limit
+  should fail only what the change itself makes worse. Otherwise work that
+  lands first turns waiting branches red.
+
+Issues and their proof:
+
+- **Keep an issue's change under `review_diff_lines`,** so the reviewer gets
+  all of it in the brief.
+- **Cite proof the reviewer can open:** a test, a `check:` or a committed
+  file. The reviewer never sees notes or handoffs, except one the proof
+  names (`review: handoff` or `review: note <n>`). Keep that for what cannot
+  be a file: a list of results is better as a `file:`.
+- **Use a `check:` for "none are left in this folder".** A script answers
+  that once; a reviewer has to search again every round.
+- **Name the hard case in the criterion.** For "ignores X" or "returns
+  nothing", give an input that would match if the rule were missing.
+  Otherwise the test passes with or without the rule.
+- **Do not rename a test that another open issue cites.** Add a new one.
+- **Test database rules on a real database.** An in-memory one often accepts
+  duplicates and lost updates. Keep the other tests off it, because they
+  make every gate longer.
+
+Workers and the PC:
+
+- **Write your rules down once.** Put what every change must follow in
+  `review_rules`, and what reviews send back most often in `prompt.build`.
+  Refresh that second list now and then.
+- **Offer workers only tools they may use.** Nobody is there to approve a
+  tool that is in `--tools` but not allowed, so the call is refused.
+- **Close large programs while gates run.** aiq holds back its own jobs when
+  memory is short, but it cannot hold back a local model server.
 
 ## Moving from a copy of aiq inside a project
 

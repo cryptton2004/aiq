@@ -96,8 +96,14 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             if show["issue"]["state"] != "in_review" {
                 return Ok(None);
             }
+            let sub = crate::integrate::submitted(repo, &show)?;
+            if let Some(s) = &sub
+                && crate::submission::older(repo, parent, rid, s)?
+            {
+                return Ok(None);
+            }
             // One put back over the account goes on where it stood.
-            let tip = crate::integrate::submitted(repo, &show)?.map(|s| s.sha);
+            let tip = sub.map(|s| s.sha);
             let back = crate::account::back::review(repo, rid)?
                 .filter(|(_, d)| d["tip"].as_str() == tip.as_deref());
             let r = match &back {
@@ -225,11 +231,12 @@ fn launch_one(
         return Ok(json!({"issue": rid, "kind": "verify", "state": "idle",
             "reason": format!("{parent} has no `submitted <sha>` note to review")}));
     };
+    let submission = crate::submission::key(&sub);
     let tip = sub.sha;
     let main = repo.main_ref(cfg);
-    let base = git::ok(&repo.root, &["merge-base", &main, &tip])?
-        .trim()
-        .to_string();
+    let below = crate::stack::below(repo, parent, &main, &tip)?;
+    let on = crate::stack::shas(&below);
+    let (base, own_only) = crate::own::base(&repo.root, parent, &main, &on, &tip)?;
     let mut tier = rev["agent"]
         .as_str()
         .map_or_else(|| review_tier(cfg, &show["issue"]), str::to_string);
@@ -272,14 +279,12 @@ fn launch_one(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "verify", parent, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "verify", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "verify", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, &tier, &mut words)?;
     let verdict = logs.join("verdict.txt");
     let carry = &carry.for_change(&base, &tip);
@@ -319,7 +324,10 @@ fn launch_one(
         "clean_room": clean,
         "parent": parent,
         "tip": tip,
+        "submission": submission,
         "base": base,
+        "base_unsure": !own_only,
+        "below": if own_only { crate::stack::section(&below) } else { String::new() },
         "generation": generation,
         "stops": stops,
         "mode": if refute.is_some() { "refute" } else { "review" },
@@ -407,6 +415,19 @@ pub fn write_brief(repo: &Repo, cfg: &Config, d: &Value) -> Result<(Vec<String>,
         &dir,
         &carry,
     )?;
+    let brief = if d["base_unsure"] == true {
+        brief.replacen(
+            "\n## The change\n\n",
+            "\n## The change\n\nThis branch and main have several common ancestors that \
+             conflict, so the diff may show work main already has, or that of an issue \
+             it is built on: check with \
+             `git log` before you blame it on this change.\n\n",
+            1,
+        )
+    } else {
+        let head = "\n## The change\n\n";
+        brief.replacen(head, &format!("{head}{}", s("below")), 1)
+    };
     let brief = crate::trials::with_impact(cfg, &dir, &logs, &parent, &base, &tip, brief)?;
     let words = list("words");
     let text = brief + &crate::skills::section("verify", Path::new(&s("pack")), &words);

@@ -12,6 +12,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events;
+use crate::failcause::Cause;
 use crate::launch::Resume;
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -59,7 +60,8 @@ pub fn after(
     let continued = continued(repo, id)?;
     let lane = data["lane"].as_i64().unwrap_or(0);
     let decision = decide(why, made, continued, &data["digest"]);
-    crate::dispatch::set_state(job, "failed")?;
+    crate::jobs::end::end(job, crate::jobs::end::End::Failed(Cause::Timeout, why))?;
+    let cause = Cause::Timeout.word();
     match decision {
         Overtime::Continue(said) => {
             events::append(
@@ -67,7 +69,7 @@ pub fn after(
                 Some(id),
                 "build",
                 "continued",
-                json!({"job": job, "reason": why, "commits": made, "charged": true}),
+                json!({"job": job, "reason": why, "commits": made, "charged": true, "cause": cause}),
             )?;
             let r = Resume {
                 why: said.clone(),
@@ -86,7 +88,7 @@ pub fn after(
                 Some(id),
                 "build",
                 "blocked",
-                json!({"job": job, "reason": why, "commits": made, "charged": true}),
+                json!({"job": job, "reason": why, "commits": made, "charged": true, "cause": cause}),
             )?;
             Ok(Some(
                 json!({"issue": id, "job": job, "state": "blocked", "reason": reason}),

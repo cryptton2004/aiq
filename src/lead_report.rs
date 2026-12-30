@@ -35,15 +35,14 @@ fn of_issue(jobs: &[&Job], prices: &[Value], at: i64, max: i64) -> Issue {
     let mut i = Issue::default();
     for j in jobs.iter().filter(|j| j.started >= at) {
         i.jobs += 1;
-        match crate::costs::money(prices, j) {
-            Some(m) => i.spend += m,
-            None => i.unknown_jobs += 1,
-        }
+        let cost = crate::costs::cost_of(prices, j);
+        i.spend += cost.known.unwrap_or(0.0);
+        i.unknown_jobs += i64::from(!cost.complete);
         if j.kind != "build" {
             continue;
         }
         let why = j.data["why"].as_str().unwrap_or("");
-        i.ceiling_stops += i64::from(crate::worker::at_ceiling(why));
+        i.ceiling_stops += i64::from(crate::meter::limits::at_ceiling(why));
         i.cut_offs += i64::from(why.starts_with(crate::worker::SUBAGENT_CUT));
         i.recoveries += i64::from(j.data["lead"]["recovering"] == true);
         let d = j.data["engine_result"]["run"]["delegations"]
@@ -90,14 +89,29 @@ pub fn interval(issues: &[&Issue]) -> Option<(f64, f64)> {
     Some((at(0.05), at(0.95)))
 }
 
-/// What the two arms say so far.
+/// What the two arms say so far. A job of unknown cost leaves its arm's
+/// spend short, which would flatter that arm, so no comparison is made
+/// while either arm has one.
 pub fn verdict(lead: &[&Issue], control: &[&Issue]) -> String {
+    let unknown = |a: &[&Issue]| a.iter().map(|i| i.unknown_jobs).sum::<i64>();
+    let (ul, uc) = (unknown(lead), unknown(control));
+    let missing = format!(
+        "{ul} lead and {uc} control jobs of unknown cost; NEXT: aiq price for their models"
+    );
     if lead.len() < PILOT || control.len() < PILOT {
+        let note = if ul + uc > 0 {
+            format!("; {missing}")
+        } else {
+            String::new()
+        };
         return format!(
-            "pilot: feasibility only ({} lead, {} control enrolled; {PILOT} each before spend is compared)",
+            "pilot: feasibility only ({} lead, {} control enrolled; {PILOT} each before spend is compared{note})",
             lead.len(),
             control.len()
         );
+    }
+    if ul + uc > 0 {
+        return format!("inconclusive: incomplete costs ({missing})");
     }
     match (interval(lead), interval(control)) {
         (Some((_, lh)), Some((cl, _))) if lh < cl => "lead arm cheaper per landed issue".into(),
@@ -121,6 +135,7 @@ fn arm_json(arm: &str, issues: &[&Issue]) -> Value {
         "arm": arm, "enrolled": issues.len(), "landed": landed, "open": issues.len() - landed,
         "spend": issues.iter().map(|i| i.spend).sum::<f64>(),
         "spend_per_landed": per_landed(issues), "interval_90": interval(issues),
+        "spend_complete": sum(&|i| i.unknown_jobs) == 0,
         "jobs": sum(&|i| i.jobs), "unknown_cost_jobs": sum(&|i| i.unknown_jobs),
         "landed_without_owner": alone,
         "owner_actions_per_landed": (landed > 0).then(|| sum(&|i| i.owner_actions) as f64 / landed as f64),
@@ -195,9 +210,14 @@ pub fn cmd(repo: &Repo, cfg: &Config) -> Result<Output> {
         cfg.get("lead_when", "deep")
     );
     for a in &arms {
+        let least = if a["spend_complete"] == true {
+            ""
+        } else {
+            "at least "
+        };
         let money = |v: &Value| {
             v.as_f64()
-                .map_or("unknown".to_string(), |m| format!("${m:.2}"))
+                .map_or("unknown".to_string(), |m| format!("{least}${m:.2}"))
         };
         t.push_str(&format!(
             "{}: {} enrolled, {} landed, {} per landed issue, {} delegations, {} cut off, {} jobs of unknown cost\n",
@@ -253,5 +273,26 @@ mod tests {
         assert_eq!(per_landed(&[&issue(false, 3.0)]), None);
         let (lo, hi) = interval(&l).unwrap();
         assert!(lo <= 14.0 && 14.0 <= hi, "{lo} {hi}");
+    }
+
+    #[test]
+    fn a_job_of_unknown_cost_keeps_the_verdict_open() {
+        // The lead arm looks far cheaper, but one of its jobs has no price:
+        // its spend is short, so no arm is called cheaper.
+        let control: Vec<Issue> = (0..80).map(|_| issue(true, 10.0)).collect();
+        let mut lead: Vec<Issue> = (0..80).map(|_| issue(true, 2.0)).collect();
+        let c: Vec<&Issue> = control.iter().collect();
+        let l: Vec<&Issue> = lead.iter().collect();
+        assert_eq!(verdict(&l, &c), "lead arm cheaper per landed issue");
+        lead[0].unknown_jobs = 1;
+        let l: Vec<&Issue> = lead.iter().collect();
+        let v = verdict(&l, &c);
+        assert!(
+            v.starts_with("inconclusive: incomplete costs (1 lead and 0 control jobs"),
+            "{v}"
+        );
+        assert!(verdict(&l[..5], &c).contains("1 lead and 0 control jobs of unknown cost"));
+        let json = arm_json("lead", &l);
+        assert_eq!(json["spend_complete"], false);
     }
 }

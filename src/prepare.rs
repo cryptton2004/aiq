@@ -49,6 +49,7 @@ fn load(v: &Value) -> Result<(Repo, Config)> {
 fn worktree(w: &Value) -> Result<()> {
     let root = PathBuf::from(w["root"].as_str().unwrap_or("."));
     let dir = PathBuf::from(w["dir"].as_str().unwrap_or(""));
+    crate::lease::free(&dir)?;
     if let Some(branch) = w["branch"].as_str() {
         let main = w["main"].as_str().unwrap_or("main");
         task_worktree_at(&root, &dir, branch, main)?;

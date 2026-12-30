@@ -120,7 +120,10 @@ pub fn hold(
         None => now_i64() < p["started"].as_i64().unwrap_or(0) + 60_000,
     };
     if !alive || now_i64() > end + 2 * minute {
-        return give_up(repo, job, id, p, "it stopped without a result");
+        // What it left running is stopped, or the next check there waits.
+        let wt = PathBuf::from(p["worktree"].as_str().unwrap_or(""));
+        crate::lease::busy(&wt)?;
+        return give_up(repo, job, id, p, LOST);
     }
     row("its pre-queue check runs".to_string())
 }
@@ -135,6 +138,8 @@ fn program() -> String {
 pub(super) const LATE: &str = "it ran out of time";
 /// The reason of one that never got a slot.
 pub(super) const NO_SLOT: &str = "no check slot came free in time";
+/// The reason of one whose process is gone.
+pub const LOST: &str = "it stopped without a result";
 /// How the reason of one aiq did not start begins.
 pub(super) const NOT_RUN: &str = "not run: ";
 
@@ -164,7 +169,7 @@ fn keep(job: i64, p: &Value) -> Result<()> {
 fn busy() -> Result<i64> {
     let c = db::open()?;
     c.query_row(
-        "SELECT COUNT(*) FROM jobs WHERE kind = 'build' AND state = 'exited'
+        "SELECT COUNT(*) FROM jobs WHERE kind IN ('build', 'refine') AND state = 'exited'
          AND json_extract(data, '$.precheck.state') = 'running'",
         [],
         |r| r.get(0),
@@ -178,7 +183,7 @@ fn earlier(repo: &Repo, job: i64, id: &str, line: &str, tip: &str) -> Result<Opt
     let mut st = c
         .prepare(
             "SELECT json_extract(data, '$.precheck') FROM jobs
-             WHERE project = ?1 AND kind = 'build' AND issue = ?2 AND id != ?3
+             WHERE project = ?1 AND kind IN ('build', 'refine') AND issue = ?2 AND id != ?3
              AND json_extract(data, '$.precheck.tip') = ?4
              AND json_extract(data, '$.precheck.line') = ?5
              AND json_extract(data, '$.precheck.result') IN ('passed', 'change fails')
@@ -194,6 +199,7 @@ fn earlier(repo: &Repo, job: i64, id: &str, line: &str, tip: &str) -> Result<Opt
 }
 
 fn new(repo: &Repo, cfg: &Config, id: &str, line: &str, tip: &str, show: &Value) -> Result<Value> {
+    let below = crate::stack::below(repo, id, &repo.main_ref(cfg), tip)?;
     let runs = cfg.num("burn_in")?;
     let burn = match cfg.values.get("recheck") {
         Some(l) if runs > 0 => json!({"words": proc::split(l)?, "runs": runs}),
@@ -206,6 +212,7 @@ fn new(repo: &Repo, cfg: &Config, id: &str, line: &str, tip: &str, show: &Value)
         "minutes": cfg.num("pregate_minutes")?,
         "root": repo.root.to_string_lossy(),
         "main": repo.main_ref(cfg),
+        "below": crate::stack::shas(&below),
         "worktree": repo.worktrees_dir(cfg).join(format!("recheck-{id}")).to_string_lossy(),
         "runs": gate::run_dir(repo, &format!("{id}-prequeue"))?.to_string_lossy(),
         "cited": proof::cited_tests(&crate::integrate::criteria(show)),
@@ -252,8 +259,8 @@ fn finish(
     Ok(true)
 }
 
-/// `aiq worker <job>` on a build that has ended and whose check is due.
-pub fn worker(project: &str, job: i64, data: &str) -> Result<Output> {
+/// `aiq worker <job>` on a build (or refine job) that has ended and whose check is due.
+pub fn worker(project: &str, job: i64, data: &str, token: &str) -> Result<Output> {
     let d: Value = serde_json::from_str(data).unwrap_or(Value::Null);
     let mut p = d["precheck"].clone();
     if p["state"] != "running" || !p["pid"].is_null() {
@@ -262,8 +269,12 @@ pub fn worker(project: &str, job: i64, data: &str) -> Result<Output> {
             format!("job {job} has no check to run"),
         ));
     }
+    if p["token"].as_str() != Some(token) {
+        return Err(crate::worker::not_its_worker(job));
+    }
     p["pid"] = json!(std::process::id());
     keep(job, &p)?;
+    crate::jobs::fault("in_check");
     let wt = PathBuf::from(p["worktree"].as_str().unwrap_or(""));
     let root = PathBuf::from(p["root"].as_str().unwrap_or("."));
     let (result, why) = check(project, &mut p, &d["cpu"], &root, &wt)
@@ -310,7 +321,7 @@ impl Place<'_> {
         std::fs::create_dir_all(&results)?;
         let mut c = proc::cpu::worker(&words, self.wt, self.cpu)?;
         c.env("GATE_RESULTS_DIR", &results)
-            .env("GATE_CITED_TESTS", cited.join(" "))
+            .env("GATE_CITED_TESTS", crate::proof::cited_env(cited))
             .env("AIQ_ISSUE", self.p["issue"].as_str().unwrap_or(""))
             .env("AIQ_BASE", &self.main)
             .env("AIQ_TIP", self.p["tip"].as_str().unwrap_or(""));
@@ -319,7 +330,7 @@ impl Place<'_> {
         }
         let log = dir.join("check.log");
         let left = self.until.saturating_duration_since(Instant::now());
-        let ended = proc::run_logged(c, &log, left, &mut |_| Ok(()))?;
+        let ended = crate::lease::run(c, self.wt, &log, left, None, &mut |_| Ok(()), &mut || ())?;
         let (passed, failed, _, _) = gate::results(&results);
         Ok(Ran {
             code: ended.code,
@@ -342,11 +353,21 @@ fn check(
     let Some(main) = git::commit(root, p["main"].as_str().unwrap_or(""))? else {
         return Ok(("undecided", "main was not found".into()));
     };
+    // Main with what the change is built on: only its own work is judged.
+    let below: Vec<String> = serde_json::from_value(p["below"].clone()).unwrap_or_default();
+    let on: Vec<String> = std::iter::once(main).chain(below).collect();
+    let Some(main) = crate::own::merged(root, &on)? else {
+        return Ok((
+            "undecided",
+            "what it is built on conflicts with main".into(),
+        ));
+    };
     let gate::Candidate::Tree(tree) = gate::candidate(root, &main, &tip)? else {
         return Ok(("undecided", "it conflicts with main".into()));
     };
     let merged = gate::commit(root, &tree, &main, &tip, ["Check", "aiq", "pre-queue"])?;
     p["base"] = json!(main);
+    crate::lease::free(wt)?;
     let w = wt.to_string_lossy().to_string();
     let _ = git::run(root, &["worktree", "remove", "--force", &w]);
     git::ok(

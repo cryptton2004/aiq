@@ -112,10 +112,12 @@ pub const ALL: &[Setting] = &[
     s("ait", GATE, Command, "", Identity, "The ait command when `aiq project add --ait` gave none. Unset: AIT_EXE, else ait on PATH."),
     s("gate", GATE, Command, "", Local, "The command that must pass before a change lands."),
     s("gate_timeout_minutes", GATE, POS_MIN, "45", Live, "A gate running longer than this is stopped. With nothing named as failing it is gated once more, alone; a second time on the same commit counts as red."),
+    s("gate_budget_minutes", GATE, MIN, "0", Live, "How long you want a gate to take: the Gate page draws it as a line over each run (0: off). It never fails a gate."),
     s("environment_words", GATE, Text, "", Live, "Comma-separated words that, in a red gate's failing step or first errors, mean the machine failed, not the change: not charged, gated again. Added to aiq's own list."),
     s("gate_hang_minutes", GATE, MIN, "10", Live, "A gate whose processes use no CPU this long is stopped and gated again (0: off). An agent PC uses its own value."),
     s("evidence_check", GATE, Command, "", Local, "Checks each issue's proof before its gate. Unset: none."),
     s("holdout", GATE, Command, "", Local, "Checks run after a green gate that workers never see. Unset: none."),
+    s("gate_fingerprint", GATE, Command, "", Local, "Prints what the gate depends on outside the repository (a compiler's version, a database's schema). An earlier green is used again only while it prints the same. Unset: not asked."),
     s("recheck", GATE, Command, "", Local, "After rework of a red gate, runs only the failed tests first. Unset: off."),
     s("gate_rerun", GATE, Switch, "on", Live, "With recheck set: a red gate's failed tests (up to 20) are run again on the same tree before anyone is blamed."),
     s("gate_scope", GATE, Choice(&["full", "affected"]), "full", Live, "affected: a gate before merging runs only the tests the change can reach (GATE_SCOPE tells the gate script), and a full run on main follows. The gate script must support it."),
@@ -148,6 +150,7 @@ pub const ALL: &[Setting] = &[
     s("workers", WORK, Num(0, 32), "2", Live, "Workers for this project's jobs."),
     s("worker_cores", WORK, Num(0, 1_024), "0", Live, "Cores each worker is told to use (AIQ_CORES, and {cores} in worker_env). 0: half this PC's logical cores shared by its worker slots, at least 1."),
     s("worker_env", WORK, Text, "", Local, "Variables workers get, as NAME=value words; {cores} is their core count, e.g. MY_TEST_THREADS={cores}. Unset: none."),
+    s("worker_env_drop", WORK, Text, "", Local, "Variables of this PC that workers, gates and checks never see, e.g. SHOP_KEY, AWS_*. Unset: none."),
     s("lanes", WORK, Text, "", Identity, "Issue-prefix groups that never build at once in one lane, e.g. APP,WEB | DOC. Unset: one lane."),
     s("peak_hours", WORK, Window, "", Live, "Local time windows in which no worker starts, e.g. 14:00-20:00 Mon-Fri. Unset: none."),
     s("session_prefix", WORK, Text, "aiq-", Identity, "The ait session name prefix of aiq's workers."),
@@ -208,7 +211,8 @@ pub const ALL: &[Setting] = &[
     s("timeout.refine", LIMITS, POS_MIN, "20", Live, "Minutes a refine job may run."),
     s("timeout.retro", LIMITS, POS_MIN, "30", Live, "Minutes a retro may run."),
     s("timeout.triage", LIMITS, POS_MIN, "15", Live, "Minutes a triage job may run."),
-    s("first_build_ceiling", LIMITS, Switch, "on", Live, "On: a first build stops once it has read three times this project's median first build (5M until three finished) and carries on in a fresh session. Rework always has this ceiling."),
+    s("build_tokens_max", LIMITS, Num(0, 1_000_000_000), "15000000", Live, "Tokens a build session may read before it is stopped and carried on in a fresh one (0: no limit)."),
+    s("stuck_tokens", LIMITS, Num(0, 1_000_000_000), "5000000", Live, "Tokens a build may read without changing a file. The first time it is told so in its own session; the second time it is stopped (0: off)."),
     s("budget.build", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per build (0: none); at 85% it pauses."),
     s("budget.verify", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per review (0: none)."),
     s("budget.evidence", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per evidence job (0: none)."),
@@ -298,6 +302,18 @@ pub fn find(key: &str) -> Option<Setting> {
     })
 }
 
+/// Keys aiq no longer reads, and what to set instead. A config that still
+/// has one works on, with a warning.
+const RETIRED: &[(&str, &str)] = &[(
+    "first_build_ceiling",
+    "every build now stops at build_tokens_max tokens (0: no limit)",
+)];
+
+/// What replaced `key`, when aiq no longer reads it.
+pub fn retired(key: &str) -> Option<&'static str> {
+    RETIRED.iter().find(|(k, _)| *k == key).map(|(_, now)| *now)
+}
+
 /// Whether a config file may set `key`.
 pub fn known(key: &str) -> bool {
     find(key).is_some()
@@ -322,7 +338,7 @@ pub fn fits(
     key: &str,
     value: &str,
 ) -> std::result::Result<(), String> {
-    if key == "worker_env" {
+    if key.starts_with("worker_env") {
         return check(key, value);
     }
     if let Some(tier) = key.strip_prefix("tier.")
@@ -377,6 +393,7 @@ pub fn check(key: &str, v: &str) -> std::result::Result<(), String> {
         Choice(words) if words.contains(&v) => Ok(()),
         Choice(words) => Err(format!("{key} is one of {}", words.join(", "))),
         Text if key == "worker_env" => crate::proc::cpu::pairs(v).map(|_| ()),
+        Text if key == "worker_env_drop" => crate::proc::drops::check(v),
         Text => Ok(()),
         Command => match crate::proc::split(v) {
             Ok(w) if !w.is_empty() => Ok(()),

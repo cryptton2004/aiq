@@ -72,6 +72,38 @@ pub fn drain(repo: &Repo, cfg: &Config, held: &Lock, by: &str) -> Result<Value> 
             results.push(row);
             continue;
         }
+        let old = if e.by_hand || git::is_ancestor(&repo.root, &e.sha, &repo.main_ref(cfg))? {
+            None
+        } else {
+            match crate::referee::changed(repo, cfg, &e.sha)? {
+                Some(why) => Some(("gate-changed", why)),
+                None => match crate::submission::gone(repo, cfg, &e.sha) {
+                    Ok(why) => why.map(|w| ("submission-changed", w)),
+                    // Not known to hold: it waits, and all behind it.
+                    Err(err) => {
+                        row["state"] = json!("held");
+                        row["cause"] = json!("tracker");
+                        row["reason"] = json!(format!(
+                            "its reviews could not be read again: {}",
+                            err.message
+                        ));
+                        blocked_by = Some(e.sha.clone());
+                        results.push(row);
+                        continue;
+                    }
+                },
+            }
+        };
+        if let Some((cause, why)) = old {
+            queue::remove(repo, &e)?;
+            let data = json!({"sha": e.sha, "reason": why});
+            crate::events::append(repo, None, "publish", cause, data)?;
+            row["state"] = json!("dropped");
+            row["cause"] = json!(cause);
+            row["reason"] = json!(why);
+            results.push(row);
+            continue;
+        }
         match publish_one(repo, cfg, held, &e.sha, by)? {
             Ok((p, ids)) => {
                 queue::remove(repo, &e)?;
@@ -304,7 +336,7 @@ pub fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
         _ => {}
     }
     let lock = queue::lock(repo)?;
-    let (entry, queued) = queue::add(repo, &sha)?;
+    let (entry, queued) = queue::add(repo, &sha, true)?;
     let pass = drain(repo, cfg, &lock, "land")?;
     drop(lock);
     let row = pass["results"]

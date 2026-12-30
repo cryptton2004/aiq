@@ -26,13 +26,15 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // The page is split to keep each file short: the main page, then the
-// machines panel, the plan usage, the charts and All settings.
+// machines panel, the plan usage, the charts, a gate's steps and All
+// settings.
 const PAGE: &str = concat!(
     include_str!("dashboard.html"),
     "<script>\n",
     include_str!("dashboard_machines.js"),
     include_str!("dashboard_plan.js"),
     include_str!("dashboard_charts.js"),
+    include_str!("dashboard_gate.js"),
     include_str!("dashboard_settings.js"),
     "</script>\n</body>\n</html>\n"
 );

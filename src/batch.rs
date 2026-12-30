@@ -11,8 +11,11 @@
 //!   at ([`culprit`]), else the oldest, is gated alone on main. Green, it is
 //!   published at once and the rest is batched again; red, it is refused and
 //!   the rest goes on together.
-//!   An issue is charged only for a red gate of itself alone, never for a
-//!   batch's result.
+//!   An issue is charged only for a red gate of itself alone, or for a
+//!   failed test that a rerun repeats on it alone and that passes without
+//!   it ([`settle`]); never for a batch's result.
+//! - **Stacks:** an issue built on another unlanded one joins only after
+//!   it ([`crate::stack`]).
 //! - **Alone after its own red:** an issue whose own gate went red and was
 //!   charged is gated alone until it goes green; the rest batch without it.
 //! - **Publishing:** all or nothing, as one move of main onto the chain.
@@ -20,6 +23,8 @@
 pub mod culprit;
 pub mod fresh;
 pub mod next;
+pub mod settle;
+pub mod solo;
 
 use crate::ait::Ait;
 use crate::config::{Config, Repo};
@@ -32,29 +37,6 @@ use crate::{events, git, jobs, proof};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::rc::Rc;
-
-/// Whether `id`'s last gate of itself alone went red and was charged to
-/// it, with no green gate (or cached green) of it since. Such an issue is
-/// gated alone until it goes green: a batch red says nothing about any one
-/// member, but a charged solo red does, and batching it again only takes
-/// healthy members down with it (one issue rode in four red batches in one
-/// morning, 2026-12-04).
-pub fn red_alone(repo: &Repo, id: &str) -> Result<bool> {
-    let c = db::open()?;
-    let solo = json!([id]).to_string();
-    let red: Option<i64> = c
-        .query_row(
-            "SELECT MAX(finished) FROM gate_runs
-             WHERE project = ?1 AND members = ?2 AND result = 'red' AND charged = 1 AND void = 0",
-            params![repo.project, solo],
-            |r| r.get(0),
-        )
-        .db()?;
-    let Some(at) = red else {
-        return Ok(false);
-    };
-    Ok(!fresh::green_since(&c, repo, id, at)?)
-}
 
 /// One member's merge in the chain.
 pub struct Link {
@@ -159,8 +141,6 @@ fn rounds(
     let mut seen = Vec::new();
     let mut moved = 0;
     let mut solo = false;
-    // The member the last split pointed at, until its own gate answers.
-    let mut suspect: Option<(String, Value)> = None;
     let mut gates = 0;
     let mut later = false;
     while !todo.is_empty() {
@@ -194,6 +174,8 @@ fn rounds(
         let first_alone = todo
             .first()
             .is_some_and(|m| alone.contains(&m.id) || marks.contains(&m.id));
+        // What the first is built on takes its turn.
+        crate::stack::order(&mut todo);
         let (round, cap): (Vec<Rc<Member>>, usize) = if solo || first_alone {
             (todo.drain(..1).collect(), 1)
         } else {
@@ -329,17 +311,43 @@ fn rounds(
                 Ok(())
             })?;
             let mut again: Vec<Rc<Member>> = links.iter().map(|l| l.m.clone()).collect();
+            solo = true;
             if let Some(p) = pick {
                 let m = again.remove(p.at);
-                if p.how["by"] == "tests" {
-                    fresh::mark_alone(repo, &m)?;
+                settle::point(repo, &m, &p.how)?;
+                let failed = match &outcome {
+                    jobs::Outcome::Red { failed, .. } => failed.as_slice(),
+                    _ => &[],
+                };
+                if let Some(proof) = settle::settle(repo, cfg, &links[p.at], &main, failed, &why)? {
+                    // Reruns said what its own gate would: the others are
+                    // batched again at once.
+                    again.append(&mut todo);
+                    todo = again;
+                    solo = false;
+                    let red = solo::Red {
+                        m: &m,
+                        main: &main,
+                        tree: &last.tree,
+                        proven: true,
+                        msg: proof.msg,
+                        class: crate::redgate::Class::Branch,
+                        failed: proof.failed,
+                        explained: proof.explained,
+                        diag: proof.diag,
+                    };
+                    if !solo::judge(ait, repo, cfg, red, &mut todo, rows)? {
+                        break;
+                    }
+                    *cur = Round::default();
+                    continue;
                 }
-                suspect = Some((m.id.clone(), p.how));
+                // Its own gate decides, also in a later pass.
+                fresh::mark_alone(repo, &m)?;
                 again.insert(0, m);
             }
             again.append(&mut todo);
             todo = again;
-            solo = true;
             continue;
         }
         solo = false;
@@ -350,100 +358,32 @@ fn rounds(
                 rows.push(integrate::hold(ait, repo, &last.m.id, &msg, true)?);
             }
             jobs::Outcome::Red {
-                mut msg,
-                mut class,
+                msg,
+                class,
                 failed,
                 explained,
                 diag,
             } => {
-                let m = &last.m;
-                // A commit submitted meanwhile is gated instead: this red
-                // says nothing about it.
-                if !fresh::judged(ait, repo, cfg, m, &mut todo, rows)? {
-                    continue;
-                }
-                // The same tests failed on an earlier real run of this same
-                // change: no second free retry (crate::repro).
-                let one = [m.id.clone()];
-                if class != crate::redgate::Class::Branch
-                    && crate::repro::eligible(&class)
-                    && crate::redgate::others(&diag, &one).is_none()
-                    && crate::repro::again(repo, &m.id, &m.auth.tip, &failed)?
-                {
-                    msg = format!(
-                        "the same tests failed again on the same commit of {} ({}): {msg}",
-                        m.id,
-                        failed.join(", ")
-                    );
-                    class = crate::redgate::Class::Branch;
-                }
-                let run = crate::repro::job(repo)?;
-                if let Some(why) = crate::mainred::after_red(
-                    ait,
-                    repo,
-                    cfg,
-                    &m.id,
-                    &m.auth.tip,
-                    &main,
-                    &last.tree,
+                let red = solo::Red {
+                    m: &last.m,
+                    main: &main,
+                    tree: &last.tree,
+                    proven: false,
+                    msg,
+                    class,
+                    failed,
                     explained,
-                    matches!(
-                        class,
-                        crate::redgate::Class::Branch | crate::redgate::Class::Suspect(..)
-                    ),
-                    &red_sig(&diag),
-                )? {
-                    // Nobody is charged. Main itself is red: the rest waits
-                    // too. Main not asked yet: the red may be this one's,
-                    // which is gated alone from now on, and the rest goes on.
-                    rows.push(waiting(&m.id, "waiting", &why));
-                    if !crate::mainred::settled(repo)? {
-                        fresh::mark_alone(repo, m)?;
-                        continue;
-                    }
-                    rows.extend(todo.drain(..).map(|r| waiting(&r.id, "waiting", &why)));
+                    diag,
+                };
+                if !solo::judge(ait, repo, cfg, red, &mut todo, rows)? {
                     break;
                 }
-                // Main may have been gated for that: minutes, again.
-                if !fresh::judged(ait, repo, cfg, m, &mut todo, rows)? {
-                    continue;
-                }
-                // Main is not to blame, so a flaky test here is a flake.
-                crate::flaky::bug::after_red(ait, repo, cfg, &failed)?;
-                let tip = [(m.id.clone(), m.auth.tip.clone())];
-                crate::repro::seen(repo, &tip, &failed, &class, run)?;
-                if class != crate::redgate::Class::Branch
-                    && let Some(row) = crate::redgate::not_charged(
-                        repo,
-                        &m.id,
-                        &m.auth.tip,
-                        &last.tree,
-                        &msg,
-                        &class,
-                    )?
-                {
-                    // The machine or a known flake, not the branch.
-                    rows.push(row);
-                    continue;
-                }
-                let msg = if matches!(class, crate::redgate::Class::TimedOut(_)) {
-                    crate::timeout::twice(&msg)
-                } else {
-                    msg
-                };
-                let red = crate::repeat::Red {
-                    failed: &failed,
-                    tip: &m.auth.tip,
-                    main: &main,
-                };
-                let row = integrate::rework_red(ait, repo, cfg, &m.id, &msg, &red)?;
-                jobs::charged(repo, &last.tree)?;
-                culprit::answered(repo, &mut suspect, &ids, true)?;
-                rows.push(row);
             }
             jobs::Outcome::Green { passed, flaky } => {
                 cur.green = true;
-                culprit::answered(repo, &mut suspect, &ids, false)?;
+                if let [l] = links.as_slice() {
+                    settle::answered(repo, &l.m, false)?;
+                }
                 crate::flaky::bug::after_red(ait, repo, cfg, &flaky)?;
                 crate::outcome::green(repo, &ids, &cand, &last.merge, &main)?;
                 let tips: Vec<(String, String)> = links
@@ -530,6 +470,10 @@ pub fn build(
             continue;
         }
         let base = links.last().map_or(main, |l| l.merge.as_str());
+        if let Some(r) = crate::stack::missing(ait, repo, m, base)? {
+            rows.push(r);
+            continue;
+        }
         let tree = match gate::candidate(&repo.root, base, tip)? {
             Candidate::Tree(t) => t,
             Candidate::Conflict(paths) => {

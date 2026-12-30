@@ -146,16 +146,37 @@ fn referee_key(tree: &str) -> String {
     format!("gate_referee:{tree}")
 }
 
-/// The full result of `tree`, if it was earned under the referee in force.
-fn full(c: &Connection, repo: &Repo, tree: &str, fair: &str) -> Result<Option<GateRow>> {
-    let same = db::kv_get(c, &repo.project, &referee_key(tree))?.is_none_or(|r| r == fair);
+/// The full result of `tree`, if it was earned under a referee `same`
+/// accepts; one with none on record is not known to be.
+fn full(
+    c: &Connection,
+    repo: &Repo,
+    tree: &str,
+    same: impl Fn(&str) -> bool,
+) -> Result<Option<GateRow>> {
+    let same = db::kv_get(c, &repo.project, &referee_key(tree))?.is_some_and(|r| same(&r));
     Ok(db::gate_get(c, &repo.project, tree)?.filter(|_| same))
+}
+
+/// The referee the newest green run of `tree` was earned under, of any
+/// scope; `None` when no such run is on record.
+pub fn earned_under(repo: &Repo, tree: &str) -> Result<Option<String>> {
+    let c = db::open()?;
+    c.query_row(
+        "SELECT referee FROM gate_runs WHERE project = ?1 AND tree = ?2
+         AND result = 'green' AND void = 0 ORDER BY id DESC LIMIT 1",
+        params![repo.project, tree],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .optional()
+    .db()
+    .map(|r| r.flatten().filter(|r| !r.is_empty()))
 }
 
 /// The kept result that answers a request for `t`: a full one always, an
 /// affected one only when that is what is asked for.
 pub fn cached(c: &Connection, repo: &Repo, t: &Tree, fair: &str) -> Result<Option<GateRow>> {
-    let whole = full(c, repo, t.tree, fair)?;
+    let whole = full(c, repo, t.tree, |r| r == fair)?;
     if whole.is_some() || t.scope == Scope::Full {
         return Ok(whole);
     }
@@ -193,7 +214,9 @@ pub fn cached(c: &Connection, repo: &Repo, t: &Tree, fair: &str) -> Result<Optio
 /// Whether `tree` has a full green result under the referee in force.
 pub fn proven(repo: &Repo, cfg: &Config, tree: &str) -> Result<bool> {
     let c = db::open()?;
-    Ok(full(&c, repo, tree, &super::referee(cfg))?.is_some_and(|g| g.result == "green"))
+    let now = crate::referee::now(repo, cfg)?;
+    let kept = full(&c, repo, tree, |r| crate::referee::stands(r, &now))?;
+    Ok(kept.is_some_and(|g| g.result == "green"))
 }
 
 /// Whether any gate, of any scope, passed `tree`.

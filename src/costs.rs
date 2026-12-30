@@ -6,6 +6,7 @@
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::measures::{DAY, Job, jobs};
+use crate::money::{Cost, Source, Sum};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -44,31 +45,26 @@ impl Sub {
 }
 
 pub fn subagents(text: &str) -> Sub {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::usage::Requests::default();
     let mut s = Sub::default();
     for v in text
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
     {
-        if v["type"] != "assistant" || !v["parent_tool_use_id"].is_string() {
+        if !v["parent_tool_use_id"].is_string() {
             continue;
         }
-        let u = &v["message"]["usage"];
-        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
-        if !u.is_object() || (!id.is_empty() && !seen.insert(id)) {
+        let Some(n) = seen.add(&v) else {
             continue;
-        }
-        let n = |k: &str| u[k].as_i64().unwrap_or(0);
-        s.input += n("input_tokens");
-        s.cache_write += n("cache_creation_input_tokens");
-        s.cache_read += n("cache_read_input_tokens");
-        s.out += n("output_tokens");
+        };
+        s.input += n[0];
+        s.cache_write += n[1];
+        s.cache_read += n[2];
+        s.out += n[3];
         if let Some(m) = v["message"]["model"].as_str() {
-            let e = s.models.entry(m.to_string()).or_default();
-            e[0] += n("input_tokens");
-            e[1] += n("cache_creation_input_tokens");
-            e[2] += n("cache_read_input_tokens");
-            e[3] += n("output_tokens");
+            for (t, n) in s.models.entry(m.to_string()).or_default().iter_mut().zip(n) {
+                *t += n;
+            }
         }
     }
     s
@@ -134,40 +130,52 @@ fn own_costs_now(project: &str) -> Result<HashMap<i64, f64>> {
 
 /// The money a job cost: by the owner's price for its model when one
 /// matches (the subagents' requests priced too, when their split is
-/// known), else the engine's own figure for this run; `None` when neither
-/// is known. Subagents are priced at the job's model (see [`model_of`]).
-pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
+/// known), else the engine's own figure for this run. A part with no price
+/// leaves it incomplete, never counted as nothing.
+pub fn cost_of(prices: &[Value], j: &Job) -> Cost {
     let model = model_of(j);
     let model = model.as_str().unwrap_or("");
     let er = &j.data["engine_result"];
+    let engine = |complete| {
+        j.own_cost
+            .map_or(Cost::default(), |m| Cost::of(m, complete, Source::Engine))
+    };
     let Some(main) = crate::telemetry::job_cost(prices, model, &er["usage"]) else {
         // Stopped after its last result: the engine's figure misses the
-        // requests that followed, so the money is not known.
-        if er["complete"] == false {
-            return None;
-        }
-        return j.own_cost;
+        // requests that followed.
+        return engine(er["complete"] != false);
     };
     let sub = &er["subagent_tokens"];
     if sub["in"].as_i64().unwrap_or(0) + sub["out"].as_i64().unwrap_or(0) == 0 {
-        return Some(main);
+        return Cost::of(main, true, Source::Prices);
     }
     // Subagents that named their models are priced by their own: a cheaper
-    // child model must not be charged at the job's. One unpriced model
-    // leaves the job's money unknown, never counted as nothing.
+    // child model must not be charged at the job's.
     if let Some(models) = sub["models"].as_object().filter(|m| !m.is_empty()) {
-        let mut total = main;
-        for (m, usage) in models {
-            total += crate::telemetry::job_cost(prices, m, usage)?;
-        }
-        return Some(total);
+        let parts: Vec<Option<f64>> = models
+            .iter()
+            .map(|(m, usage)| crate::telemetry::job_cost(prices, m, usage))
+            .collect();
+        let known = main + parts.iter().flatten().sum::<f64>();
+        return Cost::of(known, parts.iter().all(Option::is_some), Source::Prices);
     }
     if sub["cache_read"].is_i64() {
         let usage = json!({"input_tokens": sub["input"], "cache_creation_input_tokens": sub["cache_write"],
             "cache_read_input_tokens": sub["cache_read"], "output_tokens": sub["out"]});
-        return Some(main + crate::telemetry::job_cost(prices, model, &usage).unwrap_or(0.0));
+        let more = crate::telemetry::job_cost(prices, model, &usage);
+        return Cost::of(main + more.unwrap_or(0.0), more.is_some(), Source::Prices);
     }
-    j.own_cost.or(Some(main))
+    // An older job whose subagents' split is not known.
+    match engine(true) {
+        Cost { known: None, .. } => Cost::of(main, false, Source::Prices),
+        c => c,
+    }
+}
+
+/// What a job cost, only when all of it is known.
+#[cfg(test)]
+pub fn money(prices: &[Value], j: &Job) -> Option<f64> {
+    Some(cost_of(prices, j)).filter(|c| c.complete)?.known
 }
 
 /// The model a job ran: the one its engine reported (Codex names it only
@@ -187,16 +195,26 @@ pub fn ran_model(d: &Value) -> Value {
     }
 }
 
-/// What one job cost, the same way every page counts it (see
-/// [`crate::costs::money`]).
-pub fn run_cost(repo: &crate::config::Repo, id: i64, started: i64) -> Result<Option<f64>> {
+/// What job `id` cost, the same way every page counts it.
+pub fn run_cost(repo: &crate::config::Repo, id: i64, started: i64) -> Result<Cost> {
     let prices = crate::telemetry::prices()?;
     Ok(
         crate::measures::jobs_between(&repo.project, started, started + 1)?
             .iter()
             .find(|j| j.id == id)
-            .and_then(|j| crate::costs::money(&prices, j)),
+            .map(|j| cost_of(&prices, j))
+            .unwrap_or_default(),
     )
+}
+
+/// The issue a job is charged to: a review's jobs count for the issue
+/// reviewed (owner, 2026-11-30).
+pub fn charged(j: &Job) -> Option<String> {
+    j.data["parent"]
+        .as_str()
+        .filter(|_| j.kind == "verify")
+        .map(str::to_string)
+        .or_else(|| j.issue.clone())
 }
 
 /// How many log bytes one call of [`backfill`] reads at most.
@@ -299,32 +317,27 @@ fn fill(legacy: bool, log: Option<&str>) -> (&'static str, Value, Sub) {
 /// (the Cost page).
 pub fn cost(project: &str, from: i64) -> Result<Value> {
     let prices = crate::telemetry::prices()?;
-    let mut days: BTreeMap<i64, (i64, f64)> = BTreeMap::new();
+    let mut days: BTreeMap<i64, (i64, Sum)> = BTreeMap::new();
     let mut top: Vec<Value> = Vec::new();
     let mut starts: Vec<(i64, Option<f64>)> = Vec::new();
-    // Per issue: a review's jobs and every gate the issue was in are
-    // charged to the issue reviewed or gated (owner, 2026-11-30).
-    let mut issues: BTreeMap<String, (i64, f64, i64, f64)> = BTreeMap::new();
+    // Per issue: tokens, money, jobs, and its share of every gate it was in.
+    let mut issues: BTreeMap<String, (i64, Sum, i64, f64)> = BTreeMap::new();
     for j in jobs(project, from)? {
-        let m = money(&prices, &j);
-        let charged = j.data["parent"]
-            .as_str()
-            .filter(|_| j.kind == "verify")
-            .map(str::to_string)
-            .or_else(|| j.issue.clone());
-        if let Some(i) = charged {
+        let m = cost_of(&prices, &j);
+        if let Some(i) = charged(&j) {
             let e = issues.entry(i).or_default();
             e.0 += j.tokens;
-            e.1 += m.unwrap_or(0.0);
+            e.1.add(&m, &j);
             e.2 += 1;
         }
         starts.push((j.started, Some(j.tokens as f64)));
         let d = days.entry(j.started / DAY * DAY).or_default();
         d.0 += j.tokens;
-        d.1 += m.unwrap_or(0.0);
+        d.1.add(&m, &j);
         top.push(
             json!({"job": j.id, "kind": j.kind, "issue": j.issue, "tokens": j.tokens,
-            "new_tokens": j.new_tokens(), "money": m, "boot": j.data["boot_tokens"], "model": model_of(&j)}),
+            "new_tokens": j.new_tokens(), "money": m.known, "money_complete": m.complete || j.tokens == 0,
+            "boot": j.data["boot_tokens"], "model": model_of(&j)}),
         );
     }
     top.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
@@ -338,14 +351,15 @@ pub fn cost(project: &str, from: i64) -> Result<Value> {
     let mut per_issue: Vec<Value> = issues
         .into_iter()
         .map(|(i, (t, m, n, g))| {
-            json!({"issue": i, "tokens": t, "money": (m > 0.0).then_some(m), "jobs": n, "gate_seconds": g})
+            json!({"issue": i, "tokens": t, "money": m.amount(),
+                "money_complete": m.complete(), "jobs": n, "gate_seconds": g})
         })
         .collect();
     per_issue.sort_by_key(|v| -v["tokens"].as_i64().unwrap_or(0));
     per_issue.truncate(20);
     Ok(json!({
         "issues": per_issue,
-        "days": days.into_iter().map(|(d, (t, m))| json!({"day_ms": d, "tokens": t, "money": m})).collect::<Vec<_>>(),
+        "days": days.into_iter().map(|(d, (t, m))| json!({"day_ms": d, "tokens": t, "money": m.amount(), "money_complete": m.complete()})).collect::<Vec<_>>(),
         "top": top, "prices": prices,
         "tokens_at": starts,
     }))
@@ -501,5 +515,6 @@ mod tests {
         // The child's model has no price: the job's money is not known.
         let one = [json!({"model": "sonnet", "cache_read": 0.3})];
         assert_eq!(money(&one, &job), None);
+        assert_eq!(cost_of(&one, &job).known, Some(0.3), "what is known counts");
     }
 }

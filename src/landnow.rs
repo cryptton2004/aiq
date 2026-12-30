@@ -23,6 +23,19 @@ fn refused(id: &str, why: impl std::fmt::Display) -> AiqError {
         .next(format!("aiq gate-next {id} gates it before the others"))
 }
 
+/// Why the row `r` keeps `id` from landing; the issue it is built on lands
+/// first.
+fn turned_down(id: &str, r: &Value) -> AiqError {
+    let e = refused(
+        id,
+        r["reason"].as_str().or(r["state"].as_str()).unwrap_or(""),
+    );
+    match r["waits_for"].as_str() {
+        Some(x) => e.next(format!("aiq land-now {x}")),
+        None => e,
+    }
+}
+
 /// Lands `id` now or says why not; nothing is left half done.
 pub fn land(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     if std::env::var("AIQ_JOB_TOKEN").is_ok_and(|v| !v.is_empty()) {
@@ -39,7 +52,7 @@ pub fn land(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     let hits = match git::commit(&repo.root, &branch)? {
         Some(tip) => {
             checkers(repo, cfg, id, &tip)?;
-            protected::hits(repo, cfg, &tip)?
+            protected::hits(repo, cfg, id, &tip)?
         }
         None => Vec::new(),
     };
@@ -82,15 +95,13 @@ fn clear_way(repo: &Repo, id: &str) -> Result<()> {
 /// A change to what checks the others never lands unchecked.
 fn checkers(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<()> {
     let mut globs = vec!["tools/aiq/*.cfg".to_string()];
-    for k in ["gate", "holdout", "recheck", "pregate", "evidence_check"] {
-        if let Some(Ok(p)) = protected::referee_script(cfg, k, &repo.root) {
-            globs.push(p);
-        }
+    for k in protected::referee_keys(cfg) {
+        globs.extend(protected::named(cfg, &k, &repo.root).inside);
     }
-    let range = format!("{}...{tip}", repo.main_ref(cfg));
+    let [from, to] = protected::sides(repo, cfg, id, tip)?;
     let r = git::ok(
         &repo.root,
-        &["diff", "--name-only", "--no-renames", &range, "--"],
+        &["diff", "--name-only", "--no-renames", &from, &to, "--"],
     )?;
     match r
         .lines()
@@ -108,12 +119,12 @@ fn checked(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, hits: &[String]) -> R
     let queued = reconcile::queued_ids(repo, cfg)?;
     let m = match integrate::prepare(ait, repo, cfg, id, &queued)? {
         Prep::Ready(m) => std::rc::Rc::new(m),
-        Prep::Row(r) => {
-            let why = r["reason"].as_str().or(r["state"].as_str()).unwrap_or("");
-            return Err(refused(id, why));
-        }
+        Prep::Row(r) => return Err(turned_down(id, &r)),
     };
     let main = publish::main_sha(repo, cfg)?;
+    if let Some(r) = crate::stack::missing(ait, repo, &m, &main)? {
+        return Err(turned_down(id, &r));
+    }
     if let gate::Candidate::Conflict(p) = gate::candidate(&repo.root, &main, &m.auth.tip)? {
         let why = format!("it conflicts with main in {}", p.join(", "));
         return Err(refused(id, why));
@@ -212,6 +223,7 @@ fn quick_check(
     let dir = gate::run_dir(repo, &format!("{id}-land-now"))?;
     let wt = repo.worktrees_dir(cfg).join(format!("land-now-{id}"));
     let w = wt.to_string_lossy().to_string();
+    crate::lease::free(&wt)?;
     let gone = || {
         let _ = git::run(&repo.root, &["worktree", "remove", "--force", &w]);
         let _ = git::run(&repo.root, &["worktree", "prune"]);
@@ -225,16 +237,24 @@ fn quick_check(
     let limit = cfg
         .num("pregate_minutes")?
         .saturating_mul(crate::worker::minute_ms());
-    let ran = proc::cpu::gate(&words, &wt).and_then(|mut c| {
+    let ran = proc::cpu::gate(&words, &wt, &cfg.get("worker_env_drop", "")).and_then(|mut c| {
         c.env("GATE_RESULTS_DIR", dir.join("results"))
-            .env("GATE_CITED_TESTS", m.cited.join(" "))
+            .env("GATE_CITED_TESTS", crate::proof::cited_env(&m.cited))
             .env("AIQ_ISSUE", id)
             .env("AIQ_BASE", main)
             .env("AIQ_TIP", &m.auth.tip);
         if let Some(a) = crate::ait::program(repo, cfg) {
             c.env("AIT_EXE", a);
         }
-        proc::run_logged(c, &log, Duration::from_millis(limit), &mut |_| Ok(()))
+        crate::lease::run(
+            c,
+            &wt,
+            &log,
+            Duration::from_millis(limit),
+            None,
+            &mut |_| Ok(()),
+            &mut || (),
+        )
     });
     gone();
     match ran?.code {

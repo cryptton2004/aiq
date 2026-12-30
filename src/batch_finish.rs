@@ -212,7 +212,8 @@ pub fn gated(mut row: Value) -> Value {
 /// Queues the chain's last merge and drains the queue under one hold of the
 /// publish lock (no other caller can drain it in between). The publication
 /// itself is recorded by the drain ([`crate::landed`]). `None` when main
-/// moved first (the merge was dropped), so the caller gates again.
+/// moved first or the gate changed (the merge was dropped), so the caller
+/// gates again.
 fn publish(ait: &Ait, repo: &Repo, cfg: &Config, links: &[Link]) -> Result<Option<Vec<Value>>> {
     let Some(last) = links.last() else {
         return Ok(Some(Vec::new()));
@@ -220,7 +221,12 @@ fn publish(ait: &Ait, repo: &Repo, cfg: &Config, links: &[Link]) -> Result<Optio
     jobs::fail("before_publish")?;
     let pass = {
         let held = crate::landed::lock_wait(repo, LOCK_WAIT)?;
-        queue::add(repo, &last.merge)?;
+        let members: Vec<_> = links
+            .iter()
+            .map(|l| (l.m.id.as_str(), &l.m.auth.sub, l.m.auth.tip.as_str()))
+            .collect();
+        crate::submission::queued(repo, &last.merge, &members)?;
+        queue::add(repo, &last.merge, false)?;
         crate::landed::drain(repo, cfg, &held, "gate")?
     };
     let results = pass["results"].as_array().cloned().unwrap_or_default();

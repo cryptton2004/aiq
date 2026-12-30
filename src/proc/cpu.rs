@@ -33,9 +33,11 @@ fn class(c: &mut Command, low: bool) {
 #[cfg(not(windows))]
 fn class(_: &mut Command, _: bool) {}
 
-/// The command of a gate step: normal priority, every core.
-pub fn gate(words: &[String], dir: &Path) -> Result<Command> {
+/// The command of a gate step: normal priority, every core, without the
+/// variables `drop` names (`worker_env_drop`).
+pub fn gate(words: &[String], dir: &Path, drop: &str) -> Result<Command> {
     let mut c = crate::proc::command(words, dir)?;
+    crate::proc::drops::apply(&mut c, drop);
     class(&mut c, false);
     c.env(CORES, logical().to_string());
     Ok(c)
@@ -59,6 +61,7 @@ pub fn worker(words: &[String], dir: &Path, cpu: &Value) -> Result<Command> {
         _ => words,
     };
     let mut c = crate::proc::command(words, dir)?;
+    crate::proc::drops::apply(&mut c, cpu["drop"].as_str().unwrap_or(""));
     class(&mut c, true);
     let cores = share(
         logical(),
@@ -130,7 +133,8 @@ pub fn stamp(repo: &Repo, cfg: &Config, job: i64, machine: Option<&str>) -> Resu
         }
     };
     let env = cfg.get("worker_env", "");
-    let cpu = json!({"slots": slots, "cores": cfg.num("worker_cores")?, "env": env});
+    let cpu = json!({"slots": slots, "cores": cfg.num("worker_cores")?, "env": env,
+        "drop": cfg.get("worker_env_drop", "")});
     c.execute(
         "UPDATE jobs SET data = json_set(data, '$.cpu', json(?1)) WHERE id = ?2",
         params![cpu.to_string(), job],

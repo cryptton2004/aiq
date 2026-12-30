@@ -98,12 +98,12 @@ const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn start(dir: &Path, args: &[&str]) -> Result<Run> {
     let t = std::time::Instant::now();
-    let r = start_now(dir, args);
+    let r = start_now(dir, args, &[]);
     crate::steps::spawned("git", t);
     r
 }
 
-fn start_now(dir: &Path, args: &[&str]) -> Result<Run> {
+fn start_now(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Run> {
     let out = Command::new("git")
         .arg("-c")
         .arg("core.quotepath=off")
@@ -120,6 +120,7 @@ fn start_now(dir: &Path, args: &[&str]) -> Result<Run> {
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
         .map_err(|e| AiqError::git(format!("could not run git: {e}")))?;
@@ -132,7 +133,16 @@ fn start_now(dir: &Path, args: &[&str]) -> Result<Run> {
 
 /// Runs git and requires success; returns trimmed stdout.
 pub fn ok(dir: &Path, args: &[&str]) -> Result<String> {
-    let r = run(dir, args)?;
+    said(args, run(dir, args)?)
+}
+
+/// [`ok`] for a write, with these variables set.
+pub fn ok_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+    crate::memo::forget_git();
+    said(args, start_now(dir, args, env)?)
+}
+
+fn said(args: &[&str], r: Run) -> Result<String> {
     if !r.ok {
         return Err(AiqError::git(format!(
             "git {} failed: {}",

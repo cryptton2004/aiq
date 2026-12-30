@@ -12,6 +12,7 @@
 //! `commit`, `check <evidence>` (checks every criterion, through ait), `checkone <n> <evidence>` (checks criterion n),
 //! `question` (a question note and a release), `release` (a release alone), `sleep <seconds>`, `waitfile <path>`
 //! (wait, at most 120 s, until that file exists; a scenario writes it),
+//! `beat <file> <until>` (grows `file` until the file `until` exists), `leave <file> <until>` (the same in a process this engine leaves behind),
 //! `exit <code>`, `background <what>` (the list of work running in the background: one such command, or none without `<what>`), `subagent <what>` (a subagent the engine's exit kills), `limit <resets-at seconds>` (the plan usage limit: a rejected
 //! rate-limit report, the engine's words for it and exit 1), `usage <tokens>` (a request of that many input tokens), `stretch <tokens>` (such a request and the result of a stretch: a session that pauses and wakes), `tool <name> <command>` (a tool call; a `git` command also runs, its output the call's result),
 //! `note <text>` (an ait note), `say <text>` (the run's final result text), `repoint <n> <evidence>` (a line added to `AIQ_EVIDENCE`), `uphold <n>` (a refutation's verdict), `plan <line>` (appended to `AIQ_PLAN`, or `AIQ_RETRO`), `verdict pass`, `verdict fail <lens> <where>
@@ -20,6 +21,7 @@
 //! for later) or `verdict lines <line> ;; <line>` (those lines as they are), written to `AIQ_VERDICT`. With `exec` as the first argument it prints
 //! Codex's `codex exec --json` lines instead of stream-json, and with `CODEX_HOME` set
 //! writes Codex's session file naming the model (`--model`'s, else `gpt-session`).
+//! `testengine plugin list --json` prints `plugin-list.json` of `CLAUDE_CONFIG_DIR`, or exits 1 without one.
 //! While `<control-file>.signedout` exists, every run ends at once as Claude Code's do when
 //! the account's sign-in has ended (its own message, no model turn, exit 1).
 
@@ -41,8 +43,41 @@ fn ait(args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
+/// Grows `p` every 50 ms until the file `until` exists (at most 60 s), so
+/// a scenario can see whether this process still runs.
+fn beat(p: &str, until: &str) {
+    let start = std::time::Instant::now();
+    while !std::path::Path::new(until).exists()
+        && start.elapsed() < std::time::Duration::from_secs(60)
+    {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+        {
+            let _ = f.write_all(b".");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `plugin list --json`: what a scenario put in the Claude folder, or a
+    // Claude Code too old to say.
+    if args.first().is_some_and(|a| a == "plugin") {
+        let dir = PathBuf::from(std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default());
+        match std::fs::read_to_string(dir.join("plugin-list.json")) {
+            Ok(list) => println!("{list}"),
+            Err(_) => std::process::exit(1),
+        }
+        return;
+    }
+    if let [flag, p, until] = args.as_slice()
+        && flag == "--beat"
+    {
+        return beat(p, until);
+    }
     let ctl = PathBuf::from(args.first().cloned().unwrap_or_default());
     let issue = std::env::var("AIQ_ISSUE").unwrap_or_default();
     let attempt = std::env::var("AIQ_ATTEMPT").unwrap_or_default();
@@ -70,6 +105,7 @@ fn main() {
     }
     // How it was started: its priority and the core variables.
     let _ = std::fs::write(path(&format!(".cpu.{kind}")), priority::line());
+    let _ = std::fs::write(path(&format!(".secrets.{kind}")), priority::secrets());
     // The effort Claude Code would run at (`-` when none was set).
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -255,6 +291,14 @@ fn main() {
                 {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
+            }
+            ["beat", p, until] => beat(p, until),
+            ["leave", p, until] => {
+                // Left running when this engine ends, holding its output.
+                #[allow(clippy::zombie_processes)]
+                let _ = Command::new(std::env::current_exe().unwrap_or_default())
+                    .args(["--beat", p, until])
+                    .spawn();
             }
             ["exit", c] => code = c.parse().unwrap_or(1),
             ["background", what @ ..] => {

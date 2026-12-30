@@ -7,6 +7,9 @@
 //! poll that never ends is still caught by the stall, budget and time
 //! limits.
 
+pub mod limits;
+
+use crate::usage::{Requests, read_in};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -24,7 +27,7 @@ pub struct Meter {
     pub total_in: i64,
     /// Output tokens so far, each request counted once.
     pub total_out: i64,
-    pub seen: std::collections::HashSet<String>,
+    pub seen: Requests,
     /// The worker's folder, whose HEAD marks progress.
     pub dir: PathBuf,
     pub head: String,
@@ -98,33 +101,16 @@ impl Meter {
                 continue;
             }
             self.tools(&v);
-            if v["message"]["model"] == "<synthetic>" {
+            let Some(n) = self.seen.add(&v) else {
                 continue;
-            }
-            let u = if v["message"]["usage"].is_object() {
-                &v["message"]["usage"]
-            } else {
-                &v["usage"]
             };
-            if !u.is_object() {
-                continue;
-            }
-            let n = |k: &str| u[k].as_i64().unwrap_or(0);
+            let read = read_in(&n);
             if self.boot.is_none() {
-                self.boot = Some(
-                    n("input_tokens")
-                        + n("cache_creation_input_tokens")
-                        + n("cache_read_input_tokens"),
-                );
+                self.boot = Some(read);
             }
-            self.used += n("input_tokens") + n("cache_creation_input_tokens") + n("output_tokens");
-            let id = v["message"]["id"].as_str().unwrap_or("").to_string();
-            if id.is_empty() || self.seen.insert(id) {
-                self.total_in += n("input_tokens")
-                    + n("cache_creation_input_tokens")
-                    + n("cache_read_input_tokens");
-                self.total_out += n("output_tokens");
-            }
+            self.used += n[0] + n[1] + n[3];
+            self.total_in += read;
+            self.total_out += n[3];
         }
         self.read += end + 1;
     }
@@ -283,6 +269,7 @@ mod tests {
         m.feed(&log);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(m.total_in, 400_000);
+        assert_eq!(m.used, 30, "the budget counts a request once too");
     }
 
     #[test]

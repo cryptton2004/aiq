@@ -69,10 +69,6 @@ fn push_table(rows: Option<Vec<Value>>) -> Value {
     t
 }
 
-fn money(v: &Value) -> String {
-    v.as_f64().map_or("-".to_string(), |m| format!("{m:.2}"))
-}
-
 pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value> {
     let p = repo.project.as_str();
     let (window, _) = crate::views_charts::range(range);
@@ -343,7 +339,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         a["runs"].clone(),
                         json!(format!("{}%", a["pass_rate"])),
                         a["tokens"].clone(),
-                        json!(money(&a["money"])),
+                        json!(crate::money::shown(&a)),
                     ]
                 })
                 .collect();
@@ -382,6 +378,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
         }
         "cost" => {
             let c = crate::costs::cost(p, from)?;
+            let li = crate::landed_measures::of(p, from, now)?;
             let n = measures::numbers(repo, cfg, from)?;
             let m = |v: &Value| {
                 v.as_i64()
@@ -389,40 +386,40 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
             };
             (
                 "Cost",
-                vec![
-                    card(
-                        "Tokens",
-                        m(&n["tokens"]),
-                        "every token of the jobs started in the window, cache reads included",
-                    ),
-                    card(
-                        "New tokens",
-                        m(&n["new_tokens"]),
-                        format!(
-                            "fresh input, cache writes and output; {} cache reads",
-                            m(&n["cache_read_tokens"])
+                [
+                    crate::landed_measures::cards(&li),
+                    vec![
+                        card(
+                            "Tokens",
+                            m(&n["tokens"]),
+                            "every token of the jobs started in the window, cache reads included",
                         ),
-                    ),
-                    card(
-                        "Money",
-                        money(&n["money"]),
-                        if c["prices"].as_array().is_some_and(|p| !p.is_empty()) {
-                            "by your prices, else as the engine reported for each run"
-                        } else {
-                            "US dollars as the engine reported for each run; aiq price <model> <in> <out> sets your own"
-                        },
-                    ),
-                    card(
-                        "Per publish",
-                        money(&n["money_per_publish"]),
-                        format!(
-                            "{} new tokens, {} in all, over {} publish(es)",
-                            m(&n["new_tokens_per_publish"]),
-                            m(&n["tokens_per_publish"]),
-                            n["published"]
+                        card(
+                            "New tokens",
+                            m(&n["new_tokens"]),
+                            format!(
+                                "fresh input, cache writes and output; {} cache reads",
+                                m(&n["cache_read_tokens"])
+                            ),
                         ),
-                    ),
-                ],
+                        card(
+                            "Money",
+                            crate::money::shown(&n),
+                            n["money_from"].as_str().unwrap_or(""),
+                        ),
+                        card(
+                            "Per publish",
+                            crate::money::per_publish(&n),
+                            format!(
+                                "{} new tokens, {} in all, over {} publish(es)",
+                                m(&n["new_tokens_per_publish"]),
+                                m(&n["tokens_per_publish"]),
+                                n["published"]
+                            ),
+                        ),
+                    ],
+                ]
+                .concat(),
                 {
                     // Tokens by each job's start, in hours for the last
                     // two days, else UTC days; quiet buckets are zero.
@@ -469,7 +466,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                                     j["tokens"].clone(),
                                     j["new_tokens"].clone(),
                                     j["boot"].clone(),
-                                    json!(money(&j["money"])),
+                                    json!(crate::money::shown(j)),
                                 ]
                             })
                             .collect(),
@@ -486,7 +483,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                                     i["issue"].clone(),
                                     i["jobs"].clone(),
                                     i["tokens"].clone(),
-                                    json!(money(&i["money"])),
+                                    json!(crate::money::shown(i)),
                                     json!(format!(
                                         "{:.1}",
                                         i["gate_seconds"].as_f64().unwrap_or(0.0) / 60.0
@@ -571,8 +568,11 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
         }
         other => return Err(AiqError::new("NOT_FOUND", format!("no page '{other}'"))),
     };
-    Ok(
-        json!({"project": p, "page": name, "title": title, "range": range,
-        "cards": cards, "series": series, "tables": tables}),
-    )
+    let mut out = json!({"project": p, "page": name, "title": title, "range": range,
+        "cards": cards, "series": series, "tables": tables});
+    if name == "gate" {
+        let budget = cfg.num("gate_budget_minutes")?;
+        out["steps"] = crate::gate_trend::view(p, from, now, budget)?;
+    }
+    Ok(out)
 }

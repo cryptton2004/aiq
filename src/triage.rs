@@ -61,7 +61,7 @@ pub fn cause(reason: &str) -> Option<&'static str> {
     if r.contains("protected path") || r.starts_with("finish refused [review]") {
         return None;
     }
-    if r.starts_with("build stopped twice:") {
+    if r.starts_with("build stopped twice:") || r.starts_with("build stopped 4 times:") {
         Some("build")
     } else if r.starts_with("review stopped twice:")
         || r.starts_with("review ended the same way twice:")
@@ -266,14 +266,12 @@ fn launch_one(
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "triage", id, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "triage", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "triage", &template),
+        model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, tier, &mut words)?;
     let out = logs.join("triage.txt");
     let brief_path = logs.join("brief.md");
@@ -425,11 +423,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             )?;
             // Ended only once its ruling is applied: an error before this
             // leaves the job to be read again next tick.
-            c.execute(
-                "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
-                params![now_i64(), job],
-            )
-            .db()?;
+            crate::jobs::end::end(job, crate::jobs::end::End::Ok)?;
             rows.push(row);
             Ok(())
         })();

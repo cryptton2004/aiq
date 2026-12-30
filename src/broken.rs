@@ -105,6 +105,11 @@ fn kept(project: &str) -> Result<Map<String, Value>> {
         .unwrap_or_default())
 }
 
+/// The tests known to fail most gates, whatever they gate.
+pub fn known(project: &str) -> Result<Vec<String>> {
+    Ok(kept(project)?.into_iter().map(|(t, _)| t).collect())
+}
+
 fn keep(project: &str, m: &Map<String, Value>) -> Result<()> {
     let c = db::open()?;
     db::kv_set(&c, project, KEY, &Value::Object(m.clone()).to_string())

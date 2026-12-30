@@ -21,6 +21,9 @@
 //! names `--settings`, `--plugin-dir`, `--disable-slash-commands` or
 //! `--bare` is left as it is.
 
+pub mod missing;
+mod plugins;
+
 use crate::config::{Config, Repo};
 use crate::error::{AiqError, Result};
 use serde_json::{Value, json};
@@ -111,7 +114,7 @@ pub struct Prepared {
 }
 
 /// Puts this role's skills and its settings file in `<pack>/.aiq-skills`,
-/// and records an event when a named skill is not on this PC.
+/// and records it when what this PC lacks of them changed ([`missing`]).
 pub fn prepare(
     repo: &Repo,
     cfg: &Config,
@@ -123,22 +126,26 @@ pub fn prepare(
     if wanted.is_empty() {
         return Ok(Prepared::default());
     }
-    let p = prepare_in(claude_dir().as_deref(), &repo.root, &wanted, pack)?;
-    if !p.missing.is_empty() {
-        crate::events::append(
-            repo,
-            (!issue.is_empty()).then_some(issue),
-            "skills",
-            "missing",
-            json!({"kind": kind, "skills": p.missing}),
-        )?;
+    let program = crate::lean::claude_program(cfg);
+    let p = prepare_in(
+        claude_dir().as_deref(),
+        program.as_deref(),
+        &repo.root,
+        &wanted,
+        pack,
+    )?;
+    // No claude command: no job loads skills, so none is missed.
+    if program.is_some() {
+        missing::note(repo, kind, issue, &p.missing)?;
     }
     Ok(p)
 }
 
-/// `prepare` with the Claude folder (`base`) and the repository given.
-pub fn prepare_in(
+/// `prepare` with the Claude folder (`base`), the Claude Code to ask for
+/// its plugins and the repository given.
+fn prepare_in(
     base: Option<&Path>,
+    program: Option<&str>,
     root: &Path,
     wanted: &[String],
     pack: &Path,
@@ -149,7 +156,9 @@ pub fn prepare_in(
     let mut keep_bare: Vec<String> = Vec::new();
     for name in wanted {
         let at = match name.split_once(':') {
-            Some((plugin, skill)) => base.and_then(|b| find(b, plugin, skill)),
+            Some((plugin, skill)) => {
+                base.and_then(|b| plugins::find(b, program, &dir, plugin, skill))
+            }
             None => bare(base, root, name),
         };
         let Some(src) = at else {
@@ -197,31 +206,6 @@ pub fn prepare_in(
         json!({"found": out.found, "missing": out.missing}).to_string(),
     )?;
     Ok(out)
-}
-
-/// The folder of `<plugin>:<skill>` under Claude's folder: a plugin synced
-/// from claude.ai, else one installed from a marketplace (newest version).
-fn find(base: &Path, plugin: &str, skill: &str) -> Option<PathBuf> {
-    let has = |p: PathBuf| p.join("SKILL.md").is_file().then_some(p);
-    let synced = base.join("plugins").join("synced");
-    for bucket in subdirs(&synced) {
-        let p = synced.join(bucket).join(plugin).join("skills").join(skill);
-        if let Some(p) = has(p) {
-            return Some(p);
-        }
-    }
-    let cache = base.join("plugins").join("cache");
-    for market in subdirs(&cache) {
-        let at = cache.join(market).join(plugin);
-        let mut versions = subdirs(&at);
-        versions.reverse();
-        for v in versions {
-            if let Some(p) = has(at.join(v).join("skills").join(skill)) {
-                return Some(p);
-            }
-        }
-    }
-    None
 }
 
 /// A bare skill name: one in the project's `.claude/skills`, else the
@@ -351,7 +335,7 @@ fn text(kind: &str, p: &Prepared, words: &[String]) -> String {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(super) fn scratch(name: &str) -> PathBuf {
         let d = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join("unit-skills")
@@ -361,7 +345,16 @@ mod tests {
         d
     }
 
-    fn skill(dir: &Path, desc: &str) {
+    pub(super) fn plugin(dir: &Path, name: &str, version: &str) {
+        std::fs::create_dir_all(dir.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            dir.join(".claude-plugin/plugin.json"),
+            json!({"name": name, "version": version}).to_string(),
+        )
+        .unwrap();
+    }
+
+    pub(super) fn skill(dir: &Path, desc: &str) {
         std::fs::create_dir_all(dir).unwrap();
         std::fs::write(
             dir.join("SKILL.md"),
@@ -400,6 +393,14 @@ mod tests {
             &base.join("plugins/cache/market/tools/2.0.0/skills/lint"),
             "Lint it.",
         );
+        plugin(
+            &base.join("plugins/synced/bucket1/engineering"),
+            "engineering",
+            "1.0.0",
+        );
+        for v in ["1.0.0", "2.0.0"] {
+            plugin(&base.join("plugins/cache/market/tools").join(v), "tools", v);
+        }
         skill(&base.join("skills/mine"), "Mine.");
         let root = d.join("repo");
         skill(&root.join(".claude/skills/house"), "House style.");
@@ -413,7 +414,7 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        let p = prepare_in(Some(&base), &root, &want, &pack).unwrap();
+        let p = prepare_in(Some(&base), None, &root, &want, &pack).unwrap();
         assert_eq!(read(&pack).found, p.found);
         let names: Vec<&str> = p.found.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["engineering:code-review", "tools:lint", "house"]);

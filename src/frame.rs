@@ -29,7 +29,9 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
 use crate::frame_plan::{Plan, parse};
+use crate::jobs::end::{End, end};
 use crate::{git, launch, review};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -199,14 +201,12 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "frame", id, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "frame", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "frame", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, "frame", &mut words)?;
     let out = logs.join("plan.txt");
     let brief_path = logs.join("brief.md");
@@ -340,11 +340,10 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
             if lost {
                 // aiq's fault, not the planner's: nothing to apply, and the
                 // question is framed again, until `fault_retries` park it.
-                c.execute(
-                    "UPDATE jobs SET state = 'interrupted' WHERE id = ?1",
-                    params![job],
-                )
-                .db()?;
+                end(
+                    job,
+                    End::Interrupted(Cause::Machine, "the worker process is gone"),
+                )?;
                 let n = crate::faults::count(repo, "frame", &id)?;
                 let mut row = json!({"issue": id, "kind": "frame", "job": job, "state": "lost",
                 "reason": "the worker process is gone; not charged"});
@@ -361,11 +360,7 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                 rows.push(row);
                 return Ok(());
             }
-            c.execute(
-                "UPDATE jobs SET state = 'ok', ended = COALESCE(ended, ?1) WHERE id = ?2",
-                params![now_i64(), job],
-            )
-            .db()?;
+            end(job, End::Ok)?;
             // A plan aiq could not file must not send the issue back to be
             // planned again and again (2026-12-08: one issue was planned for
             // 14 hours while ait refused each filing), nor stop the tick.

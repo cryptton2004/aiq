@@ -15,6 +15,8 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::events::{self, now_i64};
+use crate::failcause::Cause;
+use crate::jobs::end::{End, end};
 use crate::{git, launch, review};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -107,6 +109,19 @@ fn digest(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<String> {
         since,
     )?;
     let _ = writeln!(t, "- failed builds by cause: {}", list(&builds));
+    let others = groups(
+        &c,
+        "SELECT kind || ' ' || json_extract(data, '$.fail_cause'), COUNT(*) FROM jobs
+         WHERE project = ?1 AND kind NOT IN ('build', 'gate') AND started >= ?2
+         AND json_extract(data, '$.fail_cause') IS NOT NULL GROUP BY 1 ORDER BY 2 DESC",
+        p,
+        since,
+    )?;
+    let _ = writeln!(
+        t,
+        "- other jobs that ended early, by cause: {}",
+        list(&others)
+    );
     let by_prefix = groups(
         &c,
         "SELECT json_extract(data, '$.cause') || ' in ' || substr(issue, 1, instr(issue, '-') - 1),
@@ -223,14 +238,12 @@ fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, since: i64) -> Result<Value>
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "retro", "", &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "retro", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "retro", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, "standard", &mut words)?;
     let out = logs.join("retro.txt");
     let brief_path = logs.join("brief.md");
@@ -406,19 +419,13 @@ pub fn collect(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usiz
                     filed.push(id.to_string());
                 }
             }
-            c.execute(
-                "UPDATE jobs SET state = ?1, ended = COALESCE(ended, ?2) WHERE id = ?3",
-                params![
-                    if filed.is_empty() && aiq.is_empty() {
-                        "failed"
-                    } else {
-                        "ok"
-                    },
-                    now_i64(),
-                    job
-                ],
-            )
-            .db()?;
+            let why = d["why"].as_str().unwrap_or("it proposed nothing");
+            let how = match filed.is_empty() && aiq.is_empty() {
+                false => End::Ok,
+                true if lost => End::Failed(Cause::Machine, "the worker process is gone"),
+                true => End::Failed(crate::failcause::or(why, &d, Cause::Refused), why),
+            };
+            end(job, how)?;
             events::append(
                 repo,
                 None,

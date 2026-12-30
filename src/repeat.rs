@@ -182,14 +182,10 @@ pub fn block_text(
     Ok(out)
 }
 
-/// Main's commits since the branch's base, newest first, at most five, as
+/// Main's commits the branch does not have, newest first, at most five, as
 /// `<sha> <subject>` joined by ` | `. Empty when git cannot say.
 fn main_since(repo: &Repo, tip: &str, main: &str) -> Result<String> {
-    let base = git::run(&repo.root, &["merge-base", tip, main])?;
-    if !base.ok {
-        return Ok(String::new());
-    }
-    let range = format!("{}..{main}", base.out());
+    let range = format!("{tip}..{main}");
     let log = git::run(
         &repo.root,
         &["log", "--no-merges", "-n", "6", "--format=%h %s", &range],

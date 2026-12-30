@@ -190,9 +190,10 @@ pub fn sample(
         .unwrap_or(0);
     if peak && now - top_last >= crate::topmem::EVERY_MS && left() {
         let t = std::time::Instant::now();
-        let top = crate::topmem::snapshot(start + BUDGET);
+        let (top, outside) = crate::topmem::snapshot(start + BUDGET, &job_pids(&c)?);
         if !top.is_empty() {
             m["top"] = json!(top);
+            m["outside"] = json!(outside);
             db::kv_set(&c, "*", "top_last", &now.to_string())?;
         }
         took.insert("top".into(), json!(ms(t)));
@@ -371,18 +372,21 @@ pub fn prices() -> Result<Vec<Value>> {
 
 /// The money one job cost, from its engine's own usage line and the
 /// owner's price for its model (a price whose name is contained in the
-/// model name counts, so `sonnet` prices `claude-sonnet-...`); `None`
+/// model name counts, so `sonnet` prices `claude-sonnet-...`, and the
+/// longest such name wins); `None`
 /// without a price.
 pub fn job_cost(prices: &[Value], model: &str, usage: &Value) -> Option<f64> {
     // No usage recorded is unknown, not free.
     if model.is_empty() || !usage.is_object() {
         return None;
     }
-    let p = prices.iter().find(|p| {
-        p["model"]
-            .as_str()
-            .is_some_and(|m| !m.is_empty() && model.contains(m))
-    })?;
+    let name = |p: &Value| p["model"].as_str().unwrap_or("").to_string();
+    // The longest name the model contains, so `gpt-5-mini` is never priced
+    // as `gpt-5`; of two as long, the first by name.
+    let p = prices
+        .iter()
+        .filter(|p| !name(p).is_empty() && model.contains(&name(p)))
+        .min_by_key(|p| (std::cmp::Reverse(name(p).len()), name(p)))?;
     let n = |k: &str| usage[k].as_f64().unwrap_or(0.0);
     let f = |k: &str| p[k].as_f64().unwrap_or(0.0);
     Some(
@@ -475,6 +479,25 @@ pub fn span(s: &str) -> Result<i64> {
             )));
         }
     })
+}
+
+/// The processes of the jobs running on this PC.
+fn job_pids(c: &rusqlite::Connection) -> Result<Vec<u32>> {
+    let mut st = c
+        .prepare(
+            "SELECT pid FROM jobs WHERE state IN ('starting', 'running') AND pid IS NOT NULL
+             AND json_extract(data, '$.machine') IS NULL",
+        )
+        .db()?;
+    let pids: Vec<i64> = st
+        .query_map([], |r| r.get(0))
+        .db()?
+        .collect::<rusqlite::Result<_>>()
+        .db()?;
+    Ok(pids
+        .into_iter()
+        .filter_map(|p| u32::try_from(p).ok())
+        .collect())
 }
 
 #[cfg(test)]
