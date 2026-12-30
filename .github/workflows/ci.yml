@@ -81,6 +81,15 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-${{ steps.rust.outputs.version }}-
 
+      # EXPERIMENT (not for merge): Windows Defender's real-time scan of
+      # every process start and file write, measured on the test step.
+      - name: Turn off Defender's real-time scan (experiment)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Set-MpPreference -DisableRealtimeMonitoring $true
+          Get-MpPreference | Select-Object DisableRealtimeMonitoring
+
       - name: Format
         run: cargo fmt --all -- --check
 
