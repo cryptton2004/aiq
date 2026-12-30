@@ -119,6 +119,7 @@ fn attempt(s: &Value, cpu: &Value, root: &Path, wt: &Path) -> Result<Value> {
         }
     };
     let commit = gate::commit(root, &tree, &main, &tip, ["Recheck", "aiq", "recheck"])?;
+    crate::lease::free(wt)?;
     let w = wt.to_string_lossy().to_string();
     let _ = git::run(root, &["worktree", "remove", "--force", &w]);
     git::ok(
@@ -144,8 +145,9 @@ fn attempt(s: &Value, cpu: &Value, root: &Path, wt: &Path) -> Result<Value> {
     }
     let log = runs.join("recheck.log");
     let minutes = s["timeout_min"].as_u64().unwrap_or(45);
-    let ended = proc::run_watched(
+    let ended = crate::lease::run(
         c,
+        wt,
         &log,
         Duration::from_secs(minutes.saturating_mul(60)),
         None,

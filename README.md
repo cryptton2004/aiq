@@ -106,7 +106,8 @@ gate, workers, and a smoke test.
    These points never count as open items or pause builds.
    A worker lost to a crash, a reboot or an aiq update is restarted
    without charging the work, and parked as an aiq fault after
-   `fault_retries`. An error on one finished job never stops the tick:
+   `fault_retries`. What it left running is stopped, or waited for, before
+   anything else starts in its checkout. An error on one finished job never stops the tick:
    it is logged, the rest of the work goes on, and a second one parks
    that issue as an aiq fault. Each scheduling pass asks ait for one list and answers the rest from it, a project with no ait of its own uses the ait aiq ships (fetched and kept current with aiq, after a backup of its tracker), one on an older ait is told so, a project with no workers is swept and scheduled every 30 minutes, not every tick, and a project whose ait timed out is not asked again for 10 minutes (doubling up to 2 hours) and shows on Waits on me. Titles, evidence and criteria are fitted
    to ait's length limits before aiq writes them. With `triage_jobs = on` (off by default), a stop

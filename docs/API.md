@@ -130,6 +130,7 @@ listed:
 | `owner-only` | with `AIQ_JOB_TOKEN` set (every process of a job, and every command of a project's config) aiq answers `REFUSED` to all but the commands that read; event `owner-only` `refused` (`command`, `job`); every file the referee's commands name is protected |
 | `money-sources` | money says whether it is the whole cost (`money_complete`, `run_cost_complete`) and who said so (`money_sources`, `run_cost_from`) |
 | `landed-issues` | `landed_issues` in `aiq stats`: percent right the first time and without the owner, medians and 95th percentiles per issue, what faults cost |
+| `one-engine` | nothing starts in a checkout while a command of a lost aiq still runs there: it is stopped, or waited for (`Leftover process` on Waits on me) |
 | `worker-env-drop` | key `worker_env_drop`: variables engines, gates and checks do not inherit; a job's data keeps it in `cpu.drop` |
 
 Every new optional ability adds a name here and a changelog line.
@@ -328,7 +329,14 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: money and tokens that say what they leave
+- **2026-12-30, api 1 (latest)**: one engine per checkout (feature
+  `one-engine`). A `building` row and a gate's `waiting` row can carry the
+  reason `what an aiq that is gone started ... still runs in <folder>;
+  nothing else starts there until it ends`; Waits on me item `Leftover
+  process` after 30 minutes; the `job` `interrupted` event gains `left`. A
+  job whose agent stopped answering has `aiq_error` (`agent lost: ...`) and
+  is no longer charged.
+- **2026-12-30, api 1**: money and tokens that say what they leave
   out (features `money-sources`, `landed-issues`). `aiq stats` gains
   `money_complete`, `money_sources`, `money_from` and `landed_issues`; a
   day, an issue and a job on the Cost page and an agent gain

@@ -135,6 +135,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     let refused_by = crate::account::judge(held, code, &why, &log, &seen);
     let aiq_error = match refused_by {
         Some(_) => None,
+        None if why.starts_with(crate::relay::LOST) => Some(why.clone()),
         None => crate::aiq_errors::classify(code, &log, &seen),
     };
     // A rework of a red gate: its failing tests again, before the review.
@@ -220,12 +221,7 @@ pub const SUBAGENT_CUT: &str = "subagent cut off: ";
 /// Runs the engine; returns its exit code (`None` when it was stopped), why
 /// it ended, and its start-up tokens (the first request's input).
 pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
-    let words: Vec<String> = d["words"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|w| w.as_str().map(str::to_string))
-        .collect();
+    let words: Vec<String> = serde_json::from_value(d["words"].clone()).unwrap_or_default();
     let dir = PathBuf::from(d["dir"].as_str().unwrap_or("."));
     let mut c = crate::proc::cpu::worker(&words, &dir, &d["cpu"])?;
     for pair in d["env"].as_array().into_iter().flatten() {
@@ -243,9 +239,12 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     // The files as they are before the engine can change them.
     let tokens = crate::meter::limits::Limits::of(d, &dir);
     let prog = words.first().cloned().unwrap_or_default();
+    let mut lease = crate::lease::Lease::take(&dir, &crate::lease::token_of(&c), &log)?;
     let child = c
         .spawn()
         .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
+    crate::jobs::fault("engine_started");
+    lease.child(child.id())?;
     let minute = minute_ms();
     let timeout = Duration::from_millis(d["timeout_min"].as_u64().unwrap_or(150) * minute);
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
@@ -259,7 +258,11 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
         tool_stall: tool_stall.max(stall),
         budget,
     };
-    watch(child, &log, &dir, &limits, tokens)
+    let r = watch(child, &log, &dir, &limits, tokens);
+    if r.is_ok() {
+        lease.done();
+    }
+    r
 }
 
 /// When the watchdog stops the engine.

@@ -120,6 +120,9 @@ pub fn hold(
         None => now_i64() < p["started"].as_i64().unwrap_or(0) + 60_000,
     };
     if !alive || now_i64() > end + 2 * minute {
+        // What it left running is stopped, or the next check there waits.
+        let wt = PathBuf::from(p["worktree"].as_str().unwrap_or(""));
+        crate::lease::busy(&wt)?;
         return give_up(repo, job, id, p, "it stopped without a result");
     }
     row("its pre-queue check runs".to_string())
@@ -322,7 +325,7 @@ impl Place<'_> {
         }
         let log = dir.join("check.log");
         let left = self.until.saturating_duration_since(Instant::now());
-        let ended = proc::run_logged(c, &log, left, &mut |_| Ok(()))?;
+        let ended = crate::lease::run(c, self.wt, &log, left, None, &mut |_| Ok(()), &mut || ())?;
         let (passed, failed, _, _) = gate::results(&results);
         Ok(Ran {
             code: ended.code,
@@ -350,6 +353,7 @@ fn check(
     };
     let merged = gate::commit(root, &tree, &main, &tip, ["Check", "aiq", "pre-queue"])?;
     p["base"] = json!(main);
+    crate::lease::free(wt)?;
     let w = wt.to_string_lossy().to_string();
     let _ = git::run(root, &["worktree", "remove", "--force", &w]);
     git::ok(

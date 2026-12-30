@@ -201,6 +201,7 @@ fn job(host: &Host, t: &Value) -> Result<Value> {
         std::fs::create_dir_all(p)?;
     }
     let branch = spec["branch"].as_str();
+    crate::lease::free(&dir)?;
     worktree(&repo, &dir, branch, tip)?;
     let pairs = pairs(&[
         (&spec["logs"], here.as_path()),
@@ -320,6 +321,7 @@ fn check(host: &Host, t: &Value) -> Result<Value> {
     if let Some(p) = wt.parent() {
         std::fs::create_dir_all(p)?;
     }
+    crate::lease::free(&wt)?;
     worktree(&repo, &wt, None, commit)?;
     let key = spec["key"].as_str().unwrap_or("gate").to_string();
     cfg.values

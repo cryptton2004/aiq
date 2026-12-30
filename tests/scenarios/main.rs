@@ -17,6 +17,7 @@ mod comment_round;
 mod commit_floor;
 mod console;
 mod cpu;
+mod crash;
 mod culprit;
 mod dashboard;
 mod deps_start;

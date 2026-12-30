@@ -301,7 +301,9 @@ open the breaker, and shows as an aiq error on the Bridge. A worker that
 vanishes (a crash, a reboot, an aiq update) is treated the same way. After
 `fault_retries` (2) such faults on one issue, aiq parks it as an "aiq
 fault" on Waits on me with a Try again button, instead of retrying for
-ever.
+ever. A process it left running in a checkout is stopped first; one aiq
+cannot tell for certain is its own shows on Waits on me after 30 minutes
+(`Leftover process`): end it, and the work goes on.
 
 Triage (`triage_jobs = on`, off by default) lets a stop be settled before
 it waits on you. Keep a `decisions` file on main (`decisions =

@@ -210,6 +210,7 @@ fn quick_check(
     let dir = gate::run_dir(repo, &format!("{id}-land-now"))?;
     let wt = repo.worktrees_dir(cfg).join(format!("land-now-{id}"));
     let w = wt.to_string_lossy().to_string();
+    crate::lease::free(&wt)?;
     let gone = || {
         let _ = git::run(&repo.root, &["worktree", "remove", "--force", &w]);
         let _ = git::run(&repo.root, &["worktree", "prune"]);
@@ -232,7 +233,15 @@ fn quick_check(
         if let Some(a) = crate::ait::program(repo, cfg) {
             c.env("AIT_EXE", a);
         }
-        proc::run_logged(c, &log, Duration::from_millis(limit), &mut |_| Ok(()))
+        crate::lease::run(
+            c,
+            &wt,
+            &log,
+            Duration::from_millis(limit),
+            None,
+            &mut |_| Ok(()),
+            &mut || (),
+        )
     });
     gone();
     match ran?.code {

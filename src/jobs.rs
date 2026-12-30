@@ -28,10 +28,6 @@ use crate::gate;
 use end::End;
 use rusqlite::params;
 use serde_json::{Value, json};
-use std::process::{Command, Stdio};
-
-/// A job left `running`: id, issue, pid, token, program.
-type Running = (i64, Option<String>, Option<u32>, String, Option<String>);
 
 pub enum Outcome {
     Green {
@@ -168,6 +164,11 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         return Ok(Outcome::Waiting(why));
     }
     let place = crate::machines::place_gate(repo, cfg)?;
+    if place.is_none()
+        && let Some(why) = crate::lease::busy(&repo.gate_worktree(cfg))?
+    {
+        return Ok(Outcome::Waiting(why));
+    }
     // A gate on this PC waits for memory headroom, before any lock is
     // taken, so publishing and other projects go on meanwhile. A gate on
     // an agent PC is not held by this PC's memory.
@@ -372,25 +373,26 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
     Ok(out)
 }
 
-/// After a crash: jobs this project left `running` become `interrupted`, and
-/// a gate process one of them left behind is stopped. The caller holds the
-/// gate lock, so no live aiq owns those jobs.
-pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
+/// After a crash: gate jobs this project left `running` become
+/// `interrupted`, and what their gate left running is stopped where that is
+/// certain (crate::lease; the gate worktree waits while it is not). The
+/// caller holds the gate lock, so no live aiq owns those jobs.
+pub fn recover(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     let c = db::open()?;
     let mut st = c
-        .prepare("SELECT id, issue, pid, token, program FROM jobs WHERE project = ?1 AND kind = 'gate' AND state = 'running'")
+        .prepare("SELECT id, issue, pid FROM jobs WHERE project = ?1 AND kind = 'gate' AND state = 'running'")
         .db()?;
-    let rows: Vec<Running> = st
+    let rows: Vec<(i64, Option<String>, Option<u32>)> = st
         .query_map(params![repo.project], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .db()?
         .collect::<rusqlite::Result<_>>()
         .db()?;
     drop(st);
     let mut out = Vec::new();
-    for (id, issue, pid, tok, program) in rows {
-        let stopped = pid.is_some_and(|p| stop_orphan(p, &tok, program.as_deref().unwrap_or("")));
+    for (id, issue, pid) in rows {
+        let (stopped, left) = crate::lease::clear(&repo.gate_worktree(cfg))?;
         end::end_on(
             &c,
             id,
@@ -401,7 +403,7 @@ pub fn recover(repo: &Repo) -> Result<Vec<Value>> {
             issue.as_deref(),
             "job",
             "interrupted",
-            json!({"job": id, "pid": pid, "stopped": stopped}),
+            json!({"job": id, "pid": pid, "stopped": stopped, "left": left}),
         )?;
         out.push(json!({"job": id, "issue": issue, "state": "interrupted", "stopped": stopped}));
     }
@@ -421,27 +423,6 @@ pub fn is_ours(pid: u32, token: &str, program: &str) -> bool {
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     let want = format!("AIQ_JOB_TOKEN={token}");
     environ.split(|b| *b == 0).any(|e| e == want.as_bytes())
-}
-
-/// Stops `pid` and its children if it is still the job's process
-/// ([`is_ours`]). Anything else is left alone.
-pub fn stop_orphan(pid: u32, token: &str, program: &str) -> bool {
-    if !is_ours(pid, token, program) {
-        return false;
-    }
-    let mut c = if cfg!(windows) {
-        let mut c = Command::new("taskkill");
-        c.args(["/T", "/F", "/PID", &pid.to_string()]);
-        c
-    } else {
-        let mut c = Command::new("kill");
-        c.args(["-KILL", &pid.to_string()]);
-        c
-    };
-    c.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    c.status().is_ok_and(|s| s.success())
 }
 
 #[cfg(test)]

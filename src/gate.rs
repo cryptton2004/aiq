@@ -92,7 +92,8 @@ pub fn commit(root: &Path, tree: &str, main: &str, tip: &str, msg: [&str; 3]) ->
     Ok(sha)
 }
 
-/// The gate worktree, checked to be one of the repository's worktrees.
+/// The gate worktree, checked to be one of the repository's worktrees with
+/// nothing of an interrupted gate still running in it.
 pub fn worktree(repo: &Repo, cfg: &Config) -> Result<PathBuf> {
     let gate = repo.gate_worktree(cfg);
     let want = std::fs::canonicalize(&gate).ok();
@@ -106,6 +107,7 @@ pub fn worktree(repo: &Repo, cfg: &Config) -> Result<PathBuf> {
                 .next("aiq install"),
         );
     }
+    crate::lease::free(&gate)?;
     Ok(gate)
 }
 
@@ -257,8 +259,9 @@ pub fn run(
         (hang > 0).then(|| Duration::from_millis(hang.saturating_mul(crate::worker::minute_ms())));
     let mut tail = crate::gate_steps::Tail::new(&log);
     let steps = key == "gate";
-    let ended = proc::run_watched(
+    let ended = crate::lease::run(
         c,
+        gate,
         &log,
         Duration::from_millis(minutes.saturating_mul(crate::worker::minute_ms())),
         idle,

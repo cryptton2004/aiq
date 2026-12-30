@@ -9,8 +9,8 @@
 //! - **Gate steps.** A gate placed on an agent waits here, in the tick, as
 //!   a local gate would; the gate-resource locks stay with the host.
 //!
-//! An agent that stops answering loses the work: the job ends as a worker
-//! that died (resumed once, as usual), the gate as an error retried on the
+//! An agent that stops answering loses the work: the job ends as an aiq
+//! error (uncharged, resumed as usual), the gate as an error retried on the
 //! next tick.
 
 use crate::error::{AiqError, Result};
@@ -20,6 +20,9 @@ use crate::machines;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// How the reason of a job begins whose agent lost it.
+pub const LOST: &str = "agent lost: ";
 
 /// How a wait for a task ended.
 enum Waited {
@@ -52,7 +55,7 @@ fn wait(id: &str, machine: &str, limit_ms: i64, stop: &dyn Fn() -> bool) -> Resu
         let seen = machines::agent(machine)?
             .and_then(|m| m["seen"].as_i64())
             .unwrap_or(0);
-        let lost = if now - seen > machines::LOST_MS {
+        let lost = if now - seen > machines::lost_ms() {
             Some(format!(
                 "the agent {machine} stopped answering (a crash, a reboot or the network)"
             ))
@@ -62,15 +65,57 @@ fn wait(id: &str, machine: &str, limit_ms: i64, stop: &dyn Fn() -> bool) -> Resu
             None
         };
         if let Some(why) = lost {
-            machines::task_update(id, |t| {
-                t["state"] = json!("cancelled");
-                t["why"] = json!(why);
-                true
-            })?;
-            return Ok(Waited::Lost(why));
+            // A result that came first wins: the next turn reads it.
+            if give_up(id, &why)? {
+                return Ok(Waited::Lost(why));
+            }
+            continue;
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+}
+
+/// Cancels a task that has no result yet; false when it has one.
+fn give_up(id: &str, why: &str) -> Result<bool> {
+    let mut gone = true;
+    machines::task_update(id, |t| {
+        gone = t["state"] != "done";
+        if gone {
+            t["state"] = json!("cancelled");
+            t["why"] = json!(why);
+        }
+        gone
+    })?;
+    Ok(gone)
+}
+
+/// Whether the engine of a job placed on an agent still runs there although
+/// this PC's worker for it is gone: it is told to stop, and waited for
+/// while its agent answers.
+pub fn still_runs(d: &Value) -> Result<bool> {
+    let (Some(machine), Some(id)) = (d["machine"].as_str(), d["task"].as_str()) else {
+        return Ok(false);
+    };
+    let Some(t) = machines::task(id)? else {
+        return Ok(false);
+    };
+    let seen = machines::agent(machine)?
+        .and_then(|m| m["seen"].as_i64())
+        .unwrap_or(0);
+    let answers = now_i64() - seen <= machines::lost_ms();
+    if t["state"] == "running" && answers {
+        if t["stop"] != true {
+            machines::task_update(id, |t| {
+                t["stop"] = json!(true);
+                true
+            })?;
+        }
+        return Ok(true);
+    }
+    if matches!(t["state"].as_str(), Some("waiting" | "running")) {
+        give_up(id, "the worker that waited for it is gone")?;
+    }
+    Ok(false)
 }
 
 fn git_out(dir: &Path, args: &[&str]) -> Option<String> {
@@ -125,7 +170,7 @@ pub fn job(job: i64, d: &Value, machine: &str) -> Result<(Option<i32>, String, O
     let limit = (d["timeout_min"].as_i64().unwrap_or(150) + 10) * minute;
     let stop_file = PathBuf::from(crate::controls::stop_file(&log.to_string_lossy()));
     let r = match wait(&id, machine, limit, &|| stop_file.exists())? {
-        Waited::Lost(why) => return Ok((None, why, None)),
+        Waited::Lost(why) => return Ok((None, format!("{LOST}{why}"), None)),
         Waited::Done(r) => r,
     };
     let code = r["code"].as_i64().and_then(|c| i32::try_from(c).ok());

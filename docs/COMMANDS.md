@@ -1291,6 +1291,26 @@ workers; nobody needs to be at the PC.
   planning job that vanished applies nothing and the question is framed
   again (row `lost`). Evidence, refine and retro jobs get the same second
   look and mark.
+- **One engine per checkout.** aiq records every command it runs in a
+  checkout (an engine, a gate and its evidence, rerun and holdout, a
+  pre-queue check, a recheck) in `<AIQ_HOME>/running/` until it has ended.
+  When its aiq is gone and something of it still runs, nothing else starts
+  in that checkout: aiq stops the leftover first, and only when it is
+  certain which process it is. On Linux that is every process whose
+  environment holds the job's token. On Windows it is the recorded process
+  with the exact creation time it had, and what it started; a leftover
+  whose own starter is gone too is seen (it still holds its log open) but
+  not stopped. Until it ends the row stays `building` (a gate: `waiting`)
+  with a `reason` that ends `nothing else starts there until it ends`,
+  nothing is charged, and after 30 minutes Waits on me shows a `Leftover
+  process` item. An engine on an agent PC is told to stop and waited for
+  while its agent answers. An agent lost for 90 seconds is a fault like a
+  vanished worker (`agent lost: ...`), and a result that arrived before
+  aiq gave the task up counts.
+
+  The rules a crash may never break: automatic publishing needs a green
+  gate; one engine per checkout; a machine's fault adds no charge and
+  removes none; publishing twice changes nothing.
 - **Parked after `fault_retries`.** When one issue's jobs of one kind were
   lost to aiq's faults more than `fault_retries` times (counted since that
   kind last ended well there, or since the owner last pressed Try again),
@@ -3008,6 +3028,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
+| `src/lease.rs` | what runs in a checkout, and stopping what a lost aiq left there |
 | `src/leftovers.rs` | worktrees nothing will come back for: removed each tick, or kept and named |
 | `src/points.rs`, `src/points/gaps.rs` | review remarks by kind: put to the owner, held against the parent, or stored |
 | `src/delegate.rs` | `aiq delegate` and its queue |

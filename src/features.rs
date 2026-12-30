@@ -139,4 +139,5 @@ pub const FEATURES: &[&str] = &[
     "worker-env-drop",
     "money-sources",
     "landed-issues",
+    "one-engine",
 ];

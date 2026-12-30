@@ -86,6 +86,7 @@ mod launch;
 mod lead;
 mod lead_report;
 mod lean;
+mod lease;
 mod leftovers;
 mod lenses;
 mod listkeys;
