@@ -164,8 +164,9 @@ These habits save the most red gates, repeated reviews and waiting:
   it cannot run out of both result files, never report it as passed.
 - **Set `test_keys` from the same list of tests and filters the gate uses.**
   A name the gate never runs must not be on it. If one test has a name the
-  script cannot read, skip it and say so on stderr. A script that fails
-  altogether switches the check off for every issue.
+  script cannot read, skip it and say so on stderr. While the script
+  fails altogether, aiq checks against an older list: the last one it
+  printed, or what the newest green gate passed.
 - **Do not rebuild what aiq does.** Rerunning failed tests, flaky-test
   tracking, waiting for memory and stopping a hung gate are built in. Your
   scripts only need what is special to your project.
