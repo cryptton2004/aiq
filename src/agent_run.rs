@@ -255,7 +255,8 @@ fn job(host: &Host, t: &Value) -> Result<Value> {
         "words": words, "dir": dir, "env": env, "brief": brief, "log": log,
         "timeout_min": spec["timeout_min"], "stall_min": spec["stall_min"],
         "tool_stall_min": cfg.num("stall_tool_minutes")?, "budget": spec["budget"],
-        "ceiling": spec["ceiling"], "ceiling_why": spec["ceiling_why"],
+        "ceiling": spec["ceiling"], "ceiling_from": spec["ceiling_from"],
+        "stuck_tokens": spec["stuck_tokens"],
         "brief_room": spec["brief_room"], "cpu": spec["cpu"],
     });
     // The brief as this PC has it (its paths may be longer) must fit too.

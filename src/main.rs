@@ -146,6 +146,7 @@ mod stats;
 mod status;
 mod steps;
 mod stops;
+mod stuck;
 mod submitkeys;
 mod sync;
 mod telemetry;

@@ -359,6 +359,11 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         r["reason"] = json!(said);
         return Ok(r);
     }
+    if cause == Cause::Stuck
+        && let Some(r) = crate::stuck::warn(ait, repo, cfg, id, j.id, lane, resume(&why, stops))?
+    {
+        return Ok(r);
+    }
     // Counted, not carried: a rework or triage's retry does not start it
     // again (see crate::stops).
     let past = crate::stops::before(repo, id)?;

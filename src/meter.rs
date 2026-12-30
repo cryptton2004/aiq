@@ -7,6 +7,8 @@
 //! poll that never ends is still caught by the stall, budget and time
 //! limits.
 
+pub mod limits;
+
 use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;

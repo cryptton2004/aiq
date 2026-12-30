@@ -227,6 +227,10 @@ fn warnings(repo: &Repo, cfg: &Config, checkout: Option<&std::path::Path>) -> Ve
         ));
     }
     out.extend(crate::effort::unset(cfg));
+    out.extend(cfg.file_values.keys().filter_map(|k| {
+        let now = crate::settings::retired(k)?;
+        Some(format!("aiq no longer reads {k}: {now}; remove the line"))
+    }));
     if let Ok((words, from)) = crate::ait::resolve(repo, cfg) {
         out.extend(crate::ait_pin::older_warning(repo, &words, from));
     }

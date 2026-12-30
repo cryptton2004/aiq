@@ -317,11 +317,12 @@ this off); a review lane full only of merges waiting to publish or issues
 held for you does not stop new builds. Set `stop_advice` to the words you
 would give a builder that aiq stopped twice for the same cause, or four
 times in all (no output, a repeated call, its ceiling): aiq then tries once more in a fresh session with them before
-asking you. Every build stops once it has read three times the project's
-median first build, counting every token the whole job read (5,000,000
-tokens until three first builds are measured; a first build stopped at the
-ceiling never lowers it), and carries on in a fresh session; `first_build_ceiling = off` lifts that for
-first builds. Ready work that has not started for `idle_alarm_minutes` (30)
+asking you. A build that reads 5,000,000 tokens without changing a file
+(`stuck_tokens`) is told so once in its own session, and stopped the second
+time. A build session that reads 15,000,000 tokens (`build_tokens_max`) is
+stopped and carried on in a fresh one. Set either to 0 to turn it off; a
+`first_build_ceiling` line from an older config is no longer read, so
+remove it. Ready work that has not started for `idle_alarm_minutes` (30)
 shows on Waits on me with the reason. A worker waiting on a long tool call or a
 command it left running in the background (a pre-gate check) gets
 `stall_tool_minutes` (90) of silence instead of `stall_minutes` (20).

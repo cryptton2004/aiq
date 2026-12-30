@@ -108,7 +108,8 @@ pub fn job(job: i64, d: &Value, machine: &str) -> Result<(Option<i32>, String, O
     let spec = json!({
         "job": job, "kind": kind, "words": d["words"], "env": d["env"], "brief": brief,
         "timeout_min": d["timeout_min"], "stall_min": d["stall_min"], "budget": d["budget"],
-        "ceiling": d["ceiling"], "ceiling_why": d["ceiling_why"], "brief_room": d["brief_room"], "cpu": d["cpu"],
+        "ceiling": d["ceiling"], "ceiling_from": d["ceiling_from"],
+        "stuck_tokens": d["stuck_tokens"], "brief_room": d["brief_room"], "cpu": d["cpu"],
         "dir": dir, "logs": logs, "root": root, "branch": branch, "tip": tip,
         "out_dir": logs, "pack": pack_files(&logs.join("pack")),
     });

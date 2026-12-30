@@ -22,7 +22,7 @@ use crate::db::{self, Db};
 use crate::error::{AiqError, Result};
 use crate::events::{self, now_i64};
 pub use crate::rework::rework;
-use crate::rework::{choose_session, first_builds, stopped_at_ceiling};
+use crate::rework::{choose_session, stopped_on_tokens};
 use crate::{brief, git, proof, reconcile};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -117,9 +117,13 @@ pub fn launch(
     // 430k tokens per request, 12.6M in one job). A fresh session gets the
     // same brief, with the handoff, the exact failure and the branch's diff.
     let choice = match resume.and_then(|r| r.from) {
+        Some(_) if resume.is_some_and(|r| crate::stuck::told(&r.why)) => Some((
+            true,
+            "told in its own session that it stands still".to_string(),
+        )),
         Some(from) => Some(choose_session(
             crate::worker::context_of(from)?,
-            stopped_at_ceiling(from)?,
+            stopped_on_tokens(from)?,
         )),
         None => None,
     };
@@ -193,25 +197,6 @@ pub fn launch(
         .collect::<Vec<_>>()
         .join(" ");
     let budget = cfg.num("budget.build")?;
-    // Every build, the first one too, stops once it has read three times
-    // the project's median first build (first builds of 200k to 465k
-    // context ran with no limit until 2026-12-12).
-    let first = resume.is_none_or(|r| r.attempt <= 1);
-    let (ceiling, ceiling_why) = if first && !cfg.on("first_build_ceiling") {
-        (0, String::new())
-    } else {
-        let (c, why, known) = crate::rework::ceiling(&first_builds(&repo.project)?);
-        if known {
-            let k = db::open()?;
-            db::kv_set(
-                &k,
-                &repo.project,
-                crate::rework::LAST_CEILING,
-                &c.to_string(),
-            )?;
-        }
-        (c, why)
-    };
     let mut data = json!({
         "words": words,
         "dir": dir.to_string_lossy(),
@@ -250,8 +235,9 @@ pub fn launch(
         "work_why": work,
         "resumes": resume.and_then(|r| r.from),
         "session_choice": choice.map(|(resume, why)| json!({"resume": resume && reused.is_some(), "why": why})),
-        "ceiling": ceiling,
-        "ceiling_why": ceiling_why,
+        "ceiling": cfg.num("build_tokens_max")?,
+        "ceiling_from": crate::stuck::read_before(resume, reused.is_some())?,
+        "stuck_tokens": cfg.num("stuck_tokens")?,
         "recheck": crate::recheck::spec(repo, cfg, id, &show)?,
     });
     effort.stamp(&mut data);

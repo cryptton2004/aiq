@@ -208,6 +208,8 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     c.stdin(Stdio::from(brief))
         .stdout(Stdio::from(f))
         .stderr(Stdio::from(g));
+    // The files as they are before the engine can change them.
+    let tokens = crate::meter::limits::Limits::of(d, &dir);
     let prog = words.first().cloned().unwrap_or_default();
     let child = c
         .spawn()
@@ -216,12 +218,6 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     let timeout = Duration::from_millis(d["timeout_min"].as_u64().unwrap_or(150) * minute);
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
     let budget = d["budget"].as_i64().unwrap_or(0);
-    let ceiling = d["ceiling"].as_i64().unwrap_or(0);
-    let ceiling_why = d["ceiling_why"]
-        .as_str()
-        .filter(|w| !w.is_empty())
-        .unwrap_or("three times this project's median first build")
-        .to_string();
     // A tool call or background command still running (a long pre-gate or
     // test run) writes no output: `stall_tool_minutes`, not `stall_minutes`.
     let tool_stall = Duration::from_millis(d["tool_stall_min"].as_u64().unwrap_or(90) * minute);
@@ -230,22 +226,17 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
         stall,
         tool_stall: tool_stall.max(stall),
         budget,
-        ceiling,
-        ceiling_why: &ceiling_why,
     };
-    watch(child, &log, &dir, &limits)
+    watch(child, &log, &dir, &limits, tokens)
 }
 
 /// When the watchdog stops the engine.
 #[derive(Clone, Copy)]
-struct Limits<'a> {
+struct Limits {
     timeout: Duration,
     stall: Duration,
     tool_stall: Duration,
     budget: i64,
-    ceiling: i64,
-    /// Where the ceiling comes from, as the stop reason says it.
-    ceiling_why: &'a str,
 }
 
 fn watch(
@@ -253,14 +244,13 @@ fn watch(
     log: &std::path::Path,
     dir: &std::path::Path,
     l: &Limits,
+    mut tokens: crate::meter::limits::Limits,
 ) -> Result<(Option<i32>, String, Option<i64>)> {
     let Limits {
         timeout,
         stall,
         tool_stall,
         budget,
-        ceiling,
-        ceiling_why,
     } = *l;
     let start = Instant::now();
     let mut size = 0u64;
@@ -295,12 +285,8 @@ fn watch(
                 "budget: stopped at 85% of its token budget ({} of {budget} tokens)",
                 meter.used
             ))
-        } else if ceiling > 0 && meter.total_in >= ceiling {
-            Some(format!(
-                "{CEILING}{} tokens read, over its ceiling of {ceiling} ({ceiling_why}); the rest \
-                 goes to a new session with a tight brief",
-                meter.total_in
-            ))
+        } else if let Some(why) = tokens.over(&meter) {
+            Some(why)
         } else if start.elapsed() > timeout {
             Some(format!(
                 "stopped at the time limit ({} min)",
@@ -331,16 +317,6 @@ fn watch(
 /// Above this many tokens of context, a rework starts a fresh session
 /// instead of resuming the old one.
 pub const RESUME_MAX_CONTEXT: i64 = 150_000;
-
-/// How a build stopped at its token ceiling says why (see [`watch`]).
-pub const CEILING: &str = "stopped at the token ceiling: ";
-/// What older aiq wrote when only rework had a ceiling.
-const CEILING_OLD: &str = "stopped at the rework ceiling: ";
-
-/// A job's stop reason says it stopped at its ceiling (either wording).
-pub fn at_ceiling(why: &str) -> bool {
-    why.starts_with(CEILING) || why.starts_with(CEILING_OLD)
-}
 
 /// The context a job's session had at its last request: as recorded, else
 /// read from its log, else (a job that died before its first request,
@@ -419,8 +395,7 @@ fn usage(log: &std::path::Path) -> (Option<i64>, Option<i64>, Value) {
 /// summed; requests after the last `result` (a job stopped by the
 /// watchdog) are added from their own usage, each message id once. Until
 /// 2026-12-14 only the last `result` counted: a first build that read
-/// 4.97M was recorded at 0.44M, and the ceiling, three times that
-/// median, stopped ordinary rework. The engine's result counts its own
+/// 4.97M was recorded at 0.44M. The engine's result counts its own
 /// requests only, not those of the subagents it started (APP-6-10's job
 /// 63: 0.44M recorded, 20.8M read): each subagent request is counted
 /// once, by its message id.

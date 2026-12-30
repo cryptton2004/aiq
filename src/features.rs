@@ -134,4 +134,5 @@ pub const FEATURES: &[&str] = &[
     "kept-test-names",
     "skill-lookup",
     "peak-program",
+    "build-token-limits",
 ];

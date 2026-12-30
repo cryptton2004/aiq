@@ -64,7 +64,9 @@ fn two_unrelated_stops_do_not_block_an_issue() {
 #[test]
 fn four_stops_of_different_causes_block_it() {
     let t = T::tenant("fourcauses");
-    t.with_engine("workers = 1\nstall_minutes = 2\nneeds_you_max = 100\n");
+    t.with_engine(
+        "workers = 1\nstall_minutes = 2\nneeds_you_max = 100\nbuild_tokens_max = 5000000\n",
+    );
     std::fs::write(
         t.dir.join("engine.ctl"),
         "on 1 build sleep 30\non 2 build say nothing to do\non 3 build exit 3\n\

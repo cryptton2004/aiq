@@ -60,6 +60,7 @@ mod rework_notes;
 mod role_skills;
 mod settings_fit;
 mod steps;
+mod stuck;
 mod submit_keys;
 mod tooling;
 mod tracker;

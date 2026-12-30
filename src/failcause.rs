@@ -16,6 +16,8 @@ pub enum Cause {
     Stalled,
     RepeatCall,
     Ceiling,
+    /// It read on and changed no file.
+    Stuck,
     NoCommit,
     Unproven,
     NoProgress,
@@ -44,6 +46,7 @@ pub const CAUSES: &[Cause] = &[
     Cause::Stalled,
     Cause::RepeatCall,
     Cause::Ceiling,
+    Cause::Stuck,
     Cause::NoCommit,
     Cause::Unproven,
     Cause::NoProgress,
@@ -69,6 +72,7 @@ impl Cause {
             Cause::Stalled => "stalled",
             Cause::RepeatCall => "repeat-call",
             Cause::Ceiling => "ceiling",
+            Cause::Stuck => "stuck",
             Cause::NoCommit => "no-commit",
             Cause::Unproven => "unproven",
             Cause::NoProgress => "no-progress",
@@ -110,8 +114,10 @@ pub fn classify(why: &str, d: &Value) -> Cause {
         Cause::Budget
     } else if w.starts_with("no progress") {
         Cause::NoProgress
-    } else if crate::worker::at_ceiling(why) {
+    } else if crate::meter::limits::at_ceiling(why) {
         Cause::Ceiling
+    } else if crate::meter::limits::is_stuck(why) {
+        Cause::Stuck
     } else if w.starts_with("the pre-queue check fails") {
         Cause::Precheck
     } else if has("call 3 times") {

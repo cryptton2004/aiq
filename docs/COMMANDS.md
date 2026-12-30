@@ -127,7 +127,8 @@ own config.
 | `tools.<kind>` | none; engine words appended to the command of every job of that kind (`build`, `verify` (reviews and refutations), `evidence`, `frame`, `refine`, `retro`), first run and resume alike, to give it fewer tools, e.g. `tools.verify = --tools Read,Write,Bash,Grep,Glob` (a job still needs the tools its brief asks for, such as writing its verdict file). When they name `--tools`, they replace the command's own `--tools` (a second `--tools` would add to the first) |
 | `pack.build` / `pack.build.<PREFIX>` | none; a folder (in the repository) copied into each build job, its path put where a command says `{pack}` |
 | `clean.<name>` / `clean-resume.<name>` | none; the commands used instead of `engine.` / `resume.` while the clean room is on |
-| `first_build_ceiling` | `on`; off: a first build has no token ceiling (rework keeps it) |
+| `stuck_tokens` | `5000000`; tokens a build may read without changing a file before it is told it is stuck, and stopped the second time (0: off) |
+| `build_tokens_max` | `15000000`; tokens a build session may read before it is stopped and carried on in a fresh one (0: no limit). The older `first_build_ceiling` is no longer read: a config that still has it works, with a warning in `aiq status` |
 | `budget.build` | `0` (none); tokens per build job, stopped and paused at 85% |
 | `budget_pause_minutes` | `60` (how long a job paused at its budget waits) |
 | `context_tokens` / `context_margin_tokens` | `1000000` / `150000`; the engine's context in tokens (`context_tokens.<model>` sets one model's, e.g. `context_tokens.haiku = 200000`) and the part of it kept free of the brief (the engine's own start-up and room to work). A job whose brief, counted at one token per two bytes, is over the difference is never started (an agent PC checks the brief as it writes it); its issue is parked as an aiq fault with the cause, not charged to the work and not tried again until you choose Try again. A job the engine refuses as too long is treated the same |
@@ -1375,7 +1376,7 @@ workers; nobody needs to be at the PC.
   same engine session if the last build ended within `resume_hours`, with
   the refusal in the brief (`rework`). Past `resume_hours`, or when the
   first build was not aiq's, a fresh session starts, with the refusal in
-  its brief too; it counts as rework (the token ceiling applies). A
+  its brief too; it counts as rework. A
   refusal that later submitted work answered is left out. After a red gate with more than five failed tests the
   brief lists them all (up to 100). Resume or fresh is chosen by what a
   resume would cost: a session whose context had grown past 150,000 tokens
@@ -1390,21 +1391,30 @@ workers; nobody needs to be at the PC.
   build that was stopped carries on with the issue's criteria. Every
   rework brief lists a review's blocking findings in full (lens, file and
   line). The job's data says which was chosen and why (`session_choice`).
-- **Token ceiling.** Every build job, the first build as well as rework
-  and any resume, on this PC or on an agent, may read at most three times
-  the project's median first build (at least 1,000,000 tokens; 5,000,000
-  until three first builds are measured), counting cache reads and
-  subagents. The median is taken over the last 20 first builds that either
-  finished or were stopped at the ceiling; one stopped there needed at
-  least what it read, so it never pulls the ceiling down. When stopped
-  builds leave the median unknown, the last known ceiling holds. Builds
-  stopped for other reasons, and older builds whose logs are gone, are
-  left out. Older jobs are counted again from their logs, a few each tick,
-  newest first. `first_build_ceiling = off` lifts it for first
-  builds only. It is a limit per job: past it the job is stopped
-  (`stopped at the token ceiling: N tokens read, over its ceiling of C
-  (<where C comes from>)`; older aiq wrote `stopped at the rework ceiling:
-  ...`) and carried on in a new session on the same branch, as after any
+- **Token limits.** Two fixed settings, for every build job, the first
+  build as well as rework and any resume, on this PC or on an agent.
+  Cache reads and subagents count. Neither follows what recent builds
+  read.
+  - **Stuck**: a build that reads `stuck_tokens` (5,000,000) and changes no
+    file is stopped, and told so in its own session: say what blocks you,
+    then commit what holds, or leave a question or a handoff. That first
+    time is not charged (event `build` `warned`). If it happens again
+    before the issue moves on, it is a stop like any other, with cause
+    `stuck`, and the next run is a fresh session. A change is a new commit, a
+    change to a tracked file, or a new or changed untracked file; ignored
+    files do not count. aiq looks at the files at each fifth of the limit. A
+    build waiting for a command it left in the background is never stuck.
+    `stuck_tokens = 0` turns this off.
+  - **Token ceiling**: a build session that has read `build_tokens_max`
+    (15,000,000) is stopped even while it changes files
+    (`stopped at the token ceiling: N tokens read, over the limit of M
+    (build_tokens_max); ...`; older aiq wrote `stopped at the rework
+    ceiling: ...`). A run that carries on in the same session after a stop
+    carries the count on; a fresh session or a rework starts at 0.
+    `build_tokens_max = 0` means no limit.
+
+  A build stopped at the ceiling is carried on in a new session on the same
+  branch, as after any
   stop (a second stop for the same cause, or a fourth of any, goes to
   `stop_advice` or blocks the issue for the owner). Stops are counted per issue since its last submit, its last
   block or your last action on it, so a rework or a retry does not start
@@ -1412,7 +1422,7 @@ workers; nobody needs to be at the PC.
   (`build stopped again after triage's retry: ...`), never for triage. A job's tokens are the whole job: a session that pauses and
   wakes (a background task ending) writes its usage once per stretch, and
   aiq adds every stretch and any requests after the last one, so the
-  ceiling is set and enforced on the same count. Issues still claimed by their
+  limits count the same way. Issues still claimed by their
   builder's session are started before new work, and so is any ready
   issue refused back to ready since its last build started, whatever its
   claim (the oldest refusal first), so a refusal that waited for a slot
@@ -2584,7 +2594,8 @@ publish) into `build` (first attempts), `rework` (later attempts),
 `verify`, `refine` and `other`; `build_tokens_by_attempt` gives, per
 build attempt (`1` is the first build, then `2`, `3`, `"4+"`), `jobs`,
 `tokens`, `median`, `resumed` (how many resumed the earlier session) and
-`at_ceiling` (how many the token ceiling stopped), so you can see whether
+`at_ceiling` (how many the token ceiling stopped) and `stuck` (how many
+were stopped for changing no file), so you can see whether
 rework got cheaper; `cache_read_pct` is the share of tokens
 read from the engine's prompt cache (a tenth of the price of fresh input);
 `new_tokens` (and `new_tokens_per_publish`) are the rest: fresh input,
@@ -2600,7 +2611,8 @@ over the same span (`{"builds": {cause: n}, "reviews": {cause: n},
 cause: ...; reviews that ended early: ...; refusals by cause: ...`. Every
 job of any kind that does not end well keeps its cause (`fail_cause`) and
 reason (`fail_why`), the first ones given; the causes are `timeout`,
-`stalled`, `repeat-call`, `ceiling` (its token limit), `no-commit`,
+`stalled`, `repeat-call`, `ceiling` (its token limit), `stuck`
+(it read on and changed no file), `no-commit`,
 `unproven`, `no-progress`, `precheck` (its pre-queue check fails),
 `unread` (a review left files unread), `no-verdict`, `released` (the
 worker no longer held its issue), `red` (a gate), `refused` (aiq did not
@@ -2925,9 +2937,11 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/dispatch.rs` | building ready issues with workers |
 | `src/launch.rs` | starting one build job, adding its review |
 | `src/lenses.rs` | the project's rules and facts in each review brief (`review_rules`, `review_facts`) |
-| `src/rework.rs` | rework: resume or fresh, the token ceiling, build tokens per attempt |
+| `src/rework.rs` | rework: resume or fresh, build tokens per attempt |
 | `src/worker.rs` | `aiq worker`: the process around one headless model job |
 | `src/meter.rs` | what the watchdog reads from the engine's log: tokens, running tool calls, loops |
+| `src/meter/limits.rs` | the two token limits of a build: stuck, and the fixed ceiling |
+| `src/stuck.rs` | telling a stuck build so once, in its own session |
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |

@@ -43,7 +43,7 @@ fn of_issue(jobs: &[&Job], prices: &[Value], at: i64, max: i64) -> Issue {
             continue;
         }
         let why = j.data["why"].as_str().unwrap_or("");
-        i.ceiling_stops += i64::from(crate::worker::at_ceiling(why));
+        i.ceiling_stops += i64::from(crate::meter::limits::at_ceiling(why));
         i.cut_offs += i64::from(why.starts_with(crate::worker::SUBAGENT_CUT));
         i.recoveries += i64::from(j.data["lead"]["recovering"] == true);
         let d = j.data["engine_result"]["run"]["delegations"]

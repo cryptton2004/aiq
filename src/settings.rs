@@ -209,7 +209,8 @@ pub const ALL: &[Setting] = &[
     s("timeout.refine", LIMITS, POS_MIN, "20", Live, "Minutes a refine job may run."),
     s("timeout.retro", LIMITS, POS_MIN, "30", Live, "Minutes a retro may run."),
     s("timeout.triage", LIMITS, POS_MIN, "15", Live, "Minutes a triage job may run."),
-    s("first_build_ceiling", LIMITS, Switch, "on", Live, "On: a first build stops once it has read three times this project's median first build (5M until three finished) and carries on in a fresh session. Rework always has this ceiling."),
+    s("build_tokens_max", LIMITS, Num(0, 1_000_000_000), "15000000", Live, "Tokens a build session may read before it is stopped and carried on in a fresh one (0: no limit)."),
+    s("stuck_tokens", LIMITS, Num(0, 1_000_000_000), "5000000", Live, "Tokens a build may read without changing a file. The first time it is told so in its own session; the second time it is stopped (0: off)."),
     s("budget.build", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per build (0: none); at 85% it pauses."),
     s("budget.verify", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per review (0: none)."),
     s("budget.evidence", LIMITS, Num(0, 1_000_000_000), "0", Live, "Tokens per evidence job (0: none)."),
@@ -297,6 +298,18 @@ pub fn find(key: &str) -> Option<Setting> {
         help: "Another key of this family; it works like the ones listed above.",
         edit: *edit,
     })
+}
+
+/// Keys aiq no longer reads, and what to set instead. A config that still
+/// has one works on, with a warning.
+const RETIRED: &[(&str, &str)] = &[(
+    "first_build_ceiling",
+    "every build now stops at build_tokens_max tokens (0: no limit)",
+)];
+
+/// What replaced `key`, when aiq no longer reads it.
+pub fn retired(key: &str) -> Option<&'static str> {
+    RETIRED.iter().find(|(k, _)| *k == key).map(|(_, now)| *now)
 }
 
 /// Whether a config file may set `key`.

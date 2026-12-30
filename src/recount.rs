@@ -1,10 +1,9 @@
 //! Older jobs' tokens counted again from their logs. Until 2026-12-14 a
 //! job's tokens were its log's last `result` only: one stretch of a
-//! session that paused and woke. A few jobs per tick, newest first (the
-//! token ceiling reads the newest first builds), are counted again the way
-//! every new job is ([`crate::worker::usage_of`]). A job whose log is gone
-//! keeps its figure and is marked `tokens_partial`, so the ceiling leaves
-//! it out. A log that cannot be read now (Windows sharing) is tried again.
+//! session that paused and woke. A few jobs per tick, newest first,
+//! are counted again the way every new job is
+//! ([`crate::worker::usage_of`]). A job whose log is gone keeps its figure
+//! and is marked `tokens_partial`. A log that cannot be read now (Windows sharing) is tried again.
 
 use crate::db::{self, Db};
 use crate::error::Result;

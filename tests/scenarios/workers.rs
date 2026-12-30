@@ -615,39 +615,39 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
     // aiq had stopped, all answered with the same words), a second stop of
     // the same cause starts the build once more in a fresh session with the advice, and
     // only the stop after that waits on the owner.
-    // Its first build reads 6M tokens, over the 5M ceiling a project gets
-    // before it has three first builds to measure: a first build is held
-    // to the ceiling too (first builds ran unlimited until 2026-12-12), and
-    // the run after it is a fresh session.
+    // Its first build reads 16M tokens, over the fixed limit of 15M, and the
+    // run after it is a fresh session.
     let plain = std::fs::read_to_string(t.cfg()).unwrap();
     std::fs::write(
         t.cfg(),
-        format!("{plain}stop_advice = Run the tests in the foreground, filtered.\n"),
+        format!(
+            "{plain}stop_advice = Run the tests in the foreground, filtered.\nstuck_tokens = 0\n"
+        ),
     )
     .unwrap();
     std::fs::write(
         t.dir.join("engine.ctl"),
-        "on 1 build stretch 2500000\non 1 build usage 3500000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\non 4 build exit 3\n",
+        "on 1 build stretch 9000000\non 1 build usage 7000000\non 1 build sleep 30\non 2 build exit 3\non 3 build exit 3\non 4 build exit 3\n",
     )
     .unwrap();
     let v = t.ready("Advised", "it is done");
     let o = t.tick_until(&fast, |o| state(o, &v) == "resumed");
     let why = worker(&o, &v).unwrap()["reason"].as_str().unwrap();
-    // Both stretches (6,000,000) plus the brief, which the live count adds
+    // Both stretches (16,000,000) plus the brief, which the live count adds
     // at a token per two bytes (a brief of a few kilobytes).
     let read: i64 = why
         .strip_prefix("stopped at the token ceiling: ")
         .and_then(|r| r.split_whitespace().next())
         .and_then(|n| n.parse().ok())
         .unwrap_or_else(|| panic!("{why}"));
-    assert!((6_000_000..6_010_000).contains(&read), "{why}");
+    assert!((16_000_000..16_010_000).contains(&read), "{why}");
     assert!(
-        why.contains("ceiling of 5000000 (the 5000000 default until three first builds"),
+        why.contains("over the limit of 15000000 (build_tokens_max)"),
         "{why}"
     );
     // Killed after one stretch's result and another request, the job
     // records every stretch and what followed (until 2026-12-14 only the
-    // last result counted: 2,500,000).
+    // last result counted: 9,000,000).
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
     let read: i64 = db
         .query_row(
@@ -656,7 +656,7 @@ fn a_worker_that_stops_is_resumed_once_in_its_session_then_blocked() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(read, 6_000_000);
+    assert_eq!(read, 16_000_000);
     let o = t.tick_until(&fast, |o| {
         state(o, &v) == "resumed"
             && worker(o, &v).unwrap()["reason"]
@@ -1250,10 +1250,12 @@ fn triage_and_waiting_on_another_issue() {
     let issue = t.issue(&w);
     assert_eq!(issue["issue"]["state"], "ready", "{issue}");
     assert_ne!(issue["claim"]["status"], "live", "{issue}");
+    // Its builds only: its question also starts a frame job.
+    let session = format!("session=aiq-build-{w} ");
     let built = || {
         t.engine_calls()
             .iter()
-            .filter(|c| c.starts_with(&format!("issue={w} ")))
+            .filter(|c| c.contains(&session))
             .count()
     };
     t.aiq_env(&["tick"], &fast);
@@ -1269,19 +1271,15 @@ fn triage_and_waiting_on_another_issue() {
         "h1",
         "--force",
     ]);
-    t.tick_until(&fast, |_| built() == 2);
-    let calls = t.engine_calls();
-    let again = calls
-        .iter()
-        .rfind(|c| c.starts_with(&format!("issue={w} ")))
-        .unwrap();
-    assert!(again.contains(&format!("session=aiq-build-{w}")), "{again}");
+    // The tick that starts the resumed build can end before its engine has
+    // written its call, and the next one already collects it.
+    t.tick_until(&fast, |o| state(o, &w) == "released");
+    assert_eq!(built(), 2, "{:?}", t.engine_calls());
     let brief = std::fs::read_to_string(t.dir.join(format!("engine.ctl.brief.{w}.2"))).unwrap();
     assert!(
         brief.contains(&format!("{x} is done and landed on main: yes")),
         "{brief}"
     );
-    t.tick_until(&fast, |o| state(o, &w) == "released");
     t.ait_ok(&["state", &w, "dropped", "--reason", "test", "--force"]);
 }
 

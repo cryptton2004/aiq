@@ -63,7 +63,7 @@ listed:
 | `publish-record` | every outcome after a green gate is one event (`integrate waiting`/`error`/`parked`, `publish queued` with `verdict`, `publish published` with `merge`, `batch`, `by`); `publish_retries`, `aiq unpark` and the `unpark` action; `AIQ_HOME/logs/run.log` |
 | `gate-times` | the `gate` event's `holdout_seconds`, `tests_timed`, `test_seconds` and `slowest` (from the gate's optional `test-times.txt`); the Gate page's per-day, Ships, Issues by gate time, red cause and Slowest tests tables |
 | `red-triage` | gate classes `others` (the tracker check failed on other issues only) and `suspect` (tests that pass on main, untouched by the change), and the `flaky` notice (gone since `flake-pairs`) |
-| `first-build-ceiling` | the token ceiling on every build job, local or on an agent (`ceiling`, `ceiling_why` in job data), the `first_build_ceiling` key, tokens recorded for a job the watchdog stopped |
+| `first-build-ceiling` | the token ceiling on every build job, local or on an agent (`ceiling`, `ceiling_why` in job data), the `first_build_ceiling` key (both the key and `ceiling_why` are gone, see `build-token-limits`), tokens recorded for a job the watchdog stopped |
 | `leftover-sweep` | each tick removes leftover worktrees that hold no work and gives up stale claims of aiq's worker sessions; `status` `cleanup`; `aiq release --as` on a stale claim |
 | `flake-pairs` | the `flake` `confirmed` event and the Gate page's `Confirmed flaky tests` table; no `flaky` item under `needs_you` |
 | `tooling-approval` | `tooling_label`; tooling work is skipped (`tooling work waits for the owner's go ...`) until `aiq approve <ID>`, the `approve` action or a delegation (`owner` `approved` event; a `tooling` `waiting` event when first passed by); the Waits on me kind `Tooling to approve`; planning and retro jobs' `aiq:` lines as points with `kind: "aiq"`, the `point_noted` action and `points.noted` |
@@ -126,6 +126,7 @@ listed:
 | `kept-test-names` | while `test_keys` fails or is paused, cited tests are checked against the names it last printed, else the newest green gate's; a parameterised row (`test:C.M(1,"a b")`) is one key, proven by that row; `GATE_CITED_TESTS` names a row's test without its arguments |
 | `skill-lookup` | role skills are found where `claude plugin list --json` says their plugin is, else by its `plugin.json`; event `skills` `missing` only when what is missing changes, `skills` `found` after; `status` gains `missing_skills` (`kind`, `skills`, `reason`) and a `needs_you` row of kind `skills`; Waits on me item `Missing skill` |
 | `peak-program` | a red or time limit given to a memory peak names the largest program outside aiq's jobs; a sample with `top` has `outside` (`name`, `count`, `mb`) |
+| `build-token-limits` | `stuck_tokens` and `build_tokens_max`, fixed limits on every build instead of a multiple of recent builds; cause `stuck`, event `build` `warned`; `limits` on a job's card |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -323,7 +324,17 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: every ended job names its cause (feature
+- **2026-12-30, api 1 (latest)**: fixed token limits for builds (feature
+  `build-token-limits`). New keys `stuck_tokens` (5000000) and
+  `build_tokens_max` (15000000). The key `first_build_ceiling` is no longer
+  read: a config that has it still loads, with a line in `warnings` of
+  `aiq status`. A build job's data has `ceiling` (the limit),
+  `ceiling_from` (what its session had read before) and `stuck_tokens`;
+  `ceiling_why` is no longer written. New cause `stuck`; new event `build`
+  `warned` (`job`, `reason`, `cause`) for the first, uncharged one.
+  `build_tokens_by_attempt` gains `stuck`, and a job's card gains `limits`
+  (`tokens_max`, `read_before`, `stuck_tokens`).
+- **2026-12-30, api 1**: every ended job names its cause (feature
   `job-causes`, additive). `fail_cause` and `fail_why` are set on jobs of
   every kind, not only builds, with the new causes `ceiling` and `precheck`
   (both were `other`), `unread`, `no-verdict`, `released`, `red` and
