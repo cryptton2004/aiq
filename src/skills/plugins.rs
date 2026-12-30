@@ -38,7 +38,7 @@ pub fn find(
     skill: &str,
 ) -> Option<PathBuf> {
     let Some(program) = program else {
-        return by_name(base, plugin, skill);
+        return by_name(base, plugin, skill, &|_| false);
     };
     let mut at = listed(base, program, scratch, None);
     let mut hit = at.as_deref().map(|l| look(l, plugin, skill));
@@ -50,7 +50,13 @@ pub fn find(
     match hit {
         Some(Look::At(p)) => Some(p),
         Some(Look::Off) => None,
-        Some(Look::Gone) | None => by_name(base, plugin, skill),
+        Some(Look::Gone) | None => {
+            let off = |d: &Path| {
+                let list = at.as_deref().unwrap_or(&[]);
+                list.iter().any(|p| !p.enabled && same_dir(&p.path, d))
+            };
+            by_name(base, plugin, skill, &off)
+        }
     }
 }
 
@@ -125,7 +131,8 @@ fn parse(out: &[u8]) -> Option<Vec<Plugin>> {
 
 /// The newest plugin folder whose `plugin.json` says it is `plugin` and
 /// that has the skill: those synced from claude.ai, then installed ones.
-fn by_name(base: &Path, plugin: &str, skill: &str) -> Option<PathBuf> {
+/// One that is `off` is left out.
+fn by_name(base: &Path, plugin: &str, skill: &str, off: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let below = |dirs: Vec<PathBuf>| -> Vec<PathBuf> {
         dirs.iter()
             .flat_map(|d| super::subdirs(d).into_iter().map(|n| d.join(n)))
@@ -135,6 +142,7 @@ fn by_name(base: &Path, plugin: &str, skill: &str) -> Option<PathBuf> {
     let cache = below(below(below(vec![base.join("plugins").join("cache")])));
     [synced, cache].into_iter().find_map(|dirs| {
         dirs.into_iter()
+            .filter(|d| !off(d))
             .filter_map(|d| {
                 let text = std::fs::read_to_string(d.join(".claude-plugin/plugin.json")).ok()?;
                 let v: Value = serde_json::from_str(&text).ok()?;
@@ -147,6 +155,13 @@ fn by_name(base: &Path, plugin: &str, skill: &str) -> Option<PathBuf> {
             .max()
             .map(|(_, p)| p)
     })
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 fn skill_in(plugin: &Path, skill: &str) -> Option<PathBuf> {
@@ -178,10 +193,14 @@ mod tests {
         skill(&at.join("demo~g3/skills/lint"), "Lint.");
         plugin(&at.join("lint"), "other", "9.0.0");
         skill(&at.join("lint/skills/lint"), "Not this one.");
-        let hit = by_name(&base, "demo", "lint").unwrap();
+        let hit = by_name(&base, "demo", "lint", &|_| false).unwrap();
         assert!(hit.starts_with(at.join("demo~g3")), "{hit:?}");
-        assert_eq!(by_name(&base, "lint", "lint"), None);
-        assert_eq!(by_name(&base, "demo", "gone"), None);
+        assert_eq!(by_name(&base, "lint", "lint", &|_| false), None);
+        assert_eq!(by_name(&base, "demo", "gone", &|_| false), None);
+        // The listing says that one is turned off.
+        let off = |d: &Path| same_dir(d, &at.join("demo~g3"));
+        let hit = by_name(&base, "demo", "lint", &off).unwrap();
+        assert!(hit.starts_with(at.join("demo~g2")), "{hit:?}");
     }
 
     #[test]

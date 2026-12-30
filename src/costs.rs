@@ -156,8 +156,27 @@ pub fn cost_of(prices: &[Value], j: &Job) -> Cost {
             .iter()
             .map(|(m, usage)| crate::telemetry::job_cost(prices, m, usage))
             .collect();
-        let known = main + parts.iter().flatten().sum::<f64>();
-        return Cost::of(known, parts.iter().all(Option::is_some), Source::Prices);
+        // What no subagent put a model to is priced like the job itself, as
+        // it is when none did.
+        let of = |v: &Value, k: &str| v[k].as_i64().unwrap_or(0);
+        let rest = |all: &str, one: &str| {
+            let named: i64 = models.values().map(|u| of(u, one)).sum();
+            (of(sub, all) - named).max(0)
+        };
+        let left = [
+            rest("input", "input_tokens"),
+            rest("cache_write", "cache_creation_input_tokens"),
+            rest("cache_read", "cache_read_input_tokens"),
+            rest("out", "output_tokens"),
+        ];
+        let more = if left == [0; 4] {
+            Some(0.0)
+        } else {
+            crate::telemetry::job_cost(prices, model, &usage_of_counts(&left))
+        };
+        let known = main + parts.iter().flatten().sum::<f64>() + more.unwrap_or(0.0);
+        let whole = more.is_some() && parts.iter().all(Option::is_some);
+        return Cost::of(known, whole, Source::Prices);
     }
     if sub["cache_read"].is_i64() {
         let usage = json!({"input_tokens": sub["input"], "cache_creation_input_tokens": sub["cache_write"],
@@ -516,5 +535,12 @@ mod tests {
         let one = [json!({"model": "sonnet", "cache_read": 0.3})];
         assert_eq!(money(&one, &job), None);
         assert_eq!(cost_of(&one, &job).known, Some(0.3), "what is known counts");
+        // One more that named no model is priced as the job, never as nothing.
+        let nameless = r#"{"type":"assistant","parent_tool_use_id":"t2","message":{"id":"b","usage":{"cache_read_input_tokens":1000000}}}"#;
+        let mut job = job;
+        let sub = subagents(&[lines[0], nameless].join("\n")).json();
+        job.data["engine_result"]["subagent_tokens"] = sub;
+        let got = money(&both, &job).unwrap();
+        assert!((got - 0.7).abs() < 1e-9, "{got}");
     }
 }

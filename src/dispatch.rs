@@ -391,8 +391,8 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         return Ok(r);
     }
     let last = past.last(cause);
-    if last.is_some()
-        && let Some(said) = crate::advice::retry(repo, cfg, id, &why)?
+    if let Some(times) = last
+        && let Some(said) = crate::advice::retry(repo, cfg, id, times, &why)?
     {
         end(j.id, End::Failed(cause, &why))?;
         events::append(
