@@ -163,6 +163,9 @@ issue whose own gate went red, before the review, so a rework that still
 fails goes straight back to its builder instead of costing a review and a
 full gate (docs/COMMANDS.md, "Recheck"). aiq also uses it inside a red gate:
 the failed tests are run again on the spot, so a flaky test blames nobody.
+After a red batch, a failed test that fails again with one change alone and
+is listed as passed without it sends that change back without a gate of its
+own, so `recheck` must prepare and judge a test exactly as the gate does.
 Once the gate can run only the tests a change can reach, let it read
 `GATE_SCOPE` (`full` or `affected`) and set `gate_scope = affected`: gates
 before merging get much shorter, and aiq runs everything on main after at

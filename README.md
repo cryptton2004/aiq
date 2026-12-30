@@ -162,7 +162,8 @@ These habits save the most red gates, repeated reviews and waiting:
   a review and a full gate.
 - **Set `recheck`, and let it run any test the gate can report,** also the
   rows of a parameterised test. aiq uses it to tell a flaky test from a real
-  failure and to find which issue of a batch broke. It should leave a test
+  failure, to find which issue of a batch broke, and to send that issue back
+  without another gate. It must judge a test as the gate does, and should leave a test
   it cannot run out of both result files, never report it as passed.
 - **Set `test_keys` from the same list of tests and filters the gate uses.**
   A name the gate never runs must not be on it. If one test has a name the

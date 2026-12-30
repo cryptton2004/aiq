@@ -110,7 +110,7 @@ listed:
 | `gate-rerun` | a red gate's 1 to 20 failed tests are run again with `recheck` on the same tree (key `gate_rerun`); the `gate` event gains `rerun` (`rounds`, `still`, `cleared`, `result`: `green`, `flaky`, `failed`, `undecided`; `why`); the gate gets `AIQ_GATE_RUN` and `AIQ_TREE` and may write `gate-result.json`, without which a passing rerun never turns it green |
 | `pre-queue-check` | aiq runs `pregate` itself on a finished build merged with main, before its review (keys `pregate_run`, `pregate_minutes`, `burn_in`): the build's row is `held` meanwhile and takes no worker slot; its job data keeps `precheck` (`state`, `tip`, `base`, `result`: `passed`, `change fails`, `undecided`; `why`, `log`, `burn_in`); event `build` `prechecked` |
 | `gate-tries` | `gate_tries` red gates charged to an issue since the owner last answered block it for the owner; failed reviews do not count |
-| `batch-culprit` | after a red batch, the member the failure points at is gated alone first: event `batch` `split` keeps `first` (`issue`, `tip`, `by`: `file` or `tests`, `ran`) or null; event `batch` `culprit` (`by`, `right`) once that member's own gate answers |
+| `batch-culprit` | after a red batch, the member the failure points at is gated alone first: event `batch` `split` keeps `first` (`issue`, `tip`, `by`: `file` or `tests`, `ran`) or null; event `batch` `culprit` (`by`, `right`) once a verdict on that member alone answers |
 | `gate-next` | `aiq gate-next <ID> [--off]` and the actions `gate_next`, `gate_next_off`: that issue is gated before the others, alone; events `gate-next` `on`, `off`, `ended`; the Gate page's first table is "In review", with the button |
 | `gate-scope` | keys `gate_scope` (`full`, `affected`) and `gate_full_paths`; the gate gets `GATE_SCOPE`, and may say in `gate-result.json` what ran (`scope`); `gate` events gain `scope`; aiq.db schema 5 keeps every run (`gate_runs`), and `gates` holds full results only |
 | `full-run` | keys `full_run_landings`, `full_run_hours`; `refs/aiq/verified` is main's newest commit with a full green run; `status` gains `full_run` (`verified`, `pending`, `owed`; null for a project that never needs one); event `main` `verified`; a publish row held for it has `cause: "full-run"` |
@@ -135,6 +135,7 @@ listed:
 | `review-per-submission` | a review counts only for the submission it was added for; older unfinished ones are dropped, and a queued merge is checked again before main moves |
 | `stacks` | a branch built on another unlanded issue is reviewed on its own part and lands only after what it carries |
 | `refine-check` | the merge a `refine` job made of a conflict passes the pre-queue check before a gate takes it |
+| `rerun-verdict` | with `recheck` set, a failed test that reruns repeat on one member of a red batch, and that passes without it, sends that member back without a gate of its own: event `batch` `settled` (`proven`, `tests` or `reason`) |
 | `handoff-proof` | a `review:` proof may name `handoff` or `note <n>`; the reviewer then reads that text as the builder's claim |
 | `merged-result-diff` | a protected change is what landing the branch would change on main, and a reviewer reads only the branch's own work, also after it merged a sibling and main |
 | `worker-env-drop` | key `worker_env_drop`: variables engines, gates and checks do not inherit; a job's data keeps it in `cpu.drop` |
@@ -335,7 +336,11 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: a resolved conflict is checked with
+- **2026-12-30, api 1 (latest)**: a rerun may charge a member of a red batch
+  (feature `rerun-verdict`). New event `batch` `settled`; such a refusal has
+  cause `gate-red`, as after a gate; event `batch` `culprit` may come in a
+  later pass than its `split`.
+- **2026-12-30, api 1**: a resolved conflict is checked with
   `pregate` before its gate (feature `refine-check`). A `refine` row may be
   `held` (its check runs) or `superseded` (submitted again meanwhile, nobody
   charged); event `build` `prechecked` also comes for a refine job, and event

@@ -146,4 +146,5 @@ pub const FEATURES: &[&str] = &[
     "handoff-proof",
     "stacks",
     "refine-check",
+    "rerun-verdict",
 ];

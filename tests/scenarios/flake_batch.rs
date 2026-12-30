@@ -13,7 +13,7 @@ fn row<'a>(o: &'a common::Out, id: &str) -> &'a serde_json::Value {
 
 /// Makes `Flaky.Test` known flaky: an earlier gate failed it on a tree
 /// that then passed.
-fn seed_flaky(t: &T) {
+pub fn seed_flaky(t: &T) {
     let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

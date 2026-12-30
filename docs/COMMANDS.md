@@ -955,15 +955,32 @@ in ait's order, up to `batch_max`:
 - Not green: the batch is split. The member the failure points at is gated
   alone on main first, else the oldest: green, it is published at once and
   the rest are batched again; red, it alone is refused, then the rest go on
-  together. An issue is charged only for a red gate of itself alone. A
+  together. An issue is charged only for a red gate of itself alone, or for
+  a failed test that a rerun repeats on it alone and that passes without it
+  (next points). A
   batch tree already gated red is split from the cache without a gate, so a
   combination that failed is not gated again until a member or main changes.
 - The failure points at a member when only that one changed a file it names,
   or, with `recheck` set, when the failed tests (of more than 20, one per class,
   at most 20) first fail again at that member's merge: aiq runs them on the batch's merges from the
-  first on, for at most `gate_timeout_minutes`. This only picks the order.
+  first on, for at most `gate_timeout_minutes`. This only picks the member. When no merge, the last
+  one included, can run the tests, none is picked.
   Event `batch` `split` keeps the choice (`first`), and event `batch`
-  `culprit` says whether that member's own gate then blamed it (`right`).
+  `culprit` says whether the verdict on that member alone then blamed it
+  (`right`).
+- **Reruns instead of its own gate:** with `recheck` set, the same failed
+  tests run on main with that member alone, then on main without it (main
+  includes what it is built on). It goes back to its builder at once, with no
+  gate of its own, when one test the batch's gate failed fails again with it
+  and is listed in `passed-tests.txt` without it, both by its exact name
+  (arguments included); the run without it must exit 0. The refusal says
+  "fails in a rerun of the failed tests" and names the test, both commits and
+  the batch's gate log, and the others are batched again. Main red for its
+  own reasons still charges nobody.
+  Anything less leaves it to a gate of that member alone: a run that did not
+  end by itself, a machine fault or a memory peak, only known-flaky tests,
+  main moved meanwhile, no `recheck`. Event `batch` `settled` says which
+  (`proven`, `tests` or `reason`).
 - Red only on known-flaky tests (after the gate's own rerun): no member is
   to blame, so the batch is not split at once; the same batch is gated
   once more, afresh (event `batch` `flake-regate`). A second flake-only red
@@ -3089,6 +3106,9 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/tick.rs` | `aiq tick` and `aiq run` |
 | `src/integrate.rs` | integrating reviewed issues |
 | `src/batch.rs` | landing several issues in one gate |
+| `src/batch/culprit.rs` | the member a red batch's failure points at |
+| `src/batch/settle.rs` | whether reruns alone prove that member is to blame |
+| `src/batch/solo.rs` | what a red of one member alone means: main, the machine, a flake, or a charge |
 | `src/batch/fresh.rs` | what a pass reads again between its gates, and who is gated alone |
 | `src/gate.rs` | the candidate an integration gates, and the gate run |
 | `src/jobs.rs` | gate jobs, the tree-keyed gate cache, recovery after a crash |

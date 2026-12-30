@@ -383,7 +383,12 @@ pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<Strin
     let Some((seconds, finished)) = row else {
         return Ok(None);
     };
-    let from = finished - seconds * 1000 - 60_000;
+    peak_between(finished - seconds * 1000 - 60_000, finished, floor)
+}
+
+/// The worst reading between two times (ms), when it was a peak.
+pub fn peak_between(from: i64, to: i64, floor: f64) -> Result<Option<String>> {
+    let c = db::open()?;
     let mut st = c
         .prepare(
             "SELECT at_ms, json_extract(data, '$.mem'), json_extract(data, '$.commit_free_mb')
@@ -391,7 +396,7 @@ pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<Strin
         )
         .db()?;
     let samples: Vec<Sample> = st
-        .query_map(rusqlite::params![from, finished], |r| {
+        .query_map(rusqlite::params![from, to], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?))
         })
         .db()?
@@ -401,7 +406,7 @@ pub fn peak_during(project: &str, tree: &str, floor: f64) -> Result<Option<Strin
         return Ok(None);
     };
     let at = samples.iter().filter(|s| at_peak(s, floor)).map(|s| s.0);
-    if let Some(p) = outside_near(&c, at.max().unwrap_or(finished))? {
+    if let Some(p) = outside_near(&c, at.max().unwrap_or(to))? {
         why.push_str(&format!("; the largest program outside aiq's jobs: {p}"));
     }
     Ok(Some(why))
