@@ -67,6 +67,22 @@ fn db(t: &T) -> rusqlite::Connection {
     rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap()
 }
 
+/// One tick whose output is not read: on Windows an engine it starts keeps
+/// the pipes it inherited open until it ends.
+fn tick_unread(t: &T, env: &[(&str, &str)]) {
+    let c = t.cfg().to_string_lossy().to_string();
+    let status = t
+        .aiq_cmd(&t.repo, &["tick", "--config", &c], env)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(
+        status.success() || status.code() == Some(6),
+        "tick: {status:?}"
+    );
+}
+
 fn worker_pid(t: &T) -> u64 {
     let pid: Option<i64> = db(t)
         .query_row("SELECT pid FROM jobs WHERE id = 1", [], |r| r.get(0))
@@ -126,7 +142,7 @@ fn an_engine_whose_worker_died_is_stopped_before_the_next_one_starts() {
     t.with_engine("workers = 1\n");
     let b = Beats::script(&t, "beat");
     let a = t.ready("Add a", "a is there");
-    t.aiq_env(&["tick"], &FAST);
+    tick_unread(&t, &FAST);
     agent::wait_for(|| b.size() > 0 && engine_pid(&t) > 0);
     kill(worker_pid(&t));
     assert!(b.beats(), "the engine outlives its worker");
@@ -140,7 +156,7 @@ fn a_worker_that_died_right_after_the_start_leaves_no_second_engine() {
     let b = Beats::script(&t, "beat");
     let a = t.ready("Add a", "a is there");
     let env = [FAST[0], ("AIQ_FAULT", "engine_started")];
-    t.aiq_env(&["tick"], &env);
+    tick_unread(&t, &env);
     agent::wait_for(|| b.size() > 0);
     assert_eq!(engine_pid(&t), 0, "died before it could say which process");
     waits_on_windows(&t, &a, &b);
@@ -153,7 +169,7 @@ fn a_child_that_outlives_its_engine_keeps_the_checkout() {
     t.with_engine("workers = 1\n");
     let b = Beats::script(&t, "leave");
     let a = t.ready("Add a", "a is there");
-    t.aiq_env(&["tick"], &FAST);
+    tick_unread(&t, &FAST);
     agent::wait_for(|| b.size() > 0 && engine_pid(&t) > 0);
     let engine = engine_pid(&t);
     kill(worker_pid(&t));
@@ -184,7 +200,10 @@ fn a_build_on_an_agent_pc_survives_either_side_dying() {
     laptop.register(&project);
     let running = laptop.start();
     let a = t.ready("Add a", "a is there");
-    t.tick_until(&FAST, |_| b.size() > 0);
+    agent::wait_for(|| {
+        tick_unread(&t, &FAST);
+        b.size() > 0
+    });
     kill(worker_pid(&t));
     t.tick_until(&FAST, |_| t.engine_calls().len() >= 2);
     assert!(!b.beats(), "two engines on the agent");
@@ -202,7 +221,10 @@ fn a_build_on_an_agent_pc_survives_either_side_dying() {
             .filter(|l| l.starts_with(&format!("issue={c} ")))
             .count()
     };
-    t.tick_until(&lost, |_| of_c() == 1);
+    agent::wait_for(|| {
+        tick_unread(&t, &lost);
+        of_c() == 1
+    });
     drop(running);
     let cause = || -> Option<String> {
         db(&t)
