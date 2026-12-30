@@ -24,7 +24,7 @@ use crate::error::Result;
 use crate::events::{self, now_i64};
 use crate::failcause::Cause;
 use crate::jobs::end::{End, end};
-use crate::{dispatch, git, integrate, launch, proof, reconcile, review};
+use crate::{dispatch, git, integrate, launch, reconcile, review};
 use rusqlite::params;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -503,14 +503,7 @@ fn finish(
     }
     // The builder's claim is released once it submits, so aiq records the
     // merge as the submitted commit's successor (integrate::submitted).
-    let first = proof::submitted(&show).map(|s| s.sha).unwrap_or_default();
-    let c = db::open()?;
-    db::kv_set(
-        &c,
-        &repo.project,
-        &format!("refined:{id}"),
-        &format!("{first} {merged}"),
-    )?;
+    crate::submission::refined(repo, id, &show, &merged, wider.is_empty())?;
     ait.note(
         id,
         &format!(
@@ -529,7 +522,7 @@ fn finish(
     let review = if wider.is_empty() {
         Value::Null
     } else {
-        launch::add_review(ait, cfg, id, &show)?.0["issue"]["id"].clone()
+        crate::submission::review(ait, repo, cfg, id, false)?.0["issue"]["id"].clone()
     };
     events::append(
         repo,

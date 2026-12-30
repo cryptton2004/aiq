@@ -75,14 +75,31 @@ pub fn drain(repo: &Repo, cfg: &Config, held: &Lock, by: &str) -> Result<Value> 
         let old = if e.by_hand || git::is_ancestor(&repo.root, &e.sha, &repo.main_ref(cfg))? {
             None
         } else {
-            crate::referee::changed(repo, cfg, &e.sha)?
+            match crate::referee::changed(repo, cfg, &e.sha)? {
+                Some(why) => Some(("gate-changed", why)),
+                None => match crate::submission::gone(repo, cfg, &e.sha) {
+                    Ok(why) => why.map(|w| ("submission-changed", w)),
+                    // Not known to hold: it waits, and all behind it.
+                    Err(err) => {
+                        row["state"] = json!("held");
+                        row["cause"] = json!("tracker");
+                        row["reason"] = json!(format!(
+                            "its reviews could not be read again: {}",
+                            err.message
+                        ));
+                        blocked_by = Some(e.sha.clone());
+                        results.push(row);
+                        continue;
+                    }
+                },
+            }
         };
-        if let Some(why) = old {
+        if let Some((cause, why)) = old {
             queue::remove(repo, &e)?;
             let data = json!({"sha": e.sha, "reason": why});
-            crate::events::append(repo, None, "publish", "gate-changed", data)?;
+            crate::events::append(repo, None, "publish", cause, data)?;
             row["state"] = json!("dropped");
-            row["cause"] = json!("gate-changed");
+            row["cause"] = json!(cause);
             row["reason"] = json!(why);
             results.push(row);
             continue;

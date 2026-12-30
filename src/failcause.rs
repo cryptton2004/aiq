@@ -27,6 +27,8 @@ pub enum Cause {
     Account,
     Machine,
     OwnerStop,
+    /// Its issue was submitted again: what it read is not the current work.
+    Superseded,
     /// A review left files unread that its brief did not show.
     Unread,
     /// A review wrote no verdict that could be read.
@@ -56,6 +58,7 @@ pub const CAUSES: &[Cause] = &[
     Cause::Account,
     Cause::Machine,
     Cause::OwnerStop,
+    Cause::Superseded,
     Cause::Unread,
     Cause::NoVerdict,
     Cause::Released,
@@ -82,6 +85,7 @@ impl Cause {
             Cause::Account => "account",
             Cause::Machine => "machine",
             Cause::OwnerStop => "owner-stop",
+            Cause::Superseded => "superseded",
             Cause::Unread => "unread",
             Cause::NoVerdict => "no-verdict",
             Cause::Released => "released",

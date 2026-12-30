@@ -152,6 +152,7 @@ mod status;
 mod steps;
 mod stops;
 mod stuck;
+mod submission;
 mod submitkeys;
 mod sync;
 mod telemetry;

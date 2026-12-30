@@ -670,9 +670,9 @@ Issue states:
   gate of that tree runs again.
 - `waiting`: not integrable yet (open review, no review, a review closed by
   the submitter, the branch moved since it was submitted, ait's own
-  blockers); nothing is written. An issue with a `submitted <sha>` note
-  and no review child gets its review now (`review added` event, reason
-  `it had no review; aiq added one`).
+  blockers); nothing is written. A submission with no review of its own
+  gets it now (`review added` event, reason `this submission had no review;
+  aiq added one`).
 - `error`: something failed for this issue only (`reason`, `next`).
 
 ### `aiq run [--interval <s>] [--ticks <n>]`
@@ -1251,8 +1251,8 @@ workers; nobody needs to be at the PC.
   and no second build starts on that issue until its job is collected.
   Each submit step is done once: the `submitted <sha>` note is written
   only when the issue has no note for that sha yet, `in_review` only when
-  it is not in review already, and a review child only when it has no
-  open one, so a collect that failed half-way never repeats a note.
+  it is not in review already, and a review child only when this
+  submission has none, so a collect that failed half-way never repeats a note.
 - **A full review lane holds builds.** While ait's `wip.in_review` is at
   its limit (`ait overview`), a finished build is held: row `held` with
   the reason, one `build`/`held` event, no note, no relaunch, and no
@@ -1967,6 +1967,31 @@ it; nothing else changes.
 
 ## Reviews and checks
 
+### One review per submission
+
+A submission is one `submitted <sha>` note. The same commit submitted again
+is a new one, and so is a refine job's merge that changed more than the
+conflict. aiq records which submission each review it adds is for:
+
+- **A pass counts only for its own submission.** Until the current one's
+  review has passed, the issue waits, whatever earlier reviews said.
+- **Older reviews are dropped.** An unfinished review aiq added for an
+  earlier submission is dropped (`superseded by the submission <sha>`,
+  event `verify` `superseded`) once the current one has its own. If a
+  reviewer is reading for it, the reviewer is stopped: its remarks for
+  later are kept, its verdict changes nothing, and its job ends
+  `interrupted` with cause `superseded`.
+- **A review a person added** is never dropped, and must pass too.
+- **A gated merge is checked again just before main moves.** If an issue in
+  it was submitted again, or its reviews no longer hold, the merge leaves
+  the queue (`dropped`, `cause` `submission-changed`, event `publish`
+  `submission-changed`); the others in it are gated again. If ait cannot be
+  asked, the merge waits (`held`, `cause` `tracker`). What you landed with
+  `aiq land` is yours and is not checked.
+
+An issue whose reviews were all made by hand, or before aiq kept these
+records, needs every one of them done, as before.
+
 ### Blind review
 
 Each tick, before new builds, an open review child nobody holds whose
@@ -2651,7 +2676,8 @@ reason (`fail_why`), the first ones given; the causes are `timeout`,
 `unread` (a review left files unread), `no-verdict`, `released` (the
 worker no longer held its issue), `red` (a gate), `refused` (aiq did not
 take what the job produced), `budget`, `limit`, `account` (the engine refused it), `machine` (worker gone, aiq's own error, a checkout
-that failed, out of memory), `owner-stop` and `other`. A retro's digest
+that failed, out of memory), `owner-stop`, `superseded` (a review whose issue was submitted
+again) and `other`. A retro's digest
 lists failed builds by cause, the other jobs that ended early by cause,
 and refusals by cause and issue prefix. `gates` holds the last 10 gates (`at_ms`, `result`, `seconds`,
 `waited_ms`, `memory_mb`), `memory_mb_max`, and the slowest tests' spread
@@ -3022,6 +3048,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/meter.rs` | what the watchdog reads from the engine's log: tokens, running tool calls, loops |
 | `src/meter/limits.rs` | the two token limits of a build: stuck, and the fixed ceiling |
 | `src/stuck.rs` | telling a stuck build so once, in its own session |
+| `src/submission.rs` | which submission each review judged, dropping older ones, and checking a queued merge again |
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |

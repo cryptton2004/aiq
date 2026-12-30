@@ -221,6 +221,11 @@ fn publish(ait: &Ait, repo: &Repo, cfg: &Config, links: &[Link]) -> Result<Optio
     jobs::fail("before_publish")?;
     let pass = {
         let held = crate::landed::lock_wait(repo, LOCK_WAIT)?;
+        let members: Vec<_> = links
+            .iter()
+            .map(|l| (l.m.id.as_str(), &l.m.auth.sub, l.m.auth.tip.as_str()))
+            .collect();
+        crate::submission::queued(repo, &last.merge, &members)?;
         queue::add(repo, &last.merge, false)?;
         crate::landed::drain(repo, cfg, &held, "gate")?
     };

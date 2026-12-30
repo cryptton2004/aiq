@@ -16,6 +16,10 @@ use serde_json::Value;
 pub struct Submitted {
     pub sha: String,
     pub session: String,
+    /// The claim it was made under, and its note's id in ait: the same
+    /// commit submitted twice is two submissions.
+    pub generation: i64,
+    pub note: i64,
 }
 
 /// The commit a `submitted <sha>` note names; any other note is not one.
@@ -37,6 +41,8 @@ pub fn submitted(show: &Value) -> Option<Submitted> {
             Some(Submitted {
                 sha: submission(n["body"].as_str()?)?.to_string(),
                 session: n["session"].as_str().unwrap_or("").to_string(),
+                generation,
+                note: n["id"].as_i64().unwrap_or(0),
             })
         })
         .next_back()
@@ -321,7 +327,7 @@ mod tests {
     fn submitted_needs_the_current_generation() {
         let sha = "a".repeat(40);
         let s = json!({"claim": {"generation": 2}, "notes": [
-            {"kind": "note", "generation": 2, "session": "w", "body": format!("submitted {sha}")},
+            {"id": 7, "kind": "note", "generation": 2, "session": "w", "body": format!("submitted {sha}")},
             {"kind": "note", "generation": 1, "session": "x", "body": format!("submitted {}", "b".repeat(40))},
             {"kind": "note", "generation": null, "session": "y", "body": format!("submitted {}", "c".repeat(40))},
         ]});
@@ -329,7 +335,9 @@ mod tests {
             submitted(&s),
             Some(Submitted {
                 sha,
-                session: "w".into()
+                session: "w".into(),
+                generation: 2,
+                note: 7,
             })
         );
         assert_eq!(submitted(&json!({"claim": null, "notes": []})), None);

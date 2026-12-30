@@ -555,17 +555,7 @@ fn submit(
             r => r?,
         };
     }
-    let open = if moved {
-        ait.reviews(id)?
-            .into_iter()
-            .find(|r| !matches!(r["state"].as_str(), Some("done" | "dropped")))
-    } else {
-        None
-    };
-    let (rev, low) = match open {
-        Some(r) => (json!({"issue": r}), risk_low(show)),
-        None => crate::launch::add_review(ait, cfg, id, show)?,
-    };
+    let (rev, low) = crate::submission::review(ait, repo, cfg, id, moved)?;
     end(j.id, End::Ok)?;
     events::append(
         repo,

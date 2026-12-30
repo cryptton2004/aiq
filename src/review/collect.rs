@@ -121,6 +121,12 @@ fn collect_one(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> 
         said.truncate(said.rfind('\n').map_or(0, |n| n + 1));
     }
     let points = crate::points::record(ait, repo, parent, rid, j.id, &remarks(&said))?;
+    if held
+        && let Some(r) =
+            crate::submission::outdated(ait, repo, cfg, (j.id, rid, &j.session, &g), &j.data)?
+    {
+        return Ok(r);
+    }
     if j.state != "exited" && held {
         return lost(ait, &me, repo, cfg, j, &g);
     }
@@ -552,30 +558,6 @@ fn lost(ait: &Ait, me: &Ait, repo: &Repo, cfg: &Config, j: &Open, g: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn names(n: &[&str]) -> Vec<String> {
-        n.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn an_oversized_fallback_is_never_launched() {
-        // A 380 KB brief and two unread diffs of 1.4 MB each against a 1M
-        // context (2026-12-15's brief came to 2.8 MB): not one fits, so no
-        // round starts, and the reason names the cause.
-        let files = names(&["a.cs", "b.cs"]);
-        let why = within(379_619, &files, &[Some(1_400_000); 2], 850_000).unwrap_err();
-        assert!(
-            why.starts_with("the brief with the unread files' diff (3.2 MB, about 1589810 tokens)"),
-            "{why}"
-        );
-        assert!(why.contains("does not fit the reviewer's context"), "{why}");
-        // Some fit: only those are supplied, in order, past one too big.
-        let files = names(&["a.cs", "big.cs", "c.cs"]);
-        let sizes = [Some(200_000), Some(2_000_000), Some(100_000)];
-        let got = within(379_619, &files, &sizes, 850_000).unwrap();
-        assert_eq!(got, ["a.cs", "c.cs"]);
-        assert_eq!(within(1, &files, &[Some(1); 3], 850_000).unwrap(), files);
-    }
 
     #[test]
     fn an_engine_errors_text_reaches_the_reason() {

@@ -132,6 +132,7 @@ listed:
 | `landed-issues` | `landed_issues` in `aiq stats`: percent right the first time and without the owner, medians and 95th percentiles per issue, what faults cost |
 | `one-engine` | nothing starts in a checkout while a command of a lost aiq still runs there: it is stopped, or waited for (`Leftover process` on Waits on me) |
 | `gate-expires` | a gate's result counts only while its commands, and the outside files they name, are the same; key `gate_fingerprint` for what they do not name |
+| `review-per-submission` | a review counts only for the submission it was added for; older unfinished ones are dropped, and a queued merge is checked again before main moves |
 | `worker-env-drop` | key `worker_env_drop`: variables engines, gates and checks do not inherit; a job's data keeps it in `cpu.drop` |
 
 Every new optional ability adds a name here and a changelog line.
@@ -330,7 +331,15 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: a gate's result expires when the gate
+- **2026-12-30, api 1 (latest)**: one review per submission (feature
+  `review-per-submission`). A review aiq adds counts only for the submission
+  it was added for; an unfinished older one is dropped (row and event
+  `verify` `superseded`: `parent`, `sha`, `reason`; row `stopping` while its
+  reviewer is stopped). New cause `superseded`. A queued merge whose issue
+  was submitted again is `dropped` with `cause` `submission-changed` (event
+  `publish` `submission-changed`: `sha`, `reason`), and `held` with `cause`
+  `tracker` while ait cannot be asked. A review job's data has `submission`.
+- **2026-12-30, api 1**: a gate's result expires when the gate
   changes (feature `gate-expires`). A result counts only under the gate,
   evidence check, holdout and recheck commands, and the content of the files
   outside the repository they name, that it was earned under. A queued

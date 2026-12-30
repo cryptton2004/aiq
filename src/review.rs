@@ -96,8 +96,14 @@ pub fn start(ait: &Ait, repo: &Repo, cfg: &Config, slots: usize) -> Result<Vec<V
             if show["issue"]["state"] != "in_review" {
                 return Ok(None);
             }
+            let sub = crate::integrate::submitted(repo, &show)?;
+            if let Some(s) = &sub
+                && crate::submission::older(repo, parent, rid, s)?
+            {
+                return Ok(None);
+            }
             // One put back over the account goes on where it stood.
-            let tip = crate::integrate::submitted(repo, &show)?.map(|s| s.sha);
+            let tip = sub.map(|s| s.sha);
             let back = crate::account::back::review(repo, rid)?
                 .filter(|(_, d)| d["tip"].as_str() == tip.as_deref());
             let r = match &back {
@@ -225,6 +231,7 @@ fn launch_one(
         return Ok(json!({"issue": rid, "kind": "verify", "state": "idle",
             "reason": format!("{parent} has no `submitted <sha>` note to review")}));
     };
+    let submission = crate::submission::key(&sub);
     let tip = sub.sha;
     let main = repo.main_ref(cfg);
     let base = git::ok(&repo.root, &["merge-base", &main, &tip])?
@@ -317,6 +324,7 @@ fn launch_one(
         "clean_room": clean,
         "parent": parent,
         "tip": tip,
+        "submission": submission,
         "base": base,
         "generation": generation,
         "stops": stops,

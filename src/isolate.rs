@@ -39,7 +39,10 @@ pub const REPEATS: i64 = 2;
 /// of their jobs still run.
 pub fn collect_all(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, usize)> {
     type Step = fn(&Ait, &Repo, &Config) -> Result<(Vec<Value>, usize)>;
-    let steps: [(&str, Step); 7] = [
+    let steps: [(&str, Step); 8] = [
+        ("review-drop", |a, r, c| {
+            Ok((crate::submission::sweep(a, r, c)?, 0))
+        }),
         ("verify", crate::review::collect),
         ("ideas", |a, r, c| {
             Ok((crate::guard::cap_ideas(a, r, c)?, 0))

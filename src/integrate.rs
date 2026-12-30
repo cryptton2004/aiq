@@ -188,17 +188,17 @@ pub fn prepare(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, queued: &[String]
     }))
 }
 
-/// An issue submitted for review with no review child (adding it failed
-/// after the move to in_review) gets its review now.
+/// A submission with no review of its own (adding it failed after the move
+/// to in_review) gets it now.
 fn missing_review(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Option<Value>> {
-    if !ait.reviews(id)?.is_empty() {
+    let reviews = ait.reviews(id)?;
+    let Some(sub) = submitted(repo, &ait.show(id)?)? else {
+        return Ok(None);
+    };
+    if !reviews.is_empty() && !crate::submission::unreviewed(repo, id, &sub, &reviews)? {
         return Ok(None);
     }
-    let show = ait.show(id)?;
-    if proof::submitted(&show).is_none() {
-        return Ok(None);
-    }
-    let rev = crate::launch::add_review(ait, cfg, id, &show)?.0["issue"]["id"].clone();
+    let rev = crate::submission::review(ait, repo, cfg, id, false)?.0["issue"]["id"].clone();
     events::append(
         repo,
         Some(id),
@@ -207,7 +207,7 @@ fn missing_review(ait: &Ait, repo: &Repo, cfg: &Config, id: &str) -> Result<Opti
         json!({"review": rev, "late": true}),
     )?;
     Ok(Some(json!({"issue": id, "state": "waiting", "review": rev,
-        "reason": "it had no review; aiq added one"})))
+        "reason": "this submission had no review; aiq added one"})))
 }
 
 pub fn waiting(id: &str, state: &str, why: &str) -> Value {
@@ -223,8 +223,8 @@ pub struct Auth {
 }
 
 /// The authority of an issue in review: the `submitted <sha>` note of its
-/// claim generation, every review done by a session other than the
-/// submitter's, and the task branch still at that commit (or that commit
+/// claim generation, that submission's own review and every other one done
+/// by a session other than the submitter's, and the task branch still at that commit (or that commit
 /// with only merges of main on top). `Err(reason)` when it does not hold.
 pub fn authority(
     ait: &Ait,
@@ -262,7 +262,13 @@ pub fn authority(
         .filter_map(|r| r["id"].as_str())
         .collect();
     if !open.is_empty() {
-        return Ok(Err(format!("open reviews: {}", open.join(", "))));
+        return Ok(Err(crate::submission::waits_for(repo, id, &sub, &open)?));
+    }
+    if crate::submission::unreviewed(repo, id, &sub, &all)? {
+        return Ok(Err(format!(
+            "no review of its submission {} yet",
+            short(&sub.sha)
+        )));
     }
     let reviews = reconcile::done_reviews(ait, id)?;
     if let Some((r, _)) = reviews.iter().find(|(_, by)| *by == sub.session) {

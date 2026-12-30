@@ -87,7 +87,7 @@ pub fn add(repo: &Repo, sha: &str, by_hand: bool) -> Result<(Entry, bool)> {
 
 pub fn remove(repo: &Repo, e: &Entry) -> Result<()> {
     git::ok(&repo.root, &["update-ref", "-d", &e.refname, &e.sha])?;
-    Ok(())
+    crate::submission::unqueued(repo, &e.sha)
 }
 
 /// The publish lock: an OS-held lock on `<git-common-dir>/aiq/publish.lock`.
