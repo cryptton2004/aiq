@@ -132,4 +132,5 @@ pub const FEATURES: &[&str] = &[
     "gate-steps",
     "job-causes",
     "kept-test-names",
+    "skill-lookup",
 ];

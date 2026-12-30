@@ -130,15 +130,12 @@ fn launch_one(repo: &Repo, cfg: &Config, show: &Value, hold: &str, tip: &str) ->
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "evidence", id, &logs)?;
-    let mut words: Vec<String> =
-        crate::proc::split(&launch::with_tools(cfg, "evidence", &template))?
-            .into_iter()
-            .map(|w| {
-                w.replace("{model}", &model)
-                    .replace("{session}", &launch::uuid())
-                    .replace("{pack}", &pack.to_string_lossy())
-            })
-            .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "evidence", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, "light", &mut words)?;
     let out = logs.join("evidence.txt");
     let brief_path = logs.join("brief.md");

@@ -2278,14 +2278,22 @@ fn a_review_that_requests_changes_goes_back_to_the_builders_session() {
     let t = T::tenant("rework");
     // Reviews run a copy of the engine named claude, so aiq treats them as
     // claude workers: they load only the reviewer's skill, found in the
-    // Claude folder (CLAUDE_CONFIG_DIR) among the account's synced plugins.
+    // Claude folder (CLAUDE_CONFIG_DIR) among the account's synced plugins,
+    // by the name its plugin.json gives, not its folder's.
     let bin = t.dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let claude = bin.join(format!("claude{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(common::testengine(), &claude).unwrap();
     let synced = t.dir.join("claude/plugins/synced/b1");
+    let plugin = synced.join("engineering~g2");
+    std::fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
+    std::fs::write(
+        plugin.join(".claude-plugin/plugin.json"),
+        "{\"name\":\"engineering\",\"version\":\"1.2.0\"}",
+    )
+    .unwrap();
     for s in ["code-review", "debug", "standup"] {
-        let d = synced.join("engineering/skills").join(s);
+        let d = plugin.join("skills").join(s);
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(
             d.join("SKILL.md"),

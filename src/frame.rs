@@ -201,14 +201,12 @@ pub fn launch_one(ait: &Ait, repo: &Repo, cfg: &Config, show: &Value, mode: &str
         .join(job.to_string());
     std::fs::create_dir_all(&logs)?;
     let pack = launch::pack(repo, cfg, "frame", id, &logs)?;
-    let mut words: Vec<String> = crate::proc::split(&launch::with_tools(cfg, "frame", &template))?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", &model)
-                .replace("{session}", &launch::uuid())
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(
+        &launch::with_tools(cfg, "frame", &template),
+        &model,
+        &launch::uuid(),
+        &pack,
+    )?;
     let effort = crate::effort::apply(cfg, "frame", &mut words)?;
     let out = logs.join("plan.txt");
     let brief_path = logs.join("brief.md");

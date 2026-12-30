@@ -1429,9 +1429,13 @@ workers; nobody needs to be at the PC.
 - **Role skills.** A claude worker loads only the skills its kind of job
   gets from `skills.<kind>`, never the account's other plugins and skills
   (the owner's own sessions keep them all; aiq changes no settings file).
-  For a kind with skills, aiq copies each `<plugin>:<skill>` from the
-  Claude folder (`CLAUDE_CONFIG_DIR`, else `.claude` in the home folder:
-  a plugin synced from claude.ai, else the newest installed version) into
+  For a kind with skills, aiq copies each `<plugin>:<skill>` from the folder
+  `claude plugin list --json` names for that plugin (the newest one turned
+  on; one turned off stays off; asked once per aiq process, again when a
+  skill is not found), or, when that Claude Code cannot say, from the newest
+  plugin whose own `plugin.json` has that name in the Claude folder
+  (`CLAUDE_CONFIG_DIR`, else `.claude` in the home folder: those synced from
+  claude.ai, then installed ones), into
   the job's pack (`.aiq-skills/plugins/<plugin>/skills/<skill>`), and adds
   `Skill` to the command's `--tools`, `--settings
   {pack}/.aiq-skills/settings.json` (a per-run settings file that turns
@@ -1442,8 +1446,11 @@ workers; nobody needs to be at the PC.
   project's `.claude/skills` or the user's own skills folder, left on.
   The brief gets a `## Skills` section naming each skill it loads, when to
   use it and its limits; the brief wins where a skill says otherwise. A
-  named skill not found on this PC is left out of the job and its brief,
-  with a `skills missing` event. A kind with no skills gets
+  named skill not found on this PC is left out of the job and its brief; a
+  job left with none starts as one of a kind with no skills. That is one
+  `skills` `missing` event when it changes (`found` once all are back), one
+  line in `aiq status` and one `Missing skill` item on Waits on me, until a
+  job finds it or `skills.<kind>` no longer names it. A kind with no skills gets
   `--disable-slash-commands` and `Skill` is taken out of its `--tools`. A
   command that already names `--settings`, `--plugin-dir`,
   `--disable-slash-commands` or `--bare` is left as it is. Jobs handed to
@@ -2969,6 +2976,8 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/stalls.rs` | the stall checks and why slots are idle |
 | `src/digest.rs` | `aiq log`: a job's digest, and the subagents an engine's exit cut off |
 | `src/lean.rs` | lean worker commands: no MCP servers, a short tool list, no subagents, the role's skills |
+| `src/skills/plugins.rs` | where Claude Code keeps a plugin on this PC |
+| `src/skills/missing.rs` | skills a kind names that this PC lacks |
 | `src/skills.rs` | role skills: each kind's skills copied into its pack, its settings file, its brief section |
 | `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |
 | `src/stats.rs` | `aiq stats` |

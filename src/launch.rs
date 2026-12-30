@@ -159,14 +159,7 @@ pub fn launch(
     let why = resume.map(|r| r.why.as_str());
     let tools = with_tools(cfg, "build", &template);
     let lead = crate::lead::for_build(repo, cfg, enrolled.as_ref(), why, tools)?;
-    let mut words: Vec<String> = crate::proc::split(&lead.line)?
-        .into_iter()
-        .map(|w| {
-            w.replace("{model}", model)
-                .replace("{session}", &engine_session)
-                .replace("{pack}", &pack.to_string_lossy())
-        })
-        .collect();
+    let mut words: Vec<String> = crate::lean::fill(&lead.line, model, &engine_session, &pack)?;
     let effort = crate::effort::apply(cfg, tier, &mut words)?;
     let work = match resume {
         Some(r) => crate::rework::work_of(&r.why, r.from)?,

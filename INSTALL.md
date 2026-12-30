@@ -347,7 +347,8 @@ your settings changes):
 
 `skills.<kind> = <plugin>:<skill>, ...` (or `none`) changes a kind's list
 in the project's config. aiq copies those skills from your Claude folder
-(the plugins synced from claude.ai, or installed ones) into the job's
+(the plugins synced from claude.ai, or installed ones; `aiq status` says so
+when this PC lacks one) into the job's
 pack, gives the worker the `Skill` tool and a settings file that hides
 every other plugin and skill, and names each skill in the brief. A kind
 with no skills gets `--disable-slash-commands` and no `Skill` tool. A

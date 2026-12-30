@@ -57,6 +57,7 @@ mod review_tier;
 mod review_waits;
 mod rework;
 mod rework_notes;
+mod role_skills;
 mod settings_fit;
 mod steps;
 mod submit_keys;

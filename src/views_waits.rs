@@ -254,6 +254,7 @@ pub fn waits(repo: &Repo, cfg: &Config) -> Result<Value> {
             "options": [], "cmd": "aiq status"}));
     }
     items.extend(crate::health::items(repo, cfg)?);
+    items.extend(crate::skills::missing::items(repo, cfg)?);
     if let Some(a) = crate::stalls::idle_state(repo, cfg)?.and_then(|i| i.alarm) {
         items.push(json!({"kind": "Idle with ready work", "tone": "bad", "id": "", "title": "",
             "since": "", "ask": a,
