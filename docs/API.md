@@ -134,6 +134,7 @@ listed:
 | `gate-expires` | a gate's result counts only while its commands, and the outside files they name, are the same; key `gate_fingerprint` for what they do not name |
 | `review-per-submission` | a review counts only for the submission it was added for; older unfinished ones are dropped, and a queued merge is checked again before main moves |
 | `stacks` | a branch built on another unlanded issue is reviewed on its own part and lands only after what it carries |
+| `refine-check` | the merge a `refine` job made of a conflict passes the pre-queue check before a gate takes it |
 | `handoff-proof` | a `review:` proof may name `handoff` or `note <n>`; the reviewer then reads that text as the builder's claim |
 | `merged-result-diff` | a protected change is what landing the branch would change on main, and a reviewer reads only the branch's own work, also after it merged a sibling and main |
 | `worker-env-drop` | key `worker_env_drop`: variables engines, gates and checks do not inherit; a job's data keeps it in `cpu.drop` |
@@ -334,7 +335,12 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: branches built on another unlanded issue
+- **2026-12-30, api 1 (latest)**: a resolved conflict is checked with
+  `pregate` before its gate (feature `refine-check`). A `refine` row may be
+  `held` (its check runs) or `superseded` (submitted again meanwhile, nobody
+  charged); event `build` `prechecked` also comes for a refine job, and event
+  `refine` `broken` for a merge the check sent back.
+- **2026-12-30, api 1**: branches built on another unlanded issue
   (feature `stacks`). A row that waits for one has `waits_for`; event
   `stack` `waiting` (`waits_for`, `reason`) comes once per change; new
   refusal cause `stack`, which is never counted; `aiq status --json` gains

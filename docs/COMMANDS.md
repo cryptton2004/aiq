@@ -1871,15 +1871,22 @@ does not commit. Then aiq:
 - adds a new review when the job changed anything outside the conflicted
   regions (another file, or lines git had merged by itself); `outside`
   lists those files;
-- charges the normal `conflict` rework when markers remain, the merge is
-  no longer in progress, or the issue was submitted again;
+- charges the normal `conflict` rework when markers remain or the merge is
+  no longer in progress;
+- ends the job as `superseded` and charges nobody when the issue was
+  submitted again or left review meanwhile;
 - sends it back without a gate (cause `broken-merge`, `ready`) when the job
   says clearly that the merged result does not build: a line `BROKEN: <file>:
   <error>` that names a file (not a folder) of the merge, the branch or
   main, and an error that does not start by denying one. The merge stays on the branch and the builder gets the job's
   words. Any other `BROKEN:` line (`BROKEN: none`) is only kept in the
   `resolved` event (`unproven`), other words are ignored, and the gate
-  builds the merge.
+  builds the merge;
+- with `pregate` set, runs the pre-queue check on the merge (row `held`).
+  Until it is over neither a gate nor `aiq land-now` takes the issue. A
+  failure that main does not have sends it back (cause `broken-merge`,
+  `ready`) without a gate. A check that was lost runs once more; after that,
+  or when it decides nothing, the gate decides.
 
 One refine job per submitted commit: a second conflict at the same commit
 is the normal rework. Without an engine, conflicts are charged as before.
@@ -2337,6 +2344,9 @@ variables `recheck` gets and may write the same result files.
 - **It passes:** with `recheck` set, the tests that belong to test files the
   change adds (by name, from the cited and the passed tests) run `burn_in`
   more times. One failure sends the build back, naming the test.
+
+The merge a refine job made of a conflict gets the same check
+("The refinery for small conflicts").
 
 The result is kept for the commit and the command, so an unchanged commit is
 not checked twice.
@@ -3121,6 +3131,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/evidence.rs` | evidence jobs |
 | `src/frame.rs` | frame (planning) jobs |
 | `src/refine.rs` | the refinery for small conflicts |
+| `src/refine/checked.rs` | what a refine job leaves: its merge committed, checked, sent back or handed to the gate |
 | `src/refine/broken.rs` | when a refine job's `BROKEN:` line counts |
 | `src/regate.rs` | `aiq regate`: gate a falsely red issue again, no rebuild |
 | `src/retro.rs` | the retrospective |

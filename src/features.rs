@@ -145,4 +145,5 @@ pub const FEATURES: &[&str] = &[
     "merged-result-diff",
     "handoff-proof",
     "stacks",
+    "refine-check",
 ];

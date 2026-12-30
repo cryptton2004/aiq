@@ -123,7 +123,7 @@ pub fn hold(
         // What it left running is stopped, or the next check there waits.
         let wt = PathBuf::from(p["worktree"].as_str().unwrap_or(""));
         crate::lease::busy(&wt)?;
-        return give_up(repo, job, id, p, "it stopped without a result");
+        return give_up(repo, job, id, p, LOST);
     }
     row("its pre-queue check runs".to_string())
 }
@@ -138,6 +138,8 @@ fn program() -> String {
 pub(super) const LATE: &str = "it ran out of time";
 /// The reason of one that never got a slot.
 pub(super) const NO_SLOT: &str = "no check slot came free in time";
+/// The reason of one whose process is gone.
+pub const LOST: &str = "it stopped without a result";
 /// How the reason of one aiq did not start begins.
 pub(super) const NOT_RUN: &str = "not run: ";
 
@@ -167,7 +169,7 @@ fn keep(job: i64, p: &Value) -> Result<()> {
 fn busy() -> Result<i64> {
     let c = db::open()?;
     c.query_row(
-        "SELECT COUNT(*) FROM jobs WHERE kind = 'build' AND state = 'exited'
+        "SELECT COUNT(*) FROM jobs WHERE kind IN ('build', 'refine') AND state = 'exited'
          AND json_extract(data, '$.precheck.state') = 'running'",
         [],
         |r| r.get(0),
@@ -181,7 +183,7 @@ fn earlier(repo: &Repo, job: i64, id: &str, line: &str, tip: &str) -> Result<Opt
     let mut st = c
         .prepare(
             "SELECT json_extract(data, '$.precheck') FROM jobs
-             WHERE project = ?1 AND kind = 'build' AND issue = ?2 AND id != ?3
+             WHERE project = ?1 AND kind IN ('build', 'refine') AND issue = ?2 AND id != ?3
              AND json_extract(data, '$.precheck.tip') = ?4
              AND json_extract(data, '$.precheck.line') = ?5
              AND json_extract(data, '$.precheck.result') IN ('passed', 'change fails')
@@ -257,7 +259,7 @@ fn finish(
     Ok(true)
 }
 
-/// `aiq worker <job>` on a build that has ended and whose check is due.
+/// `aiq worker <job>` on a build (or refine job) that has ended and whose check is due.
 pub fn worker(project: &str, job: i64, data: &str, token: &str) -> Result<Output> {
     let d: Value = serde_json::from_str(data).unwrap_or(Value::Null);
     let mut p = d["precheck"].clone();
@@ -272,6 +274,7 @@ pub fn worker(project: &str, job: i64, data: &str, token: &str) -> Result<Output
     }
     p["pid"] = json!(std::process::id());
     keep(job, &p)?;
+    crate::jobs::fault("in_check");
     let wt = PathBuf::from(p["worktree"].as_str().unwrap_or(""));
     let root = PathBuf::from(p["root"].as_str().unwrap_or("."));
     let (result, why) = check(project, &mut p, &d["cpu"], &root, &wt)

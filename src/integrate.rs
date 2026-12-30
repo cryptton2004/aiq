@@ -257,6 +257,9 @@ pub fn authority(
     if !blockers.is_empty() {
         return Ok(Err(format!("ait says: {}", blockers.join("; "))));
     }
+    if crate::refine::checked::open(repo, id)? {
+        return Ok(Err("aiq checks the conflict it resolved".to_string()));
+    }
     let Some(sub) = submitted(repo, &show)? else {
         return Ok(Err("no `submitted <sha>` note from its claim".to_string()));
     };
