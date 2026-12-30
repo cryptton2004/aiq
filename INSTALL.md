@@ -541,6 +541,57 @@ aiq hands the project's ait (from `aiq project add --ait`, or the config's
 `ait`) to the gate as `AIT_EXE`, so a gate step that calls ait uses the
 same ait, with its config, as aiq, whatever `AIT_EXE` the shell had.
 
+## 12. More recommended practices
+
+The README's "Recommended practices" come first: they save the most. These
+help too.
+
+The gate:
+
+- **Run the cheap steps first:** format, size, lint, build. If one fails,
+  stop there. Once the tests start, run them all, so the builder sees every
+  failure at once.
+- **Make "no tests ran" red.** Many test commands exit 0 when they find no
+  tests or skip those whose database is missing. If the machine is at fault,
+  say so in `environment.txt`, so no issue is charged.
+- **Give each checkout its own databases, ports and temporary folders,** for
+  example named after a hash of its path. Builds, checks and the gate run at
+  the same time on one PC.
+- **Leave no tests out unless aiq says so.** Run everything when
+  `GATE_SCOPE` is `full`, and only what the change can reach when it is
+  `affected`.
+- **Prove that your checks can fail.** Keep a small test that plants a
+  violation for each script of your own, and set `canary_commit`.
+- **Compare with main, not with a list of numbers.** A size or lint limit
+  should fail only what the change itself makes worse. Otherwise work that
+  lands first turns waiting branches red.
+
+Issues and their proof:
+
+- **Keep an issue's change under `review_diff_lines`,** so the reviewer gets
+  all of it in the brief.
+- **Cite proof the reviewer can open:** a test, a `check:` or a committed
+  file. A reviewer cannot read notes or handoffs.
+- **Use a `check:` for "none are left in this folder".** A script answers
+  that once; a reviewer has to search again every round.
+- **Name the hard case in the criterion.** For "ignores X" or "returns
+  nothing", give an input that would match if the rule were missing.
+  Otherwise the test passes with or without the rule.
+- **Do not rename a test that another open issue cites.** Add a new one.
+- **Test database rules on a real database.** An in-memory one often accepts
+  duplicates and lost updates. Keep the other tests off it, because they
+  make every gate longer.
+
+Workers and the PC:
+
+- **Write your rules down once.** Put what every change must follow in
+  `review_rules`, and what reviews send back most often in `prompt.build`.
+  Refresh that second list now and then.
+- **Offer workers only tools they may use.** Nobody is there to approve a
+  tool that is in `--tools` but not allowed, so the call is refused.
+- **Close large programs while gates run.** aiq holds back its own jobs when
+  memory is short, but it cannot hold back a local model server.
+
 ## Moving from a copy of aiq inside a project
 
 If a project runs its own `tools/aiq/aiq.exe`, switch it to the single
