@@ -466,6 +466,8 @@ To open it from another PC or a phone on your home network:
    token. The device stays signed in for a year. To show
 money by your own prices, set them once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
+A longer name wins, so `aiq price opus-5 ...` beside `opus` is fine; a
+model with no price shows its money as "at least" or "unknown".
 Without prices, aiq shows the cost the engine itself reports (US
 dollars). Codex reports none: to count reviews run on Codex, put `--json`
 in its command and set a price for the model Codex runs

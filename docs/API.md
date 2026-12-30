@@ -128,6 +128,8 @@ listed:
 | `peak-program` | a red or time limit given to a memory peak names the largest program outside aiq's jobs; a sample with `top` has `outside` (`name`, `count`, `mb`) |
 | `build-token-limits` | `stuck_tokens` and `build_tokens_max`, fixed limits on every build instead of a multiple of recent builds; cause `stuck`, event `build` `warned`; `limits` on a job's card |
 | `owner-only` | with `AIQ_JOB_TOKEN` set (every process of a job, and every command of a project's config) aiq answers `REFUSED` to all but the commands that read; event `owner-only` `refused` (`command`, `job`); every file the referee's commands name is protected |
+| `money-sources` | money says whether it is the whole cost (`money_complete`, `run_cost_complete`) and who said so (`money_sources`, `run_cost_from`) |
+| `landed-issues` | `landed_issues` in `aiq stats`: percent right the first time and without the owner, medians and 95th percentiles per issue, what faults cost |
 | `worker-env-drop` | key `worker_env_drop`: variables engines, gates and checks do not inherit; a job's data keeps it in `cpu.drop` |
 
 Every new optional ability adds a name here and a changelog line.
@@ -262,7 +264,7 @@ runs on its own thread. Answers are JSON. An error answers
 | `/api/<p>/page/<name>` | a detail page: `{"cards": [...], ...}`; names: `builders` (`time` answers with it), `ship`, `gate`, `machines`, `agents`, `cost`, `dora` |
 | `/api/version` | `{"version", "api", "schema", "exe", "pid", "previous"}` (`previous`: the version a rollback brings back, or null) |
 | `/api/update/latest` | `{"tag", "newer": bool, "zip", "sha256"}` |
-| `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree), `stoppable`, `cost_usd` (as its engine reported: the running total of its engine session), `run_cost_usd` (this run alone, by your prices else the engine's figure, as every page counts it) and `subagent_tokens_in` |
+| `/api/<p>/job/<n>` | one job, with `steps` (the last 400: `{"kind": "says"\|"tool"\|"error"\|"end", "text"}`), `dir` (its worktree), `stoppable`, `cost_usd` (as its engine reported: the running total of its engine session), `run_cost_usd` (this run alone, by your prices else the engine's figure, as every page counts it), `run_cost_complete` (false: some of it is not known), `run_cost_from` (`prices` or `engine`) and `subagent_tokens_in` |
 
 ### Writing (POST `/api/<p>/action`)
 
@@ -326,7 +328,17 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: a job cannot act as the owner (feature
+- **2026-12-30, api 1 (latest)**: money and tokens that say what they leave
+  out (features `money-sources`, `landed-issues`). `aiq stats` gains
+  `money_complete`, `money_sources`, `money_from` and `landed_issues`; a
+  day, an issue and a job on the Cost page and an agent gain
+  `money_complete`; a job gains `run_cost_complete` and `run_cost_from`
+  (`prices`, `engine`). A day's `money` is null, not 0, when nothing is
+  known. When several prices match a model, the longest name counts.
+  **`budget.<kind>` counts each request once**: an engine repeats a
+  request's usage on several lines, and each was added, so a job used to be
+  stopped at a fraction of its budget. Budgets set before now last longer.
+- **2026-12-30, api 1**: a job cannot act as the owner (feature
   `owner-only`). With `AIQ_JOB_TOKEN` set, every command that changes
   something answers `REFUSED` (exit 4) and writes the event `owner-only`
   `refused` (`command`, `job`); aiq sets that variable for every command it

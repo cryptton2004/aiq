@@ -98,3 +98,55 @@ fn a_review_that_ends_early_names_its_cause() {
     let n = &o.json["projects"][0]["failures"]["reviews"]["no-verdict"];
     assert_eq!(*n, 1, "{}", o.stdout);
 }
+
+/// The owner sees how many landed issues were right the first time and
+/// landed without them; a build the machine ended is no try of the work,
+/// and money nobody can price is never shown as nothing.
+#[test]
+fn stats_say_which_landed_issues_were_right_the_first_time() {
+    let t = T::tenant("firsttry");
+    t.with_engine("workers = 1\n");
+    for (title, ctl) in [
+        (
+            "Add a",
+            "on 1 build say nothing to do\non 2 build write a.txt x\n\
+             on 2 build commit\non 2 build check test:Works.Ok\nverify verdict pass\n",
+        ),
+        (
+            "Add b",
+            "build write b.txt x\nbuild commit\nbuild check test:Works.Ok\n\
+             verify verdict pass\n",
+        ),
+    ] {
+        std::fs::write(t.dir.join("engine.ctl"), format!("build usage 1000\n{ctl}")).unwrap();
+        let i = t.ready(title, "it is there");
+        t.tick_until(&[], |_| t.issue(&i)["issue"]["state"] == "done");
+    }
+    let stats = || t.aiq_cfg(&["stats"]).json["projects"][0].clone();
+    let n = stats();
+    let landed = &n["landed_issues"];
+    assert_eq!(landed["built"], 2, "{n}");
+    assert_eq!(landed["first_try"], 50.0, "{n}");
+    assert_eq!(landed["without_you"], 100.0, "{n}");
+    assert_eq!(landed["lost"]["jobs"], 0, "{n}");
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    db.execute(
+        "UPDATE jobs SET data = json_set(data, '$.fail_cause', 'machine')
+         WHERE json_extract(data, '$.fail_cause') = 'no-commit'",
+        [],
+    )
+    .unwrap();
+    let n = stats();
+    assert_eq!(n["landed_issues"]["first_try"], 100.0, "{n}");
+    assert_eq!(n["landed_issues"]["lost"]["jobs"], 1, "{n}");
+    // Engines that report no cost, and no price: unknown, not zero.
+    db.execute(
+        "UPDATE jobs SET data = json_remove(data, '$.engine_result.total_cost_usd', '$.cost_usd')",
+        [],
+    )
+    .unwrap();
+    let n = stats();
+    assert!(n["money"].is_null(), "{n}");
+    assert_eq!(n["money_complete"], false, "{n}");
+    assert!(n["unpriced_jobs"].as_i64() > Some(0), "{n}");
+}

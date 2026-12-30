@@ -137,4 +137,6 @@ pub const FEATURES: &[&str] = &[
     "build-token-limits",
     "owner-only",
     "worker-env-drop",
+    "money-sources",
+    "landed-issues",
 ];

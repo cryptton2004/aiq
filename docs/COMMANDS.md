@@ -2636,6 +2636,22 @@ and refusals by cause and issue prefix. `gates` holds the last 10 gates (`at_ms`
 over their last five runs (`last5_min`, `last5_max`). `gate_steps` holds the
 steps' times (see "Gate steps"), always over the last 14 days.
 
+`landed_issues` says how the landed issues went, over those aiq built
+itself (`built`; `live` counts those a live session submitted):
+
+- `first_try`: percent right the first time: one build, no failed review
+  and no refusal before it landed. A build ended by aiq, the machine, the
+  account or a usage limit is not a try of the work.
+- `without_you`: percent that landed with no `allow`, answer, approve,
+  gate again, retry or other word from you.
+- `lead_ms` (first build to main), `tokens` and `money` per issue, each
+  with its `median` and `p95`: 95% of the issues took no more. A `p95`
+  needs 20 issues. Issues whose cost is not fully known are left out of
+  `money` and counted in `left_out`.
+- `lost`: the jobs, tokens and money of jobs ended by a fault that is not
+  the work's; `cause_not_recorded` counts older jobs that ended badly
+  before aiq kept a cause.
+
 ### Gate steps
 
 A gate that prints `start <step>` as a step begins and `ok <step> (m:ss)` or
@@ -2688,11 +2704,17 @@ charging an old rate after Codex changes its default.
 
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists
-the prices. A price applies to every model whose name contains it. A job no price
+the prices. A price applies to every model whose name contains it; when
+several do, the longest name counts (`opus-5` before `opus`). A job no price
 matches is counted at the cost its engine reported for that run (claude's
 `total_cost_usd`, in US dollars, is the running total of its session, so a
-resumed session's earlier runs are taken off); money shows `-` only when
-neither is known. A price covers the subagents' tokens too (at the job's
+resumed session's earlier runs are taken off). When some of a cost is not
+known (a subagent's model has no price, or a run was stopped after its
+engine's last figure), money shows as "at least" what is known, and as
+"unknown" when nothing is: never as zero, and never as a whole cost.
+`money_complete` says which, `unpriced_jobs` how many jobs leave it open,
+and `money_sources` how many jobs were counted by your `prices` and how
+many by the `engine`'s figure. A price covers the subagents' tokens too (at the job's
 model); a job recorded before aiq kept its subagents' split falls back to
 the engine's figure. `aiq run` reads that split from older jobs' logs, a
 few each tick; a job whose log is gone counts all its subagents' tokens as
@@ -3014,6 +3036,9 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/skills/missing.rs` | skills a kind names that this PC lacks |
 | `src/skills.rs` | role skills: each kind's skills copied into its pack, its settings file, its brief section |
 | `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |
+| `src/landed_measures.rs` | how the landed issues went: right the first time, without the owner, 95th percentiles, what faults cost |
+| `src/money.rs` | what is known about money, whether that is all, and who said so |
+| `src/usage.rs` | the token counts of an engine's lines, each request counted once |
 | `src/stats.rs` | `aiq stats` |
 | `src/failcause.rs` | one cause per failed build, and the failure tallies |
 | `src/telemetry.rs` | samples, `aiq price`, markers |

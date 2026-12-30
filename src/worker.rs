@@ -435,15 +435,10 @@ pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
     if let Some(codex) = crate::codex_log::usage(text) {
         return codex;
     }
-    let keys = [
-        "input_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-        "output_tokens",
-    ];
+    let keys = crate::usage::KEYS;
     let mut sum = [0i64; 4];
     let mut tail = [0i64; 4];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::usage::Requests::default();
     let mut last: Option<Value> = None;
     let mut stretches = 0i64;
     let mut after = false;
@@ -466,16 +461,11 @@ pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
         if v["type"] != "assistant" || v["parent_tool_use_id"].is_string() {
             continue;
         }
-        if v["message"]["model"] == "<synthetic>" {
+        let Some(n) = seen.add(&v).filter(|n| *n != [0; 4]) else {
             continue;
-        }
-        let u = &v["message"]["usage"];
-        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
-        if !u.is_object() || (!id.is_empty() && !seen.insert(id)) {
-            continue;
-        }
-        for (k, t) in keys.iter().zip(tail.iter_mut()) {
-            *t += u[*k].as_i64().unwrap_or(0);
+        };
+        for (n, t) in n.iter().zip(tail.iter_mut()) {
+            *t += n;
         }
         after = true;
     }

@@ -35,10 +35,9 @@ fn of_issue(jobs: &[&Job], prices: &[Value], at: i64, max: i64) -> Issue {
     let mut i = Issue::default();
     for j in jobs.iter().filter(|j| j.started >= at) {
         i.jobs += 1;
-        match crate::costs::money(prices, j) {
-            Some(m) => i.spend += m,
-            None => i.unknown_jobs += 1,
-        }
+        let cost = crate::costs::cost_of(prices, j);
+        i.spend += cost.known.unwrap_or(0.0);
+        i.unknown_jobs += i64::from(!cost.complete);
         if j.kind != "build" {
             continue;
         }
