@@ -153,6 +153,30 @@ fn a_rebased_lower_sends_the_upper_back_with_what_to_merge() {
 }
 
 #[test]
+fn replaced_work_never_lands_beside_what_replaced_it() {
+    let t = T::tenant("stackreplaced");
+    std::fs::write(t.ctl(), "redwith low.txt Low.Breaks\n").unwrap();
+    let (low, first) = passed(&t, "Low", "main", "low.txt");
+    t.aiq_cfg(&["tick"]);
+    std::fs::write(t.ctl(), "").unwrap();
+    let anew = commit(&t, &low, Some("main"), "other.txt");
+    again(&t, &low, "Low", &anew);
+    // The upper carries both, merged.
+    let up = t.ready("Up", "it works");
+    commit(&t, &up, Some(&first), "up.txt");
+    t.git(&["checkout", "-q", &format!("task/{up}")]);
+    t.git(&["merge", "-q", "--no-edit", &anew]);
+    let tip = t.git(&["rev-parse", "HEAD"]);
+    t.git(&["checkout", "-q", "main"]);
+    again(&t, &up, "Up", &tip);
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(row(&o, &low)["state"], "published", "{}", o.stdout);
+    assert_ne!(row(&o, &up)["state"], "published", "{}", o.stdout);
+    let files = t.git(&["ls-tree", "--name-only", "main"]);
+    assert!(files.contains("other.txt") && !files.contains("low.txt"));
+}
+
+#[test]
 fn two_issues_on_one_lower_both_wait_for_it() {
     let t = T::tenant("stacktwo");
     let low = t.ready("Low", "it works");
