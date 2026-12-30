@@ -329,6 +329,10 @@ part of the contract yet.
   `before` and `now` in seconds, `before` null with too few gates, `runs`,
   `slower`, `first`, `last_to_finish`). New setting `gate_budget_minutes`
   (0, off).
+- **2026-12-30, api 1**: `aiq trial lead` makes no comparison
+  while either arm has a job of unknown cost: the verdict reads
+  `inconclusive: incomplete costs (...)`, and each arm gains
+  `spend_complete` (false when any of its jobs has unknown cost).
 - **2026-12-28, api 1**: the delegation pilot (feature
   `lead-trial`). New settings `lead_trial` (`off`, `pilot`, `on`),
   `lead_when` (`deep` or `label:<name>`), `lead_max_delegations` (4) and
