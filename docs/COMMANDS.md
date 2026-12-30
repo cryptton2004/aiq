@@ -2708,7 +2708,11 @@ cut-offs and recoveries; subagents started and jobs over
 `lead_max_delegations`; and the median hours from enrolment to main. Until
 each arm has 20 issues the verdict reads `pilot: feasibility only`; after,
 `lead arm cheaper` or `dearer per landed issue` only when the two
-intervals do not overlap, else `inconclusive`. A build in the lead arm
+intervals do not overlap, else `inconclusive`. While either arm has a job
+of unknown cost (a model with no `aiq price`, a subagent's included), its
+spend is short, so the verdict reads `inconclusive: incomplete costs` with
+the count per arm (the pilot line names it too), `spend_complete` is
+`false`, and the text shows that arm's spend as `at least`. A build in the lead arm
 gets the brief section `## Delegating`; one resuming after its subagent
 was cut off gets neither the tool nor the section, and keeps its arm.
 Each build job records `lead` (`arm`, `reason`, `phase`, `enrolled_at`,

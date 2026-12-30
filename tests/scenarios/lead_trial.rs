@@ -160,6 +160,11 @@ fn only_the_lead_arm_may_delegate_and_the_reviewer_stays_the_same() {
         "{}",
         r.stdout
     );
+    // A job of unknown cost is never hidden: the arm says its spend is short.
+    for a in r.json["arms"].as_array().unwrap() {
+        let unknown = a["unknown_cost_jobs"].as_u64().unwrap();
+        assert_eq!(a["spend_complete"], unknown == 0, "{}", r.stdout);
+    }
 }
 
 /// Off, aiq builds as it always did; turning the trial off stops new
