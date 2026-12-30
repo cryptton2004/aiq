@@ -143,4 +143,5 @@ pub const FEATURES: &[&str] = &[
     "gate-expires",
     "review-per-submission",
     "merged-result-diff",
+    "handoff-proof",
 ];

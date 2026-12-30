@@ -734,7 +734,11 @@ commit (or with only clean merges of main on top); no ait blocker. Then:
    from where it left main; a deleted file does not count; no spaces in
    the path), `check:<name>` (the project's check `check.<name>` passes on
    the committed tip; aiq runs it at submit) or `review:` (optionally
-   `review:<words>`: the blind reviewer checks it). A criterion may cite a
+   `review:<words>`: the blind reviewer checks it). A `review:` proof that
+   names `handoff` or `note <n>` shows the reviewer that text (up to 8,000
+   characters, a cut is marked) as the builder's own claim, to check
+   against the change; `handoff` is the last one before the submission, and
+   one the issue does not have is refused at submit. A criterion may cite a
    check beside a test too. Such an issue always gets its review, even when labelled
    `risk-low`, and its review brief lists those criteria under "Proved by
    your review". If a `review:` or `file:` proof changes after the review
@@ -2018,7 +2022,8 @@ issue is in review is reviewed by a headless worker:
   says the diff may show work main already has.
 - **Blind by construction.** aiq writes the brief from the goal and parent,
   the outcome, the criteria with their evidence keys, the base commit, the
-  diff and the cited tests. No note or handoff of the builder's is in it.
+  diff and the cited tests. No note or handoff of the builder's is in it,
+  except one a `review:` proof names.
   The diff is shown file by file, whole files only, while it fits in
   `review_diff_lines`; a file is never cut in the middle. Every changed
   file that does not fit is listed under "Files not shown above", followed
@@ -2162,7 +2167,7 @@ issue is in review is reviewed by a headless worker:
   issue": every `answer:` or `owner:` note the owner wrote (not one an aiq
   session wrote, such as a planning job's answer, and not `owner: gate
   again`), each after the `question:` it answers, as part of the outcome.
-  Builder notes and handoffs stay out.
+  Builder notes and handoffs stay out, unless a `review:` proof names one.
 - **Files left unread are supplied.** When a review's verdict leaves
   listed files unread, the review runs again, uncharged, with those files'
   diff shown whole in its brief (beyond `review_diff_lines`, which still
@@ -3058,6 +3063,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/meter/limits.rs` | the two token limits of a build: stuck, and the fixed ceiling |
 | `src/stuck.rs` | telling a stuck build so once, in its own session |
 | `src/submission.rs` | which submission each review judged, dropping older ones, and checking a queued merge again |
+| `src/claimed.rs` | a handoff or note that a `review:` proof names, shown to the reviewer as a claim |
 | `src/own.rs` | what a branch itself changes on main, also after it merged main and a sibling |
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
 | `src/brief.rs` | the brief a build worker reads |

@@ -296,8 +296,12 @@ pub fn authority(
     }))
 }
 
+/// The criteria of `show` (read with its notes), each with the handoffs
+/// and notes its proof names (`crate::claimed`).
 pub fn criteria(show: &Value) -> Vec<Value> {
-    show["criteria"].as_array().cloned().unwrap_or_default()
+    let mut all = show["criteria"].as_array().cloned().unwrap_or_default();
+    crate::claimed::attach(show, &mut all);
+    all
 }
 
 /// `commit:` keys that are not in `tip`, as `(criterion, text)`.

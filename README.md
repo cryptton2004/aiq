@@ -139,7 +139,8 @@ gate, workers, and a smoke test.
    without it, a cited test that no gate ever passed and whose name your
    code never writes goes back at submit. Work no test can prove (a document, a setting, a check
    that already holds) is proven by `file:<path>`, a file the change
-   writes, or `review:`, which the blind reviewer checks; such an issue
+   writes, or `review:`, which the blind reviewer checks (`review: handoff` shows
+   it the builder's last handoff as a claim to check); such an issue
    always gets its review. A rule a script can check ("no label is left in
    these folders") is better cited as `check:<name>`, a check you name in
    the config: aiq runs it when the builder stops and sends a red one

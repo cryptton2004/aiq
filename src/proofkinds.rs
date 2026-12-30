@@ -6,7 +6,7 @@
 //! - `file:<path>`: the task's own change adds or edits that path (no
 //!   spaces in the path: evidence is split at spaces);
 //! - `review:` (optionally `review:<words>`): the blind reviewer checks the
-//!   criterion against the diff;
+//!   criterion against the diff (and a handoff it names, `crate::claimed`);
 //! - `check:<name>`: the project's check `check.<name>` passes on the
 //!   change (`crate::checks`).
 //!
@@ -33,6 +33,9 @@ pub const RULES: &str = "\n## What proof aiq accepts\n\n\
     - `file:<path>` (a file the change adds or edits), `review:` (what only reading the change \
     can show), `check:<name>` (a project check) or `commit:<sha>`: only where no test can prove \
     the criterion.\n\
+    - A list of results goes in a file the change adds (`file:<path>`). The reviewer never sees \
+    your notes or handoffs, except one its proof names: `review: handoff` (your last one) or \
+    `review: note <n>`, only for what cannot be a file.\n\
     - A criterion that cited a test that did not hold keeps a test: aiq refuses a commit, file, \
     review or check in its place.\n";
 
@@ -193,9 +196,13 @@ pub fn reviewed(criteria: &[Value]) -> Vec<(String, String, String)> {
 }
 
 fn print(criteria: &[Value]) -> String {
+    let claimed = |n: &str| {
+        let c = criteria.iter().find(|c| format!("{}", c["n"]) == n);
+        c.map(crate::claimed::print).unwrap_or_default()
+    };
     reviewed(criteria)
         .iter()
-        .map(|(n, _, e)| format!("{n}={}", e.trim()))
+        .map(|(n, _, e)| format!("{n}={}{}", e.trim(), claimed(n)))
         .collect::<Vec<_>>()
         .join("\n")
 }

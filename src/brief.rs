@@ -368,6 +368,7 @@ pub fn review(
         for (n, text, ev) in &by_review {
             t.push_str(&format!("{n}. {text} (proof: {ev})\n"));
         }
+        t.push_str(&crate::claimed::section(&crit));
     }
     crate::proofkinds::remember(repo, id, &crit)?;
     let rules = crate::lenses::rules(repo, cfg, tip)?;

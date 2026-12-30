@@ -12,6 +12,7 @@ mod batch;
 mod broken;
 mod broken_merge;
 mod capacity;
+mod claimed;
 mod codex;
 mod comment_round;
 mod commit_floor;

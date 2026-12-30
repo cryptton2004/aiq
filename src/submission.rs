@@ -351,7 +351,12 @@ pub fn gone(repo: &Repo, cfg: &Config, sha: &str) -> Result<Option<String>> {
         for m in &members {
             let id = m["issue"].as_str().unwrap_or("");
             match crate::integrate::authority(&ait, repo, cfg, id)? {
-                Ok(a) if m["for"] == key(&a.sub).as_str() && m["tip"] == a.tip.as_str() => {}
+                Ok(a) if m["for"] == key(&a.sub).as_str() && m["tip"] == a.tip.as_str() => {
+                    let crit = crate::integrate::criteria(&a.show);
+                    if let Some(why) = crate::proofkinds::changed_since_review(repo, id, &crit)? {
+                        return Ok(Some(format!("{id} changed after its gate: {why}")));
+                    }
+                }
                 Ok(_) => return Ok(Some(format!("{id} was submitted again after its gate"))),
                 Err(why) => return Ok(Some(format!("{id} changed after its gate: {why}"))),
             }

@@ -133,6 +133,7 @@ listed:
 | `one-engine` | nothing starts in a checkout while a command of a lost aiq still runs there: it is stopped, or waited for (`Leftover process` on Waits on me) |
 | `gate-expires` | a gate's result counts only while its commands, and the outside files they name, are the same; key `gate_fingerprint` for what they do not name |
 | `review-per-submission` | a review counts only for the submission it was added for; older unfinished ones are dropped, and a queued merge is checked again before main moves |
+| `handoff-proof` | a `review:` proof may name `handoff` or `note <n>`; the reviewer then reads that text as the builder's claim |
 | `merged-result-diff` | a protected change is what landing the branch would change on main, and a reviewer reads only the branch's own work, also after it merged a sibling and main |
 | `worker-env-drop` | key `worker_env_drop`: variables engines, gates and checks do not inherit; a job's data keeps it in `cpu.drop` |
 
@@ -332,7 +333,10 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: a branch is compared with what landing it
+- **2026-12-30, api 1 (latest)**: a `review:` proof may name `handoff` or
+  `note <n>` (feature `handoff-proof`): the reviewer reads that text, and
+  `aiq submit` refuses a proof that names one the issue does not have.
+- **2026-12-30, api 1**: a branch is compared with what landing it
   would change (feature `merged-result-diff`), so work main already has is
   never counted as the branch's. A review job's data has `base_unsure`.
   aiq keeps refs under `refs/aiq/base/` while such an issue is open.

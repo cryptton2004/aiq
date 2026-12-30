@@ -28,6 +28,7 @@ mod broken;
 mod canary;
 mod chart;
 mod checks;
+mod claimed;
 mod claims;
 mod client;
 mod codex_log;

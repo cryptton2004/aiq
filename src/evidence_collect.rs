@@ -125,7 +125,7 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, r: Row) -> Result<(Value, bool)> {
     // nothing and refuses nothing: its keys were found against an
     // older commit.
     let tip = d["tip"].as_str().unwrap_or("");
-    let before = ait.fresh(&["show", &id])?;
+    let before = ait.fresh(&["show", &id, "--notes", "1000"])?;
     if !tip.is_empty() && integrate::submitted(repo, &before)?.is_none_or(|s| s.sha != tip) {
         end(job, End::Stale)?;
         events::append(
@@ -277,7 +277,7 @@ fn one(ait: &Ait, repo: &Repo, cfg: &Config, r: Row) -> Result<(Value, bool)> {
     // aiq's own re-point of the commit the review read keeps the
     // review, when it only took criteria off review proof (onto a test
     // the gate checks): it voided a review once (2026-12-13).
-    let after = integrate::criteria(&ait.fresh(&["show", &id])?);
+    let after = integrate::criteria(&ait.fresh(&["show", &id, "--notes", "1000"])?);
     let kept =
         !tip.is_empty() && crate::proofkinds::keep_narrowed(repo, &id, &before, &lines, &after)?;
     end(job, End::Ok)?;

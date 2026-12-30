@@ -452,17 +452,18 @@ pub fn budget_handoff(
         .map(|r| !r.out().trim().is_empty())
         .unwrap_or(false);
     me.call(&[
-            "handoff",
-            id,
-            &format!(
-                "aiq stopped this build at its token budget ({b}). {branch} at {tip}; main at {main}.{}",
-                if dirty {
-                    " Uncommitted changes are in the task folder."
-                } else {
-                    ""
-                }
-            ),
-        ])?;
+        "handoff",
+        id,
+        &format!(
+            "{} ({b}). {branch} at {tip}; main at {main}.{}",
+            crate::claimed::AIQS_OWN,
+            if dirty {
+                " Uncommitted changes are in the task folder."
+            } else {
+                ""
+            }
+        ),
+    ])?;
     Ok(())
 }
 
@@ -509,8 +510,9 @@ pub fn submit_checks(
     if git::is_ancestor(&repo.root, &tip, &repo.main_ref(cfg))? {
         return Ok(Err(format!("it exited without a commit on {branch}")));
     }
-    let crit = show["criteria"].as_array().cloned().unwrap_or_default();
-    if let Some(why) = proof::criteria_refusal(&crit) {
+    let crit = crate::integrate::criteria(show);
+    let why = proof::criteria_refusal(&crit).or_else(|| crate::claimed::refusal(id, &crit));
+    if let Some(why) = why {
         return Ok(Err(format!(
             "it stopped before its criteria were proven: {why}"
         )));

@@ -600,7 +600,9 @@ Issues and their proof:
 - **Keep an issue's change under `review_diff_lines`,** so the reviewer gets
   all of it in the brief.
 - **Cite proof the reviewer can open:** a test, a `check:` or a committed
-  file. A reviewer cannot read notes or handoffs.
+  file. The reviewer never sees notes or handoffs, except one the proof
+  names (`review: handoff` or `review: note <n>`). Keep that for what cannot
+  be a file: a list of results is better as a `file:`.
 - **Use a `check:` for "none are left in this folder".** A script answers
   that once; a reviewer has to search again every round.
 - **Name the hard case in the criterion.** For "ignores X" or "returns
