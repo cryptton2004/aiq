@@ -1810,7 +1810,7 @@ fn a_review_that_sends_work_back_reaches_the_builder() {
         t.dir.join("engine.ctl"),
         "build write a.txt alpha-inline\nbuild write b.txt beta-unshown\n\
          build write deps.lock gamma-skipped\nbuild commit\nbuild check test:Read.Works\n\
-         verify tool Bash git status\non 2 verify tool Bash git diff HEAD~1 -- b.txt\n\
+         verify tool Bash git status\non 2 verify tool Bash git diff --stat --patch HEAD~1 -- b.txt\n\
          verify verdict pass\n",
     )
     .unwrap();

@@ -2029,8 +2029,8 @@ issue is in review is reviewed by a headless worker:
 - **Every listed file is read before a pass.** aiq checks what the
   reviewer's commands printed, in its engine log: a file counts as read
   when a successful tool result holds its `diff --git` header with its
-  change after it (so a folder, glob or variable path counts, but not
-  `--stat` or `--name-only`, a header with nothing after it, or the last
+  change after it (so a folder, glob or variable path counts, also beside a
+  `--stat` in one command, but not a `--stat` or `--name-only` alone, a header with nothing after it, or the last
   file of an output the engine cut short), or when the session read the
   file itself from its start. A pass given without reading one of the
   listed files is not usable (the reason names them), so the review starts

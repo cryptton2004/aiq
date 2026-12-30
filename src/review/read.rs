@@ -190,11 +190,11 @@ fn has(seen: &[String], f: &str) -> bool {
     seen.iter().any(|p| p == f || p.ends_with(&format!("/{f}")))
 }
 
-/// A command that prints a diff (not a summary of one).
+/// A command that may print a diff. One that also asks for a summary counts:
+/// only a diff has the headers its output is searched for.
 fn diff_command(command: &str) -> bool {
     let cmd = command.to_lowercase();
-    let git = cmd.contains("git diff") || cmd.contains("git show") || cmd.contains("git log -p");
-    git && !summary(&cmd)
+    cmd.contains("git diff") || cmd.contains("git show") || cmd.contains("git log -p")
 }
 
 fn summary(cmd: &str) -> bool {
@@ -379,7 +379,7 @@ mod tests {
                 "command",
                 "git diff --stat $B $T -- src/w/a.rs",
             ),
-            result("t2", out, false),
+            result("t2", " src/w/a.rs | 2 +-\n 1 file changed", false),
             call(
                 "t3",
                 "Bash",
@@ -389,6 +389,18 @@ mod tests {
             result("t3", out, false),
         ];
         assert_eq!(gone(&log, unshown.clone()).len(), 4);
+        // A summary and the diff asked for in one command: the diff counts.
+        let both = format!(" src/w/a.rs | 2 +-\n 1 file changed\n{out}");
+        let log = [
+            call(
+                "t1",
+                "Bash",
+                "command",
+                "git diff --stat $B $T; git diff $B $T -- src/w docs",
+            ),
+            result("t1", &both, false),
+        ];
+        assert!(gone(&log, unshown.clone()).is_empty());
         // A header with nothing after it, or the last one of a cut output,
         // proves nothing.
         let cut = "diff --git a/src/w/a.rs b/src/w/a.rs\n+a\n\
