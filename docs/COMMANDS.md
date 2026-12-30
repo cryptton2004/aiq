@@ -2512,12 +2512,12 @@ them. A page you open again shows its last answer at once, with a
   usage the engine last reported (each window, 5-hour and weekly, with
   the share left, the reset's day and time and a countdown such as
   `in 49 h 12 min`), goal measures over the last 7 days (30 with the
-  30-day range) and the same length of time just before ("was"): first
+  30-day range, everything with "All time") and the same length of time just before ("was", not for all time): first
   build to main (median and slowest 10%), your answers per 10 publishes,
   new tokens per publish against 30% under the `baseline` week, money per
   publish, escape, redo and reviewer reject rates, and idle slots with
   work ready as a share of the scheduled slot-hours; lanes (running jobs, then queued ready issues,
-  dimmed), charts over 24 h, 7 days or 30 days (builders, waiting for you,
+  dimmed), charts over 24 h, 7 days, 30 days or all time (builders, waiting for you,
   shipped, breaker open, paused) with the owner's markers and automatic
   ones (setting changes, delegations, breaker), the last 24 h (with what
   was spent and the cost per publish), DORA and the
@@ -2531,10 +2531,15 @@ them. A page you open again shows its last answer at once, with a
   value. Hovering a bucket shows the time it covers and its value; a tap
   or click writes the same under the chart's name, and "values" lists
   them all. A bucket with no reading is a gap, not zero. The Gate and Cost
-  charts are per hour for windows of two days or less, else per UTC day;
-  Machines shows the highest reading per 15 minutes (24 h), hour (7 days)
-  or six hours (30 days); the Bridge keeps its own buckets. A chart with
-  only one or two buckets lists the values instead of drawing a step.
+  charts are per hour for windows of two days or less, per UTC day up to
+  120 days, else per week from Monday; Machines shows the highest reading
+  per 15 minutes (24 h), hour (7 days), six hours (up to 42 days), day (up
+  to 170) or week; the Bridge keeps its own buckets. **All time** starts at
+  the project's first event (Machines: the PC's first sample) and the page
+  says that date; aiq deletes none of these records. A page whose answer
+  took long is refreshed by itself after ten times as long, five minutes at
+  most. A chart with only one or two buckets lists the values instead of
+  drawing a step.
 - **Waits on me**: blocked issues that wake the owner (one blocked by red
   gates also offers **Gate it again**, `aiq regate`), holds on a protected
   path, held publishes, open questions on ready issues, agent ideas not yet
@@ -2632,7 +2637,7 @@ them. A page you open again shows its last answer at once, with a
   re-route by it), Cost (tokens, new tokens and cache reads, money and money per publish,
   tokens per day in UTC days, costliest jobs, costliest issues
   with their reviews and gate minutes charged to them, prices) and DORA
-  (7 and 30 days, graded Elite to Low; a change failure is a publish
+  (7 and 30 days, and all time when picked, graded Elite to Low; a change failure is a publish
   followed by main red, or a `Revert ...` commit on main). Builders lists
   the builds running now, each with Stop. Ship shows the publish queue with
   a state chip and an X that takes a commit out of the queue (it stays in
@@ -2665,7 +2670,7 @@ them. A page you open again shows its last answer at once, with a
 `GET /api/projects`, `GET /api/machines`, `POST /api/machines/migrate`, `GET /api/<project>/{bridge,waits,work,settings,measures}`,
 `GET /api/*/bridge` (every project), `GET /api/<project>/page/<name>`
 (`builders`, `time` (shows Builders), `ship`, `gate`, `machines`, `agents`,
-`cost`, `dora`), each taking `?range=24h|7d|30d`,
+`cost`, `dora`), each taking `?range=24h|7d|30d|all`,
 `GET /api/<project>/job/<n>`, `GET /api/version`, `GET /api/update/latest`,
 `POST /api/update` (`{}` for the latest release, `{"rollback": true}`),
 `POST /api/update/upload` (the file as the body, up to 128 MB), `POST /api/<project>/action` with `{"do": ...}`:
@@ -2790,21 +2795,29 @@ and nothing here changes a verdict or who is charged.
 - The `gate` event keeps `steps` (in the order they finished: `name`,
   `start` and `seconds` in seconds, `ok`, `after`: the step that had ended
   last when it started), `steps_open` (started, never ended: cut short),
-  `steps_exact` (every printed time matches when its lines arrived, within
-  3 seconds or 5%) and `gate_seconds` (the gate command alone, without a
-  rerun or holdout).
+  `steps_placed` (where the starts come from: `measured`, when every line
+  arrived within 3 seconds or 3% of the gate's time of what the step
+  printed; else `order`, each step from the end of the one it came after;
+  `none` when a step is named twice, over 60 steps are named, or a step
+  prints no time), `steps_exact` (true when `measured`) and `gate_seconds`
+  (the gate command alone, without a rerun or holdout).
 - **One gate run** on the Gate page shows any of the last 20 runs with
   steps, as a flow and as a timeline, with the last step to finish and what
   ended before it marked. An arrow means "started after that one ended":
-  it needed it, or waited for a free slot. Times that are not exact are
-  listed, not drawn, and a run with a step cut short has no last step.
+  it needed it, or waited for a free slot. Every run is
+  drawn, unless its steps are placed `none`: those are listed. A run placed
+  by `order` says so. A run with a step cut short has no last step.
+- Gates of the last 14 days from before aiq timed steps are read once from
+  their `gate.log`, placed by `order`, and kept; no new log is
+  begun after 2 seconds of a page load or `aiq stats`. Gates with a rerun,
+  and gates whose log is gone, stay without steps.
 - **Which step got slower** compares each step's median in the last 5 gates
   with the 7 days before them (at least 7 gates). It is marked slower at 2
   minutes and 25% more, when it also grew 25% more than the other steps did
   (a busy PC slows them all). The last 5 gates are the same ones for every
   step, and a step needs a time in at least 3 of them. `first` is the first gate at the new level:
   where it was first seen, not who caused it. Only green gates of every
-  test, with exact times, no step cut short, no rerun, and on the PC of the
+  test, with steps not placed `none`, no step cut short, no rerun, and on the PC of the
   newest such gate, are compared.
 - **What the gate cost per day** adds the minutes gates waited for memory to
   their passed and red minutes, per issue landed.
@@ -3220,6 +3233,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/views_gate.rs` | the Gate page |
 | `src/gate_times.rs` | gate time per day, ship, issue and test |
 | `src/gate_steps.rs` | timing a gate's steps from its output while it runs |
+| `src/gate_past.rs` | the steps of gates from before aiq timed them, read once from their logs |
 | `src/gate_trend.rs` | the runs the Gate page draws, and which step got slower |
 | `src/views_waits.rs` | Waits on me: the owner's decisions |
 | `src/limits.rs` | usage and rate limits: spotting them, pausing and holding workers |

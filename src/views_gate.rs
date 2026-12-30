@@ -129,11 +129,7 @@ pub fn page(repo: &Repo, cfg: &Config, from: i64, now: i64) -> Result<Page> {
     // per landed issue (a gap, not zero).
     let chart = list("chart");
     let step = r["chart_step_ms"].as_i64().unwrap_or(crate::measures::DAY);
-    let per = if step < crate::measures::DAY {
-        "hour"
-    } else {
-        "day (UTC)"
-    };
+    let per = crate::chart::per(step);
     let bars = |k: &str| -> Vec<Value> {
         chart
             .iter()

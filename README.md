@@ -28,7 +28,7 @@ work in between, and keeps your own checkout usable while it does.
 | A worker that needs another change first | It asks a person to tell it when that merged | It leaves a `wait:` note naming the issue. aiq parks it, holding no claim, and resumes the same session once that issue has landed on main (git decides, not the tracker). A blocked issue whose reason says `wake: <ID> done` is woken on the first pass after `<ID>` lands |
 | Main itself is red | Blame lands on the next PR | aiq files a P0 bug, builds it first, and charges nobody. A push to main from outside aiq is checked before the first branch that turns red on it is charged. A gate that skipped a test proves nothing about it |
 | A crash or reboot | The run is lost | Gate results are kept by tree, and expire when the gate itself changes. The queue lives in git. The next tick finishes what was left |
-| Is it worth it? | No numbers | Lead time, redo rate, cost per publish, idle slots, DORA, over 24 h, 7 or 30 days |
+| Is it worth it? | No numbers | Lead time, redo rate, cost per publish, idle slots, DORA, over 24 h, 7 or 30 days, or all time |
 
 ## Features
 

@@ -115,3 +115,88 @@ fn the_dashboard_answers_only_under_this_pcs_own_name() {
     );
     assert_eq!(code, 200);
 }
+
+/// "All time" covers the whole record on every page with a range: from the
+/// project's first event, in buckets that stay few, with the start said.
+#[test]
+fn all_time_starts_at_the_projects_first_event() {
+    let t = T::tenant("alltime");
+    let root = t.repo.to_string_lossy().to_string();
+    assert_eq!(t.aiq(&["project", "add", &root, "--name", "demo"]).code, 0);
+    let day = 86_400_000i64;
+    let first = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+        - 400 * day;
+    let db = rusqlite::Connection::open(t.dir.join("aiqhome").join("aiq.db")).unwrap();
+    for (at, seconds) in [(first, 60), (first + 200 * day, 120)] {
+        db.execute(
+            "INSERT INTO events(at_ms, project, kind, to_state, data)
+             VALUES (?1, 'demo', 'gate', 'green', ?2)",
+            rusqlite::params![at, format!("{{\"seconds\": {seconds}, \"members\": []}}")],
+        )
+        .unwrap();
+    }
+    let s = t.serve();
+    // The PC has older samples than the project has events.
+    db.execute(
+        "INSERT INTO samples(at_ms, project, data) VALUES (?1, '*', '{\"cpu\": 5}')",
+        [first - 30 * day],
+    )
+    .unwrap();
+    let near = |v: &serde_json::Value| v.as_i64() == Some(first);
+    let m = s.json("/api/demo/page/machines?range=all");
+    assert_eq!(m["from_ms"], first - 30 * day, "{}", m["from_ms"]);
+    assert_eq!(m["series"]["from_ms"], m["from_ms"]);
+    let pages = ["builders", "ship", "gate", "agents", "cost", "dora"];
+    for page in pages {
+        let p = s.json(&format!("/api/demo/page/{page}?range=all"));
+        assert_eq!(p["range"], "all", "{page}");
+        assert!(near(&p["from_ms"]), "{page}: {}", p["from_ms"]);
+    }
+    let g = s.json("/api/demo/page/gate?range=all");
+    assert!(
+        g["cards"][0]["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("2 run(s)"),
+        "{g}"
+    );
+    let g = &g["series"];
+    let n = g["edges_ms"].as_array().unwrap().len();
+    assert!((57..=60).contains(&n), "weeks: {n}");
+    let g30 = s.json("/api/demo/page/gate?range=30d");
+    assert!(
+        g30["cards"][0]["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("0 run(s)"),
+        "{g30}"
+    );
+    let b = s.json("/api/demo/bridge_core?range=all");
+    assert!(near(&b["charts"]["from_ms"]), "{}", b["charts"]["from_ms"]);
+    let d = s.json("/api/demo/page/dora?range=all");
+    let rows = d["tables"][0]["rows"].as_array().unwrap();
+    assert_eq!(rows[2][0], "All time", "{d}");
+
+    // A project two hours old is not given a day it did not have, and one
+    // with no record at all still answers.
+    let ago = first + 400 * day - 2 * 3_600_000;
+    db.execute("DELETE FROM events WHERE project = 'demo'", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO events(at_ms, project, kind, to_state, data)
+         VALUES (?1, 'demo', 'gate', 'green', '{}')",
+        [ago],
+    )
+    .unwrap();
+    let b = s.json("/api/demo/bridge_core?range=all");
+    assert_eq!(b["charts"]["from_ms"], ago);
+    db.execute("DELETE FROM events WHERE project = 'demo'", [])
+        .unwrap();
+    for page in ["builders", "gate", "cost", "dora"] {
+        let p = s.json(&format!("/api/demo/page/{page}?range=all"));
+        assert!(p["from_ms"].as_i64() > Some(ago), "{page}: {p}");
+    }
+}

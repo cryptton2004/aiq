@@ -129,20 +129,20 @@ function pills() {
 }
 function ranges() {
   return '<div role="group" aria-label="Range" style="display:flex;gap:6px">' +
-    [["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"]].map(([k, l]) => `<button class="pill${range === k ? " on" : ""}" data-range="${k}">${l}</button>`).join("") + "</div>";
+    [["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All time"]].map(([k, l]) => `<button class="pill${range === k ? " on" : ""}" data-range="${k}">${l}</button>`).join("") + (range === "all" && since ? `<span class="sub" style="align-self:center">since ${esc(dayOf(since))}</span>` : "") + "</div>";
 }
-let range = "24h";
+let range = "24h", since = 0;
 function view() { return (location.hash.slice(1) || "bridge").split("/")[0]; }
 function sub() { return location.hash.split("/")[1] || ""; }
 
 const spin = t => `<div class="loading"><span class="spin" aria-hidden="true"></span>${esc(t || "Loading")}</div>`;
 // Each view's last answer, per project: shown at once when you come back,
 // then refreshed. `seq` drops answers for a view you have since left.
-let seq = 0, inflight = false;
+let seq = 0, inflight = false, began = 0, idleUntil = 0;
 function key(v) { return project + "|" + v + "|" + (v === "page" ? sub() : "") + "|" + range; }
 function badge(n) { const b = $("#nwait"); if (n == null) return; b.textContent = n; b.hidden = !n; }
 function paint(v, d) {
-  const main = $("#main"), y = scrollY;
+  const main = $("#main"), y = scrollY; since = d.from_ms || (d.charts || {}).from_ms || 0;
   main.innerHTML = v === "bridge" && d.all ? bridgeAll(d) : ({bridge, waits, work, settings, page, measures})[v](d);
   const sb = $("#job .steps"); if (sb && !fullJob) sb.scrollTop = sb.scrollHeight;
   scrollTo(0, y);
@@ -156,7 +156,7 @@ async function render() {
   if (had) { if (!$("#main").dataset.k || $("#main").dataset.k !== k) paint(v, had); busyMark(true); }
   else $("#main").innerHTML = `<header><h1>${esc(v === "page" ? sub() : v)}</h1>${pills()}</header><div class="panel">${spin("Loading " + (v === "page" ? sub() : v))}</div>`;
   $("#main").dataset.k = k;
-  inflight = true;
+  inflight = true; began = performance.now();
   const base = "/api/" + encodeURIComponent(project) + "/";
   try {
     if (v === "bridge") await loadMachines();
@@ -187,7 +187,7 @@ async function render() {
     if (cache[k]) toast("Could not refresh: " + e.message, true);
     else $("#main").innerHTML = `<header><h1>${esc(v)}</h1>${pills()}</header><div class="panel err">Could not load: ${esc(e.message)}</div>`;
   } finally {
-    if (my === seq) { inflight = false; busyMark(false); }
+    if (my === seq) { inflight = false; idleUntil = performance.now() + Math.min(3e5, 10 * (performance.now() - began)); busyMark(false); }
   }
   if (my === seq && v !== "bridge" && v !== "waits" && project !== "*") get("/api/" + encodeURIComponent(project) + "/waits").then(w => badge(w.items.length)).catch(() => {});
 }
@@ -263,10 +263,10 @@ ${changedLine(d)}
 ${tiles(d)}
 ${machinesPanel()}
 ${linkPanel(d)}
-<section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures</h2><span class="sub">last ${d.measures_days} days against the ${d.measures_days} days before ("was"); targets from the goal page</span></div>
+<section class="panel" aria-label="Goal measures"><div class="ph"><h2>Goal measures</h2><span class="sub">${d.range === "all" ? "all time" : `last ${d.measures_days} days against the ${d.measures_days} days before ("was")`}; targets from the goal page</span></div>
 <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(178px,1fr))">${d.measures.map(m => `<div class="card"><div class="sub">${esc(m.name)}</div>
 <div style="font-size:19px;font-weight:700;margin:6px 0 2px">${esc(m.now)}</div><div class="sub">target ${esc(m.target)}</div>
-<div style="margin-top:8px;font-size:12px;font-weight:600;color:${tone(m.tone)}">${esc(m.status)}</div><div class="sub" style="font-size:11px;margin-top:2px">was ${esc(m.was)}</div></div>`).join("")}</div>
+<div style="margin-top:8px;font-size:12px;font-weight:600;color:${tone(m.tone)}">${esc(m.status)}</div>${d.range === "all" ? "" : `<div class="sub" style="font-size:11px;margin-top:2px">was ${esc(m.was)}</div>`}</div>`).join("")}</div>
 ${d.owner_touches ? `<p class="sub" style="margin:10px 0 0" aria-label="Your touches by cause">Your touches: ${d.owner_touches.total}${d.owner_touches.per_publish == null ? " (nothing published)" : ` (${d.owner_touches.per_publish} per publish)`}${d.owner_touches.by_cause.map(c => ` · ${esc(c.cause)} ${c.n}`).join("")}. Not measured: ${esc(d.owner_touches.unmeasured)}. Review remarks put to you: ${+d.owner_touches.remarks}${d.owner_touches.remarks_per_100 == null ? "" : ` (${d.owner_touches.remarks_per_100} per 100 publishes)`}.</p>` : ""}</section>
 ${lanesPanel(d)}
 <section id="time" class="panel" aria-label="The factory over time"><div class="ph"><h2>The factory over time</h2>
@@ -586,7 +586,7 @@ window.addEventListener("hashchange", render);
     let saved = null; try { saved = localStorage.getItem("aiq.project"); } catch (_) {}
     project = (projects.find(p => p.name === saved) || projects[0] || {}).name;
     await render();
-    setInterval(() => { if (!document.hidden && !inflight && !editing()) render(); }, 15000);
+    setInterval(() => { if (!document.hidden && !inflight && !editing() && performance.now() > idleUntil) render(); }, 15000);
     // A running job's steps refresh every 4 s; only its card is redrawn.
     setInterval(async () => {
       if (document.hidden || view() !== "work" || !picked || !picked.stoppable || $("#job [data-armed]")) return;

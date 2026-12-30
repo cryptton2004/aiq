@@ -2,8 +2,7 @@
 //! runs to draw, and which step got slower since when.
 //!
 //! Only runs that can be compared count for the second: green, every test
-//! run (`full`), every step paired with a time that holds, no rerun of
-//! failed tests, and on the PC that ran the newest such gate.
+//! run (`full`), every step paired with a time, no rerun of failed tests, and on the PC that ran the newest such gate.
 
 use crate::error::Result;
 use crate::gate_times::{Gev, gate_events};
@@ -45,18 +44,52 @@ pub fn runs(gates: &[Gev]) -> Vec<Value> {
                 "steps",
                 "steps_open",
                 "steps_exact",
+                "steps_placed",
             ] {
                 v[k] = g.data[k].clone();
+            }
+            if v["steps_placed"].is_null() {
+                v["steps_placed"] = json!(placed(g));
             }
             v
         })
         .collect()
 }
 
+/// How the run's steps were placed. aiq 1.2 kept only `steps_exact`, which
+/// one late line made false. Its starts hold when each step starts no
+/// earlier than the one it came after ended and ends within the gate.
+fn placed(g: &Gev) -> &str {
+    if let Some(p) = g.data["steps_placed"].as_str() {
+        return p;
+    }
+    if g.data["steps_exact"] == true {
+        return "measured";
+    }
+    let wall = g.data["gate_seconds"].as_f64().unwrap_or(0.0);
+    let near = crate::gate_steps::near(wall);
+    let mut ends: BTreeMap<&str, f64> = BTreeMap::new();
+    for s in g.data["steps"].as_array().into_iter().flatten() {
+        let (Some(name), Some(start), Some(took)) = (
+            s["name"].as_str(),
+            s["start"].as_f64(),
+            s["seconds"].as_f64(),
+        ) else {
+            return "none";
+        };
+        let after = s["after"].as_str().and_then(|a| ends.get(a));
+        if start + near < after.copied().unwrap_or(0.0) || start + took > wall + near {
+            return "none";
+        }
+        ends.insert(name, start + took);
+    }
+    "measured"
+}
+
 fn comparable(g: &Gev) -> bool {
     g.state == "green"
         && g.data["scope"] == "full"
-        && g.data["steps_exact"] == true
+        && placed(g) != "none"
         && g.data["steps_open"].as_array().is_some_and(Vec::is_empty)
         && g.data["rerun"].is_null()
 }
@@ -175,7 +208,7 @@ pub fn trend(gates: &[Gev]) -> Value {
                 .map(|s| json!([s.run.at, s.seconds, s.run.data["members"]])).collect::<Vec<_>>()})
         })
         .collect();
-    json!({"runs": all.len(), "machine": machine, "steps": steps, "lines": lines})
+    json!({"runs": all.len(), "need": NOW + BEFORE, "machine": machine, "steps": steps, "lines": lines})
 }
 
 /// The gate time `days` (crate::gate_times) with the minutes each day's
@@ -203,7 +236,9 @@ pub fn with_waits(days: &[Value], gates: &[Gev]) -> Vec<Value> {
 /// The steps' trend of `project` as of `now`, for `aiq stats`: the same
 /// whatever window the numbers beside it cover.
 pub fn of(project: &str, now: i64) -> Result<Value> {
-    let mut t = trend(&gate_events(project, now - 14 * DAY)?);
+    let mut gates = gate_events(project, now - 14 * DAY)?;
+    crate::gate_past::fill(project, &mut gates, now - 14 * DAY);
+    let mut t = trend(&gates);
     if let Some(o) = t.as_object_mut() {
         o.remove("lines");
     }
@@ -212,7 +247,8 @@ pub fn of(project: &str, now: i64) -> Result<Value> {
 
 /// What the Gate page draws beside its cards and tables.
 pub fn view(project: &str, from: i64, now: i64, budget_minutes: u64) -> Result<Value> {
-    let gates = gate_events(project, (now - 14 * DAY).min(from))?;
+    let mut gates = gate_events(project, (now - 14 * DAY).min(from))?;
+    crate::gate_past::fill(project, &mut gates, now - 14 * DAY);
     let days: Vec<Gev> = gates.iter().filter(|g| g.at >= from).cloned().collect();
     let pubs = crate::gate_times::publishes(project, from)?;
     Ok(json!({
@@ -321,7 +357,7 @@ mod tests {
             with(&|g| g.state = "red".into()),
             with(&|g| g.state = "cached".into()),
             with(&|g| g.data["scope"] = json!("affected")),
-            with(&|g| g.data["steps_exact"] = json!(false)),
+            with(&|g| g.data["steps_placed"] = json!("none")),
             with(&|g| g.data["steps_open"] = json!([{"name": "Browser"}])),
             with(&|g| g.data["rerun"] = json!({"result": "green"})),
             with(&|g| g.data["machine"] = json!("laptop")),
@@ -332,6 +368,20 @@ mod tests {
         assert_eq!(row(&t, "Unit")["now"], 100.0);
         assert_eq!(trend(&[])["runs"], 0);
         assert_eq!(runs(&g).len(), 7, "a cached gate ran no steps");
+    }
+
+    #[test]
+    fn an_old_event_is_drawn_only_when_its_times_agree() {
+        let old = |start: f64, took: f64| {
+            let mut g = gate(1, &[]);
+            g.data = json!({"steps_exact": false, "gate_seconds": 300, "steps": [
+                {"name": "A", "start": 0.0, "seconds": 120.0, "after": null},
+                {"name": "B", "start": start, "seconds": took, "after": "A"}]});
+            placed(&g).to_string()
+        };
+        assert_eq!(old(135.0, 160.0), "measured");
+        assert_eq!(old(30.0, 60.0), "none", "it starts before A ended");
+        assert_eq!(old(150.0, 200.0), "none", "it ends after the gate");
     }
 
     #[test]

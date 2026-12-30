@@ -263,7 +263,7 @@ runs on its own thread. Answers are JSON. An error answers
 | Path | Answer |
 |---|---|
 | `/api/projects` | `{"projects": [{"name", "path"}]}` |
-| `/api/<p>/bridge?range=24h\|7d\|30d` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers": [{"name", "at_ms", "until_ms", "auto", "kind": "owner"\|"setting"\|"delegate"\|"breaker"}], ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
+| `/api/<p>/bridge?range=24h\|7d\|30d\|all` | the whole Bridge: `{"project", "tiles": [{"label", "value", "note", "tone"}], "links": [{"project", "state": "in sync"\|"mismatch"\|"unreachable", "version", "latency_ms", "last_ok", "mismatches"}], "lanes", "charts": {"markers": [{"name", "at_ms", "until_ms", "auto", "kind": "owner"\|"setting"\|"delegate"\|"breaker"}], ...}, "measures", "last24", "dora", "log", "stalled", "waits"}` |
 | `/api/<p>/bridge_core` | the part from aiq.db and git: the same fields, with the tiles that need ait marked `"loading": true` and `links` empty |
 | `/api/<p>/bridge_ait` | the part that asks ait: `{"tiles" (Needs you, Gate), "queued", "links", "stalled", "idle", "waits", "delegated", "wip_warning"}`; `queued` lists your delegations first (`kind: "delegated"`), then ait's queue (`kind: "queued"`); `wip_warning` is text while `workers` is above ait's `wip.in_progress`, else null |
 | `/api/*/bridge` | `{"all": [one Bridge per project], "range"}` |
@@ -336,7 +336,20 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-30, api 1 (latest)**: fixes, no new fields. `gate_steps` leaves
+- **2026-12-30, api 1 (latest)**: `range=all` on the Bridge and every
+  `page/<name>` covers everything since the project's first event
+  (additive). A page answers with `from_ms`, its window's start (Machines:
+  the PC's first sample). With it,
+  `page/dora`'s table has a third row, "All time". A chart's `step_ms` may
+  be a week (its `edges_ms` are Mondays) past 120 days.
+- **2026-12-30, api 1**: a gate's steps are drawn when a line comes
+  late, and past gates have theirs (additive). `gate` events gain
+  `steps_placed` (`measured`, `order`, `none`); `steps_exact` is now true
+  when it is `measured`, which allows 3 seconds or 3% of the gate's time.
+  `page/gate`'s `steps.runs` always has `steps_placed` and holds gates from
+  before steps were timed; `trend` there and `gate_steps` in `aiq stats`
+  gain `need` (gates needed to compare) and count those gates too.
+- **2026-12-30, api 1**: fixes, no new fields. `gate_steps` leaves
   out a step none of the last 5 gates ran. A merge an older aiq queued may
   be `dropped` (`submission-changed`). The advice after a stop says how
   often the build was stopped. A `review:` proof whose handoff or note an

@@ -381,7 +381,7 @@ pub fn respond<S: Write>(h: &Here, s: &mut S, req: &Req, origin_ok: bool) -> boo
     let range = query
         .split('&')
         .find_map(|kv| kv.strip_prefix("range="))
-        .filter(|r| matches!(*r, "24h" | "7d" | "30d"))
+        .filter(|r| matches!(*r, "24h" | "7d" | "30d" | "all"))
         .unwrap_or("24h")
         .to_string();
     // A read uses one aiq.db connection and asks git each thing once.
