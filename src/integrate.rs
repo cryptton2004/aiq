@@ -342,7 +342,8 @@ pub fn bad_commit_keys(
 
 /// The submitted commit of an issue in review, moved to the merge a refine
 /// job made on top of it when aiq recorded one (kv `refined:<ID>` =
-/// `<submitted> <merge>`); a new submission makes the record stale.
+/// `<submitted> <merge> <the submission's note>`, without the note when an
+/// older aiq wrote it); a new submission makes the record stale.
 pub fn submitted(repo: &Repo, show: &Value) -> Result<Option<proof::Submitted>> {
     let Some(mut s) = proof::submitted(show) else {
         return Ok(None);
@@ -350,8 +351,11 @@ pub fn submitted(repo: &Repo, show: &Value) -> Result<Option<proof::Submitted>> 
     let id = show["issue"]["id"].as_str().unwrap_or("");
     let c = crate::db::open()?;
     if let Some(v) = crate::db::kv_get(&c, &repo.project, &format!("refined:{id}"))?
-        && let Some((from, to)) = v.split_once(' ')
-        && from == s.sha
+        && let [from, to, note @ ..] = v.split(' ').collect::<Vec<_>>().as_slice()
+        && *from == s.sha
+        && note
+            .first()
+            .is_none_or(|n| *n == crate::submission::note(&s))
     {
         s.sha = to.to_string();
     }

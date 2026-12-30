@@ -14,7 +14,7 @@ use crate::integrate::submitted;
 use crate::jobs::end::{End, end};
 use crate::proof::Submitted;
 use crate::reconcile::short;
-use crate::{events, queue};
+use crate::{events, git, queue};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
@@ -24,7 +24,12 @@ const WAIT: Duration = Duration::from_secs(20);
 
 /// What names `s`, as records and jobs keep it.
 pub fn key(s: &Submitted) -> String {
-    format!("{}.{}.{}", s.generation, s.note, s.sha)
+    format!("{}.{}", note(s), s.sha)
+}
+
+/// [`key`] without the commit, which a refine job's merge replaces.
+pub fn note(s: &Submitted) -> String {
+    format!("{}.{}", s.generation, s.note)
 }
 
 fn kv(id: &str) -> String {
@@ -121,9 +126,8 @@ fn lock(repo: &Repo) -> Result<queue::Lock> {
 /// the merge without its reviews.
 pub fn refined(repo: &Repo, id: &str, show: &Value, merged: &str, same: bool) -> Result<()> {
     let was = submitted(repo, show)?;
-    let first = crate::proof::submitted(show)
-        .map(|s| s.sha)
-        .unwrap_or_default();
+    let first = crate::proof::submitted(show);
+    let (first, made) = first.map(|s| (note(&s), s.sha)).unwrap_or_default();
     crate::stack::submitted(repo, id, merged)?;
     let c = db::open()?;
     db::write(&c, |c| {
@@ -140,7 +144,7 @@ pub fn refined(repo: &Repo, id: &str, show: &Value, merged: &str, same: bool) ->
             c,
             &repo.project,
             &format!("refined:{id}"),
-            &format!("{first} {merged}"),
+            &format!("{made} {merged} {first}"),
         )
     })
 }
@@ -345,9 +349,13 @@ pub fn gone(repo: &Repo, cfg: &Config, sha: &str) -> Result<Option<String>> {
     let members: Vec<Value> = kept
         .and_then(|v| serde_json::from_str(&v).ok())
         .unwrap_or_default();
-    if members.is_empty() {
-        return Ok(None);
-    }
+    // Queued by an aiq that kept no record: its merges say whose they are,
+    // and the submitted commit must be in them.
+    let named = if members.is_empty() {
+        merged_issues(repo, cfg, sha)?
+    } else {
+        Vec::new()
+    };
     let ait = Ait::new(repo, cfg)?;
     crate::memo::fresh(|| {
         for m in &members {
@@ -363,6 +371,32 @@ pub fn gone(repo: &Repo, cfg: &Config, sha: &str) -> Result<Option<String>> {
                 Err(why) => return Ok(Some(format!("{id} changed after its gate: {why}"))),
             }
         }
+        for id in &named {
+            match crate::integrate::authority(&ait, repo, cfg, id)? {
+                Ok(a) if git::is_ancestor(&repo.root, &a.tip, sha)? => {}
+                Ok(_) => return Ok(Some(format!("{id} was submitted again after its gate"))),
+                Err(why) => return Ok(Some(format!("{id} changed after its gate: {why}"))),
+            }
+        }
         Ok(None)
     })
+}
+
+/// Whether aiq queued `sha` itself, for an entry that may be older than the
+/// mark of an owner's own landing.
+pub fn by_aiq(repo: &Repo, cfg: &Config, sha: &str) -> Result<bool> {
+    let kept = db::kv_get(&*db::open()?, &repo.project, &queued_key(sha))?;
+    Ok(kept.is_some() || !merged_issues(repo, cfg, sha)?.is_empty())
+}
+
+/// The issues whose merges, as aiq makes them, `sha` brings to main.
+fn merged_issues(repo: &Repo, cfg: &Config, sha: &str) -> Result<Vec<String>> {
+    let range = format!("{}..{sha}", repo.main_ref(cfg));
+    let format = "--format=%(trailers:key=Issue-ID,valueonly)";
+    let out = git::ok(
+        &repo.root,
+        &["log", "--first-parent", "--merges", format, &range],
+    )?;
+    let ids = out.lines().map(str::trim).filter(|l| !l.is_empty());
+    Ok(ids.map(str::to_string).collect())
 }

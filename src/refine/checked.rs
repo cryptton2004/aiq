@@ -8,7 +8,7 @@ use crate::config::{Config, Repo};
 use crate::db::{self, Db};
 use crate::error::Result;
 use crate::recheck::prequeue;
-use crate::{events, git, integrate, reconcile};
+use crate::{events, git, integrate, reconcile, submission};
 
 use super::broken;
 use rusqlite::params;
@@ -53,10 +53,16 @@ fn keep(job: i64, key: &str, v: &Value) -> Result<()> {
 pub fn finish(ait: &Ait, repo: &Repo, cfg: &Config, id: &str, job: i64, d: &Value) -> Result<Done> {
     let dir = PathBuf::from(d["dir"].as_str().unwrap_or(""));
     let show = ait.fresh(&["show", id, "--notes", "1000"])?;
-    let now = integrate::submitted(repo, &show)?.map(|s| s.sha);
+    let now = integrate::submitted(repo, &show)?;
+    // The same commit submitted again is another submission. A job started
+    // before that was kept has only the commit to go by.
+    let anew = now
+        .as_ref()
+        .is_some_and(|s| d["sub_note"].is_string() && d["sub_note"] != submission::note(s));
+    let now = now.map(|s| s.sha);
     let known = d["merged"].as_str();
     let same = now.as_deref() == d["sub"].as_str() || (known.is_some() && now.as_deref() == known);
-    if !same || show["issue"]["state"] != "in_review" {
+    if !same || anew || show["issue"]["state"] != "in_review" {
         if known.is_none() {
             let _ = git::run(&dir, &["merge", "--abort"]);
         }
@@ -249,8 +255,14 @@ fn again(job: i64, d: &Value) -> Result<bool> {
     if !lost || d["checked_again"] == true {
         return Ok(false);
     }
-    keep(job, "checked_again", &json!(true))?;
-    keep(job, "precheck", &Value::Null)?;
+    // Both in one write: a crash between them would lose the second run.
+    db::open()?
+        .execute(
+            "UPDATE jobs SET data = json_set(data, '$.checked_again', json('true'),
+             '$.precheck', json('null')) WHERE id = ?1",
+            params![job],
+        )
+        .db()?;
     Ok(true)
 }
 

@@ -207,6 +207,12 @@ fn print(criteria: &[Value]) -> String {
         .join("\n")
 }
 
+fn without_claims(criteria: &[Value]) -> String {
+    let lines = reviewed(criteria).into_iter();
+    let lines = lines.map(|(n, _, e)| format!("{n}={}", e.trim()));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
 fn kv_key(id: &str) -> String {
     format!("review-proof:{id}")
 }
@@ -227,6 +233,15 @@ pub fn changed_since_review(repo: &Repo, id: &str, criteria: &[Value]) -> Result
     let now = print(criteria);
     if was == now {
         return Ok(None);
+    }
+    // Recorded before aiq showed a reviewer the handoffs and notes a proof
+    // names.
+    if was == without_claims(criteria) {
+        return Ok(Some(
+            "its review never saw the handoff or note its proof names (an older aiq did not show \
+             it); NEXT: resubmit it for review"
+                .to_string(),
+        ));
     }
     let old: Vec<&str> = was.lines().collect();
     let moved: Vec<String> = now
