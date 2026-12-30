@@ -172,3 +172,33 @@ fn every_file_the_gate_names_is_protected() {
         );
     }
 }
+
+#[test]
+fn a_file_a_check_only_looks_at_is_free_to_change() {
+    let t = T::tenant("ownerscan");
+    let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    cfg.push_str(&format!(
+        "\ncheck.sweep = \"{}\" scripts/sweep.sh scripts/lib/words.txt src/Cart.cs\n",
+        common::testgate().display()
+    ));
+    std::fs::write(t.cfg(), cfg).unwrap();
+    let work = |title: &str, file: &str| t.reviewed(title, &[(file, "changed\n")], &["test:X"]).0;
+    let script = work("A", "scripts/sweep.sh");
+    let helper = work("B", "scripts/lib/words.txt");
+    let scanned = work("C", "src/Cart.cs");
+    let o = t.aiq_cfg(&["tick"]);
+    let row = |id: &str| {
+        let rows = o.json["issues"].as_array().unwrap();
+        rows.iter().find(|r| r["issue"] == id).cloned()
+    };
+    for (id, file) in [
+        (&script, "scripts/sweep.sh"),
+        (&helper, "scripts/lib/words.txt"),
+    ] {
+        let why = row(id).unwrap()["reason"].to_string();
+        assert!(why.contains(&format!("protected path {file}")), "{why}");
+    }
+    let free = row(&scanned).unwrap_or_default();
+    assert_ne!(free["state"], "held", "{}", o.stdout);
+    assert!(!t.gate_calls().is_empty(), "{}", o.stdout);
+}
