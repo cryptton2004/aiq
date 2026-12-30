@@ -85,10 +85,10 @@ fn checkers(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<()> {
     for k in protected::referee_keys(cfg) {
         globs.extend(protected::named(cfg, &k, &repo.root).inside);
     }
-    let range = format!("{}...{tip}", repo.main_ref(cfg));
+    let [from, to] = crate::own::landing(&repo.root, &repo.main_ref(cfg), tip)?;
     let r = git::ok(
         &repo.root,
-        &["diff", "--name-only", "--no-renames", &range, "--"],
+        &["diff", "--name-only", "--no-renames", &from, &to, "--"],
     )?;
     match r
         .lines()

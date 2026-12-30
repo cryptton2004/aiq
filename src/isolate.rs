@@ -75,7 +75,7 @@ pub fn collect_all(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<(Vec<Value>, 
 /// recount of older jobs' tokens, a few per tick: each one a [`step`].
 pub fn sweeps(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
     type Sweep = fn(&Ait, &Repo, &Config) -> Result<Vec<Value>>;
-    let all: [(&str, Sweep); 8] = [
+    let all: [(&str, Sweep); 9] = [
         // First: an unfit job's claim is still its own here.
         ("unfit", |a, r, _| crate::context::sweep(a, r)),
         ("account", |a, r, _| crate::account::back::sweep(a, r)),
@@ -83,6 +83,7 @@ pub fn sweeps(ait: &Ait, repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         ("orphan-claims", crate::claims::sweep_orphans),
         ("stale-claims", crate::claims::sweep_stale),
         ("leftovers", crate::leftovers::sweep),
+        ("bases", crate::own::sweep),
         ("gaps", crate::points::gaps::sweep),
         ("recount", |_, r, _| {
             crate::recount::pass(&r.project).map(|()| Vec::new())

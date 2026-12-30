@@ -142,4 +142,5 @@ pub const FEATURES: &[&str] = &[
     "one-engine",
     "gate-expires",
     "review-per-submission",
+    "merged-result-diff",
 ];

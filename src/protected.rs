@@ -2,8 +2,8 @@
 //! the gate's scripts, `protected_paths`) waits for the owner.
 //!
 //! - **An allow sticks to the content.** `aiq allow <ID>` approves the
-//!   protected paths' diff as it is now: a fingerprint of the changed lines
-//!   of those paths against main (line numbers left out). A rerun, a
+//!   protected paths' diff as it is now: a fingerprint of the lines
+//!   landing it would change in those paths (line numbers left out). A rerun, a
 //!   rebase or a rework that leaves that diff as it was needs no new allow;
 //!   a different protected diff asks again (the 2026-12-03 DOC-9-10 case:
 //!   one line of a protected script, allowed, then held again after an
@@ -17,8 +17,9 @@
 use crate::config::{Config, Repo};
 use crate::db;
 use crate::error::{AiqError, Result};
-use crate::{git, glob};
+use crate::{git, glob, own};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// The protected globs: `protected_paths` if set, else aiq's config. In
@@ -149,13 +150,17 @@ fn within(w: &str, root: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
-/// The protected paths `tip` changes against main.
+/// The protected paths landing `tip` on main would change.
 pub fn hits(repo: &Repo, cfg: &Config, tip: &str) -> Result<Vec<String>> {
+    let sides = own::landing(&repo.root, &repo.main_ref(cfg), tip)?;
+    hits_in(repo, cfg, &sides)
+}
+
+fn hits_in(repo: &Repo, cfg: &Config, [from, to]: &[String; 2]) -> Result<Vec<String>> {
     let globs = protected_globs(cfg, &repo.root);
-    let range = format!("{}...{tip}", repo.main_ref(cfg));
     let r = git::run(
         &repo.root,
-        &["diff", "--name-only", "-z", "--no-renames", &range, "--"],
+        &["diff", "--name-only", "-z", "--no-renames", from, to, "--"],
     )?;
     if !r.ok {
         return Err(AiqError::git(format!("git diff failed: {}", r.stderr)));
@@ -166,18 +171,17 @@ pub fn hits(repo: &Repo, cfg: &Config, tip: &str) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The fingerprint of the protected diff: the changed lines of `paths`
-/// against main, without hunk positions or blob ids, so a rebase that
-/// moves them keeps it.
-pub fn print(repo: &Repo, cfg: &Config, tip: &str, paths: &[String]) -> Result<String> {
-    let range = format!("{}...{tip}", repo.main_ref(cfg));
+/// The changed lines of `paths` between two commits or trees, without hunk
+/// positions or blob ids, so a rebase that moves them keeps them.
+fn changed(repo: &Repo, [from, to]: &[String; 2], paths: &[String]) -> Result<String> {
     let mut args = vec![
         "diff",
         "--no-color",
         "--no-renames",
         "--no-ext-diff",
         "-U0",
-        &range,
+        from,
+        to,
         "--",
     ];
     args.extend(paths.iter().map(String::as_str));
@@ -185,12 +189,51 @@ pub fn print(repo: &Repo, cfg: &Config, tip: &str, paths: &[String]) -> Result<S
     if !r.ok {
         return Err(AiqError::git(format!("git diff failed: {}", r.stderr)));
     }
-    let kept: String = String::from_utf8_lossy(&r.stdout)
+    Ok(String::from_utf8_lossy(&r.stdout)
         .lines()
         .filter(|l| !l.starts_with("@@") && !l.starts_with("index "))
         .map(|l| format!("{}\n", l.trim_end_matches('\r')))
-        .collect();
-    Ok(crate::sha256::hex(kept.as_bytes()))
+        .collect())
+}
+
+/// Whether the allow `was` covers what landing `tip` would change (`now`):
+/// the same changed lines, or, where main has got some of them since, only
+/// lines the allow was given for. For that the branch must still make the
+/// change that was allowed, against main as it was then (or since a common
+/// ancestor, as aiq compared before allows kept `main`).
+fn covers(repo: &Repo, cfg: &Config, tip: &str, was: &Value, now: &str) -> Result<bool> {
+    let Some(print) = was["print"].as_str() else {
+        return Ok(false);
+    };
+    if print == crate::sha256::hex(now.as_bytes()) {
+        return Ok(true);
+    }
+    let then = match was["main"].as_str() {
+        Some(m) if git::commit(&repo.root, m)?.is_some() => own::landing(&repo.root, m, tip)?,
+        Some(_) => return Ok(false),
+        None => own::since(&repo.root, &repo.main_ref(cfg), tip)?,
+    };
+    let allowed = changed(repo, &then, &hits_in(repo, cfg, &then)?)?;
+    if print != crate::sha256::hex(allowed.as_bytes()) {
+        return Ok(false);
+    }
+    let (now, allowed) = (by_file(now), by_file(&allowed));
+    Ok(now
+        .iter()
+        .all(|(l, n)| allowed.get(l).is_some_and(|a| n <= a)))
+}
+
+/// How often each line of a diff is in it, by the file it is of.
+fn by_file(diff: &str) -> BTreeMap<(&str, &str), usize> {
+    let mut out = BTreeMap::new();
+    let mut file = "";
+    for l in diff.lines() {
+        if l.starts_with("diff --git ") {
+            file = l;
+        }
+        *out.entry((file, l)).or_insert(0) += 1;
+    }
+    out
 }
 
 fn key(id: &str) -> String {
@@ -200,7 +243,8 @@ fn key(id: &str) -> String {
 /// Why the change may not ship without the owner: a path it changes matches
 /// the protected globs, unless the owner allowed this protected diff.
 pub fn check(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<String>> {
-    let hit = hits(repo, cfg, tip)?;
+    let sides = own::landing(&repo.root, &repo.main_ref(cfg), tip)?;
+    let hit = hits_in(repo, cfg, &sides)?;
     if hit.is_empty() {
         return Ok(None);
     }
@@ -211,7 +255,7 @@ pub fn check(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<Option<St
         return Ok(None);
     }
     let was: Value = serde_json::from_str(&allowed).unwrap_or(Value::Null);
-    if was["print"].as_str() == Some(print(repo, cfg, tip, &hit)?.as_str()) {
+    if covers(repo, cfg, tip, &was, &changed(repo, &sides, &hit)?)? {
         return Ok(None);
     }
     let again = if was.is_null() {
@@ -267,14 +311,16 @@ pub fn allow(repo: &Repo, cfg: &Config, id: &str) -> Result<Value> {
     let branch = crate::reconcile::task_branch(cfg, id);
     let tip = git::commit(&repo.root, &format!("refs/heads/{branch}"))?
         .ok_or_else(|| AiqError::new("NOT_FOUND", format!("no branch {branch}")))?;
-    let hit = hits(repo, cfg, &tip)?;
-    let p = print(repo, cfg, &tip, &hit)?;
+    let main = crate::publish::main_sha(repo, cfg)?;
+    let sides = own::landing(&repo.root, &main, &tip)?;
+    let hit = hits_in(repo, cfg, &sides)?;
+    let p = crate::sha256::hex(changed(repo, &sides, &hit)?.as_bytes());
     let c = db::open()?;
     db::kv_set(
         &c,
         &repo.project,
         &key(id),
-        &json!({"tip": tip, "print": p, "paths": hit}).to_string(),
+        &json!({"tip": tip, "main": main, "print": p, "paths": hit}).to_string(),
     )?;
     Ok(json!({"issue": id, "tip": tip, "paths": hit, "print": p}))
 }
@@ -285,12 +331,13 @@ fn numstat(repo: &Repo, cfg: &Config, id: &str, big: u64) -> Result<Vec<(String,
     let Some(tip) = git::commit(&repo.root, &format!("refs/heads/{branch}"))? else {
         return Ok(Vec::new());
     };
-    let hit = hits(repo, cfg, &tip)?;
+    let sides = own::landing(&repo.root, &repo.main_ref(cfg), &tip)?;
+    let hit = hits_in(repo, cfg, &sides)?;
     if hit.is_empty() {
         return Ok(Vec::new());
     }
-    let range = format!("{}...{tip}", repo.main_ref(cfg));
-    let mut args = vec!["diff", "--numstat", "--no-renames", &range, "--"];
+    let [from, to] = &sides;
+    let mut args = vec!["diff", "--numstat", "--no-renames", from, to, "--"];
     args.extend(hit.iter().map(String::as_str));
     let r = git::run(&repo.root, &args)?;
     Ok(String::from_utf8_lossy(&r.stdout)

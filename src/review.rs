@@ -234,9 +234,7 @@ fn launch_one(
     let submission = crate::submission::key(&sub);
     let tip = sub.sha;
     let main = repo.main_ref(cfg);
-    let base = git::ok(&repo.root, &["merge-base", &main, &tip])?
-        .trim()
-        .to_string();
+    let (base, own_only) = crate::own::base(&repo.root, parent, &main, &tip)?;
     let mut tier = rev["agent"]
         .as_str()
         .map_or_else(|| review_tier(cfg, &show["issue"]), str::to_string);
@@ -326,6 +324,7 @@ fn launch_one(
         "tip": tip,
         "submission": submission,
         "base": base,
+        "base_unsure": !own_only,
         "generation": generation,
         "stops": stops,
         "mode": if refute.is_some() { "refute" } else { "review" },
@@ -413,6 +412,17 @@ pub fn write_brief(repo: &Repo, cfg: &Config, d: &Value) -> Result<(Vec<String>,
         &dir,
         &carry,
     )?;
+    let brief = if d["base_unsure"] == true {
+        brief.replacen(
+            "\n## The change\n\n",
+            "\n## The change\n\nThis branch and main have several common ancestors that \
+             conflict, so the diff may show work main already has: check with \
+             `git log` before you blame it on this change.\n\n",
+            1,
+        )
+    } else {
+        brief
+    };
     let brief = crate::trials::with_impact(cfg, &dir, &logs, &parent, &base, &tip, brief)?;
     let words = list("words");
     let text = brief + &crate::skills::section("verify", Path::new(&s("pack")), &words);

@@ -320,7 +320,7 @@ pub fn bad_file_keys(
     if keys.is_empty() {
         return Ok(Vec::new());
     }
-    let base = git::ok(&repo.root, &["merge-base", main, tip])?;
+    let (base, _) = crate::own::base(&repo.root, id, main, tip)?;
     let changed: Vec<String> = git::ok(
         &repo.root,
         &[
@@ -328,7 +328,7 @@ pub fn bad_file_keys(
             "--name-only",
             "--no-renames",
             "--diff-filter=ACM",
-            base.trim(),
+            &base,
             tip,
         ],
     )?

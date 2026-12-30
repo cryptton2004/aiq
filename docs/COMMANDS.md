@@ -467,10 +467,12 @@ released`), one text line each. Queue states:
 
 The owner lets `task/<ID>`'s change to protected paths land; it lands on
 the next tick. The allow approves the protected change itself (a
-fingerprint of the changed lines of the protected files against main, line
-numbers left out), not the tip: a rerun, a rebase or a rework with the same
+fingerprint of the lines landing it would change in the protected files,
+line numbers left out), not the tip: a rerun, a rebase or a rework with the same
 protected change needs no new allow, and a different protected change is
-held again with `it changed since you allowed it`. JSON: `{"issue", "tip",
+held again with `it changed since you allowed it`. Work main already has is
+not counted, and an allow still covers what is left once main got a part of
+what you allowed. JSON: `{"issue", "tip",
 "paths", "print"}`.
 
 ### `aiq approve <ID>`
@@ -2007,6 +2009,13 @@ issue is in review is reviewed by a headless worker:
   `engine.<name>` (`clean.<name>` in the clean room), always a fresh
   session, as `<session_prefix>verify-<REVIEW>`, in a detached checkout of
   the submitted commit, `<worktrees>/verify-<REVIEW>`, removed afterwards.
+- **Only the branch's own work.** After a branch merged main and another
+  branch that landed since, main and it have several common ancestors, and
+  git's plain diff shows work main already has. The base the reviewer gets
+  is all of them merged, a commit aiq makes and keeps under
+  `refs/aiq/base/<ID>` until the issue closes; it stays the same between
+  rounds. Where those ancestors conflict it is one of them, and the brief
+  says the diff may show work main already has.
 - **Blind by construction.** aiq writes the brief from the goal and parent,
   the outcome, the criteria with their evidence keys, the base commit, the
   diff and the cited tests. No note or handoff of the builder's is in it.
@@ -3049,6 +3058,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/meter/limits.rs` | the two token limits of a build: stuck, and the fixed ceiling |
 | `src/stuck.rs` | telling a stuck build so once, in its own session |
 | `src/submission.rs` | which submission each review judged, dropping older ones, and checking a queued merge again |
+| `src/own.rs` | what a branch itself changes on main, also after it merged main and a sibling |
 | `src/faults.rs` | workers lost to aiq's or the machine's faults: the second look, the cap, parking, which sessions may be resumed |
 | `src/brief.rs` | the brief a build worker reads |
 | `src/prompts.rs` | `aiq lint-prompts`, `aiq boot-cost`, `aiq prohibitions` |
