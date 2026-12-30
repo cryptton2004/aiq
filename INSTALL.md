@@ -80,7 +80,10 @@ on: let your scripts use `AIQ_CORES`, and set the variables your tools read in
 worker_env = DOTNET_PROCESSOR_COUNT={cores} MSBUILDDISABLENODEREUSE=1 UseSharedCompilation=false
 ```
 
-The last two keep build servers from being shared: one started by a worker
+Workers inherit your environment. To keep a password or a key away from them
+and from the tests they write, name it: `worker_env_drop = SHOP_KEY, AWS_*`.
+
+The last two values of `worker_env` keep build servers from being shared: one started by a worker
 keeps its low priority, and would slow a gate that used it.
 
 When a test fails because of a file (a rules or allowlist test that scans
@@ -101,7 +104,10 @@ seconds it took (`CartTotalsTests.AddsTax<TAB>1.5`). It is optional. With
 it, the dashboard's Gate page shows how many test-seconds each run reported
 and the slowest tests with their trend. Lines without a tab, an empty key,
 or a time that is not a number of zero or more are skipped. A holdout
-command may write one too; its tests show as `holdout:<key>`.
+command may write one too; its tests show as `holdout:<key>`. When you
+change a script outside the repository that these commands name, what was
+gated before is gated again. For what no command names (a compiler, a
+database's schema), set `gate_fingerprint` to a command that prints it.
 
 If your gate retries failed tests itself, let it write `flaky-tests.txt` to
 `GATE_RESULTS_DIR` too: one test key per line, each a test that failed and
@@ -129,8 +135,8 @@ Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.
 
-The config and the gate's script are protected paths: a worker's change to
-them waits for the owner's `aiq allow`, which approves that change as it is
+The config and every file the gate's and the checks' commands name are
+protected paths: a worker's change to them waits for the owner's `aiq allow`, which approves that change as it is
 (a rerun or rebase with the same protected change needs no new allow). List in `protected_paths` the files
 the gate script calls too (its helpers and libraries). `aiq status` warns
 when the gate runs a script outside the repository, which aiq cannot
@@ -298,7 +304,9 @@ open the breaker, and shows as an aiq error on the Bridge. A worker that
 vanishes (a crash, a reboot, an aiq update) is treated the same way. After
 `fault_retries` (2) such faults on one issue, aiq parks it as an "aiq
 fault" on Waits on me with a Try again button, instead of retrying for
-ever.
+ever. A process it left running in a checkout is stopped first; one aiq
+cannot tell for certain is its own shows on Waits on me after 30 minutes
+(`Leftover process`): end it, and the work goes on.
 
 Triage (`triage_jobs = on`, off by default) lets a stop be settled before
 it waits on you. Keep a `decisions` file on main (`decisions =
@@ -463,6 +471,8 @@ To open it from another PC or a phone on your home network:
    token. The device stays signed in for a year. To show
 money by your own prices, set them once, for example
 `aiq price sonnet 3 15` and `aiq price opus 15 75` (per million tokens).
+A longer name wins, so `aiq price opus-5 ...` beside `opus` is fine; a
+model with no price shows its money as "at least" or "unknown".
 Without prices, aiq shows the cost the engine itself reports (US
 dollars). Codex reports none: to count reviews run on Codex, put `--json`
 in its command and set a price for the model Codex runs

@@ -41,7 +41,7 @@ pub fn pass(repo: &Repo, cfg: &Config) -> Result<Vec<Value>> {
         "another aiq is integrating in this repository",
     )?;
     let max = cfg.num("batch_max")?.max(1) as usize;
-    let mut rows = jobs::recover(repo)?;
+    let mut rows = jobs::recover(repo, cfg)?;
     let mut first = crate::fullrun::pass(&ait, repo, cfg)?;
     if first.is_none() {
         // What waited for that run lands before the next gate.

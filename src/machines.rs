@@ -21,7 +21,15 @@ const TASKS: &str = "*tasks";
 /// An agent not seen this long is offline (it polls every few seconds).
 pub const ONLINE_MS: i64 = 30_000;
 /// A task an agent took and then stopped reporting on for this long is lost.
-pub const LOST_MS: i64 = 90_000;
+const LOST_MS: i64 = 90_000;
+
+/// [`LOST_MS`]; tests shorten it with `AIQ_TEST_LOST_MS`.
+pub fn lost_ms() -> i64 {
+    std::env::var("AIQ_TEST_LOST_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LOST_MS)
+}
 
 /// This PC's name, as other machines see it.
 pub fn this_pc() -> String {

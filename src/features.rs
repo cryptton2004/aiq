@@ -135,4 +135,10 @@ pub const FEATURES: &[&str] = &[
     "skill-lookup",
     "peak-program",
     "build-token-limits",
+    "owner-only",
+    "worker-env-drop",
+    "money-sources",
+    "landed-issues",
+    "one-engine",
+    "gate-expires",
 ];

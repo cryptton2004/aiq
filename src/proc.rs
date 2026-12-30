@@ -6,6 +6,7 @@
 //! (`tools/x.exe`) is taken from the folder the command runs in.
 
 pub mod cpu;
+pub mod drops;
 
 use crate::error::{AiqError, Result};
 use std::fs::File;
@@ -106,7 +107,13 @@ fn raw_words(line: &str) -> Vec<String> {
 /// it forgets the memo's answers (crate::memo).
 pub fn command(words: &[String], dir: &Path) -> Result<Command> {
     crate::memo::forget();
-    program(words, dir)
+    let mut c = program(words, dir)?;
+    // What a project's command starts is never the owner (crate::owner_only);
+    // a caller with a job sets that job's own token.
+    if crate::owner_only::token().is_none() {
+        c.env(crate::owner_only::TOKEN, "aiq");
+    }
+    Ok(c)
 }
 
 /// [`command`] for ait, whose reads the memo keeps.

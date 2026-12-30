@@ -72,6 +72,21 @@ pub fn drain(repo: &Repo, cfg: &Config, held: &Lock, by: &str) -> Result<Value> 
             results.push(row);
             continue;
         }
+        let old = if e.by_hand || git::is_ancestor(&repo.root, &e.sha, &repo.main_ref(cfg))? {
+            None
+        } else {
+            crate::referee::changed(repo, cfg, &e.sha)?
+        };
+        if let Some(why) = old {
+            queue::remove(repo, &e)?;
+            let data = json!({"sha": e.sha, "reason": why});
+            crate::events::append(repo, None, "publish", "gate-changed", data)?;
+            row["state"] = json!("dropped");
+            row["cause"] = json!("gate-changed");
+            row["reason"] = json!(why);
+            results.push(row);
+            continue;
+        }
         match publish_one(repo, cfg, held, &e.sha, by)? {
             Ok((p, ids)) => {
                 queue::remove(repo, &e)?;
@@ -304,7 +319,7 @@ pub fn cmd_land(repo: &Repo, cfg: &Config, rev: &str) -> Result<Output> {
         _ => {}
     }
     let lock = queue::lock(repo)?;
-    let (entry, queued) = queue::add(repo, &sha)?;
+    let (entry, queued) = queue::add(repo, &sha, true)?;
     let pass = drain(repo, cfg, &lock, "land")?;
     drop(lock);
     let row = pass["results"]

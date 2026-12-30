@@ -103,6 +103,8 @@ fn git_env(c: &mut Command, home: &Path) {
         .env_remove("AIQ_FAULT")
         .env_remove("AIQ_FAULT_ERR")
         .env_remove("AIQ_CONFIG")
+        // The suite itself may run inside a gate; a scenario is the owner.
+        .env_remove("AIQ_JOB_TOKEN")
         // A developer's shell must not point a scenario at a real tracker.
         .env_remove("AIT_DB")
         .env_remove("AIT_CONFIG");
@@ -510,11 +512,13 @@ impl T {
 impl T {
     /// A repository with an ait tracker, an aiq config whose gate is the
     /// scripted gate (controlled by `<dir>/gate.ctl`), and the gate worktree.
+    /// The control file plays the project's own state, not a script of the
+    /// gate, so `ctl:` keeps a change of it from being a changed gate.
     pub fn tenant(name: &str) -> T {
         let t = T::new(name);
         t.ait_ok(&["init"]);
         let cfg = format!(
-            "ait = \"{}\"\ngate = \"{}\" \"{}\"\n",
+            "ait = \"{}\"\ngate = \"{}\" \"ctl:{}\"\n",
             ait_exe(),
             testgate().display(),
             t.ctl().display()

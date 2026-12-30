@@ -20,7 +20,12 @@ pub const PREFIX: &str = "refs/aiq/queue/";
 pub struct Entry {
     pub refname: String,
     pub sha: String,
+    /// The owner landed it with `aiq land`: it needs no gate.
+    pub by_hand: bool,
 }
+
+/// How the ref of an entry the owner landed ends.
+const HAND: &str = "-hand";
 
 pub fn list(repo: &Repo) -> Result<Vec<Entry>> {
     let out = git::ok(
@@ -38,27 +43,43 @@ pub fn list(repo: &Repo) -> Result<Vec<Entry>> {
         .map(|(r, s)| Entry {
             refname: r.to_string(),
             sha: s.to_string(),
+            by_hand: r.ends_with(HAND),
         })
         .collect())
 }
 
-/// Adds `sha` to the end of the queue (or returns its existing entry).
-pub fn add(repo: &Repo, sha: &str) -> Result<(Entry, bool)> {
+/// Adds `sha` to the end of the queue (or returns its existing entry,
+/// which the owner's own land makes a by-hand one in its place).
+pub fn add(repo: &Repo, sha: &str, by_hand: bool) -> Result<(Entry, bool)> {
     if let Some(e) = list(repo)?.into_iter().find(|e| e.sha == sha) {
-        return Ok((e, false));
+        if !by_hand || e.by_hand {
+            return Ok((e, false));
+        }
+        let mine = Entry {
+            refname: format!("{}{HAND}", e.refname),
+            sha: e.sha.clone(),
+            by_hand,
+        };
+        git::ok(&repo.root, &["update-ref", &mine.refname, sha, ""])?;
+        remove(repo, &e)?;
+        return Ok((mine, false));
     }
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let short = sha.get(..12).unwrap_or(sha);
-    let refname = format!("{PREFIX}{ms:020}-{short}");
+    let refname = format!(
+        "{PREFIX}{ms:020}-{short}{}",
+        if by_hand { HAND } else { "" }
+    );
     // The empty old value makes this create-only.
     git::ok(&repo.root, &["update-ref", &refname, sha, ""])?;
     Ok((
         Entry {
             refname,
             sha: sha.to_string(),
+            by_hand,
         },
         true,
     ))

@@ -113,6 +113,55 @@ pub fn console_escapes(stderr: bool) -> bool {
     mode == want || h.SetConsoleMode(want).is_ok()
 }
 
+/// When process `pid` was created, in 100 ns ticks; `None` when there is
+/// no such process, it has ended, or it cannot be read.
+pub fn born(pid: u32) -> Option<u64> {
+    let h = w::HPROCESS::OpenProcess(w::co::PROCESS::QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+    times(&h).filter(|t| !t.1).map(|t| t.0)
+}
+
+/// When it was created, and whether it has ended (somebody's open handle
+/// keeps an ended process known).
+fn times(h: &w::HPROCESS) -> Option<(u64, bool)> {
+    let (created, exited, _, _) = h.GetProcessTimes().ok()?;
+    Some((ticks(&created), ticks(&exited) != 0))
+}
+
+/// Ends the process `pid` created at `at`, and those it started, each
+/// through the one handle its creation time was read from, so a pid
+/// another process has by now is never hit. Without that very process
+/// alive, whose children are whose is a guess: nothing is ended.
+pub fn stop_tree(pid: u32, at: u64) {
+    let open = |p: u32| {
+        let rights = w::co::PROCESS::QUERY_LIMITED_INFORMATION | w::co::PROCESS::TERMINATE;
+        let h = w::HPROCESS::OpenProcess(rights, false, p).ok()?;
+        let (created, ended) = times(&h)?;
+        (!ended).then_some((h, created))
+    };
+    let Some(root) = open(pid).filter(|(_, created)| *created == at) else {
+        return;
+    };
+    let all = processes(Need::Names).unwrap_or_default();
+    let mut tree = vec![(pid, root)];
+    let mut next = 0;
+    while next < tree.len() {
+        let (parent, since) = (tree[next].0, tree[next].1.1);
+        next += 1;
+        for p in all.iter().filter(|p| p.parent == Some(parent)) {
+            if tree.iter().any(|(known, _)| *known == p.pid) {
+                continue;
+            }
+            // Older than its parent: the parent's pid was another's before.
+            if let Some(c) = open(p.pid).filter(|(_, created)| *created >= since) {
+                tree.push((p.pid, c));
+            }
+        }
+    }
+    for (_, (h, _)) in &tree {
+        let _ = h.TerminateProcess(1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

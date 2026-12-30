@@ -33,6 +33,17 @@ Errors print `{"error":{"code","message","retryable","next"}}` on stdout with
 The JSON answers, error codes and HTTP API that programs may rely on are in
 [API.md](API.md).
 
+### What a worker may run
+
+Everything aiq starts for a job, or runs from a project's config (engines,
+the gate, checks), carries `AIQ_JOB_TOKEN`. With it set, aiq runs only what
+reads: `status`, `log`, `stats`, `lint-prompts`, `trial`, `replay`, and
+`price`, `workers`, `machines`, `project list` and `marker list` without a
+change. Every other command is refused (`REFUSED`, exit 4) and written down
+as an event `owner-only` `refused`, so a job cannot allow, land or gate its
+own work. `aiq worker <job>` runs only with that job's own token, once. A
+job runs as you: this stops mistakes, not a hostile program.
+
 ### Config
 
 `key = value` lines, `#` comments. Read from `--config`, else `AIQ_CONFIG`,
@@ -82,7 +93,7 @@ own config.
 | `refuse_blocked_same` / `refuse_blocked_total` | `2` / `3` |
 | `session_prefix` | `aiq-` (aiq writes to ait as `aiq-integrator`) |
 | `tick_seconds` | `60` |
-| `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and the gate's (and holdout's) script are always added when they are in the repository, whether the command names the script by a relative path or an absolute one |
+| `protected_paths` | `tools/aiq/*.cfg`; comma-separated globs (`*`, `**`, `?`; `dir/` = everything under it). aiq's config and every file in the repository that `gate`, `holdout`, `recheck`, `pregate`, `evidence_check` or a `check.<name>` names are always added: each word with a slash (an option's value after `=` too), relative or absolute, and a bare name that is a file in the repository's root. Folders are not, and links are not followed |
 | `protected_land_lines` | `20`; Waits on me recommends "Land it" for a protected change only when it changes at most this many lines (added plus removed, a binary file counts as more) and leaves the referee alone |
 | `stale_tick_minutes` | `5` |
 | `gate_scope` / `gate_full_paths` | `full` / none; `affected`: a gate before merging runs only the tests the change can reach, and full runs on main follow (see "Affected-only gates"). A change to a `gate_full_paths` glob, or to a protected path, still gets every test |
@@ -106,6 +117,7 @@ own config.
 | `workers` | `2` (builds at once in this project) |
 | `worker_cores` | `0`; the cores each worker is told to use, as `AIQ_CORES` and `{cores}` in `worker_env`. `0`: half the logical cores of the PC it runs on, shared by that PC's worker slots, at least 1. A hint: aiq stops no tool from using more. A gate, holdout or evidence check gets `AIQ_CORES` = every logical core |
 | `worker_env` | none; variables workers get, as `NAME=value` words (double quotes around one with spaces), with `{cores}` filled in: `worker_env = DOTNET_PROCESSOR_COUNT={cores} MSBUILDDISABLENODEREUSE=1`. A name starting `AIQ_`, `AIT_` or `GATE_` is refused (in the file: one `config` alarm, and workers run without the whole line) |
+| `worker_env_drop` | none; variables of the PC that engines, gates, holdouts and checks do not inherit (on an agent, of that PC): names separated by commas, `*` at the end for every name with that start: `worker_env_drop = SHOP_KEY, AWS_*`. Case never counts. One that `worker_env` sets is given all the same. A name that would take `PATH`, another variable programs need, or an `AIQ_`, `AIT_` or `GATE_` one is refused (in the file: one `config` alarm, and only the others are dropped) |
 | `lanes` | none (one lane); `A,B \| C` gives one build at a time per group of prefixes |
 | `timeout.build` | `150` minutes |
 | `stall_minutes` | `20` (no new engine output that long stops it) |
@@ -144,6 +156,7 @@ own config.
 | `prompt.verify` / `pack.verify[.<PREFIX>]` | none; as `prompt.build` / `pack.build`, for reviews |
 | `holdout` | none; a command run after a green gate on the same tree (same contract as `gate`); red refuses like a red gate |
 | `recheck` | none (off); a command that runs only the tests an issue's own red gate failed, on its rework, before the review (see "Recheck") |
+| `gate_fingerprint` | none; a command that prints what the gate depends on outside the repository; an earlier green is used again only while it prints the same (see "A gate's result expires when the gate changes") |
 | `gate_rerun` | `on`; with `recheck` set, a red gate's failed tests are run again on the same tree before anyone is blamed (see "Recheck") |
 | `pregate` | none; a quick check (a build, the size and lint checks, say) of finished work before its review (see "Pre-queue check") |
 | `pregate_run` / `pregate_minutes` / `burn_in` | `on` / `20` / `5`; aiq runs `pregate` itself, within that many minutes of waiting and running, and the tests in newly added files that many times (needs `recheck`; `0` off). `pregate_run = off`: the build brief asks the builder to run `pregate` on its branch, with main merged in, before it stops |
@@ -380,7 +393,8 @@ again once the gate has ended. A gate so never runs while aiq is replaced.
 
 Queues a commit that is a fast-forward of main, then runs one tick. Answers
 with that commit's state: `published`, `held` (with `paths`) or `behind`.
-`queued` is false when it was already in the queue.
+`queued` is false when it was already in the queue. A commit aiq had queued
+after a gate becomes yours then: it lands even if the gate has changed.
 
 - Already on main: exit 6.
 - Not a fast-forward of main: exit 4, `NOT_FAST_FORWARD`.
@@ -530,8 +544,8 @@ main moved.
 It is refused when the publish queue is not empty, when your uncommitted
 changes are in the way, when main or the issue changes during the check,
 while a broken change is being taken back, inside a worker, and when the
-change edits what checks the others (aiq's config, or the script of `gate`,
-`holdout`, `recheck`, `pregate` or `evidence_check`). Its other protected
+change edits what checks the others (aiq's config, or a file that `gate`,
+`holdout`, `recheck`, `pregate`, `evidence_check` or a `check.<name>` names). Its other protected
 paths are allowed by this landing, once.
 
 The issue gets the note `landed without gate by the owner`, and main's full
@@ -1279,6 +1293,26 @@ workers; nobody needs to be at the PC.
   planning job that vanished applies nothing and the question is framed
   again (row `lost`). Evidence, refine and retro jobs get the same second
   look and mark.
+- **One engine per checkout.** aiq records every command it runs in a
+  checkout (an engine, a gate and its evidence, rerun and holdout, a
+  pre-queue check, a recheck) in `<AIQ_HOME>/running/` until it has ended.
+  When its aiq is gone and something of it still runs, nothing else starts
+  in that checkout: aiq stops the leftover first, and only when it is
+  certain which process it is. On Linux that is every process whose
+  environment holds the job's token. On Windows it is the recorded process
+  with the exact creation time it had, and what it started; a leftover
+  whose own starter is gone too is seen (it still holds its log open) but
+  not stopped. Until it ends the row stays `building` (a gate: `waiting`)
+  with a `reason` that ends `nothing else starts there until it ends`,
+  nothing is charged, and after 30 minutes Waits on me shows a `Leftover
+  process` item. An engine on an agent PC is told to stop and waited for
+  while its agent answers. An agent lost for 90 seconds is a fault like a
+  vanished worker (`agent lost: ...`), and a result that arrived before
+  aiq gave the task up counts.
+
+  The rules a crash may never break: automatic publishing needs a green
+  gate; one engine per checkout; a machine's fault adds no charge and
+  removes none; publishing twice changes nothing.
 - **Parked after `fault_retries`.** When one issue's jobs of one kind were
   lost to aiq's faults more than `fault_retries` times (counted since that
   kind last ended well there, or since the owner last pressed Try again),
@@ -2170,7 +2204,7 @@ with `GATE_CITED_TESTS` (the failing tests, never a holdout check's),
   build that ran on another PC) and **error** (it failed naming no test,
   or ran out of time): on to review as without a recheck.
 
-A relative script path for `recheck` is protected, like the gate's. The
+The files `recheck` names are protected, like the gate's. The
 project writes the script; aiq only runs it.
 
 **In a red gate.** With `gate_rerun` on, a red gate that names 1 to 20
@@ -2624,6 +2658,22 @@ and refusals by cause and issue prefix. `gates` holds the last 10 gates (`at_ms`
 over their last five runs (`last5_min`, `last5_max`). `gate_steps` holds the
 steps' times (see "Gate steps"), always over the last 14 days.
 
+`landed_issues` says how the landed issues went, over those aiq built
+itself (`built`; `live` counts those a live session submitted):
+
+- `first_try`: percent right the first time: one build, no failed review
+  and no refusal before it landed. A build ended by aiq, the machine, the
+  account or a usage limit is not a try of the work.
+- `without_you`: percent that landed with no `allow`, answer, approve,
+  gate again, retry or other word from you.
+- `lead_ms` (first build to main), `tokens` and `money` per issue, each
+  with its `median` and `p95`: 95% of the issues took no more. A `p95`
+  needs 20 issues. Issues whose cost is not fully known are left out of
+  `money` and counted in `left_out`.
+- `lost`: the jobs, tokens and money of jobs ended by a fault that is not
+  the work's; `cause_not_recorded` counts older jobs that ended badly
+  before aiq kept a cause.
+
 ### Gate steps
 
 A gate that prints `start <step>` as a step begins and `ok <step> (m:ss)` or
@@ -2676,11 +2726,17 @@ charging an old rate after Codex changes its default.
 
 `aiq price` sets what a model costs per million tokens (cache read
 defaults to a tenth of input, cache write to 1.25 times input) and lists
-the prices. A price applies to every model whose name contains it. A job no price
+the prices. A price applies to every model whose name contains it; when
+several do, the longest name counts (`opus-5` before `opus`). A job no price
 matches is counted at the cost its engine reported for that run (claude's
 `total_cost_usd`, in US dollars, is the running total of its session, so a
-resumed session's earlier runs are taken off); money shows `-` only when
-neither is known. A price covers the subagents' tokens too (at the job's
+resumed session's earlier runs are taken off). When some of a cost is not
+known (a subagent's model has no price, or a run was stopped after its
+engine's last figure), money shows as "at least" what is known, and as
+"unknown" when nothing is: never as zero, and never as a whole cost.
+`money_complete` says which, `unpriced_jobs` how many jobs leave it open,
+and `money_sources` how many jobs were counted by your `prices` and how
+many by the `engine`'s figure. A price covers the subagents' tokens too (at the job's
 model); a job recorded before aiq kept its subagents' split falls back to
 the engine's figure. `aiq run` reads that split from older jobs' logs, a
 few each tick; a job whose log is gone counts all its subagents' tokens as
@@ -2864,13 +2920,32 @@ them.
 
 A restart loses at most one gate:
 
+- **A gate's result expires when the gate changes.** It counts only under
+  the `gate`, `evidence_check`, `holdout` and `recheck` commands it was
+  earned under, and the content of every file outside the repository they
+  name (files over 1 MB, which are programs, count by size and date).
+  Otherwise the tree is gated again, and a merge already in the publish
+  queue is `dropped` (`cause` `gate-changed`, event `publish`
+  `gate-changed`) and gated again, charged to nobody. What you put in the
+  queue with `aiq land` needs no gate and stays. Files that change while a
+  gate runs make that result count for nothing once; twice in a row, the
+  gate writes them itself and they are no reason. A named file that cannot
+  be read stops the pass with an error that names it. A green from an agent
+  PC is published but not used again when the commands name outside files,
+  since that PC has its own. The first gate of each waiting tree after an
+  update of aiq that changes this list runs once more.
+- `gate_fingerprint` covers what no command names (a compiler, a database's
+  schema): it runs in your checkout, for at most 30 seconds and 4 KB, after
+  a green gate and before that green is used again. Another answer, or none,
+  runs the gate again. It never stops a fresh green from landing.
+- A green that is used again has its `evidence_check` run again first.
 - Each gate result is cached in aiq.db by tree. A tree gated green (with every
   cited test passed) is never gated again: killed after a green gate, the
   next tick publishes without one. A red result is charged to the issue once
   (`charged`), even if aiq died before writing the refusal.
 - A gate job a dead aiq left `running` becomes `interrupted`; its gate
-  process is stopped only when it is proven to be that job's (Linux: the
-  job's token in its environment; Windows: the gate's program image).
+  process is stopped only when it is proven to be that job's (see "One
+  engine per checkout").
 - Killed after the publish, the next tick finds the `Issue-ID` merge on main
   and only closes the issue and cleans up.
 
@@ -2916,6 +2991,7 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/db.rs` | aiq.db: migrations, jobs, key-values |
 | `src/events.rs` | the append-only event log |
 | `src/proc.rs` | running configured commands (ait, the gate, checks) |
+| `src/proc/drops.rs` | `worker_env_drop`: what a job's processes do not inherit |
 | `src/git.rs` | git through its command line |
 | `src/glob.rs` | path globs for `protected_paths` |
 | `src/ait.rs` | ait through its command line, and the dashboard's cache of its answers |
@@ -2973,12 +3049,15 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/repairs.rs` | verified-repair memory |
 | `src/guard.rs` | agents do not authorize their own work |
 | `src/interactive.rs` | `aiq start`, `submit`, `release` |
+| `src/referee.rs` | the commands and outside files a gate result was earned under, and `gate_fingerprint` |
+| `src/lease.rs` | what runs in a checkout, and stopping what a lost aiq left there |
 | `src/leftovers.rs` | worktrees nothing will come back for: removed each tick, or kept and named |
 | `src/points.rs`, `src/points/gaps.rs` | review remarks by kind: put to the owner, held against the parent, or stored |
 | `src/delegate.rs` | `aiq delegate` and its queue |
 | `src/waits.rs` | a worker's `wait:` on another issue |
 | `src/slots.rs` | starting jobs in free worker slots: reviews, delegations, builds, then planning |
-| `src/protected.rs` | protected paths: the check, `aiq allow` by content, whether a hold still stands, the advice in Waits on me |
+| `src/owner_only.rs` | which commands a job may run |
+| `src/protected.rs` | protected paths: the files the referee's commands name, the check, `aiq allow` by content, whether a hold still stands, the advice in Waits on me |
 | `src/touches.rs` | the owner's touches by cause, for the Bridge |
 | `src/features.rs` | the API version and the features `aiq version` lists |
 | `src/peak.rs` | `aiq pause`, `aiq resume`, peak hours |
@@ -3000,6 +3079,9 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/skills/missing.rs` | skills a kind names that this PC lacks |
 | `src/skills.rs` | role skills: each kind's skills copied into its pack, its settings file, its brief section |
 | `src/measures.rs` | the numbers behind the dashboard and `aiq stats` |
+| `src/landed_measures.rs` | how the landed issues went: right the first time, without the owner, 95th percentiles, what faults cost |
+| `src/money.rs` | what is known about money, whether that is all, and who said so |
+| `src/usage.rs` | the token counts of an engine's lines, each request counted once |
 | `src/stats.rs` | `aiq stats` |
 | `src/failcause.rs` | one cause per failed build, and the failure tallies |
 | `src/telemetry.rs` | samples, `aiq price`, markers |

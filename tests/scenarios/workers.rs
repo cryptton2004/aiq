@@ -1382,9 +1382,11 @@ fn owner_stops_a_build_and_cited_test_names_are_checked() {
         ]),
         "{split}"
     );
-    let view = srv.json(&format!("/api/{p}/job/{job}"));
+    // A build stopped before its first step has none to show later.
+    let card = format!("/api/{p}/job/{job}");
+    crate::common::agent::wait_for(|| srv.json(&card)["steps"].to_string().contains("Bash ls"));
+    let view = srv.json(&card);
     assert_eq!(view["stoppable"], true, "{view}");
-    assert!(view["steps"].is_array(), "{view}");
     // Only a running build can be stopped.
     let (code, _) = srv.act(&p, r#"{"do":"stop","id":"999999"}"#);
     assert_ne!(code, 200);

@@ -32,17 +32,29 @@ pub fn minute_ms() -> u64 {
         .unwrap_or(60_000)
 }
 
+/// Only the process aiq started for a job may run it.
+pub fn not_its_worker(job: i64) -> AiqError {
+    AiqError::new(
+        "REFUSED",
+        format!("job {job} is run by the worker aiq starts for it, not by hand"),
+    )
+}
+
 pub fn cmd_worker(job: i64) -> Result<Output> {
     let c = db::open()?;
-    let (state, data, project, kind): (String, String, String, String) = c
+    let (state, data, project, kind, token): (String, String, String, String, String) = c
         .query_row(
-            "SELECT state, data, project, kind FROM jobs WHERE id = ?1",
+            "SELECT state, data, project, kind, token FROM jobs WHERE id = ?1",
             params![job],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .db()?;
+    let mine = crate::owner_only::token().unwrap_or_default();
     if state == "exited" {
-        return crate::recheck::prequeue::worker(&project, job, &data);
+        return crate::recheck::prequeue::worker(&project, job, &data, &mine);
+    }
+    if mine != token {
+        return Err(not_its_worker(job));
     }
     if state != "starting" {
         return Err(AiqError::new(
@@ -50,11 +62,19 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
             format!("job {job} is {state}, not starting"),
         ));
     }
-    c.execute(
-        "UPDATE jobs SET state = 'running', pid = ?1 WHERE id = ?2",
-        params![std::process::id(), job],
-    )
-    .db()?;
+    // One worker per job: of two started at once, one gets the row.
+    let got = c
+        .execute(
+            "UPDATE jobs SET state = 'running', pid = ?1 WHERE id = ?2 AND state = 'starting'",
+            params![std::process::id(), job],
+        )
+        .db()?;
+    if got == 0 {
+        return Err(AiqError::new(
+            "REFUSED",
+            format!("job {job} has a worker already"),
+        ));
+    }
     // Its checkout and the brief that reads it are made here, not in the tick.
     let d = crate::prepare::for_worker(job, &data)?;
     // A brief that cannot fit the engine's context is never sent: the
@@ -115,6 +135,7 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
     let refused_by = crate::account::judge(held, code, &why, &log, &seen);
     let aiq_error = match refused_by {
         Some(_) => None,
+        None if why.starts_with(crate::relay::LOST) => Some(why.clone()),
         None => crate::aiq_errors::classify(code, &log, &seen),
     };
     // A rework of a red gate: its failing tests again, before the review.
@@ -133,30 +154,42 @@ pub fn cmd_worker(job: i64) -> Result<Output> {
         _ => "exited",
     };
     db::write(&c, |c| {
-        c.execute(
-            "UPDATE jobs SET state = ?13, code = ?1, ended = ?2, tokens_in = ?3,
+        let kept = c
+            .execute(
+                "UPDATE jobs SET state = ?13, code = ?1, ended = ?2, tokens_in = ?3,
                     tokens_out = ?4, data = json_set(data, '$.why', ?5, '$.engine_result', json(?6),
                     '$.boot_tokens', ?8, '$.digest', json(?9), '$.context_tokens', ?10,
                     '$.aiq_error', ?11, '$.recheck_result', json(?12), '$.refused_by', ?14)
-             WHERE id = ?7",
-            params![
-                code,
-                now_i64(),
-                usage.0,
-                usage.1,
-                why,
-                usage.2.to_string(),
-                job,
-                boot,
-                digest.to_string(),
-                last_context(&log),
-                aiq_error,
-                recheck.to_string(),
-                ended,
-                refused_by
-            ],
-        )
-        .db()?;
+             WHERE id = ?7 AND state = 'running'",
+                params![
+                    code,
+                    now_i64(),
+                    usage.0,
+                    usage.1,
+                    why,
+                    usage.2.to_string(),
+                    job,
+                    boot,
+                    digest.to_string(),
+                    last_context(&log),
+                    aiq_error,
+                    recheck.to_string(),
+                    ended,
+                    refused_by
+                ],
+            )
+            .db()?;
+        if kept == 0 {
+            // aiq gave this job up meanwhile: that end stands, and only
+            // what the job used is added.
+            c.execute(
+                "UPDATE jobs SET tokens_in = ?1, tokens_out = ?2,
+                 data = json_set(data, '$.engine_result', json(?3)) WHERE id = ?4",
+                params![usage.0, usage.1, usage.2.to_string(), job],
+            )
+            .db()?;
+            return Ok(());
+        }
         crate::account::record(c, job, refused_by, usage.2["result"].as_str().unwrap_or(""))
     })?;
     Ok(Output::new(
@@ -188,12 +221,7 @@ pub const SUBAGENT_CUT: &str = "subagent cut off: ";
 /// Runs the engine; returns its exit code (`None` when it was stopped), why
 /// it ended, and its start-up tokens (the first request's input).
 pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
-    let words: Vec<String> = d["words"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|w| w.as_str().map(str::to_string))
-        .collect();
+    let words: Vec<String> = serde_json::from_value(d["words"].clone()).unwrap_or_default();
     let dir = PathBuf::from(d["dir"].as_str().unwrap_or("."));
     let mut c = crate::proc::cpu::worker(&words, &dir, &d["cpu"])?;
     for pair in d["env"].as_array().into_iter().flatten() {
@@ -211,9 +239,12 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
     // The files as they are before the engine can change them.
     let tokens = crate::meter::limits::Limits::of(d, &dir);
     let prog = words.first().cloned().unwrap_or_default();
+    let mut lease = crate::lease::Lease::take(&dir, &crate::lease::token_of(&c), &log)?;
     let child = c
         .spawn()
         .map_err(|e| AiqError::config(format!("could not start {prog}: {e}")))?;
+    crate::jobs::fault("engine_started");
+    lease.child(child.id())?;
     let minute = minute_ms();
     let timeout = Duration::from_millis(d["timeout_min"].as_u64().unwrap_or(150) * minute);
     let stall = Duration::from_millis(d["stall_min"].as_u64().unwrap_or(20) * minute);
@@ -227,7 +258,11 @@ pub fn run(d: &Value) -> Result<(Option<i32>, String, Option<i64>)> {
         tool_stall: tool_stall.max(stall),
         budget,
     };
-    watch(child, &log, &dir, &limits, tokens)
+    let r = watch(child, &log, &dir, &limits, tokens);
+    if r.is_ok() {
+        lease.done();
+    }
+    r
 }
 
 /// When the watchdog stops the engine.
@@ -403,15 +438,10 @@ pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
     if let Some(codex) = crate::codex_log::usage(text) {
         return codex;
     }
-    let keys = [
-        "input_tokens",
-        "cache_creation_input_tokens",
-        "cache_read_input_tokens",
-        "output_tokens",
-    ];
+    let keys = crate::usage::KEYS;
     let mut sum = [0i64; 4];
     let mut tail = [0i64; 4];
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = crate::usage::Requests::default();
     let mut last: Option<Value> = None;
     let mut stretches = 0i64;
     let mut after = false;
@@ -434,16 +464,11 @@ pub fn usage_of(text: &str) -> (Option<i64>, Option<i64>, Value) {
         if v["type"] != "assistant" || v["parent_tool_use_id"].is_string() {
             continue;
         }
-        if v["message"]["model"] == "<synthetic>" {
+        let Some(n) = seen.add(&v).filter(|n| *n != [0; 4]) else {
             continue;
-        }
-        let u = &v["message"]["usage"];
-        let id = v["message"]["id"].as_str().unwrap_or("").to_string();
-        if !u.is_object() || (!id.is_empty() && !seen.insert(id)) {
-            continue;
-        }
-        for (k, t) in keys.iter().zip(tail.iter_mut()) {
-            *t += u[*k].as_i64().unwrap_or(0);
+        };
+        for (n, t) in n.iter().zip(tail.iter_mut()) {
+            *t += n;
         }
         after = true;
     }

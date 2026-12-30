@@ -82,10 +82,8 @@ fn clear_way(repo: &Repo, id: &str) -> Result<()> {
 /// A change to what checks the others never lands unchecked.
 fn checkers(repo: &Repo, cfg: &Config, id: &str, tip: &str) -> Result<()> {
     let mut globs = vec!["tools/aiq/*.cfg".to_string()];
-    for k in ["gate", "holdout", "recheck", "pregate", "evidence_check"] {
-        if let Some(Ok(p)) = protected::referee_script(cfg, k, &repo.root) {
-            globs.push(p);
-        }
+    for k in protected::referee_keys(cfg) {
+        globs.extend(protected::named(cfg, &k, &repo.root).inside);
     }
     let range = format!("{}...{tip}", repo.main_ref(cfg));
     let r = git::ok(
@@ -212,6 +210,7 @@ fn quick_check(
     let dir = gate::run_dir(repo, &format!("{id}-land-now"))?;
     let wt = repo.worktrees_dir(cfg).join(format!("land-now-{id}"));
     let w = wt.to_string_lossy().to_string();
+    crate::lease::free(&wt)?;
     let gone = || {
         let _ = git::run(&repo.root, &["worktree", "remove", "--force", &w]);
         let _ = git::run(&repo.root, &["worktree", "prune"]);
@@ -225,7 +224,7 @@ fn quick_check(
     let limit = cfg
         .num("pregate_minutes")?
         .saturating_mul(crate::worker::minute_ms());
-    let ran = proc::cpu::gate(&words, &wt).and_then(|mut c| {
+    let ran = proc::cpu::gate(&words, &wt, &cfg.get("worker_env_drop", "")).and_then(|mut c| {
         c.env("GATE_RESULTS_DIR", dir.join("results"))
             .env("GATE_CITED_TESTS", crate::proof::cited_env(&m.cited))
             .env("AIQ_ISSUE", id)
@@ -234,7 +233,15 @@ fn quick_check(
         if let Some(a) = crate::ait::program(repo, cfg) {
             c.env("AIT_EXE", a);
         }
-        proc::run_logged(c, &log, Duration::from_millis(limit), &mut |_| Ok(()))
+        crate::lease::run(
+            c,
+            &wt,
+            &log,
+            Duration::from_millis(limit),
+            None,
+            &mut |_| Ok(()),
+            &mut || (),
+        )
     });
     gone();
     match ran?.code {

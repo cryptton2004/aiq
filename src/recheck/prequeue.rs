@@ -120,6 +120,9 @@ pub fn hold(
         None => now_i64() < p["started"].as_i64().unwrap_or(0) + 60_000,
     };
     if !alive || now_i64() > end + 2 * minute {
+        // What it left running is stopped, or the next check there waits.
+        let wt = PathBuf::from(p["worktree"].as_str().unwrap_or(""));
+        crate::lease::busy(&wt)?;
         return give_up(repo, job, id, p, "it stopped without a result");
     }
     row("its pre-queue check runs".to_string())
@@ -253,7 +256,7 @@ fn finish(
 }
 
 /// `aiq worker <job>` on a build that has ended and whose check is due.
-pub fn worker(project: &str, job: i64, data: &str) -> Result<Output> {
+pub fn worker(project: &str, job: i64, data: &str, token: &str) -> Result<Output> {
     let d: Value = serde_json::from_str(data).unwrap_or(Value::Null);
     let mut p = d["precheck"].clone();
     if p["state"] != "running" || !p["pid"].is_null() {
@@ -261,6 +264,9 @@ pub fn worker(project: &str, job: i64, data: &str) -> Result<Output> {
             "REFUSED",
             format!("job {job} has no check to run"),
         ));
+    }
+    if p["token"].as_str() != Some(token) {
+        return Err(crate::worker::not_its_worker(job));
     }
     p["pid"] = json!(std::process::id());
     keep(job, &p)?;
@@ -319,7 +325,7 @@ impl Place<'_> {
         }
         let log = dir.join("check.log");
         let left = self.until.saturating_duration_since(Instant::now());
-        let ended = proc::run_logged(c, &log, left, &mut |_| Ok(()))?;
+        let ended = crate::lease::run(c, self.wt, &log, left, None, &mut |_| Ok(()), &mut || ())?;
         let (passed, failed, _, _) = gate::results(&results);
         Ok(Ran {
             code: ended.code,
@@ -347,6 +353,7 @@ fn check(
     };
     let merged = gate::commit(root, &tree, &main, &tip, ["Check", "aiq", "pre-queue"])?;
     p["base"] = json!(main);
+    crate::lease::free(wt)?;
     let w = wt.to_string_lossy().to_string();
     let _ = git::run(root, &["worktree", "remove", "--force", &w]);
     git::ok(

@@ -209,8 +209,13 @@ fn collect(ait: &Ait, repo: &Repo, cfg: &Config, j: &Open) -> Result<Value> {
         let seen = crate::alive::look(j.id, j.pid, &j.token, &j.program, j.started, &j.data)?;
         if seen != crate::faults::Seen::Gone {
             let minutes = (now_i64() - j.started) / 60_000;
-            return Ok(json!({"issue": id, "job": j.id, "state": "building",
-                "attempt": j.attempt, "minutes": minutes, "engine": j.data["engine"], "model": j.data["model"]}));
+            let mut row = json!({"issue": id, "job": j.id, "state": "building",
+                "attempt": j.attempt, "minutes": minutes, "engine": j.data["engine"], "model": j.data["model"]});
+            let dir = j.data["dir"].as_str().unwrap_or("");
+            if let Some(why) = crate::lease::waiting(std::path::Path::new(dir)) {
+                row["reason"] = json!(why);
+            }
+            return Ok(row);
         }
         Some(GONE.to_string())
     };

@@ -17,7 +17,9 @@ static LAST: Mutex<Option<Snapshot>> = Mutex::new(None);
 
 /// What a running job's process shows now: alive, missed once (looked at
 /// again next time) or gone ([`crate::faults::look`]). A job with no pid
-/// yet is alive for its first minute.
+/// yet is alive for its first minute. One whose worker is gone while its
+/// engine still runs, here or on an agent, is not gone yet: nothing may
+/// start in its checkout.
 pub fn look(
     job: i64,
     pid: Option<u32>,
@@ -30,7 +32,13 @@ pub fn look(
         Some(p) => seems_ours(p, token, program),
         None => crate::events::now_i64() - started < 60_000,
     };
-    crate::faults::look(job, alive, data)
+    let seen = crate::faults::look(job, alive, data)?;
+    if seen != Seen::Gone {
+        return Ok(seen);
+    }
+    let dir = std::path::Path::new(data["dir"].as_str().unwrap_or(""));
+    let left = crate::lease::busy(dir)?.is_some() || crate::relay::still_runs(data)?;
+    Ok(if left { Seen::Checking } else { Seen::Gone })
 }
 
 /// Whether `pid` looks like the job's process. When the OS cannot say,

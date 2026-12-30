@@ -1662,7 +1662,11 @@ fn a_change_to_a_protected_path_waits_for_the_owner() {
         );
         // A gate script named by an absolute path inside the repository is
         // protected like a relative one, even with protected_paths set; one
-        // outside the repository (this test's gate) is a status warning.
+        // outside the repository is a status warning.
+        let out = serde_json::json!({"do": "set", "key": "gate",
+            "value": format!("sh \"{}\"", t.dir.join("gate.sh").display())});
+        let (code, r) = s.act(&p, &out.to_string());
+        assert_eq!(code, 200, "{out}: {r}");
         let w = t.aiq_cfg(&["status"]).json["warnings"].to_string();
         assert!(w.contains("outside this repository"), "{w}");
         let script = t.repo.join("scripts").join("gate.sh");

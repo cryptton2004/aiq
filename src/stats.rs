@@ -21,11 +21,19 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
             n["refused"],
             n["jobs"],
             n["tokens"],
-            n["money"]
-                .as_f64()
-                .map(|m| format!(", about {m:.2} in money"))
-                .unwrap_or_default()
+            if n["money"].is_null() {
+                String::new()
+            } else {
+                format!(
+                    ", {} in money ({})",
+                    crate::money::shown(&n),
+                    n["money_from"].as_str().unwrap_or("")
+                )
+            }
         ));
+        let landed = crate::landed_measures::of(&repo.project, from, now_i64())?;
+        text.push_str(&crate::landed_measures::line(&landed));
+        n["landed_issues"] = landed;
         crate::failcause::add(&repo.project, from, &mut n, &mut text)?;
         let checks = crate::recheck::tally::numbers(&repo.project, from)?;
         if checks["runs"].as_i64() > Some(0) {
