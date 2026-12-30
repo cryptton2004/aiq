@@ -2512,12 +2512,12 @@ them. A page you open again shows its last answer at once, with a
   usage the engine last reported (each window, 5-hour and weekly, with
   the share left, the reset's day and time and a countdown such as
   `in 49 h 12 min`), goal measures over the last 7 days (30 with the
-  30-day range) and the same length of time just before ("was"): first
+  30-day range, everything with "All time") and the same length of time just before ("was", not for all time): first
   build to main (median and slowest 10%), your answers per 10 publishes,
   new tokens per publish against 30% under the `baseline` week, money per
   publish, escape, redo and reviewer reject rates, and idle slots with
   work ready as a share of the scheduled slot-hours; lanes (running jobs, then queued ready issues,
-  dimmed), charts over 24 h, 7 days or 30 days (builders, waiting for you,
+  dimmed), charts over 24 h, 7 days, 30 days or all time (builders, waiting for you,
   shipped, breaker open, paused) with the owner's markers and automatic
   ones (setting changes, delegations, breaker), the last 24 h (with what
   was spent and the cost per publish), DORA and the
@@ -2531,9 +2531,13 @@ them. A page you open again shows its last answer at once, with a
   value. Hovering a bucket shows the time it covers and its value; a tap
   or click writes the same under the chart's name, and "values" lists
   them all. A bucket with no reading is a gap, not zero. The Gate and Cost
-  charts are per hour for windows of two days or less, else per UTC day;
-  Machines shows the highest reading per 15 minutes (24 h), hour (7 days)
-  or six hours (30 days); the Bridge keeps its own buckets. A chart with
+  charts are per hour for windows of two days or less, per UTC day up to
+  120 days, else per week from Monday; Machines shows the highest reading
+  per 15 minutes (24 h), hour (7 days), six hours (up to 42 days), day (up
+  to 170) or week; the Bridge keeps its own buckets. **All time** starts at
+  the project's first event (Machines: the PC's first sample) and the page
+  says that date; aiq deletes none of these records. A page whose answer
+  took long is refreshed by itself after ten times as long. A chart with
   only one or two buckets lists the values instead of drawing a step.
 - **Waits on me**: blocked issues that wake the owner (one blocked by red
   gates also offers **Gate it again**, `aiq regate`), holds on a protected
@@ -2632,7 +2636,7 @@ them. A page you open again shows its last answer at once, with a
   re-route by it), Cost (tokens, new tokens and cache reads, money and money per publish,
   tokens per day in UTC days, costliest jobs, costliest issues
   with their reviews and gate minutes charged to them, prices) and DORA
-  (7 and 30 days, graded Elite to Low; a change failure is a publish
+  (7 and 30 days, and all time when picked, graded Elite to Low; a change failure is a publish
   followed by main red, or a `Revert ...` commit on main). Builders lists
   the builds running now, each with Stop. Ship shows the publish queue with
   a state chip and an X that takes a commit out of the queue (it stays in
@@ -2665,7 +2669,7 @@ them. A page you open again shows its last answer at once, with a
 `GET /api/projects`, `GET /api/machines`, `POST /api/machines/migrate`, `GET /api/<project>/{bridge,waits,work,settings,measures}`,
 `GET /api/*/bridge` (every project), `GET /api/<project>/page/<name>`
 (`builders`, `time` (shows Builders), `ship`, `gate`, `machines`, `agents`,
-`cost`, `dora`), each taking `?range=24h|7d|30d`,
+`cost`, `dora`), each taking `?range=24h|7d|30d|all`,
 `GET /api/<project>/job/<n>`, `GET /api/version`, `GET /api/update/latest`,
 `POST /api/update` (`{}` for the latest release, `{"rollback": true}`),
 `POST /api/update/upload` (the file as the body, up to 128 MB), `POST /api/<project>/action` with `{"do": ...}`:

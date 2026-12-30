@@ -389,7 +389,7 @@ pub fn wip_warning(cfg: &Config, ov: &Value) -> Result<Option<String>> {
 pub fn bridge_core(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let p = repo.project.as_str();
     let now = now_i64();
-    let (window, _) = crate::views_charts::range(r);
+    let (window, _) = crate::views_charts::range(p, r)?;
     let main = crate::publish::main_sha(repo, cfg)?;
     let main_subject = git::subject(&repo.root, &main).unwrap_or_default();
     let run = crate::status::heartbeat(cfg)?;

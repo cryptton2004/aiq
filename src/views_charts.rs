@@ -10,13 +10,38 @@ use crate::views::log;
 use rusqlite::params;
 use serde_json::{Value, json};
 
-/// The chart window: `24h` (hourly), `7d` (4-hourly) or `30d` (daily).
-pub fn range(r: &str) -> (i64, i64) {
-    match r {
+/// When `project`'s record starts: its first event. Nothing is pruned.
+fn first(project: &str, now: i64) -> Result<i64> {
+    let at: Option<i64> = db::open()?
+        .query_row(
+            "SELECT MIN(at_ms) FROM events WHERE project = ?1",
+            params![project],
+            |r| r.get(0),
+        )
+        .db()?;
+    Ok(at.unwrap_or(now))
+}
+
+/// The window of `p`'s page and its even buckets: `24h` (hourly), `7d`
+/// (4-hourly), `30d` (daily), or `all` (daily up to 60 days, then weekly),
+/// from the first event on, a day at least.
+pub fn range(p: &str, r: &str) -> Result<(i64, i64)> {
+    Ok(match r {
+        "all" => {
+            let now = now_i64();
+            let window = (now - first(p, now)?).max(DAY);
+            let n = match window / DAY {
+                0..=2 => 24,
+                3..=14 => 42,
+                d @ 15..=60 => d,
+                d => (d / 7).min(170),
+            };
+            (window, n)
+        }
         "7d" => (7 * DAY, 42),
         "30d" => (30 * DAY, 30),
         _ => (DAY, 24),
-    }
+    })
 }
 
 /// Spans during which events of `kind` (filtered by `filter`) left it in
@@ -74,7 +99,7 @@ fn unit(series: &str) -> &'static str {
 /// paused; and the markers (owner markers, setting changes, delegations).
 pub fn charts(repo: &Repo, cfg: &Config, r: &str) -> Result<Value> {
     let p = repo.project.as_str();
-    let (window, n) = range(r);
+    let (window, n) = range(p, r)?;
     let now = now_i64();
     let from = now - window;
     let step = window / n;

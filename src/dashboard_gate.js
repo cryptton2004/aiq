@@ -126,9 +126,9 @@ ${t.steps.map(s => `<tr>${td(esc(s.step))}${td(s.before == null ? "too few" : mm
 }
 
 function gateDays(days) {
-  const rows = days.map(d => Object.assign({ok: d.minutes - d.red_minutes, sum: d.minutes + (d.wait_minutes || 0)}, d)), max = Math.max(1, ...rows.map(r => r.sum));
+  const more = days.length > 31, rows = days.slice(-31).map(d => Object.assign({ok: d.minutes - d.red_minutes, sum: d.minutes + (d.wait_minutes || 0)}, d)), max = Math.max(1, ...rows.map(r => r.sum));
   const bar = (v, c, t) => v > 0 ? `<span title="${esc(t + " " + Math.round(v) + " min")}" style="width:${v / max * 100}%;background:${c};border-radius:3px"></span>` : "";
-  return `<section class="panel" aria-label="Gate cost per day"><div class="ph"><h2>What the gate cost per day</h2><span class="sub">minutes, UTC days</span></div>
+  return `<section class="panel" aria-label="Gate cost per day"><div class="ph"><h2>What the gate cost per day</h2><span class="sub">minutes, UTC days${more ? "; the newest 31, the table below has them all" : ""}</span></div>
 ${legend([swatch("#3987e5", "passed"), swatch(C.bad, "red"), swatch(G.wait, "waited for memory before starting")])}
 <div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:8px 14px;font-size:13px;align-items:center"><span class="sub">Day</span><span></span><span class="sub" style="text-align:right">All three</span><span class="sub" style="text-align:right">Per landed issue</span>
 ${rows.map(r => `<span>${esc(dayOf(r.day_ms, true))}${r.partial ? " (part)" : ""}</span><span style="display:flex;gap:2px;height:20px">${bar(r.ok, "#3987e5", "passed")}${bar(r.red_minutes, C.bad, "red")}${bar(r.wait_minutes, G.wait, "waited for memory")}</span><span style="text-align:right">${Math.round(r.sum)}${r.wait_minutes == null && r.runs ? " (wait not recorded)" : ""}</span><span style="text-align:right;font-weight:600">${r.landed ? (r.sum / r.landed).toFixed(0) : "-"}</span>`).join("")}</div></section>`;

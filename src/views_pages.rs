@@ -71,7 +71,7 @@ fn push_table(rows: Option<Vec<Value>>) -> Value {
 
 pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value> {
     let p = repo.project.as_str();
-    let (window, _) = crate::views_charts::range(range);
+    let (window, _) = crate::views_charts::range(p, range)?;
     let now = now_i64();
     let from = now - window;
     let (title, cards, series, tables): (&str, Vec<Value>, Value, Vec<Value>) = match name {
@@ -244,11 +244,14 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
         }
         "gate" => crate::views_gate::page(repo, cfg, from, now)?,
         "machines" => {
-            let s = measures::samples("*", from)?;
+            // The PC's samples are older than a project added later.
+            let all = range == "all";
+            let s = measures::samples("*", if all { 0 } else { from })?;
+            let from = s.first().filter(|_| all).map_or(from, |x| x.0);
             let last = s.last().map(|(_, d)| d.clone()).unwrap_or(Value::Null);
             // The highest reading per bucket over the whole window, by
             // the samples' own times; a bucket with none is a gap.
-            let step = crate::chart::fine_step_for(window);
+            let step = crate::chart::fine_step_for(now - from);
             let edges = crate::chart::edges(from, now, step);
             let pick = |k: &str| -> Vec<Value> {
                 let pts: Vec<(i64, Option<f64>)> =
@@ -427,11 +430,7 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                     let edges = crate::chart::edges(from, now, step);
                     let pts: Vec<(i64, Option<f64>)> =
                         serde_json::from_value(c["tokens_at"].clone()).unwrap_or_default();
-                    let per = if step < measures::DAY {
-                        "hour"
-                    } else {
-                        "day (UTC)"
-                    };
+                    let per = crate::chart::per(step);
                     crate::chart::frame(
                         &edges,
                         step,
@@ -534,9 +533,21 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
             r7.extend(row(&d7));
             let mut r30 = vec![json!("30 days")];
             r30.extend(row(&d30));
+            let mut rows = vec![r7, r30];
+            let shown = match range {
+                "all" => {
+                    let all = measures::numbers(repo, cfg, from)?;
+                    let mut r = vec![json!("All time")];
+                    r.extend(row(&all));
+                    rows.push(r);
+                    all
+                }
+                "30d" => d30,
+                _ => d7,
+            };
             (
                 "DORA",
-                d7["dora"]
+                shown["dora"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -562,13 +573,13 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
                         "Change failure",
                         "Time to restore",
                     ],
-                    vec![r7, r30],
+                    rows,
                 )],
             )
         }
         other => return Err(AiqError::new("NOT_FOUND", format!("no page '{other}'"))),
     };
-    let mut out = json!({"project": p, "page": name, "title": title, "range": range,
+    let mut out = json!({"project": p, "page": name, "title": title, "range": range, "from_ms": from,
         "cards": cards, "series": series, "tables": tables});
     if name == "gate" {
         let budget = cfg.num("gate_budget_minutes")?;
