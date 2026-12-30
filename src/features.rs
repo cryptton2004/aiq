@@ -129,4 +129,5 @@ pub const FEATURES: &[&str] = &[
     "namespace-cut",
     "account-hold",
     "lead-trial",
+    "gate-steps",
 ];

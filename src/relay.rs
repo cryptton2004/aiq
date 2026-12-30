@@ -224,7 +224,13 @@ pub fn check(
         && r["hung"].as_bool().unwrap_or_else(|| {
             std::fs::read_to_string(&log).is_ok_and(|l| l.contains(crate::gate::HUNG))
         });
+    let steps = if key == "gate" {
+        crate::gate_steps::kept(dir)
+    } else {
+        Value::Null
+    };
     Ok(Some(Ran {
+        steps,
         code,
         hung,
         seconds: r["seconds"].as_u64().unwrap_or(0),

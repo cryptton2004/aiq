@@ -73,6 +73,7 @@ own config.
 | `ait` | the ait command. First found: the project's registered ait (`aiq project add --ait`), this key, `AIT_EXE`, the ait aiq ships, `ait` on PATH. A relative program path here is from the project's main checkout (one in `AIT_EXE` is from the folder aiq started in), wherever aiq, a worker or the gate runs |
 | `gate` | none: integration refuses until it is set |
 | `gate_timeout_minutes` | `45`; a gate stopped at this limit with nothing named as failing is gated once more, alone, before it is charged |
+| `gate_budget_minutes` | `0` (none); how long you want a gate to take: the Gate page draws it over each run. It never fails or stops a gate |
 | `environment_words` | none; comma-separated words that, in a red gate's failing step or first errors, mean the machine failed, not the change (not charged, gated again). Added to aiq's own list |
 | `gate_hang_minutes` | `10`; a gate (or holdout or evidence check) whose processes all use no CPU this long is stopped as hung (looked at every quarter of it, at most every 2 minutes; on Windows aiq reads the process tree itself, and a tree with a process it cannot read is never called still). A hung gate is gated again at once and charged to nobody; `0` turns the check off |
 | `evidence_check` | none (skipped) |
@@ -2454,7 +2455,8 @@ them. A page you open again shows its last answer at once, with a
   landing; **Issues by gate time**; red gate time by the cause recorded on
   each run; with `test-times.txt`, test time reported and the slowest
   tests with their median, latest and change; flaky tests: failed, then
-  green on the same tree; confirmed flaky tests: pairs per test, the
+  green on the same tree; **One gate run** and **Which step got slower**
+  (see "Gate steps"); confirmed flaky tests: pairs per test, the
   issues, and the last red and green gate jobs; and the last 50 runs, a cache hit shown as
   `cached`. A batch run's time is shared evenly between its issues, here
   and on Cost; a gate of main alone counts in the totals and is no
@@ -2583,7 +2585,39 @@ cause (`fail_cause`) and reason (`fail_why`); the causes are `timeout`,
 that failed, out of memory), `owner-stop` and `other`. A retro's digest
 lists failed builds by cause and refusals by cause and issue prefix. `gates` holds the last 10 gates (`at_ms`, `result`, `seconds`,
 `waited_ms`, `memory_mb`), `memory_mb_max`, and the slowest tests' spread
-over their last five runs (`last5_min`, `last5_max`).
+over their last five runs (`last5_min`, `last5_max`). `gate_steps` holds the
+steps' times (see "Gate steps"), always over the last 14 days.
+
+### Gate steps
+
+A gate that prints `start <step>` as a step begins and `ok <step> (m:ss)` or
+`FAIL <step> (m:ss, ...)` as it ends has its steps timed. aiq reads the
+gate's output while it runs and notes when each line arrived, on this PC or
+on the agent that runs the gate. Only the first gate command's output is
+read, up to the first `=== <step>: FAIL` block; a rerun, the evidence check
+and the holdout are not steps. Fewer than two finished steps record nothing,
+and nothing here changes a verdict or who is charged.
+
+- The `gate` event keeps `steps` (in the order they finished: `name`,
+  `start` and `seconds` in seconds, `ok`, `after`: the step that had ended
+  last when it started), `steps_open` (started, never ended: cut short),
+  `steps_exact` (every printed time matches when its lines arrived, within
+  3 seconds or 5%) and `gate_seconds` (the gate command alone, without a
+  rerun or holdout).
+- **One gate run** on the Gate page shows any of the last 20 runs with
+  steps, as a flow and as a timeline, with the last step to finish and what
+  ended before it marked. An arrow means "started after that one ended":
+  it needed it, or waited for a free slot. Times that are not exact are
+  listed, not drawn, and a run with a step cut short has no last step.
+- **Which step got slower** compares each step's median in the last 5 gates
+  with the 7 days before them (at least 7 gates). It is marked slower at 2
+  minutes and 25% more, when it also grew 25% more than the other steps did
+  (a busy PC slows them all). `first` is the first gate at the new level:
+  where it was first seen, not who caused it. Only green gates of every
+  test, with exact times, no step cut short, no rerun, and on the PC of the
+  newest such gate, are compared.
+- **What the gate cost per day** adds the minutes gates waited for memory to
+  their passed and red minutes, per issue landed.
 
 A Codex engine is counted too when its command prints JSON lines
 (`codex exec --json`): its tokens, with Codex's cached input as cache
@@ -2944,6 +2978,8 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/views_pages.rs` | the dashboard's detail pages |
 | `src/views_gate.rs` | the Gate page |
 | `src/gate_times.rs` | gate time per day, ship, issue and test |
+| `src/gate_steps.rs` | timing a gate's steps from its output while it runs |
+| `src/gate_trend.rs` | the runs the Gate page draws, and which step got slower |
 | `src/views_waits.rs` | Waits on me: the owner's decisions |
 | `src/limits.rs` | usage and rate limits: spotting them, pausing and holding workers |
 | `src/boot.rs` | the start-up cost alarm and judging it again |
@@ -2956,4 +2992,5 @@ over its budget (45 s times that value) fails and says to split it.
 | `src/dashboard.html` | the dashboard page itself |
 | `src/dashboard_charts.js` | the dashboard's Over time charts and their markers |
 | `src/dashboard_settings.js` | the dashboard's All settings panel and the Bridge's changed-settings line |
+| `src/dashboard_gate.js` | the Gate page's one run, slower steps and cost per day |
 | `src/dashboard_machines.js` | the dashboard's Machines panel and handover buttons |

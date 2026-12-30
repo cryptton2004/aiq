@@ -39,6 +39,18 @@ pub fn cmd_stats(projects: &[(Repo, Config)], since: Option<&str>) -> Result<Out
         if let Some(m) = n["gates"]["memory_mb_max"].as_f64() {
             text.push_str(&format!("  gates used up to {m:.0} MB of free commit\n"));
         }
+        let steps = crate::gate_trend::of(&repo.project, now_i64())?;
+        for s in steps["steps"].as_array().into_iter().flatten() {
+            if s["slower"] == true {
+                text.push_str(&format!(
+                    "  the gate's step {} got slower: {:.0} min, {:.0} min the week before\n",
+                    s["step"].as_str().unwrap_or("?"),
+                    s["now"].as_f64().unwrap_or(0.0) / 60.0,
+                    s["before"].as_f64().unwrap_or(0.0) / 60.0
+                ));
+            }
+        }
+        n["gate_steps"] = steps;
         let spend: Vec<String> = n["tokens_by_spend"]
             .as_object()
             .into_iter()

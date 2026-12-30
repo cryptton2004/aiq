@@ -150,6 +150,7 @@ fn attempt(s: &Value, cpu: &Value, root: &Path, wt: &Path) -> Result<Value> {
         Duration::from_secs(minutes.saturating_mul(60)),
         None,
         &mut |_| Ok(()),
+        &mut || (),
     )?;
     let read = |f: &str| -> Vec<String> {
         std::fs::read_to_string(results.join(f))

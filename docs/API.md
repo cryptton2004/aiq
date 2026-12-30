@@ -121,6 +121,7 @@ listed:
 | `pass-rereads` | between the gates of one integration pass the publish queue is drained and every member read again; the healthy members of a green batch that another one stopped are gated again in the same pass; a member with an uncharged red of its own is gated alone; ait's claim limit holds no finished work, and a review it refuses is a `queued` row |
 | `namespace-cut` | with `test_keys`, a cited name that only has more namespace in front of exactly one listed test or class is stored as the listed name at submit: event `evidence` `repointed`, `by` `aiq` |
 | `account-hold` | an engine that refuses the account (sign-in, the account, billing, or a limit with no known reset) is held on that PC: no job starts there but one every 5 minutes as the test; a refused build is `paused`, any other refused job ends `interrupted` with the event `<kind>` `refused` (`job`, `by`: `signin`, `account`, `billing`, `limit`, or `held` for a job kept from running), neither charged; one `needs_you` row of kind `account` per engine and PC, none for a limit; event `account` `answered` (`job`, `engine`, `machine`, `by`, `since`) lifts it |
+| `gate-steps` | a gate that prints `start <step>` and `ok`/`FAIL <step> (m:ss)` has its steps timed: the `gate` event gains `steps`, `steps_open`, `steps_exact`, `gate_seconds`, and `machine` when an agent ran it; `page/gate` gains `steps`; `aiq stats` gains `gate_steps`; key `gate_budget_minutes` |
 
 Every new optional ability adds a name here and a changelog line.
 
@@ -318,7 +319,17 @@ part of the contract yet.
 
 ## 6. Changelog
 
-- **2026-12-28, api 1 (latest)**: the delegation pilot (feature
+- **2026-12-30, api 1 (latest)**: the gate's steps (feature `gate-steps`,
+  additive). A `gate` `green` or `red` event gains `steps` (`name`, `start`,
+  `seconds`, `ok`, `after`), `steps_open` (`name`, `start`, `after`),
+  `steps_exact` and `gate_seconds` when the gate printed at least two
+  finished steps, and `machine` when an agent ran it. `page/gate` gains
+  `steps` (`runs`, `budget_minutes`, `trend`, `days`). Each project in
+  `aiq stats` gains `gate_steps` (`runs`, `machine`, `steps[]` with `step`,
+  `before` and `now` in seconds, `before` null with too few gates, `runs`,
+  `slower`, `first`, `last_to_finish`). New setting `gate_budget_minutes`
+  (0, off).
+- **2026-12-28, api 1**: the delegation pilot (feature
   `lead-trial`). New settings `lead_trial` (`off`, `pilot`, `on`),
   `lead_when` (`deep` or `label:<name>`), `lead_max_delegations` (4) and
   `prompt.lead`. New command `aiq trial lead` (`trial`, `lead_when`,

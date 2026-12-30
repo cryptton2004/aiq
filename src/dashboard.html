@@ -191,7 +191,7 @@ async function render() {
   }
   if (my === seq && v !== "bridge" && v !== "waits" && project !== "*") get("/api/" + encodeURIComponent(project) + "/waits").then(w => badge(w.items.length)).catch(() => {});
 }
-const editing = () => document.activeElement && document.activeElement.matches("#main textarea, #main input");
+const editing = () => document.activeElement && document.activeElement.matches("#main textarea, #main input, #gate-run");
 // The ait part into the quick part (as views::merge does on the server).
 function merge(d, a) {
   d.tiles = d.tiles.map(t => (a.tiles || []).find(n => n.label === t.label) || (t.label === "Builders" && a.idle ? Object.assign({}, t, {note: a.idle}) : t));
@@ -310,7 +310,7 @@ function page(d) {
   const tables = d.tables.map(t => `<section class="panel"><div class="ph"><h2>${esc(t.title)}</h2><span class="sub" style="display:flex;gap:10px;align-items:center">${esc(t.note ? t.note + "; " : "")}${t.rows.length} row(s)${t.action ? actBtn(t.action, "btn") : ""}</span></div><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px">
 <thead><tr>${t.columns.map(c => `<th style="text-align:left;color:#9AA6B2;font-weight:600;padding:6px 8px;border-bottom:1px solid #2A313C">${esc(c)}</th>`).join("")}</tr></thead>
 <tbody>${t.rows.map(r => `<tr>${r.map(v => `<td style="padding:6px 8px;border-bottom:1px solid #222934;color:#C9D1D9">${cell(v)}</td>`).join("")}</tr>`).join("") || `<tr><td class="sub" style="padding:8px" colspan="${t.columns.length}">Nothing yet.</td></tr>`}</tbody></table></div></section>`).join("");
-  return `<header><h1>${esc(d.title)}</h1>${pills()}${d.series ? "" : ranges()}</header>${cards}${ser}${tables}`;
+  return `<header><h1>${esc(d.title)}</h1>${pills()}${d.series ? "" : ranges()}</header>${cards}${d.steps ? gateSteps(d.steps) : ""}${ser}${tables}`;
 }
 
 // A table cell: a button, a status chip, a job link, or plain text.

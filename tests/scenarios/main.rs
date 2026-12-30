@@ -30,6 +30,7 @@ mod frame_needs;
 mod full_run;
 mod gate_next;
 mod gate_rerun;
+mod gate_steps;
 mod gate_wait;
 mod green_main;
 mod install;

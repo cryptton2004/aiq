@@ -108,6 +108,23 @@ If your gate retries failed tests itself, let it write `flaky-tests.txt` to
 then passed on that retry. It is optional. The Gate page lists them
 ("Passed on the gate's own retry"); they change nothing aiq charges.
 
+If your gate runs several steps, let it print a line as each one begins and
+ends, as they happen:
+
+```
+start Unit tests
+ok    Unit tests (12:40)
+FAIL  Lint (0:31, exit 1)
+```
+
+aiq notes when each line arrives, so the Gate page can draw the run (which
+steps ran side by side, and which chain of steps finished last) and say
+which step got slower and since which gate. The time in brackets is the
+step's own (`m:ss` or `h:mm:ss`) and must match the time between its two
+lines, so print each line when it happens, not all at the end. It is
+optional. `gate_budget_minutes` draws a line at how long you want a gate to
+take; it never fails a gate.
+
 Which ait a project uses is set when you register it (step 3), so the
 config does not have to name it. If you do set `ait = <path>` here, a
 relative path is from the repository's root, wherever aiq runs.

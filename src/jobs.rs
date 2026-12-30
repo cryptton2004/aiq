@@ -318,6 +318,12 @@ pub fn gate_tree(repo: &Repo, cfg: &Config, t: &Tree) -> Result<Outcome> {
         ev["rerun"] = r.clone();
         crate::flaky::rerun(repo, t.id, &cleared(Some(r)), "", job)?;
     }
+    // Taken from the gate command alone, so a rerun's or a holdout's time
+    // and log are never read as the gate's steps.
+    crate::gate_steps::mark(&mut ev, &ran.steps);
+    if let Some(m) = &place {
+        ev["machine"] = json!(m);
+    }
     if !ran.retried.is_empty() {
         ev["gate_flaky"] = json!(ran.retried.iter().take(50).collect::<Vec<_>>());
     }

@@ -571,8 +571,11 @@ pub fn page(repo: &Repo, cfg: &Config, name: &str, range: &str) -> Result<Value>
         }
         other => return Err(AiqError::new("NOT_FOUND", format!("no page '{other}'"))),
     };
-    Ok(
-        json!({"project": p, "page": name, "title": title, "range": range,
-        "cards": cards, "series": series, "tables": tables}),
-    )
+    let mut out = json!({"project": p, "page": name, "title": title, "range": range,
+        "cards": cards, "series": series, "tables": tables});
+    if name == "gate" {
+        let budget = cfg.num("gate_budget_minutes")?;
+        out["steps"] = crate::gate_trend::view(p, from, now, budget)?;
+    }
+    Ok(out)
 }
