@@ -331,6 +331,11 @@ mod tests {
         let mut child = c.env(TOKEN, &token).spawn().unwrap();
         drop(c);
         let v = json!({"token": token, "log": l});
+        // Linux shows a new program's environment a moment after its start.
+        let start = std::time::Instant::now();
+        while !runs(&v) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(runs(&v));
         child.kill().unwrap();
         child.wait().unwrap();
