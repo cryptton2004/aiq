@@ -7,6 +7,7 @@ use crate::config::{Config, Repo};
 use crate::db;
 use crate::error::{AiqError, Result};
 use crate::sha256::hex;
+use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, UNIX_EPOCH};
@@ -16,7 +17,7 @@ const KEYS: [&str; 4] = ["gate", "evidence_check", "holdout", "recheck"];
 const PROGRAM: u64 = 1024 * 1024;
 /// Before a result an agent PC earned with outside files of its own.
 const AGENT: &str = "agent ";
-/// The gate's files changed while it ran, last time.
+/// The gate's files that changed while it ran, last time (a list).
 const MOVED: &str = "gate_files_moved";
 /// The optional command whose words decide whether a green is reused.
 const PRINT: &str = "gate_fingerprint";
@@ -24,19 +25,35 @@ const PRINT: &str = "gate_fingerprint";
 /// The referee in force. An error while a file it names cannot be read:
 /// nothing is known to match then.
 pub fn now(repo: &Repo, cfg: &Config) -> Result<String> {
+    Ok(seen(repo, cfg)?.digest)
+}
+
+/// The referee at one moment: its digest, and each outside file's content.
+pub struct Seen {
+    pub digest: String,
+    files: BTreeMap<String, String>,
+}
+
+pub fn seen(repo: &Repo, cfg: &Config) -> Result<Seen> {
     of(cfg, &repo.root, &repo.gate_worktree(cfg))
 }
 
-fn of(cfg: &Config, root: &Path, gate: &Path) -> Result<String> {
+fn of(cfg: &Config, root: &Path, gate: &Path) -> Result<Seen> {
     let mut text = String::new();
+    let mut files = BTreeMap::new();
     for k in KEYS {
         text.push_str(cfg.values.get(k).map_or("", String::as_str));
         text.push('\0');
         for f in crate::protected::named(cfg, k, root).outside {
-            text.push_str(&format!("{f}\0{}\0", content(&gate.join(&f))?));
+            let holds = content(&gate.join(&f))?;
+            text.push_str(&format!("{f}\0{holds}\0"));
+            files.insert(f, holds);
         }
     }
-    Ok(hex(text.as_bytes()))
+    Ok(Seen {
+        digest: hex(text.as_bytes()),
+        files,
+    })
 }
 
 /// Whether a word is no file at all: none there, or no name for one.
@@ -69,31 +86,42 @@ fn content(f: &Path) -> Result<String> {
 
 /// The referee a finished run is kept under. Files that changed while it
 /// ran leave it unknown which ones it was earned under, so it is gated
-/// again, once: a second time in a row the gate writes them itself.
-pub fn earned(repo: &Repo, cfg: &Config, before: &str, on_agent: bool) -> Result<String> {
+/// again, once: a file that changes in two gates in a row, the gate writes
+/// itself.
+pub fn earned(repo: &Repo, cfg: &Config, before: &Seen, on_agent: bool) -> Result<String> {
     if on_agent {
         let any = KEYS.iter().any(|k| {
             !crate::protected::named(cfg, k, &repo.root)
                 .outside
                 .is_empty()
         });
-        return Ok(format!("{}{before}", if any { AGENT } else { "" }));
+        return Ok(format!("{}{}", if any { AGENT } else { "" }, before.digest));
     }
-    let after = now(repo, cfg)?;
+    let after = seen(repo, cfg)?;
     let c = db::open()?;
-    let moved = db::kv_get(&c, &repo.project, MOVED)?.is_some_and(|v| v == "1");
-    let again = after != before && !moved;
+    let last: Vec<String> = db::kv_get(&c, &repo.project, MOVED)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default();
+    let moved = moved(before, &after);
+    let again = moved.iter().any(|f| !last.contains(f));
     db::kv_set(
         &c,
         &repo.project,
         MOVED,
-        if after != before { "1" } else { "0" },
+        &serde_json::json!(moved).to_string(),
     )?;
     Ok(if again {
-        format!("moved {after}")
+        format!("moved {}", after.digest)
     } else {
-        after
+        after.digest
     })
+}
+
+/// The outside files that hold something else in `after`.
+fn moved<'a>(before: &Seen, after: &'a Seen) -> Vec<&'a String> {
+    let same = |(f, holds): &(&String, &String)| before.files.get(*f) == Some(*holds);
+    let files = after.files.iter().filter(|e| !same(e));
+    files.map(|(f, _)| f).collect()
 }
 
 /// Whether a result kept under `kept` may be published under `now`.
@@ -102,7 +130,8 @@ pub fn stands(kept: &str, now: &str) -> bool {
 }
 
 /// What `gate_fingerprint` prints (a compiler's version, a database's
-/// schema): `None` when it is not set, empty when it did not answer.
+/// schema): `None` when it is not set, empty when it did not answer
+/// (no output is no answer).
 pub fn print(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let Some(line) = cfg.values.get(PRINT).filter(|l| !l.trim().is_empty()) else {
         return Ok(None);
@@ -112,7 +141,13 @@ pub fn print(repo: &Repo, cfg: &Config) -> Result<Option<String>> {
     let scratch = repo.state_dir()?.join("fingerprint");
     let out = crate::proc::output_within(c, Some(Duration::from_secs(30)), &scratch);
     Ok(Some(match out {
-        Ok(Some(o)) if o.status.success() && o.stdout.len() <= 4096 => hex(&o.stdout),
+        Ok(Some(o))
+            if o.status.success()
+                && o.stdout.len() <= 4096
+                && !o.stdout.trim_ascii().is_empty() =>
+        {
+            hex(&o.stdout)
+        }
         _ => String::new(),
     }))
 }
@@ -167,7 +202,11 @@ mod tests {
             .join(format!("referee-{}", std::process::id()));
         let root = dir.join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let r = |text: &str| of(&Config::from_text(text).unwrap(), &root, &root).unwrap();
+        let r = |text: &str| {
+            of(&Config::from_text(text).unwrap(), &root, &root)
+                .unwrap()
+                .digest
+        };
         let a = r("gate = sh gate.sh\n");
         assert_ne!(a, r("gate = sh gate.sh --quick\n"));
         assert_ne!(a, r("gate = sh gate.sh\nholdout = sh h.sh\n"));
@@ -182,6 +221,14 @@ mod tests {
         assert!(none != one && one != r(cfg));
         std::fs::write(dir.join("h.sh"), "one").unwrap();
         assert_eq!(one, r(cfg));
+        // Which file changed is known, not only that one did.
+        let seen = || of(&Config::from_text(cfg).unwrap(), &root, &root).unwrap();
+        let before = seen();
+        assert!(moved(&before, &seen()).is_empty());
+        std::fs::write(dir.join("h.sh"), "three").unwrap();
+        let after = seen();
+        let names = moved(&before, &after);
+        assert!(names.len() == 1 && names[0].ends_with("h.sh"), "{names:?}");
         // Words with a slash that are no file on any system.
         r("gate = sh gate.sh /c a:/b*?.txt web:/x\n");
     }

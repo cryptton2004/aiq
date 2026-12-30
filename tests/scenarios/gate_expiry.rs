@@ -136,6 +136,24 @@ fn a_fingerprint_that_always_changes_still_lands_work() {
 }
 
 #[test]
+fn a_fingerprint_that_prints_nothing_vouches_for_no_green() {
+    let t = tenant("expiresilent", "");
+    let says = t.dir.join("print.txt");
+    std::fs::write(&says, "\n").unwrap();
+    let mut cfg = std::fs::read_to_string(t.cfg()).unwrap();
+    cfg.push_str(&format!(
+        "gate_fingerprint = \"{}\" --list \"{}\"\n",
+        testgate().display(),
+        says.display()
+    ));
+    std::fs::write(t.cfg(), cfg).unwrap();
+    let id = green_then_killed(&t, "a.txt");
+    let o = t.aiq_cfg(&["tick"]);
+    assert_eq!(state(&o, &id), "published", "{}", o.stdout);
+    assert_eq!(t.gate_calls().len(), 2, "the old green was not used");
+}
+
+#[test]
 fn a_green_used_again_checks_the_evidence_again() {
     let t = T::tenant("expireevidence");
     let e = t.dir.join("evidence.ctl");
