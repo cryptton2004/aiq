@@ -1,6 +1,6 @@
 //! Windows machine readings: machine-wide memory and commit, CPU time,
-//! free disk and the UTC offset through winsafe's safe calls, the process
-//! list through sysinfo. Every call that fails is an `Err` (or `None`), never a zero.
+//! free disk, the process list and the UTC offset through winsafe's safe
+//! calls. Every call that fails is an `Err` (or `None`), never a zero.
 
 use crate::probe::{Need, Proc};
 use winsafe as w;
@@ -46,39 +46,45 @@ pub fn disk_free(dir: &std::path::Path) -> Result<u64, String> {
     Ok(free)
 }
 
-/// Every process now, through sysinfo: winsafe 0.0.29 loses the Toolhelp
-/// snapshot handle at the end of a listing, which a long-running aiq
-/// cannot afford. Each read uses its own table, dropped at once. A
-/// process that cannot be opened keeps its pid, parent and name; the
-/// counters `need` asks for are `None`.
+/// Every process now, from one Toolhelp snapshot, closed when the
+/// listing ends. A process that cannot be opened keeps its pid, parent and
+/// name; the counters `need` asks for are `None`.
 pub fn processes(need: Need) -> Result<Vec<Proc>, String> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-    let mut s = System::new().map_err(|e| e.to_string())?;
-    let kind = ProcessRefreshKind::nothing().without_tasks();
-    let kind = match need {
-        Need::Names => kind,
-        Need::Cpu => kind.with_cpu(),
-        Need::Memory => kind.with_memory(),
-    };
-    s.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    Ok(s.processes()
-        .iter()
-        .map(|(pid, p)| {
-            // A start time of 0 means the process could not be opened,
-            // so its counters were never read.
-            let opened = p.start_time() > 0;
-            let bytes = p.virtual_memory();
-            Proc {
-                pid: pid.as_u32(),
-                parent: p.parent().map(|q| q.as_u32()),
-                name: p.name().to_string_lossy().into_owned(),
-                cpu_ms: (opened && matches!(need, Need::Cpu)).then(|| p.accumulated_cpu_time()),
-                started: (opened && !matches!(need, Need::Names)).then(|| p.start_time()),
-                mb: (opened && matches!(need, Need::Memory) && bytes > 0)
-                    .then_some(bytes as f64 / 1_048_576.0),
+    let mut snap = w::HPROCESSLIST::CreateToolhelp32Snapshot(w::co::TH32CS::SNAPPROCESS, None)
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for pe in snap.iter_processes() {
+        let pe = pe.map_err(|e| e.to_string())?;
+        let pid = pe.th32ProcessID;
+        let mut p = Proc {
+            pid,
+            parent: (pe.th32ParentProcessID != 0).then_some(pe.th32ParentProcessID),
+            name: pe.szExeFile(),
+            cpu_ms: None,
+            started: None,
+            mb: None,
+        };
+        if !matches!(need, Need::Names)
+            && let Ok(h) =
+                w::HPROCESS::OpenProcess(w::co::PROCESS::QUERY_LIMITED_INFORMATION, false, pid)
+            && let Ok((created, _, kernel, user)) = h.GetProcessTimes()
+        {
+            p.started = Some(ticks(&created));
+            match need {
+                Need::Cpu => p.cpu_ms = Some((ticks(&kernel) + ticks(&user)) / 10_000),
+                Need::Memory => {
+                    p.mb = h
+                        .GetProcessMemoryInfo()
+                        .ok()
+                        .map(|m| m.PrivateUsage as f64 / 1_048_576.0)
+                        .filter(|m| *m > 0.0);
+                }
+                Need::Names => {}
             }
-        })
-        .collect())
+        }
+        out.push(p);
+    }
+    Ok(out)
 }
 
 /// Minutes east of UTC now, daylight saving time included.
